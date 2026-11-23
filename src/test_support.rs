@@ -464,6 +464,7 @@ pub fn persisted_test_task_request(
         crate::models::TaskStatus::Queued => hubuum_storage_core::StorageTaskStatus::Queued,
         crate::models::TaskStatus::Validating => hubuum_storage_core::StorageTaskStatus::Validating,
         crate::models::TaskStatus::Running => hubuum_storage_core::StorageTaskStatus::Running,
+        crate::models::TaskStatus::Waiting => hubuum_storage_core::StorageTaskStatus::Waiting,
         crate::models::TaskStatus::Succeeded => hubuum_storage_core::StorageTaskStatus::Succeeded,
         crate::models::TaskStatus::Failed => hubuum_storage_core::StorageTaskStatus::Failed,
         crate::models::TaskStatus::PartiallySucceeded => {
@@ -486,6 +487,7 @@ pub fn persisted_internal_reindex_task_request(
         crate::models::TaskStatus::Queued => hubuum_storage_core::StorageTaskStatus::Queued,
         crate::models::TaskStatus::Validating => hubuum_storage_core::StorageTaskStatus::Validating,
         crate::models::TaskStatus::Running => hubuum_storage_core::StorageTaskStatus::Running,
+        crate::models::TaskStatus::Waiting => hubuum_storage_core::StorageTaskStatus::Waiting,
         crate::models::TaskStatus::Succeeded => hubuum_storage_core::StorageTaskStatus::Succeeded,
         crate::models::TaskStatus::Failed => hubuum_storage_core::StorageTaskStatus::Failed,
         crate::models::TaskStatus::PartiallySucceeded => {
@@ -599,3 +601,20 @@ fn restore_contract_storage(
 
 mod recovery;
 pub use recovery::{RestoreContractFixture, capture_backup_document};
+
+/// Serialize all consumers of the runner-owned destructive restore database.
+/// Cargo runs test binaries sequentially; callers within each binary share this
+/// lock for the complete setup, assertion, and restoration interval.
+pub static RESTORE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Runner-provisioned destructive restore authority; never use the shared test database.
+pub fn restore_test_migration_database_url() -> String {
+    std::env::var("HUBUUM_RESTORE_TEST_MIGRATION_DATABASE_URL")
+        .expect("The test runner must provide isolated destructive restore authority")
+}
+
+/// Runner-provisioned runtime role for the isolated restore database.
+pub fn restore_test_runtime_database_url() -> String {
+    std::env::var("HUBUUM_RESTORE_TEST_DATABASE_URL")
+        .expect("The test runner must provide isolated runtime restore authority")
+}

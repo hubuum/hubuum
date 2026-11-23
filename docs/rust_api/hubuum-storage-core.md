@@ -1,6 +1,6 @@
 # `hubuum-storage-core` Rust API Policy
 
-Status: experimental public API in the storage SDK `0.7` release train.
+Status: experimental public API in the storage SDK `0.19` release train.
 
 ## Purpose and Callers
 
@@ -15,6 +15,25 @@ no runtime contract version handshake.
 The normative semantics of that Rust surface are documented in the
 [storage contract](../storage_boundary/contract.md). The Rust declarations,
 semantic coverage inventory, and contract documentation must change together.
+
+SDK 0.19 adds required `HistoryArchiveStorage` to `QueryStorage`. Implement
+persisted collection-history catalogs, bounded captures and immutable pins under
+original registered Legacy owners. See the
+[0.18 to 0.19 upgrade](../storage_adapter_sdk.md#upgrading-from-018-to-019).
+
+SDK 0.18 added required `ApiRequestAdmissionStorage` to `WorkflowStorage`.
+Implement atomic shared policy/admission, private-field request permits,
+productive-boundary fencing and settlement before upgrading. Preserve structured
+`ApiRequestRejection` through adapter errors and inherit admitted owners through
+`StorageExecutionScope`. See the
+[0.17 to 0.18 upgrade](../storage_adapter_sdk.md#upgrading-from-017-to-018).
+
+The 0.9 train adds mandatory `artifacts::TaskArtifactStore`, including
+`ArtifactStore`, to the complete backend. Verified task completion carries a
+private-field proof, and output records carry either inline legacy content or a
+trusted artifact reference. Backup format 12 adds portable `ExportArtifacts`
+frames. Implement publication, cleanup accounting and replay before upgrading;
+see [verified artifacts](../artifact_staging.md).
 
 The crate also exposes the mandatory `TransactionStorage` unit of work.
 Applications compose safe lifecycle semantics through the crate-owned
@@ -175,8 +194,8 @@ receipts, no-op behavior, rollback, outbox-to-sink delivery, telemetry, exact
 revision conflicts, retention retry identity, delivery recovery, restore
 coordination rollback, and lease-loss finalization, while each backend owns
 native query, transaction, migration, connection-loss, and failure tests.
-External-crate integration tests implement all 44 complete-backend traits,
-compile every one of their 250 methods, exercise every transaction port, and
+External-crate integration tests implement every complete-backend trait,
+compile every required method, exercise every transaction port, and
 name public construction paths for all current adapter-returned values. CI also
 packages the crate, builds rustdoc with warnings denied, and compares it with
 the latest crates.io release when a baseline exists.
@@ -242,13 +261,25 @@ variant. Every adapter implements `get_schema_profile_output` and
 completion, and retains expiry metadata after removal. See the
 [0.6 upgrade guide](../storage_adapter_sdk.md#upgrading-from-05-to-06).
 
+## Shared task admission
+
+`TaskCapacityStorage` is a required workflow capability in SDK 0.8. Its
+private-field policy types validate capacity units and require one entry for
+every task kind. The optional `openapi` feature adds schemas without changing
+the default storage contract or depending on application HTTP code.
+
+Adapters return one consistent policy/usage snapshot and preserve policy and
+cumulative work outside logical restore. Admission requests carry no local
+quota override. See the [SDK upgrade notes](../storage_adapter_sdk.md#upgrading-from-07-to-08)
+and [restore ownership table](../task_admission.md#ownership-and-restore-reconciliation).
+
 ## Audited runtime settings
 
-The 0.7 SDK replaces legacy query-observation control with the mandatory
+The combined 0.19 SDK replaces legacy query-observation control with the mandatory
 `RuntimeSettingsStorage` capability in `OperationalStorage`. Complete typed
 snapshots, revision-checked writes with atomic audit records, bounded history,
 restore preservation, and runtime-settings notifications are part of the adapter
-contract. See the [0.7 upgrade guide](../storage_adapter_sdk.md#upgrading-from-06-to-07).
+contract. See the [runtime settings integration guide](../storage_adapter_sdk.md#runtime-settings-integration-in-the-019-train).
 
 `StoragePaginationPolicy::try_with_maximum` validates a shared default and
 maximum together. `try_new` retains the default-only form, whose maximum is

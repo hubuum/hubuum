@@ -265,6 +265,7 @@ pub enum StorageTaskStatus {
     Queued,
     Validating,
     Running,
+    Waiting,
     Succeeded,
     Failed,
     PartiallySucceeded,
@@ -272,10 +273,11 @@ pub enum StorageTaskStatus {
 }
 
 impl StorageTaskStatus {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Queued,
         Self::Validating,
         Self::Running,
+        Self::Waiting,
         Self::Succeeded,
         Self::Failed,
         Self::PartiallySucceeded,
@@ -295,6 +297,7 @@ impl StorageTaskStatus {
             Self::Queued => "queued",
             Self::Validating => "validating",
             Self::Running => "running",
+            Self::Waiting => "waiting",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::PartiallySucceeded => "partially_succeeded",
@@ -308,6 +311,7 @@ impl StorageTaskStatus {
             "queued" => Some(Self::Queued),
             "validating" => Some(Self::Validating),
             "running" => Some(Self::Running),
+            "waiting" => Some(Self::Waiting),
             "succeeded" => Some(Self::Succeeded),
             "failed" => Some(Self::Failed),
             "partially_succeeded" => Some(Self::PartiallySucceeded),

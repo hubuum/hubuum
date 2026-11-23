@@ -4,7 +4,7 @@ mod sandbox;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hubuum_templates::MAX_WORKER_HEAP_BYTES;
+use hubuum_templates::{MAX_WORKER_EXECUTION_TIME, MAX_WORKER_HEAP_BYTES};
 
 struct BudgetAllocator;
 static PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -84,6 +84,16 @@ fn main() {
         }
         return;
     }
+    // The child also expires if its supervising process exits.
+    #[cfg(unix)]
+    unsafe {
+        libc::alarm(MAX_WORKER_EXECUTION_TIME.as_secs() as libc::c_uint);
+    }
+    #[cfg(not(unix))]
+    std::thread::spawn(|| {
+        std::thread::sleep(MAX_WORKER_EXECUTION_TIME);
+        std::process::exit(71);
+    });
     match sandbox::enter() {
         Ok(sandbox::Worker::Render) => {}
         #[cfg(windows)]

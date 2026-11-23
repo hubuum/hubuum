@@ -6,7 +6,7 @@ impl HistoryStorage for MemoryStorage {
         &self,
         query: StorageComputedFieldHistoryQuery,
     ) -> Result<Option<StorageHistoricalComputedFields>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         state
             .computed_history
             .iter()
@@ -23,7 +23,7 @@ impl HistoryStorage for MemoryStorage {
         &self,
         query: StorageRelationHistoryQuery,
     ) -> Result<StoragePage<StorageRelationHistoryEntry>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         crate::backup::list_relation_history(&state, &query)
     }
 
@@ -31,7 +31,7 @@ impl HistoryStorage for MemoryStorage {
         &self,
         query: StorageHistoryNavigationQuery,
     ) -> Result<StoragePage<StorageHistoryMarker>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let options = query.options();
         let mut entries = state
             .history
@@ -90,7 +90,7 @@ impl HistoryStorage for MemoryStorage {
         &self,
         query: StorageHistoryEntryQuery,
     ) -> Result<Option<StorageHistoryEntry>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         state
             .history
             .iter()
@@ -115,18 +115,25 @@ impl HistoryStorage for MemoryStorage {
 
     async fn resolve_history_principal_names(
         &self,
-        principal_ids: Vec<PrincipalId>,
+        principal_ids: Vec<PrincipalIdentity>,
     ) -> Result<Vec<StorageHistoryPrincipalName>, StorageError> {
-        let state = self.state.read().await;
-        Ok(principal_ids
-            .into_iter()
-            .filter_map(|id| {
-                state
-                    .principals
-                    .get(&id.id())
-                    .map(|principal| StorageHistoryPrincipalName::new(id, principal.name()))
-            })
-            .collect())
+        let state = self.state.read().await?;
+        let requested = principal_ids.into_iter().collect::<BTreeSet<_>>();
+        let mut names = Vec::new();
+        for principal in state.principals.values() {
+            let evidence = state
+                .logical_identities
+                .record(StorageIdentityTarget::Principal(principal.id()))?;
+            if let Some(StorageIdentitySubject::Principal {
+                identity: IdentityReference::Known { identity },
+            }) = evidence.subject()
+                && requested.contains(&identity)
+            {
+                names.push(StorageHistoryPrincipalName::new(identity, principal.name()));
+            }
+        }
+        names.sort_by_key(StorageHistoryPrincipalName::identity);
+        Ok(names)
     }
 
     async fn list_collection_history(
@@ -134,7 +141,7 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryListQuery,
     ) -> Result<StoragePage<StorageCollectionHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut entries = state
             .history
             .iter()
@@ -163,7 +170,7 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryAsOfQuery,
     ) -> Result<Option<StorageCollectionHistoryRecord>, StorageError> {
         let (entity_id, at) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let entry = state.history.iter().rev().find(|entry| {
             entry.value.entity_id() == entity_id.id()
                 && matches!(entry.value, MemoryHistoryValue::Collection(_))
@@ -190,7 +197,7 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryListQuery,
     ) -> Result<StoragePage<StorageClassHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut entries = state
             .history
             .iter()
@@ -219,7 +226,7 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryAsOfQuery,
     ) -> Result<Option<StorageClassHistoryRecord>, StorageError> {
         let (entity_id, at) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let entry = state.history.iter().rev().find(|entry| {
             entry.value.entity_id() == entity_id.id()
                 && matches!(entry.value, MemoryHistoryValue::Class(_))
@@ -246,7 +253,7 @@ impl HistoryStorage for MemoryStorage {
         query: StorageObjectHistoryListQuery,
     ) -> Result<StoragePage<StorageObjectHistoryRecord>, StorageError> {
         let (object_id, class_id, options, scope) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut entries = state
             .history
             .iter()
@@ -305,7 +312,7 @@ impl HistoryStorage for MemoryStorage {
                     .collect::<Result<Vec<_>, StorageError>>()
             })
             .transpose()?;
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let limit = options.limit().unwrap_or(usize::MAX);
         let mut selected = BinaryHeap::new();
         let mut total = 0;
@@ -401,7 +408,7 @@ impl HistoryStorage for MemoryStorage {
                     .collect::<Result<Vec<_>, StorageError>>()
             })
             .transpose()?;
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let limit = options.limit().unwrap_or(usize::MAX);
         let mut selected = BinaryHeap::new();
         let mut total = 0;
@@ -472,7 +479,7 @@ impl HistoryStorage for MemoryStorage {
         query: StorageObjectHistoryAsOfQuery,
     ) -> Result<Option<StorageObjectHistoryRecord>, StorageError> {
         let (object_id, class_id, at) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let entry = state.history.iter().rev().find(|entry| match &entry.value {
             MemoryHistoryValue::Object(record) => {
                 record.id() == object_id && record.class_id() == class_id && entry.valid_from <= at
@@ -500,7 +507,7 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryListQuery,
     ) -> Result<StoragePage<StorageExportTemplateHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut entries = state
             .history
             .iter()
@@ -529,7 +536,7 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryAsOfQuery,
     ) -> Result<Option<StorageExportTemplateHistoryRecord>, StorageError> {
         let (entity_id, at) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let entry = state.history.iter().rev().find(|entry| {
             entry.value.entity_id() == entity_id.id()
                 && matches!(entry.value, MemoryHistoryValue::ExportTemplate(_))
@@ -556,7 +563,7 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryListQuery,
     ) -> Result<StoragePage<StorageRemoteTargetHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut entries = state
             .history
             .iter()
@@ -585,7 +592,7 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryAsOfQuery,
     ) -> Result<Option<StorageRemoteTargetHistoryRecord>, StorageError> {
         let (entity_id, at) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let entry = state.history.iter().rev().find(|entry| {
             entry.value.entity_id() == entity_id.id()
                 && matches!(entry.value, MemoryHistoryValue::RemoteTarget(_))

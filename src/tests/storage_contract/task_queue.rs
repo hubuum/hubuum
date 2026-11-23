@@ -25,10 +25,11 @@ async fn every_available_storage_backend_supplies_the_complete_task_queue() {
                 ))
                 .request_hash(Some(prefix("task_queue_hash")))
                 .scope_snapshot(StorageTaskScopeSnapshot::unscoped())
-                .try_build(10)
+                .try_build()
                 .expect("task queue request should be valid"),
             )
             .await
+            .map(expect_legacy_task)
             .expect("certified backend should create a task");
         let task_id = task.id();
         assert_eq!(task.kind(), StorageTaskKind::Import);
@@ -154,21 +155,14 @@ async fn every_available_storage_backend_supplies_the_complete_task_state_machin
                         task_kind.as_str()
                     ))))
                     .scope_snapshot(StorageTaskScopeSnapshot::unscoped())
-                    .try_build(10)
+                    .try_build()
                     .expect("task execution request should be valid"),
                 )
                 .await
+                .map(expect_legacy_task)
                 .expect("certified backend should create an executable task");
             fixture_ids.push(task.id());
         }
-        if let BackendTestEnvironment::Postgres { pool } = &environment {
-            for task_id in &fixture_ids {
-                hubuum_storage_postgres::test_support::prioritize_task(pool, *task_id)
-                    .await
-                    .expect("compatibility tasks should be made claim-first");
-            }
-        }
-
         let lease_duration = StorageTaskLeaseDuration::from_milliseconds(60_000)
             .expect("compatibility lease duration should be valid");
         assert!(
@@ -181,12 +175,26 @@ async fn every_available_storage_backend_supplies_the_complete_task_state_machin
 
         let mut completed_ids = HashSet::new();
         let mut completed_kinds = HashSet::new();
-        for completed_index in 0..StorageTaskKind::ALL.len() {
-            let claimed = backend
-                .claim_next_task(lease_duration)
-                .await
-                .expect("certified backend should claim the next task")
-                .expect("a compatibility task should be claimable");
+        let worker = TaskWorkerId::generate();
+        for (completed_index, task_id) in fixture_ids.iter().copied().enumerate() {
+            // Queue selection is covered by isolated scheduler contracts. This shared
+            // database fixture verifies the state machine after an exact claim.
+            let claimed = match &environment {
+                BackendTestEnvironment::Postgres { pool } => {
+                    hubuum_storage_postgres::test_support::claim_task_by_id_with_lease(
+                        pool,
+                        task_id,
+                        lease_duration,
+                    )
+                    .await
+                    .expect("the state-machine fixture should be claimable")
+                }
+                BackendTestEnvironment::Memory { .. } => backend
+                    .claim_next_task(StorageTaskClaimRequest::new(worker, lease_duration))
+                    .await
+                    .expect("memory should claim the next fixture")
+                    .expect("a state-machine fixture should be queued"),
+            };
             assert!(fixture_ids.contains(&claimed.task().id()));
             assert!(completed_ids.insert(claimed.task().id()));
             assert!(completed_kinds.insert(claimed.task().kind()));
@@ -263,10 +271,11 @@ async fn every_available_storage_backend_supplies_the_complete_task_state_machin
                 ))
                 .request_hash(Some(prefix("task_execution_kind_mismatch_hash")))
                 .scope_snapshot(StorageTaskScopeSnapshot::unscoped())
-                .try_build(10)
+                .try_build()
                 .expect("task kind mismatch request should be valid"),
             )
             .await
+            .map(expect_legacy_task)
             .expect("certified backend should create a kind mismatch fixture");
         fixture_ids.push(mismatched_kind_task.id());
         // This subcase verifies completion validation, not queue scheduling. Claim the
@@ -282,7 +291,10 @@ async fn every_available_storage_backend_supplies_the_complete_task_state_machin
                 .expect("certified backend should claim the kind mismatch fixture")
             }
             BackendTestEnvironment::Memory { .. } => backend
-                .claim_next_task(lease_duration)
+                .claim_next_task(StorageTaskClaimRequest::new(
+                    TaskWorkerId::generate(),
+                    lease_duration,
+                ))
                 .await
                 .expect("memory backend should claim the kind mismatch fixture")
                 .expect("the kind mismatch fixture should be queued"),
@@ -332,26 +344,31 @@ async fn every_available_storage_backend_supplies_the_complete_task_state_machin
                         task_kind.as_str()
                     ))))
                     .scope_snapshot(StorageTaskScopeSnapshot::unscoped())
-                    .try_build(10)
+                    .try_build()
                     .expect("task execution failure request should be valid"),
                 )
                 .await
+                .map(expect_legacy_task)
                 .expect("certified backend should create a failure fixture");
             failure_fixture_ids.push(task.id());
             fixture_ids.push(task.id());
         }
-        if let BackendTestEnvironment::Postgres { pool } = &environment {
-            for task_id in &failure_fixture_ids {
-                hubuum_storage_postgres::test_support::prioritize_task(pool, *task_id)
-                    .await
-                    .expect("failure fixtures should be made claim-first");
+        let failed = match &environment {
+            BackendTestEnvironment::Postgres { pool } => {
+                hubuum_storage_postgres::test_support::claim_task_by_id_with_lease(
+                    pool,
+                    failure_fixture_ids[0],
+                    lease_duration,
+                )
+                .await
+                .expect("the failure fixture should be claimable")
             }
-        }
-        let failed = backend
-            .claim_next_task(lease_duration)
-            .await
-            .expect("certified backend should claim a failure fixture")
-            .expect("a compatibility failure fixture should be claimable");
+            BackendTestEnvironment::Memory { .. } => backend
+                .claim_next_task(StorageTaskClaimRequest::new(worker, lease_duration))
+                .await
+                .expect("memory should claim a failure fixture")
+                .expect("a failure fixture should be queued"),
+        };
         assert!(failure_fixture_ids.contains(&failed.task().id()));
         backend
             .fail_task(StorageTaskFailure::new(

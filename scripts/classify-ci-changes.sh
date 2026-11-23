@@ -69,6 +69,8 @@ for path in "$@"; do
 
   case "$path" in
     src/api/openapi.rs | src/api/openapi/* | src/api/response.rs | \
+      src/models/task.rs | src/models/task/* | src/api/handlers/meta.rs | \
+      crates/hubuum-storage-core/src/api_request_admission.rs | src/middlewares/api_request_admission.rs | \
       src/models/class_fields.rs | src/models/class_fields/* | src/api/v1/handlers/classes/field_discovery.rs | \
       src/api/v1/handlers/auth.rs | src/models/auth_session.rs | src/models/credential_activity.rs | \
       src/models/history/computed.rs | src/api/v1/handlers/classes/history_computed.rs | src/api/v1/handlers/classes/history_population.rs | src/api/v1/handlers/classes/history_relations.rs | \
@@ -122,11 +124,21 @@ for path in "$@"; do
       # The standalone fuzz workflow owns these tests and lint checks.
       code=true
       ;;
-    test-corpora/* | tests/python/integration/corpus.py | tests/python/unit/tooling/test_corpus.py | .gitattributes | \
+    test-corpora/comprehensive.json | .gitattributes)
+      # Rust embeds byte-sensitive fixtures; attributes control checkout bytes.
+      code=true
+      rust=true
+      container=true
+      ;;
+    test-corpora/* | tests/python/integration/corpus.py | tests/python/unit/tooling/test_corpus.py | \
       docs/assets/atlas/* | docs/getting-started/example-dataset.md | \
       tests/python/integration/atlas.py | tests/python/unit/tooling/test_atlas.py)
       code=true
       container=true
+      if [[ "$path" == test-corpora/comprehensive.json ]]; then
+        # The production-reader Rust regression opens this unchanged fixture.
+        rust=true
+      fi
       ;;
     CHANGELOG.md)
       # Release notes participate in both compatibility exception contracts.
@@ -160,6 +172,9 @@ for path in "$@"; do
       docs/treetop/test-fixture.cedar)
       code=true
       rust=true
+      ;;
+    docs/performance/scheduling_acceptance.json | docs/performance/scheduling_integration.json)
+      # Retained measurement evidence; no build or test consumes this report.
       ;;
     docs/generated/project_inventory.json | docs/querying.md | docs/webhook_notifications.md)
       code=true
@@ -208,7 +223,7 @@ for path in "$@"; do
       container=true
       artifacts=true
       ;;
-    .github/workflows/benchmarks.yml | .github/workflows/benchmark-report.yml | \
+    scripts/build-template-worker.sh | .github/workflows/benchmarks.yml | .github/workflows/benchmark-report.yml | \
       .github/workflows/benchmark-cache.yml | .github/benchmark-policy.json | \
       scripts/benchmark-*.py | scripts/benchmark_github.py | \
       tests/python/unit/tooling/test_benchmark*.py)
@@ -217,7 +232,8 @@ for path in "$@"; do
       benchmarks=true
       runtime_benchmark=true
       ;;
-    crates/hubuum-scale-benchmark/Cargo.toml | crates/hubuum-scale-core/Cargo.toml)
+    crates/hubuum-scale-benchmark/Cargo.toml | crates/hubuum-scale-core/Cargo.toml | \
+      crates/hubuum-storage-postgres/Cargo.toml)
       code=true
       rust=true
       benchmarks=true
@@ -225,7 +241,14 @@ for path in "$@"; do
       container=true
       artifacts=true
       ;;
-    .github/workflows/scale-benchmarks.yml | scale-benchmarks/* | \
+    scale-benchmarks/lifecycle/affinity.Dockerfile)
+      code=true
+      rust=true
+      benchmarks=true
+      scale_benchmark=true
+      container=true
+      ;;
+    .github/workflows/scale-benchmarks.yml | .github/workflows/scheduler-benchmarks.yml | scale-benchmarks/* | \
       crates/hubuum-scale-benchmark/* | crates/hubuum-scale-core/* | \
       crates/hubuum-storage-postgres/src/scale_benchmark.rs | \
       crates/hubuum-storage-postgres/src/scale_benchmark/*)
@@ -333,7 +356,8 @@ for path in "$@"; do
       code=true
       container=true
       ;;
-    tests/python/integration/schema_budget.py | scripts/classify-ci-changes.sh | scripts/test-classify-ci-changes.sh | \
+    tests/python/integration/scheduling_benchmark.py | tests/python/unit/tooling/test_scheduling_benchmark.py | \
+      tests/python/integration/schema_budget.py | scripts/classify-ci-changes.sh | scripts/test-classify-ci-changes.sh | \
       scripts/ci-changed-paths.sh | tests/python/unit/tooling/test_ci_changed_paths.py)
       code=true
       rust=true
@@ -353,6 +377,14 @@ for path in "$@"; do
       scripts/uninstall-single-host.sh | scripts/stop-single-host.sh)
       code=true
       container=true
+      ;;
+    tests/python/integration/task_retention.py | tests/python/support/task_effects.py | \
+      tests/python/support/task_retention_recovery.py | tests/python/support/task_retention_safety.py)
+      code=true
+      rust=true
+      container=true
+      benchmarks=true
+      scale_benchmark=true
       ;;
     tests/python/run.py | tests/python/support/__init__.py)
       # The shared runner also launches the resource-budget benchmark probe.
