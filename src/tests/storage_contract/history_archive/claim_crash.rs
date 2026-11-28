@@ -40,6 +40,40 @@ async fn sealed_archive_producer() {
     run_archive_producer(true).await;
 }
 
+#[tokio::test]
+#[ignore = "subprocess killed after committing a filesystem catalog handoff"]
+async fn committed_archive_producer() {
+    run_committed_archive_producer(false).await;
+}
+
+#[tokio::test]
+#[ignore = "subprocess killed after a later legacy catalog retains the committed version"]
+async fn committed_legacy_archive_producer() {
+    run_committed_archive_producer(true).await;
+}
+
+async fn run_committed_archive_producer(legacy: bool) {
+    let root = std::env::current_dir().unwrap();
+    let storage =
+        StorageHandle::postgres(postgres_test_pool(&claim_test_runtime_database_url(), 4));
+    let source = archive_source(storage, &root).await;
+    let claim = source.reserve().await;
+    claim.seal(&source.store).await.unwrap();
+    let published = claim.handoff(&source.store).await.unwrap();
+    if legacy {
+        let runtime = postgres_test_pool(&claim_test_runtime_database_url(), 1);
+        let later = install_legacy_catalog_generation(&runtime, &source, &published).await;
+        assert_eq!(later.versions(), published.versions());
+    }
+    signal_archive_commit(&root, source.permit.producer().parent().id()).await;
+}
+
+async fn signal_archive_commit(root: &Path, id: Uuid) {
+    fs::write(root.join("staged.tmp"), id.as_bytes()).unwrap();
+    fs::rename(root.join("staged.tmp"), root.join("staged")).unwrap();
+    std::future::pending::<()>().await;
+}
+
 async fn run_archive_producer(sealed: bool) {
     let root = std::env::current_dir().unwrap();
     let storage =
@@ -57,9 +91,7 @@ async fn run_archive_producer(sealed: bool) {
     } else {
         stage_archive(storage, &root, true).await
     };
-    fs::write(root.join("staged.tmp"), id.as_bytes()).unwrap();
-    fs::rename(root.join("staged.tmp"), root.join("staged")).unwrap();
-    std::future::pending::<()>().await;
+    signal_archive_commit(&root, id).await;
 }
 
 struct ArchiveSource {
@@ -280,6 +312,10 @@ async fn interrupted_claim(root: &Path, sealed: bool) -> Uuid {
     } else {
         "tests::storage_contract::history_archive::claim_crash::archive_producer"
     };
+    interrupt_archive_process(root, test).await
+}
+
+async fn interrupt_archive_process(root: &Path, test: &str) -> Uuid {
     let mut producer = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--ignored", "--nocapture"])
         .current_dir(root)
@@ -360,8 +396,104 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
         recover_interrupted_claim(&fixture, &admin, &provider, sealed).await;
     }
     recover_unstarted_claim(&fixture, runtime.clone(), &provider).await;
+    for legacy in [false, true] {
+        reconcile_committed_native_handoff(&fixture, &admin, &provider, legacy).await;
+    }
     let source = archive_source(runtime, &fixture.root.canonicalize().unwrap()).await;
     assert_catalog_rollback_can_resume(&source, &admin).await;
+}
+
+async fn reconcile_committed_native_handoff(
+    fixture: &Fixture,
+    admin: &PostgresPool,
+    provider: &Path,
+    legacy: bool,
+) {
+    let root = fixture.root.canonicalize().unwrap();
+    let test = if legacy {
+        "tests::storage_contract::history_archive::claim_crash::committed_legacy_archive_producer"
+    } else {
+        "tests::storage_contract::history_archive::claim_crash::committed_archive_producer"
+    };
+    let id = interrupt_archive_process(&root, test).await;
+    let (intent, capture) = retained_claim(admin, id).await;
+    let store = FilesystemArtifactStore::open_existing(provider)
+        .await
+        .unwrap();
+    let OwnedArtifactResolution::Established {
+        phase: OwnedArtifactPhase::Published(reference),
+        ..
+    } = store.resolve_owned(&intent).await.unwrap()
+    else {
+        panic!("original publication missing");
+    };
+    let recover_copy = || {
+        recover_with_archive_cleanup(
+            &fixture.storage,
+            &fixture.directory,
+            &fixture.key,
+            Some((id, provider)),
+        )
+    };
+
+    with_connection(admin,async |c| {
+        sql_query("CREATE FUNCTION public.reject_archive_reconciliation() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''interrupted reconciliation''; END'").execute(c).await?;
+        sql_query("CREATE TRIGGER reject_archive_reconciliation BEFORE DELETE ON hubuum_control.history_archive_publication_claims FOR EACH ROW EXECUTE FUNCTION public.reject_archive_reconciliation()").execute(c).await?;
+        Ok::<_,PostgresStorageError>(())
+    }).await.unwrap();
+    assert!(after_repository_release(recover_copy).await.is_err());
+    assert_eq!(retained_claim(admin, id).await, (intent.clone(), capture));
+    #[derive(QueryableByName)]
+    struct Check {
+        #[diesel(sql_type=sql_types::Bool)]
+        valid: bool,
+    }
+    let layout = with_connection(admin, async |c| {
+        sql_query("SELECT (
+                CASE WHEN $2 THEN c.material IS NOT NULL AND c.packed IS NULL AND c.generation=a.catalog_generation+1
+                     ELSE c.material IS NULL AND c.packed IS NOT NULL AND c.generation=a.catalog_generation END
+            ) AS valid FROM hubuum_control.history_archive_publication_claims a
+            JOIN hubuum_control.history_archive_catalogs c
+              ON c.resource=(convert_from(a.material,'UTF8')::jsonb #>> '{identity,resource}')::uuid
+            WHERE a.publication_id=$1")
+            .bind::<sql_types::Uuid, _>(id)
+            .bind::<sql_types::Bool, _>(legacy)
+            .get_result::<Check>(c).await.map_err(PostgresStorageError::from)
+    }).await.unwrap();
+    assert!(layout.valid);
+    with_connection(admin,async |c| {
+        let check=sql_query("SELECT NOT EXISTS(SELECT 1 FROM hubuum_control.history_archive_reconciled_handoffs WHERE publication_id=$1) AS valid").bind::<sql_types::Uuid,_>(id).get_result::<Check>(c).await?;
+        assert!(check.valid);
+        sql_query("DROP FUNCTION public.reject_archive_reconciliation() CASCADE").execute(c).await?;
+        Ok::<_,PostgresStorageError>(())
+    }).await.unwrap();
+    assert_claim_blocks_release(fixture).await;
+    after_repository_release(recover_copy).await.unwrap();
+    after_repository_release(recover_copy).await.unwrap();
+    let released=with_connection(admin,async |c| {
+        sql_query("SELECT EXISTS(SELECT 1 FROM hubuum_control.history_archive_reconciled_handoffs r JOIN public.collections_history h
+                ON h.logical_identity #>> '{subject,identity,identity}'=r.record #>> '{manifest,identity,resource}'
+                AND h.logical_identity #>> '{subject,version}'=r.record #>> '{manifest,identity,version}'
+                WHERE r.publication_id=$1 AND r.catalog_digest IS NOT NULL)
+            AND NOT EXISTS(SELECT 1 FROM hubuum_control.history_archive_publication_claims WHERE publication_id=$1)
+            AND NOT EXISTS(SELECT 1 FROM hubuum_control.history_publication_owners WHERE id=$1)
+            AND NOT EXISTS(SELECT 1 FROM hubuum_control.history_publication_producers WHERE publication_id=$1)
+            AND EXISTS(SELECT 1 FROM hubuum_control.history_archive_captures WHERE id=$2 AND NOT publication_claimed) AS valid")
+            .bind::<sql_types::Uuid,_>(id).bind::<sql_types::Uuid,_>(capture).get_result::<Check>(c).await.map_err(PostgresStorageError::from)
+    }).await.unwrap();
+    assert!(released.valid);
+    assert_eq!(
+        store
+            .verify_owned_publication(&intent, &reference)
+            .await
+            .unwrap()
+            .reference(),
+        &reference
+    );
+    after_repository_release(|| reapply(&fixture.storage, &fixture.directory, &fixture.key))
+        .await
+        .unwrap();
+    fixture.storage.admit_application_work().await.unwrap();
 }
 
 // This database belongs only to the interrupted-claim fixture. Fail the final receipt write
@@ -1041,6 +1173,197 @@ async fn other_segment(source: &ArchiveSource) -> HistorySegment {
     HistorySegment::stage(&source.store, other, scope, [record])
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn committed_handoff_recovery_preserves_the_original_file_and_replays_its_completion() {
+    let (fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    attempt.seal(&source.store).await.unwrap();
+    let catalog = attempt.handoff(&source.store).await.unwrap();
+    let reference = catalog.versions()[0].location();
+    let id = source.permit.producer().parent().id();
+    let provider = fixture.root.join("provider").canonicalize().unwrap();
+    source.lifetime.release();
+    let recover_copy = || {
+        recover_with_archive_cleanup(
+            &fixture.storage,
+            &fixture.directory,
+            &fixture.key,
+            Some((id, &provider)),
+        )
+    };
+    after_repository_release(recover_copy).await.unwrap();
+    after_repository_release(recover_copy).await.unwrap();
+    assert!(source.store.published_manifest(reference).await.is_ok());
+    after_repository_release(|| reapply(&fixture.storage, &fixture.directory, &fixture.key))
+        .await
+        .unwrap();
+    fixture.storage.admit_application_work().await.unwrap();
+}
+
+#[rstest]
+#[case::retained(true)]
+#[case::relocated(false)]
+#[tokio::test]
+async fn handoff_recovery_checks_the_member_after_a_later_catalog_publication(
+    #[case] retained: bool,
+) {
+    let (fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    attempt.seal(&source.store).await.unwrap();
+    let original = attempt.handoff(&source.store).await.unwrap();
+    let replacement = if retained {
+        original.versions()[0].clone()
+    } else {
+        let other = other_segment(&source).await;
+        let reference = source.store.publish(other.proof()).await.unwrap();
+        HistoryArchiveDescriptor::new(
+            source.capture.hot().unwrap(),
+            vec![],
+            other.format_version(),
+            reference,
+        )
+        .unwrap()
+    };
+    source
+        .storage
+        .run_in_scope(
+            source.permit.execution_scope().clone(),
+            source.storage.publish_history_archive(
+                original.generation(),
+                vec![replacement],
+                &source.permit,
+            ),
+        )
+        .await
+        .unwrap();
+    let id = source.permit.producer().parent().id();
+    source.lifetime.release();
+    let provider = fixture.root.join("provider").canonicalize().unwrap();
+    let recovered = after_repository_release(|| {
+        recover_with_archive_cleanup(
+            &fixture.storage,
+            &fixture.directory,
+            &fixture.key,
+            Some((id, &provider)),
+        )
+    })
+    .await;
+    assert_eq!(recovered.is_ok(), retained);
+    assert!(
+        source
+            .store
+            .published_manifest(original.versions()[0].location())
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn rotated_fence_preserves_a_published_handoff_after_physical_readback() {
+    use hubuum_storage_core::{HistoryArchiveCleanupRequest, HistoryArchiveHandoffStatus};
+    let (fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    attempt.seal(&source.store).await.unwrap();
+    let catalog = attempt.handoff(&source.store).await.unwrap();
+    let id = source.permit.producer().parent().id();
+    source.lifetime.release();
+    let recover_control = || recover(&fixture.storage, &fixture.directory, &fixture.key);
+    after_repository_release(recover_control).await.unwrap();
+    let isolation = fixture.exclusive_isolation().await;
+    let fence = fixture
+        .storage
+        .read_application_control()
+        .await
+        .unwrap()
+        .fence();
+    let request = HistoryArchiveCleanupRequest::new(id, fence, isolation.domain()).unwrap();
+    let HistoryArchiveHandoffStatus::Published(claim) = fixture
+        .storage
+        .load_history_archive_handoff(&request)
+        .await
+        .unwrap()
+    else {
+        panic!("published handoff was not retained");
+    };
+    let intent = ArtifactCreationIntent::decode(claim.attempt().encoded_intent()).unwrap();
+    let receipt = source
+        .store
+        .verify_owned_publication(&intent, claim.reference())
+        .await
+        .unwrap();
+    let settlement = claim
+        .after_readback(&receipt, catalog.versions()[0].format_version())
+        .unwrap();
+    drop(isolation);
+    after_repository_release(recover_control).await.unwrap();
+    let _isolation = fixture.exclusive_isolation().await;
+    assert!(
+        fixture
+            .storage
+            .settle_history_archive_handoff(settlement)
+            .await
+            .is_err()
+    );
+    assert!(
+        source
+            .store
+            .published_manifest(catalog.versions()[0].location())
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn different_provider_preserves_the_committed_handoff_reservation() {
+    let (fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    attempt.seal(&source.store).await.unwrap();
+    let catalog = attempt.handoff(&source.store).await.unwrap();
+    let id = source.permit.producer().parent().id();
+    source.lifetime.release();
+    let other = fixture
+        .root
+        .canonicalize()
+        .unwrap()
+        .join("unrelated-provider");
+    fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
+    let other_store = FilesystemArtifactStore::open(&other).await.unwrap();
+    other_store
+        .register_destination(&Destination::new(source.location.destination(), "other").unwrap())
+        .await
+        .unwrap();
+    let original =
+        ArtifactCreationIntent::decode(attempt.claim().request().intent().encoded()).unwrap();
+    let local = ArtifactCreationIntent::new(
+        original.identity().clone(),
+        original.limits(),
+        *original.operation(),
+        *original.incarnation(),
+        *original.request_commitment(),
+    )
+    .unwrap();
+    let local = other_store.bind_intent(local).await.unwrap();
+    assert_ne!(local, original);
+    assert!(
+        after_repository_release(|| recover_with_archive_cleanup(
+            &fixture.storage,
+            &fixture.directory,
+            &fixture.key,
+            Some((id, &other))
+        ))
+        .await
+        .is_err()
+    );
+    assert_claim_blocks_release(&fixture).await;
+    assert!(
+        source
+            .store
+            .published_manifest(catalog.versions()[0].location())
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]

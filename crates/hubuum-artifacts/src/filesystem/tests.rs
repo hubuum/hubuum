@@ -1782,3 +1782,63 @@ async fn cancel_unstarted_partial_marker_excludes_create_and_reaping() {
     assert_eq!(std::fs::read(&scratch).unwrap(), partial);
     assert!(reopened.cancel_owned_step(&intent).await.unwrap().is_some());
 }
+
+#[rstest]
+#[case::original("original", true)]
+#[case::sealed("sealed", false)]
+#[case::corrupt("corrupt", false)]
+#[case::unexpected_block("extra", false)]
+#[case::different_digest("digest", false)]
+#[tokio::test]
+async fn published_readback_requires_the_original_complete_stream(
+    #[case] scenario: &str,
+    #[case] valid: bool,
+) {
+    let fixture = Fixture::new().await;
+    let intent = fixture
+        .store
+        .bind_intent(owned_intent(fixture.identity(), 1))
+        .await
+        .unwrap();
+    let owner = owned_receipt(fixture.store.create_owned(&intent).await.unwrap());
+    let mut builder = ManifestBuilder::new(intent.identity().clone(), limits());
+    for (ordinal, block) in [b"abcd", b"efgh"].into_iter().enumerate() {
+        builder.push(block).unwrap();
+        fixture
+            .store
+            .append_owned(&owner, ordinal as u32, block)
+            .await
+            .unwrap();
+    }
+    let manifest = builder.finish().unwrap();
+    fixture.store.seal_owned(&owner, &manifest).await.unwrap();
+    let verified = verify(&owner.session(&fixture.store), &manifest)
+        .await
+        .unwrap();
+    let mut reference = verified.reference();
+    if scenario != "sealed" {
+        fixture
+            .store
+            .publish_owned(&owner, &verified)
+            .await
+            .unwrap();
+    }
+    let directory = fixture.directory(intent.identity());
+    match scenario {
+        "corrupt" => std::fs::write(directory.join(block_key(1)), b"oops").unwrap(),
+        "extra" => std::fs::write(directory.join(block_key(9)), b"extra").unwrap(),
+        "digest" => reference = ArtifactReference::from_catalog(intent.identity().clone(), [9; 32]),
+        _ => {}
+    }
+    let proof = fixture
+        .reopen()
+        .await
+        .verify_owned_publication(&intent, &reference)
+        .await;
+    assert_eq!(proof.is_ok(), valid);
+    if let Ok(proof) = proof {
+        assert_eq!(proof.reference(), &reference);
+        assert_eq!(proof.encoded_intent(), intent.encode().unwrap());
+        assert_eq!(drain(&fixture.store, &reference).await, b"abcdefgh");
+    }
+}

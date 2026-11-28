@@ -224,6 +224,17 @@ not import the checkpoint's old exposure permission. Maintenance/readiness repor
 `recovery_quarantine`, ordinary application requests return 503, and new productive
 work is denied. Health and metrics remain available.
 
+The same offline archive reconciliation also accepts a handoff whose catalog
+transaction committed before the producer stopped. It reopens the original
+registered filesystem, verifies every published block, and checks the exact
+version in the current catalog. A corrupt file, different root or relocated
+member keeps the producer reservation and the quarantine in place. A successful
+reconciliation keeps both the primary row and the archive. Repeating the
+command reads the completion recorded by the first transaction.
+
+Apply the reconciled-archive-handoffs migration offline with matching recovery
+tools. The first completion record requires roll-forward recovery.
+
 After recovery, reapply every retained decision and protect the resulting receipt:
 
 ```bash

@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use hmac::{Hmac, KeyInit, Mac};
-use hubuum_storage_core::artifacts::ArtifactCleanupReceipt;
+use hubuum_storage_core::artifacts::{ArtifactCleanupReceipt, ArtifactPublicationReceipt};
 use rustix::fs::{self, AtFlags, Dir, FlockOperation, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -882,6 +882,76 @@ impl FilesystemArtifactStore {
             return Err(conflict());
         }
         Ok(())
+    }
+
+    /// Reopen a committed publication under its original issuer and check every block.
+    /// Hold the filesystem lock through the readback and final directory sync.
+    pub async fn verify_owned_publication(
+        &self,
+        intent: &ArtifactCreationIntent,
+        expected: &ArtifactReference,
+    ) -> ArtifactResult<ArtifactPublicationReceipt> {
+        let intent = intent.clone();
+        let expected = expected.clone();
+        self.run(move |store| {
+            let (binding, response) = store.filesystem_binding(&intent, false)?;
+            if intent.filesystem() != Some(&binding)
+                || expected.identity() != intent.identity()
+                || !store
+                    .destinations()?
+                    .iter()
+                    .any(|(id, _)| *id == intent.identity().destination())
+            {
+                return Err(conflict());
+            }
+            let (directory, state) = store.state(intent.identity())?;
+            if state.owner.as_ref() != Some(&intent) || state.phase != Phase::Published {
+                return Err(conflict());
+            }
+            store.check_identities(intent.identity(), true)?;
+            let manifest = ArtifactManifest::decode(
+                &store.manifest_on(&directory, &state)?,
+                intent.identity(),
+                intent.limits(),
+            )?;
+            if manifest.manifest_digest() != *expected.manifest_digest()
+                || manifest.block_count() != state.blocks
+                || manifest.byte_size() != state.bytes
+            {
+                return Err(conflict());
+            }
+            // All expected files are opened and verified below. An extra directory
+            // entry, including a non-consecutive block, leaves the obligation open.
+            let mut entries = 0u64;
+            for entry in Dir::read_from(&directory)? {
+                if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+                    entries += 1;
+                    if entries > u64::from(state.blocks) + 2 {
+                        return Err(conflict());
+                    }
+                }
+            }
+            if entries != u64::from(state.blocks) + 2 {
+                return Err(conflict());
+            }
+            let mut verifier = manifest.verifier();
+            for ordinal in 0..state.blocks {
+                let bytes = read(
+                    &directory,
+                    &block_key(ordinal),
+                    intent.limits().block_bytes() as usize,
+                )?;
+                verifier.push(&bytes)?;
+            }
+            let verified = verifier.finish()?;
+            store.sync(&directory)?;
+            Ok(ArtifactPublicationReceipt::from_provider(
+                intent.encode()?,
+                response,
+                verified,
+            )?)
+        })
+        .await
     }
 
     /// Discard one bounded batch of a bound, owned, unpublished attempt.

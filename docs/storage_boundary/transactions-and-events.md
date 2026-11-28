@@ -618,6 +618,16 @@ parent while unpinning the capture in a single transaction. Only an exact physic
 the precommitted filesystem intent permits this transition. Signed reapplication
 checks exposure separately.
 
+For a catalogued publication, `HistoryArchiveStorage::load_history_archive_handoff`
+reads the committed generation, current descriptor and original pinned observation
+under the quarantined application fence. A subsequent catalog generation may still
+contain the exact member. The filesystem issuer verifies its durable published
+state, identity indexes, manifest, every block and the original segment version.
+`HistoryArchiveStorage::settle_history_archive_handoff` rechecks the same
+observation and writes the completion record in the transaction that releases the
+claim, producer, parent and capture pin. A retry under the same isolation domain
+reads the original completion. The primary row and catalogued bytes remain available.
+
 ### Native history-expiry admission
 
 `HistoryLifecycleStorage::admit_history_expiry` requires an original OnlineV1

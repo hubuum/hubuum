@@ -5,7 +5,7 @@
 //! Retained proof types cross task publication without reconstructing raw metadata.
 
 mod cleanup;
-pub use cleanup::ArtifactCleanupReceipt;
+pub use cleanup::{ArtifactCleanupReceipt, ArtifactPublicationReceipt};
 mod backup;
 pub(crate) use backup::validate_backup_artifacts;
 pub use backup::{

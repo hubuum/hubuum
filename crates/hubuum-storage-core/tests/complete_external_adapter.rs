@@ -2814,6 +2814,18 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         fixture_result()
     }
 
+    async fn load_history_archive_handoff(
+        &self,
+        request: &HistoryArchiveCleanupRequest,
+    ) -> Result<HistoryArchiveHandoffStatus, StorageError> {
+        fixture_result()
+    }
+    async fn settle_history_archive_handoff(
+        &self,
+        settlement: HistoryArchiveHandoffSettlement,
+    ) -> Result<(), StorageError> {
+        fixture_result()
+    }
     async fn load_history_archive_cleanup(
         &self,
         request: &HistoryArchiveCleanupRequest,

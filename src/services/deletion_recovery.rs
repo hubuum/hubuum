@@ -20,8 +20,12 @@ pub(crate) use task_receipts::{TaskReceiptService, TaskRetentionSweep};
 
 pub(crate) use cleanup::cleanup_object_history;
 
+#[cfg(unix)]
+use hubuum_artifacts::{ArtifactCreationIntent, FilesystemArtifactStore};
 #[cfg(feature = "integration-test-support")]
 use hubuum_storage_core::{DeletionCheckpointIdentity, HistoryExposureProtection};
+#[cfg(unix)]
+use hubuum_storage_core::{HISTORY_ARCHIVE_PUBLICATION_BYTES, HistoryArchivePublicationManifest};
 use hubuum_storage_core::{HistoryArchiveCleanupRequest, HistoryLifecycleStorage};
 use std::path::Path;
 use uuid::Uuid;
@@ -289,13 +293,77 @@ async fn reconcile_archive_cleanup(
     request: HistoryArchiveCleanupRequest,
     root: &Path,
 ) -> Result<(), ApiError> {
-    use hubuum_artifacts::{ArtifactCreationIntent, FilesystemArtifactStore};
-    use hubuum_storage_core::{HISTORY_ARCHIVE_PUBLICATION_BYTES, HistoryArchiveStorage};
+    use crate::services::history::segments::RetainedHistorySegment;
+    use hubuum_budget::ByteLimit;
+    use hubuum_storage_core::{HistoryArchiveHandoffStatus, HistoryArchiveStorage};
 
     let storage = storage_handle(context);
+    match storage.load_history_archive_handoff(&request).await? {
+        HistoryArchiveHandoffStatus::Reconciled => return Ok(()),
+        HistoryArchiveHandoffStatus::Published(handoff) => {
+            let attempt = handoff.attempt();
+            let (provider, intent) =
+                recovery_provider(root, attempt.manifest(), attempt.encoded_intent()).await?;
+            let proof = provider
+                .verify_owned_publication(&intent, handoff.reference())
+                .await
+                .map_err(|_| {
+                    unavailable(
+                        "Cannot verify the original published filesystem copy; keep quarantine",
+                    )
+                })?;
+            let mut budget = ByteLimit::new(HISTORY_ARCHIVE_PUBLICATION_BYTES as usize).start();
+            let segment = RetainedHistorySegment::open(&provider, handoff.reference(), &mut budget)
+                .await
+                .map_err(|_| unavailable("Cannot reopen the catalogued history segment"))?;
+            let identity = attempt.manifest().identity();
+            if segment.record_count() != 1
+                || segment
+                    .exact(
+                        &provider,
+                        identity.resource(),
+                        identity.version(),
+                        &mut budget,
+                    )
+                    .await
+                    .map_err(|_| unavailable("Cannot read the catalogued history version"))?
+                    .is_none()
+            {
+                return Err(unavailable(
+                    "Published history segment does not contain the claimed version",
+                ));
+            }
+            storage
+                .settle_history_archive_handoff(
+                    handoff.after_readback(&proof, segment.format_version())?,
+                )
+                .await?;
+            return Ok(());
+        }
+        HistoryArchiveHandoffStatus::Unrecorded => {}
+    }
     let claim = storage.load_history_archive_cleanup(&request).await?;
-    let manifest = claim.manifest();
-    let intent = ArtifactCreationIntent::decode(claim.encoded_intent())
+    let (provider, intent) =
+        recovery_provider(root, claim.manifest(), claim.encoded_intent()).await?;
+    loop {
+        if let Some(receipt) = provider.cancel_owned_step(&intent).await.map_err(|_| {
+            unavailable("Cannot prove cleanup of the original filesystem attempt; keep quarantine")
+        })? {
+            storage
+                .settle_history_archive_cleanup(claim.after_cleanup(&receipt)?)
+                .await?;
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn recovery_provider(
+    root: &Path,
+    manifest: &HistoryArchivePublicationManifest,
+    encoded: &[u8],
+) -> Result<(FilesystemArtifactStore, ArtifactCreationIntent), ApiError> {
+    let intent = ArtifactCreationIntent::decode(encoded)
         .map_err(|_| unavailable("Cannot decode the retained filesystem intent"))?;
     if intent.identity() != manifest.location()
         || intent.operation() != manifest.producer_id().as_bytes()
@@ -312,16 +380,7 @@ async fn reconcile_archive_cleanup(
         FilesystemArtifactStore::open_registered_destination(root, intent.identity().destination())
             .await
             .map_err(|_| unavailable("Cannot open the original filesystem provider"))?;
-    loop {
-        if let Some(receipt) = provider.cancel_owned_step(&intent).await.map_err(|_| {
-            unavailable("Cannot prove cleanup of the original filesystem attempt; keep quarantine")
-        })? {
-            storage
-                .settle_history_archive_cleanup(claim.after_cleanup(&receipt)?)
-                .await?;
-            return Ok(());
-        }
-    }
+    Ok((provider, intent))
 }
 
 #[cfg(not(unix))]

@@ -40,6 +40,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   database, apply the archive migrations, reconcile grants and start matching
   writers. Roll forward once displaced locations are recorded. The migrations
   cannot reconstruct locations lost before installation.
+- Offline control recovery can settle a filesystem archive handoff after the
+  producer stops. It verifies the original published bytes, preserves primary
+  history and records completion before releasing the producer reservation.
+  **Breaking storage adapter change.** Implement `load_history_archive_handoff`
+  and `settle_history_archive_handoff`. Apply the new migration offline and
+  upgrade recovery tools together. A recorded completion requires roll-forward
+  recovery.
 
 - Backup and export downloads include the exact `Content-Length` and an RFC 9530
   SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using

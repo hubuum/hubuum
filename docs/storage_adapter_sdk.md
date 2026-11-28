@@ -1365,6 +1365,15 @@ lost response, the recorded generation and member must both match. Preserve
 the primary row, capture pin and producer reservation. Exclude committed
 handoffs from interrupted-publication cleanup.
 
+Complete adapters must implement `load_history_archive_handoff` and
+`settle_history_archive_handoff`. Keep a durable handoff record after offline
+reconciliation. Read and settle under the original process isolation and the
+current quarantined application fence. Accept the issuer's published readback
+for the exact intended identity, verified digest and current catalog member.
+Store the original publication and capture attribution, commitments and catalog
+generation when releasing the transient reservation. A lost response replays
+the original record. Preserve the primary version and the published archive.
+
 The archive execution admission returns a coupled affine parent/producer owner
 and private, non-serializable execution permit only after both slots commit.
 Adapters must preserve original effective application, API, task/deadline, budget,

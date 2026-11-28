@@ -320,6 +320,30 @@ impl HistoryArchiveStorage for PostgresStorage {
             .map_err(StorageError::from)
     }
 
+    async fn load_history_archive_handoff(
+        &self,
+        request: &HistoryArchiveCleanupRequest,
+    ) -> Result<HistoryArchiveHandoffStatus, StorageError> {
+        self.runtime()
+            .with_control_transaction(async |connection| {
+                cleanup::handoff_on(connection, request).await
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn settle_history_archive_handoff(
+        &self,
+        settlement: HistoryArchiveHandoffSettlement,
+    ) -> Result<(), StorageError> {
+        self.runtime()
+            .with_control_transaction(async move |connection| {
+                cleanup::settle_handoff_on(connection, settlement).await
+            })
+            .await
+            .map_err(Into::into)
+    }
+
     async fn load_history_archive_cleanup(
         &self,
         request: &HistoryArchiveCleanupRequest,

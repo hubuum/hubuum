@@ -4,9 +4,9 @@ use hubuum_storage_core::{
     ApplicationFence, HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
     HistoryArchiveCatalogGeneration, HistoryArchiveCatalogHandoff, HistoryArchiveCleanupClaim,
     HistoryArchiveCleanupRequest, HistoryArchiveCleanupSettlement, HistoryArchiveCopyHistory,
-    HistoryArchiveDescriptor, HistoryArchiveExecutionPermit, HistoryArchivePublicationClaim,
-    HistoryArchivePublicationRequest, HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint,
-    StorageRecordIdentity,
+    HistoryArchiveDescriptor, HistoryArchiveExecutionPermit, HistoryArchiveHandoffSettlement,
+    HistoryArchiveHandoffStatus, HistoryArchivePublicationClaim, HistoryArchivePublicationRequest,
+    HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint, StorageRecordIdentity,
 };
 use uuid::Uuid;
 
@@ -30,6 +30,38 @@ impl HistoryArchiveStorage for StorageHandle {
         .await
     }
 
+    async fn load_history_archive_handoff(
+        &self,
+        request: &HistoryArchiveCleanupRequest,
+    ) -> Result<HistoryArchiveHandoffStatus, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "load_history_archive_handoff",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .load_history_archive_handoff(request)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn settle_history_archive_handoff(
+        &self,
+        settlement: HistoryArchiveHandoffSettlement,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "settle_history_archive_handoff",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .settle_history_archive_handoff(settlement)
+                    .await)
+            },
+        )
+        .await
+    }
     async fn load_history_archive_cleanup(
         &self,
         request: &HistoryArchiveCleanupRequest,
