@@ -12115,6 +12115,25 @@
           ]
         },
         {
+          "id": "archive_copy_target",
+          "long": "archive-copy-target",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "control_status"
+          ]
+        },
+        {
           "id": "recover_control",
           "long": "recover-control",
           "short": null,

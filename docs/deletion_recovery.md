@@ -440,6 +440,22 @@ Intent identifiers remain inspectable for the deployment's indefinite control
 retention horizon. An unavailable primary produces an error, never an empty list
 claiming there are no retained decisions.
 
+To review the recorded archive copies of one version, add
+`--archive-copy-target RESOURCE_UUID/VERSION_UUID` to the same command. This
+requires authenticated recovery evidence and the privileged database role. The
+optional `archive_copy_inventory` object identifies the exact target and catalog
+generation. `currently_catalogued` reports whether the current catalog names
+that version. `recorded_locations` counts distinct immutable locations in the
+current catalog, retained query captures and recorded prior locations.
+
+Compare `inventory_fingerprint` across reviews of the same target. It changes
+when the recorded locations, their manifests, current catalog membership,
+catalog generation, application incarnation or deletion revision change. Run
+the command again after such a change. The review is an observation at the
+time of the query. A zero count covers only these archive records. Backups,
+replicas, live rows and unmanaged exports require separate accounting. The
+command reads metadata and leaves copy bytes, authority and reservations intact.
+
 The format-1 response contains these fields:
 
 | Field | Meaning |

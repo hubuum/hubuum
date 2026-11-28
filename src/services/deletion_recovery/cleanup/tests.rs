@@ -183,6 +183,19 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
+async fn archive_copy_review_requires_authenticated_control_evidence() {
+    let fixture = Fixture::new(false).await;
+    let result = super::super::status(
+        &fixture.storage,
+        &fixture.directory,
+        &fixture.key,
+        Some(fixture.target),
+    )
+    .await;
+    assert!(matches!(result, Err(ApiError::ServiceUnavailable(_))));
+}
+
+#[tokio::test]
 async fn completion_report_requires_independent_removal_evidence() {
     let fixture = Fixture::new(true).await;
     let report = fixture.run().await.unwrap();
@@ -459,7 +472,7 @@ async fn protected_reapplication_reopens_only_the_verified_application_image() {
 async fn audited_status_preserves_exact_membership_and_original_facts() {
     let fixture = Fixture::new(true).await;
     let (_, prepared) = fixture.prepare().await;
-    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key)
+    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key, None)
         .await
         .unwrap();
     let value = serde_json::to_value(report).unwrap();
@@ -491,7 +504,7 @@ async fn legacy_pending_deletion_status_matches_shared_consumer_fixture() {
         .commit_deletion_control(before.record_hot_object_history_intent(&request).unwrap())
         .await
         .unwrap();
-    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key)
+    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key, None)
         .await
         .unwrap();
     let mut actual = serde_json::to_value(report).unwrap();
@@ -525,7 +538,7 @@ async fn completion_status_requires_independently_protected_current_application(
             .await
             .unwrap();
     }
-    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key)
+    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key, None)
         .await
         .unwrap();
     let value = serde_json::to_value(report).unwrap();
@@ -539,7 +552,7 @@ async fn completion_status_requires_independently_protected_current_application(
 async fn deletion_status_excludes_copy_locations_and_erased_payloads() {
     let fixture = Fixture::new(true).await;
     fixture.run().await.unwrap();
-    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key)
+    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key, None)
         .await
         .unwrap();
     let encoded = serde_json::to_string(&report).unwrap();
@@ -596,7 +609,7 @@ async fn task_only_publication_preserves_the_verified_application_release(
     )
     .unwrap();
     if inspect_status {
-        let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key)
+        let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key, None)
             .await
             .unwrap();
         assert_eq!(

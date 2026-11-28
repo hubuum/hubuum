@@ -1285,6 +1285,7 @@ fn cli_requirements(command: &str, argument: &str) -> &'static [&'static str] {
             | "recover_control"
             | "reapply_control",
         ) => &["control_checkpoint_key"],
+        ("hubuum-admin", "archive_copy_target") => &["control_status"],
         ("hubuum-admin", "archive_cleanup_publication") => {
             &["recover_control", "archive_cleanup_root"]
         }

@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Operators can include the recorded archive inventory for an exact resource
+  version in `hubuum-admin --control-status` with `--archive-copy-target`.
+  The report gives the catalog generation, distinct location count and a
+  fingerprint for detecting changes while reviewing erasure scope.
+
 - Backup and export downloads include the exact `Content-Length` and an RFC 9530
   SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
   a file. Existing backup digest headers remain available.
