@@ -568,6 +568,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- A filesystem archive producer can retry a committed handoff after later catalog
+  updates if the catalog still contains its verified copy. Apply the handoff
+  replay migration and refresh the runtime role grants before upgrading producers.
+
 - **Breaking request-admission change.** Template export submissions now share
   the deployment, principal, time and byte limits for direct export submissions.
   Handle the documented capacity responses when posting to

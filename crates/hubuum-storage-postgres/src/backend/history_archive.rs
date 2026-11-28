@@ -29,6 +29,11 @@ struct Allowed {
     allowed: bool,
 }
 #[derive(QueryableByName)]
+struct HandoffReceipt {
+    #[diesel(sql_type=Nullable<BigInt>)]
+    generation: Option<i64>,
+}
+#[derive(QueryableByName)]
 struct Clock {
     #[diesel(sql_type=Timestamptz)]
     recorded_at: DateTime<Utc>,
@@ -286,6 +291,40 @@ async fn checkpoint_on(
     Ok(())
 }
 
+async fn replay_handoff_on(
+    connection: &mut PostgresConnection,
+    handoff: &HistoryArchiveCatalogHandoff<'_>,
+    current: &HistoryArchiveCatalog,
+) -> Result<HistoryArchiveCatalog, PostgresStorageError> {
+    let checkpoint = handoff.checkpoint();
+    let claim = checkpoint.claim();
+    let producer = claim.permit().producer();
+    let owner = claim
+        .permit()
+        .application()
+        .owner()
+        .expect("validated original runtime");
+    let intent = claim.request().intent();
+    let receipt = sql_query(
+        "SELECT public.hubuum_history_archive_handoff_receipt($1,$2,$3,$4,$5,$6,$7,$8,$9) AS generation"
+    )
+    .bind::<SqlUuid, _>(producer.parent().id())
+    .bind::<SqlUuid, _>(producer.parent().ownership_token())
+    .bind::<SqlUuid, _>(producer.id())
+    .bind::<SqlUuid, _>(producer.ownership_token())
+    .bind::<SqlUuid, _>(owner.id())
+    .bind::<SqlUuid, _>(owner.ownership_token())
+    .bind::<Binary, _>(intent.request_commitment().as_slice())
+    .bind::<Binary, _>(intent.digest().as_slice())
+    .bind::<Binary, _>(checkpoint.manifest_digest().as_slice())
+    .get_result::<HandoffReceipt>(connection)
+    .await?;
+    let recorded = receipt.generation.ok_or_else(|| {
+        PostgresStorageError::conflict("Original verified archive handoff is unavailable")
+    })?;
+    Ok(handoff.catalog_after(current, Some(recorded.try_into()?))?)
+}
+
 impl PostgresStorage {
     fn require_archive_owner(
         &self,
@@ -406,6 +445,9 @@ impl HistoryArchiveStorage for PostgresStorage {
             };
             if !handoff.descriptor().matches_row(&row)? {
                 return Err(PostgresStorageError::conflict("Archive handoff differs from the retained primary version"));
+            }
+            if catalog.generation().value() - manifest.generation().value() > 1 {
+                return replay_handoff_on(connection, &handoff, &catalog).await;
             }
             // A matching successor may be a replay. The protected function accepts it only
             // when the original claim recorded that generation with the original publication.
