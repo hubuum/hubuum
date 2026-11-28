@@ -1,3 +1,4 @@
+use crate::StorageRecordIdentity;
 use crate::lifecycle_membership::canonical_membership;
 use chrono::{DateTime, Utc};
 use hubuum_events_core::{Action, ActorKind, AuditDocument, EntityType, EventId, NewEvent};
@@ -6,6 +7,49 @@ use std::collections::BTreeSet;
 use uuid::Variant;
 
 use super::*;
+
+/// Minimum retained identities for one offline, system-scoped erasure. Each
+/// audited intent owns exactly one managed binding, even after physical removal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProtectedErasureMembership {
+    operation: Uuid,
+    membership: Uuid,
+    collection: ResourceIdentity,
+    target: StorageRecordIdentity,
+}
+
+impl ProtectedErasureMembership {
+    pub fn new(
+        operation: Uuid,
+        membership: Uuid,
+        collection: ResourceIdentity,
+        target: StorageRecordIdentity,
+    ) -> Result<Self, StorageValidationError> {
+        if [operation, membership].into_iter().any(|identity| {
+            identity.get_variant() != Variant::RFC4122 || identity.get_version().is_none()
+        }) {
+            return Err(invalid("Invalid retained erasure membership identity"));
+        }
+        Ok(Self {
+            operation,
+            membership,
+            collection,
+            target,
+        })
+    }
+    pub const fn operation(&self) -> Uuid {
+        self.operation
+    }
+    pub const fn membership(&self) -> Uuid {
+        self.membership
+    }
+    pub const fn collection(&self) -> ResourceIdentity {
+        self.collection
+    }
+    pub const fn target(&self) -> StorageRecordIdentity {
+        self.target
+    }
+}
 
 /// Minimum evidence retained by the existing protected deletion authority.
 /// It contains no resource snapshots, names, provider locations or credentials.
@@ -224,6 +268,18 @@ impl DeletionAuditFact {
 }
 
 impl DeletionAudit {
+    fn target(
+        &self,
+        intent: &DeletionIntent,
+    ) -> Result<StorageRecordIdentity, StorageValidationError> {
+        intent
+            .bindings
+            .values()
+            .next()
+            .map(DeletionCopyBinding::target)
+            .ok_or_else(|| invalid("Missing audited copy"))
+    }
+
     pub fn events(&self) -> &[DeletionAuditFact] {
         &self.events
     }
@@ -274,16 +330,11 @@ impl DeletionAudit {
         intent: &DeletionIntent,
         fact: &DeletionAuditFact,
     ) -> Result<NewEvent, StorageValidationError> {
-        let binding = intent
-            .bindings
-            .values()
-            .next()
-            .ok_or_else(|| invalid("Missing audited copy"))?;
         let membership = canonical_membership(
             self.membership,
             self.collection,
             operation,
-            vec![binding.target()],
+            vec![self.target(intent)?],
         );
         let document = AuditDocument::builder("Lifecycle erasure state changed")
             .metadata(json!({"lifecycle": {
@@ -370,6 +421,28 @@ impl DeletionControlState {
             })
         })
     }
+    /// The validated control enforces globally unique event identities and
+    /// retains at most 1,024 intents with at most five audit facts each.
+    pub fn protected_erasure_membership(
+        &self,
+        event: Uuid,
+    ) -> Result<Option<ProtectedErasureMembership>, StorageValidationError> {
+        for (operation, intent) in &self.intents {
+            if let Some(audit) = intent.audit.as_ref()
+                && audit.events.iter().any(|fact| fact.identity == event)
+            {
+                return ProtectedErasureMembership::new(
+                    *operation,
+                    audit.membership,
+                    audit.collection,
+                    audit.target(intent)?,
+                )
+                .map(Some);
+            }
+        }
+        Ok(None)
+    }
+
     pub fn new_audit_events_since(
         &self,
         previous: &Self,

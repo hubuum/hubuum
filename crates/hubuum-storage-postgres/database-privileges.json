@@ -24,6 +24,7 @@
     "hubuum_bind_task_artifact",
     "hubuum_task_claimable_tasks",
     "hubuum_deletion_control_read",
+    "hubuum_read_erasure_audit_member",
     "hubuum_deletion_exposure_allowed",
     "hubuum_deletion_execution_allowed",
     "hubuum_register_runtime",

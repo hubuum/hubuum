@@ -1,10 +1,11 @@
 use crate::api::response::{ApiErrorResponse, ApiResponse};
-use actix_web::{HttpRequest, Responder, get, web};
+use actix_web::{HttpRequest, Responder, get, http::StatusCode, web};
 
 use crate::errors::ApiError;
 use crate::events::{EntityType, EventResponse};
 use crate::extractors::Authenticated;
 use crate::models::collection::user_can_on_any;
+use crate::models::event_membership::{LifecycleMembershipPage, MembershipPageQuery};
 use crate::models::search::parse_query_parameter_with_passthrough;
 use crate::models::traits::check_if_object_in_class;
 use crate::models::{
@@ -15,9 +16,12 @@ use crate::pagination::prepare_db_pagination;
 use crate::permissions::{
     AppContext, CompleteCollectionCandidateLimit, MAX_COMPLETE_COLLECTION_CANDIDATES, PrincipalRef,
 };
-use crate::services::event_administration::{list_audit_events, parse_audit_event_filters};
+use crate::services::event_administration::{
+    list_audit_events, parse_audit_event_filters, protected_erasure_membership,
+};
 use crate::traits::AuthzSubject;
 use crate::traits::scope_allows;
+use uuid::Uuid;
 
 #[utoipa::path(
     get,
@@ -420,6 +424,49 @@ pub async fn get_remote_target_events(
     .await
 }
 
+#[utoipa::path(
+    get, path = "/api/v1/events/{event_uuid}/members", tag = "events",
+    security(("bearer_auth" = [])),
+    params(
+        ("event_uuid" = Uuid, Path, description = "Event UUID from protected offline erasure"),
+        ("limit" = Option<u16>, Query, minimum = 1, maximum = 250, description = "Page limit, default 100. An offline erasure has one member.")
+    ),
+    responses(
+        (status = 200, description = "Complete protected membership for an unscoped administrator", body = LifecycleMembershipPage),
+        (status = 400, description = "Invalid page parameters", body = ApiErrorResponse),
+        (status = 401, description = "Authentication required", body = ApiErrorResponse),
+        (status = 404, description = "No visible protected erasure membership", body = ApiErrorResponse),
+        (status = 503, description = "Storage temporarily unavailable", body = ApiErrorResponse)
+    )
+)]
+#[get("/{event_uuid}/members")]
+pub async fn get_event_members(
+    context: AppContext,
+    requestor: Authenticated,
+    event: web::Path<Uuid>,
+    request: HttpRequest,
+) -> Result<impl Responder, ApiError> {
+    let hidden = || ApiError::NotFound("Event membership was not found".into());
+    let administrator =
+        requestor
+            .into_runtime_admin(&context)
+            .await
+            .map_err(|error| match error {
+                ApiError::Forbidden(_) => hidden(),
+                other => other,
+            })?;
+    let membership = protected_erasure_membership(&context, &administrator, event.into_inner())
+        .await?
+        .ok_or_else(hidden)?;
+    web::Query::<MembershipPageQuery>::from_query(request.query_string())
+        .map_err(|_| ApiError::BadRequest("Invalid membership page parameters".into()))?
+        .validate_single_page()?;
+    Ok(ApiResponse::new_no_store(
+        LifecycleMembershipPage::from(membership),
+        StatusCode::OK,
+    ))
+}
+
 pub fn config(cfg: &mut web::ServiceConfig) {
-    cfg.service(get_events);
+    cfg.service(get_events).service(get_event_members);
 }

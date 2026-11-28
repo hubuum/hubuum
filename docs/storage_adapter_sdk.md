@@ -4,6 +4,12 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
+Implement `AuditEventStorage::read_protected_erasure_membership` using the
+offline erasure authority. A successful lookup binds an event UUID to its
+original operation, membership, historical collection and exact resource/version
+pair. Keep the lookup available after ordinary events expire and update its
+index atomically with control recovery and replacement.
+
 Recheck clock-dependent review protection while holding the policy commit lock
 after verifying the predecessor and fence. Use
 `HistoryLifecycleControlChange::validate_commit_at` or equivalent native checks;

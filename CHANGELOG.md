@@ -9,6 +9,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Unscoped administrators can read the exact resource and version for a protected
+  offline erasure event at `GET /api/v1/events/{event_uuid}/members`, including
+  after ordinary event retention. Apply the protected membership migration and
+  refresh runtime database grants before serving the route.
+- **Breaking storage SDK 0.20 change.** Implement
+  `AuditEventStorage::read_protected_erasure_membership` on each selectable
+  adapter using the retained erasure authority.
+
 - Backup and export downloads include the exact `Content-Length` and an RFC 9530
   SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
   a file. Existing backup digest headers remain available.
