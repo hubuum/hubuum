@@ -10,8 +10,11 @@ limits or a hard process-heap bound.
 ## Policy and coverage
 
 Authenticated aggregate, history and audit GET requests, and POST submissions to
-`/api/v1/imports` and `/api/v1/exports`, reserve shared capacity before handler
-extraction and preparation. Existing authorization remains in each handler.
+`/api/v1/imports`, `/api/v1/exports` and
+`/api/v1/export-templates/{template_id}/exports`, reserve shared capacity before
+handler extraction and preparation. Template exports use the same request class
+and limits as direct exports. The worker loads the collection's rendering
+templates after it checks permission to read the selected template. Existing authorization remains in each handler.
 Health/readiness, ordinary resource reads, task status/cancel/event streams and
 artifact downloads are outside this request lane. Artifact producers and durable
 task admission retain their own accounting.
@@ -153,7 +156,7 @@ configured execution allowances; they are not measurements of scanned bytes.
 | History lists, population and navigation | Shared occupancy/time; returned page count | Diesel can retain a complete page, including large JSON values, before publication checking | Bound retained source production and cumulative candidates/bytes before accepting results; qualify exact totals and as-of selection |
 | Audit | Shared occupancy/time; authorization discovery has its existing candidate bound | Complete stored-event page and enrichment precede publication checking | Bound actual audit-source production and visibility work; qualify exact totals, source bytes and large event documents |
 | Import submission | Actual ingress chunks and full configured time allowance | A decoded request exists before validation/hash/planning completes | Measure and bound preparation candidates/intermediates; demonstrate retry work charges and ambiguity-safe receipt behavior |
-| Export submission | Actual ingress chunks and full configured time allowance | Decoded request and template/runtime preparation precede durable task admission | Measure and bound preparation/source loads independently of artifact production; qualify duplicate preparation |
+| Export submission | Direct and template submissions share ingress, time and occupancy limits | Submission decodes the request and can load the selected template. Only the worker loads the collection's rendering templates | Measure and bound request preparation independently of artifact production, including duplicate preparation |
 
 H5 remains 10,000 candidates, 64 MiB captured/scanned input and 16 MiB results.
 SQL statement counts, response sizes and planner estimates cannot substitute for

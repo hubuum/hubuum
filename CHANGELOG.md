@@ -484,6 +484,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   collection and class selectors. Grant the read actions and parent collection
   scopes required by existing imports before upgrading.
 
+- **Breaking request-admission change.** Template export submissions now share
+  the deployment, principal, time and byte limits for direct export submissions.
+  Handle the documented capacity responses when posting to
+  `/api/v1/export-templates/{template_id}/exports`. The worker loads the
+  collection's rendering templates once the task starts.
+
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility
