@@ -240,7 +240,13 @@ fn copy_history(
         .catalogs
         .get(&target.resource())
         .unwrap_or(&empty);
-    HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed)
+    let pending = state
+        .history_archive
+        .claims
+        .values()
+        .filter(|claim| claim.manifest().identity() == target)
+        .map(|claim| claim.request.inventory_commitment());
+    HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)
 }
 
 fn require_archive_recovery(

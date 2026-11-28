@@ -61,6 +61,11 @@ impl SegmentRewriteSelection {
                     "Archive copy observation differs from the requested version or fence".into(),
                 ));
             }
+            if !observation.pending_publications().is_empty() {
+                return Err(ApiError::Conflict(
+                    "The selected history version has an unsettled archive publication".into(),
+                ));
+            }
             if catalogs
                 .insert(resource, observation.catalog_generation())
                 .is_some_and(|previous| previous != observation.catalog_generation())

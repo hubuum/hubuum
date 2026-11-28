@@ -667,6 +667,62 @@ fn pin_operator(ctx: &TestContext) -> StorageHandle {
     }
 }
 
+#[cfg(all(unix, feature = "integration-test-support"))]
+#[rstest]
+#[case::no_catalog_member(0)]
+#[case::current_member(1)]
+#[case::displaced_member(2)]
+#[actix_web::test]
+async fn operator_archive_copy_review_exposes_only_the_selected_version_inventory(
+    #[case] publications: usize,
+) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    use crate::services::deletion_recovery::{status, tests::Fixture};
+
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let target = row.identity();
+        let repository = Fixture::with_storage(pin_operator(ctx)).await;
+        let review = async || {
+            let report = status(
+                &repository.storage,
+                &repository.directory,
+                &repository.key,
+                Some(target),
+            )
+            .await
+            .unwrap();
+            serde_json::to_value(report).unwrap()["archive_copy_inventory"].clone()
+        };
+        let mut prior = review().await;
+        for _ in 0..publications {
+            let descriptor = ctx.descriptor(&row, false, vec![]).await;
+            ctx.publish(descriptor).await;
+            let next = review().await;
+            assert_ne!(
+                prior["inventory_fingerprint"],
+                next["inventory_fingerprint"]
+            );
+            prior = next;
+        }
+        let fingerprint = prior["inventory_fingerprint"].as_str().unwrap();
+        assert_eq!(URL_SAFE_NO_PAD.decode(fingerprint).unwrap().len(), 32);
+        assert_eq!(
+            review().await,
+            json!({
+                "target": target,
+                "catalog_generation": publications,
+                "currently_catalogued": publications > 0,
+                "recorded_locations": publications,
+                "pending_publications": 0,
+                "inventory_fingerprint": fingerprint,
+            })
+        );
+    })
+    .await;
+}
+
 #[cfg(feature = "integration-test-support")]
 #[actix_web::test]
 async fn pin_observation_finds_prior_locations_across_principals() {

@@ -451,6 +451,31 @@ Intent identifiers remain inspectable for the deployment's indefinite control
 retention horizon. An unavailable primary produces an error, never an empty list
 claiming there are no retained decisions.
 
+To review the recorded archive copies of one version, add
+`--archive-copy-target RESOURCE_UUID/VERSION_UUID` to the same command. This
+requires authenticated recovery evidence and the privileged database role. The
+optional `archive_copy_inventory` object identifies the exact target and catalog
+generation. `currently_catalogued` reports whether the current catalog names
+that version. `recorded_locations` counts distinct immutable locations in the
+current catalog, retained query captures and recorded prior locations.
+`pending_publications` counts producer claims for that same resource and
+version awaiting settlement. It includes attempts whose bytes have yet to
+reach a catalog and can overlap a recorded location after handoff. Keep the
+two counts separate when reviewing the scope. An interrupted or abandoned
+producer can still own a physical copy. Archive rewrite planning stops before
+reading segment indexes if a selected version has an unsettled publication.
+Retry after settlement. Cutover still requires current deletion authority and
+revalidation of the observed catalogs.
+
+Compare `inventory_fingerprint` across reviews of the same target. It changes
+when a pending claim changes or settles, or when the recorded locations,
+their manifests, current catalog membership,
+catalog generation, application incarnation or deletion revision change. Run
+the command again after such a change. The review is an observation at the
+time of the query. A zero count covers only these archive records. Backups,
+replicas, live rows and unmanaged exports require separate accounting. The
+command reads metadata and leaves copy bytes, authority and reservations intact.
+
 The format-1 response contains these fields:
 
 | Field | Meaning |

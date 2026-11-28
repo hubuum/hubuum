@@ -124,6 +124,14 @@ impl HistoryArchivePublicationRequest {
     pub const fn intent(&self) -> &HistoryArchiveEncodedArtifactIntent {
         &self.intent
     }
+    /// Commits both immutable pieces of a pending claim without exposing its provider intent.
+    pub fn inventory_commitment(&self) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(self.intent.request_commitment())
+            .chain_update(self.intent.digest())
+            .finalize()
+            .into()
+    }
     pub fn retained_manifest_bytes(&self) -> Result<usize, StorageError> {
         Ok(self.manifest.retained_manifest_bytes()? + self.intent.encoded().len())
     }

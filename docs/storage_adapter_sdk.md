@@ -43,7 +43,13 @@ distinct physical locations in total, including the current location. Pass the
 resource catalog from the same read snapshot to the observation constructor.
 Return its generation even when the selected version has no catalog entry.
 For an absent resource catalog, pass an empty catalog for that resource. Read
-backups and unpublished artifacts from their own inventories. Recorded history
+backup copies from their own inventory. Pass the exact target’s pending
+publication commitments to `HistoryArchiveCopyHistory::from_sources` from
+the same snapshot. Each commitment is SHA-256 of the original 32-byte request
+commitment followed by the 32-byte encoded-intent digest. Include every
+unsettled claim regardless of producer liveness or catalog membership. The
+owner registry bounds this set to 256. A live claim can overlap a recorded
+location after catalog handoff. Recorded history
 begins when the relevant migration is installed.
 
 Clients matching `ApiRequestRejection` exhaustively must add `Candidates`.

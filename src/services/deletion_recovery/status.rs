@@ -1,10 +1,13 @@
 use std::path::Path;
 
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hubuum_storage_core::{
     ApplicationControlState, ControlCheckpointCapture, DeletionAudit, DeletionControlStorage,
-    DeletionCopyState, StorageRecordIdentity, TaskRetentionStorage,
+    DeletionCopyState, HistoryArchiveCatalogGeneration, HistoryArchiveCopyHistory,
+    HistoryArchiveStorage, StorageRecordIdentity, TaskRetentionStorage,
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{RecoveryEvidence, evidence};
@@ -51,6 +54,62 @@ pub(crate) struct DeletionStatusReport {
     access_restricted: bool,
     next_action: NextAction,
     intents: Vec<IntentStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_copy_inventory: Option<ArchiveCopyInventory>,
+}
+
+/// Locations stay inside the operator storage capability. The fingerprint lets
+/// an operator compare two bounded observations even when their counts match.
+#[derive(Serialize)]
+struct ArchiveCopyInventory {
+    target: StorageRecordIdentity,
+    catalog_generation: HistoryArchiveCatalogGeneration,
+    currently_catalogued: bool,
+    recorded_locations: usize,
+    pending_publications: usize,
+    inventory_fingerprint: String,
+}
+
+impl From<HistoryArchiveCopyHistory> for ArchiveCopyInventory {
+    fn from(history: HistoryArchiveCopyHistory) -> Self {
+        let target = history.target();
+        let mut digest = Sha256::new();
+        let pending = history.pending_publications();
+        // Preserve earlier fingerprints when there is no claim. With claims,
+        // frame both sets explicitly before hashing their fixed-width members.
+        if pending.is_empty() {
+            digest.update(b"hubuum/archive-copy-inventory/v1\0");
+        } else {
+            digest.update(b"hubuum/archive-copy-inventory/v2\0");
+            digest.update((history.locations().len() as u64).to_be_bytes());
+            digest.update((pending.len() as u64).to_be_bytes());
+        }
+        digest.update(target.resource().as_bytes());
+        digest.update(target.version().as_bytes());
+        digest.update(history.fence().incarnation().as_bytes());
+        digest.update(history.fence().revision().to_be_bytes());
+        digest.update(history.catalog_generation().value().to_be_bytes());
+        for location in history.locations() {
+            let id = location.identity();
+            digest.update([u8::from(Some(location) == history.current_location())]);
+            digest.update(id.artifact().as_bytes());
+            digest.update(id.attempt().as_bytes());
+            digest.update(id.destination().as_bytes());
+            digest.update(id.version().as_bytes());
+            digest.update(location.manifest_digest());
+        }
+        for commitment in pending {
+            digest.update(commitment);
+        }
+        Self {
+            target,
+            catalog_generation: history.catalog_generation(),
+            currently_catalogued: history.current_location().is_some(),
+            recorded_locations: history.locations().len(),
+            pending_publications: pending.len(),
+            inventory_fingerprint: URL_SAFE_NO_PAD.encode(digest.finalize()),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -81,14 +140,36 @@ pub(crate) async fn status(
     context: &impl StorageContext,
     directory: &Path,
     key: &Path,
+    target: Option<StorageRecordIdentity>,
 ) -> Result<DeletionStatusReport, ApiError> {
-    // Keep the authenticated latest-reference lock across both primary reads.
+    // Keep the authenticated latest-reference lock across the primary observations.
     // Failure is a bounded observation, never a successful verification result.
     let required = evidence(directory, key).await.ok();
     let storage = storage_handle(context);
     let current = storage.capture_control_checkpoint().await?;
     let application = storage.read_application_control().await?;
-    Ok(observe(&current, &application, required.as_ref()))
+    let mut report = observe(&current, &application, required.as_ref());
+    if let Some(target) = target {
+        if report.recovery_protection == RecoveryProtection::Blocked {
+            return Err(super::unavailable(
+                "Recover or authenticate independent control before reviewing archive copies",
+            ));
+        }
+        let fence = application.fence();
+        if fence.revision() != report.control_revision {
+            return Err(ApiError::Conflict(
+                "Deletion control changed during archive copy review".into(),
+            ));
+        }
+        let history = storage.history_archive_copy_history(target, fence).await?;
+        if history.target() != target || history.fence() != fence {
+            return Err(ApiError::Conflict(
+                "Archive observation differs from the requested version or fence".into(),
+            ));
+        }
+        report.archive_copy_inventory = Some(history.into());
+    }
+    Ok(report)
 }
 
 fn observe(
@@ -228,5 +309,78 @@ fn observe(
         access_restricted: !released,
         next_action,
         intents,
+        archive_copy_inventory: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hubuum_artifacts::{ArtifactIdentity, ArtifactReference, DestinationId};
+    use hubuum_domain::{ResourceIdentity, VersionIdentity};
+    use hubuum_storage_core::{ApplicationFence, HistoryArchiveCatalog};
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::same_claims_reordered([[2; 32], [1; 32]], true)]
+    #[case::different_claim_with_same_count([[3; 32], [1; 32]], false)]
+    fn pending_inventory_fingerprint_binds_the_claims(
+        #[case] next: [[u8; 32]; 2],
+        #[case] equal: bool,
+    ) {
+        let target =
+            StorageRecordIdentity::new(ResourceIdentity::generate(), VersionIdentity::generate());
+        let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+        let catalog = HistoryArchiveCatalog::empty(target.resource());
+        let fingerprint = |claims| {
+            let history =
+                HistoryArchiveCopyHistory::from_sources(target, fence, &catalog, [], [], claims)
+                    .unwrap();
+            ArchiveCopyInventory::from(history).inventory_fingerprint
+        };
+        assert_eq!(fingerprint([[1; 32], [2; 32]]) == fingerprint(next), equal);
+    }
+
+    #[rstest]
+    #[case::same_inventory(true, false, false)]
+    #[case::different_recorded_manifest(false, true, false)]
+    #[case::restored_application(false, false, true)]
+    fn equal_copy_counts_can_identify_a_different_inventory(
+        #[case] same: bool,
+        #[case] different_manifest: bool,
+        #[case] restored: bool,
+    ) {
+        let target =
+            StorageRecordIdentity::new(ResourceIdentity::generate(), VersionIdentity::generate());
+        let catalog = HistoryArchiveCatalog::empty(target.resource());
+        let incarnation = Uuid::new_v4();
+        let id = ArtifactIdentity::new(DestinationId::generate());
+        let other = ArtifactReference::from_catalog(
+            ArtifactIdentity::new(DestinationId::generate()),
+            [3; 32],
+        );
+        let old = ArtifactReference::from_catalog(id.clone(), [1; 32]);
+        let new =
+            ArtifactReference::from_catalog(id, if different_manifest { [2; 32] } else { [1; 32] });
+        let observe = |image, locations| {
+            let history = HistoryArchiveCopyHistory::from_locations(
+                target,
+                ApplicationFence::new(image, 0).unwrap(),
+                &catalog,
+                locations,
+            )
+            .unwrap();
+            ArchiveCopyInventory::from(history).inventory_fingerprint
+        };
+        let original = observe(incarnation, [old, other.clone()]);
+        let current = observe(
+            if restored {
+                Uuid::new_v4()
+            } else {
+                incarnation
+            },
+            [other, new],
+        );
+        assert_eq!(original == current, same);
     }
 }
