@@ -43,6 +43,11 @@ pub(crate) struct DrainedFilesystemHistory {
 }
 
 impl DrainedFilesystemHistory {
+    #[cfg(all(test, unix, feature = "integration-test-support"))]
+    pub(crate) fn completion(&self) -> &HistoryArchiveLiveHandoff {
+        &self.completion
+    }
+
     pub(crate) async fn settle(&self) -> Result<(), ApiError> {
         let scope = self
             .completion

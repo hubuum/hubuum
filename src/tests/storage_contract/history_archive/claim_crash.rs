@@ -908,7 +908,16 @@ async fn live_settlement_rechecks_the_member_after_the_filesystem_driver_release
     republish_member(&source, &catalog, retained).await;
     if retained {
         drained.settle().await.unwrap();
-        drained.settle().await.unwrap();
+        source
+            .storage
+            .run_in_scope(
+                source.permit.execution_scope().clone(),
+                source
+                    .storage
+                    .complete_history_archive_handoff(drained.completion()),
+            )
+            .await
+            .expect("the completed producer can confirm its original handoff");
     } else {
         assert!(matches!(drained.settle().await, Err(ApiError::Conflict(_))));
     }
