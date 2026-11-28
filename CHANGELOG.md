@@ -92,6 +92,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Changing an authentication provider's group mapping invalidates its cached
+  membership verification. Queued work requires fresh verification under the
+  active configuration.
+- HTTPS endpoints with literal IPv6 addresses now use the configured
+  private-target policy.
+
 - PostgreSQL records token revocations at or after issuance when password resets,
   logouts and other revocations overlap token creation. The offline migration
   repairs retained tokens whose revocation timestamp preceded issuance, so their
@@ -100,13 +106,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - GitHub rate-limit headers now preserve the cached-authority outage window
   even when GitHub sends an unreadable error page. An interrupted HTTP 403
   response from another provider still counts as an outage.
-- OAuth rejects token responses that contain both an error and a credential
-  on success and error HTTP statuses. It reports temporary token-endpoint
+- OAuth and OIDC reject token responses that contain both an error and a credential
+  on success and error HTTP statuses. Both report temporary token-endpoint
   failures as provider outages.
   OIDC rejects duplicate discovery and signing-key fields, checks the type
   of the callback issuer capability, and requires a
   single JSON media type before accepting UserInfo membership claims. A media
-  type error during renewal preserves the original cached-authority deadline.
+  type error during renewal preserves the original cached-authority deadline,
+  even if the UserInfo body is oversized or unreadable.
 
 - External authentication renewal preserves other sessions and personal access
   tokens when a replica cannot read a retained credential and uses an available

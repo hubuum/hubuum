@@ -1020,7 +1020,6 @@ impl MemoryState {
                 parts.anonymized_at(),
             )
             .map_err(invalid_contract_value)?;
-            record.last_sync_success_at = None;
             self.invalidate_principal_sessions(principal_id.id());
             for token in self
                 .tokens
@@ -1036,23 +1035,38 @@ impl MemoryState {
                 }
             }
         }
-        self.users
-            .get_mut(&principal_id.id())
-            .expect("external user exists")
-            .last_sync_attempted_at = Some(now);
+        let success = match failure {
+            StorageExternalSyncFailure::Rejected => None,
+            StorageExternalSyncFailure::Unavailable => current.last_sync_success_at,
+        };
+        self.set_external_sync_timestamps(principal_id, Some(now), success)
+    }
+
+    pub(super) fn set_external_sync_timestamps(
+        &mut self,
+        principal_id: PrincipalId,
+        attempted: Option<DateTime<Utc>>,
+        success: Option<DateTime<Utc>>,
+    ) -> Result<(), StorageError> {
         let principal = self
             .principals
             .get(&principal_id.id())
-            .cloned()
             .ok_or_else(|| StorageError::internal("external principal is missing"))?;
-        let revision = principal
-            .revision()
-            .checked_advance()
-            .map_err(|error| StorageError::internal(error.to_string()))?;
+        // Invalidating cached evidence alone leaves resource metadata unchanged.
+        let (updated_at, revision) = match attempted {
+            Some(at) => (
+                at,
+                principal
+                    .revision()
+                    .checked_advance()
+                    .map_err(|error| StorageError::internal(error.to_string()))?,
+            ),
+            None => (principal.updated_at(), principal.revision()),
+        };
         let metadata = StorageRecordMetadata::try_new(
             ResourceId::new(principal_id.id()).expect("principal resource id is positive"),
             principal.created_at(),
-            now,
+            updated_at,
             revision,
         )
         .map_err(invalid_contract_value)?;
@@ -1065,14 +1079,16 @@ impl MemoryState {
         .provider_managed(true)
         .settings(principal.settings().clone())
         .external_subject(principal.external_subject().map(ToOwned::to_owned))
-        .last_sync_attempted_at(Some(now))
-        .last_sync_success_at(if failure == StorageExternalSyncFailure::Rejected {
-            None
-        } else {
-            principal.last_sync_success_at()
-        })
+        .last_sync_attempted_at(attempted)
+        .last_sync_success_at(success)
         .try_build()
         .map_err(invalid_contract_value)?;
+        let user = self
+            .users
+            .get_mut(&principal_id.id())
+            .ok_or_else(|| StorageError::internal("external user is missing"))?;
+        user.last_sync_attempted_at = attempted;
+        user.last_sync_success_at = success;
         self.principals.insert(principal_id.id(), updated);
         Ok(())
     }

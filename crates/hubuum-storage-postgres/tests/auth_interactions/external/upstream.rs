@@ -1038,6 +1038,57 @@ impl ExternalFixture {
     }
 }
 
+#[rstest::rstest]
+#[case::changed_mapping(true)]
+#[case::unchanged_mapping(false)]
+#[tokio::test]
+async fn activation_preserves_cached_authority_only_for_unchanged_providers(
+    #[case] change_mapping: bool,
+) {
+    let f = ExternalFixture::new(json!({"mode":"provision_without_grants"})).await;
+    let mut browser = f.install_browser_definition().await;
+    let principal = f.retained_login().await;
+    let original = f
+        .backend
+        .get_external_principal_state(principal)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(original.last_sync_success_at().is_some());
+    if change_mapping {
+        let mut definition = browser.configuration().unwrap().clone();
+        definition["membership"]["claim_pointer"] = json!("/current_groups");
+        browser =
+            StorageAuthenticationProvider::try_new(browser.name(), browser.kind(), definition)
+                .unwrap()
+                .with_id(f.provider.id())
+                .unwrap();
+    }
+    f.activate_with_directory(Some(browser)).await;
+    let current = f
+        .backend
+        .get_external_principal_state(principal)
+        .await
+        .unwrap()
+        .unwrap();
+    let expected = if change_mapping {
+        (None, None)
+    } else {
+        (
+            original.last_sync_attempted_at(),
+            original.last_sync_success_at(),
+        )
+    };
+    assert_eq!(
+        (
+            current.last_sync_attempted_at(),
+            current.last_sync_success_at()
+        ),
+        expected
+    );
+    f.database.cleanup().await;
+}
+
 #[tokio::test]
 async fn removing_a_browser_provider_returns_its_prior_definition_and_committed_grants() {
     let f = ExternalFixture::new(json!({"mode":"provision_without_grants"})).await;

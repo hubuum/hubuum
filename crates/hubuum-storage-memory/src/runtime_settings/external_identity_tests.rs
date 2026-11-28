@@ -935,6 +935,36 @@ async fn failed_memory_renewal_never_reuses_consumed_credentials(
     ));
 }
 
+#[tokio::test]
+async fn invalidating_provider_credentials_clears_both_principal_snapshots() {
+    let f = Fixture::new(json!({"mode":"provision_without_grants"}), false).await;
+    let (_, principal) = f.retained_session().await;
+    let previous = f.backend.get_principal(principal).await.unwrap();
+    assert!(previous.last_sync_success_at().is_some());
+    f.backend
+        .state
+        .write()
+        .await
+        .invalidate_provider_credentials(&[previous.identity_scope_id()])
+        .unwrap();
+    let principal_record = f.backend.get_principal(principal).await.unwrap();
+    let external = f
+        .backend
+        .get_external_principal_state(principal)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        [
+            principal_record.last_sync_attempted_at(),
+            principal_record.last_sync_success_at(),
+            external.last_sync_attempted_at(),
+            external.last_sync_success_at(),
+        ],
+        [None; 4]
+    );
+}
+
 #[rstest]
 #[case::matching(false, true)]
 #[case::different_provider(true, false)]

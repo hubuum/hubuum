@@ -417,7 +417,7 @@ impl OidcAdapter {
                 )
                 .body(Vec::new())
                 .map_err(|_| OidcError::InvalidResponse)?;
-            let reply = self.transport.send(request).await?;
+            let reply = self.transport.send_userinfo(request).await?;
             Some(userinfo_profile(&reply, claims.subject().as_str())?)
         } else {
             None
@@ -759,9 +759,15 @@ impl GrantResponse {
         pending: impl Future<Output = Result<HttpResponse, OidcError>>,
     ) -> Result<HttpResponse, OidcError> {
         let reply = pending.await?;
-        if reply.status() == openidconnect::http::StatusCode::OK {
+        let success = reply.status() == openidconnect::http::StatusCode::OK;
+        if success
+            || serde_json::from_slice::<Value>(reply.body()).is_ok_and(|doc| has_grant_field(&doc))
+        {
             self.envelope
                 .get_or_init(|| {
+                    if !success {
+                        return Err(OidcError::InvalidResponse);
+                    }
                     validate_grant_envelope(reply.body())?;
                     profile::has_json_content_type(reply.headers())
                         .then_some(())
@@ -787,12 +793,13 @@ impl GrantResponse {
     }
 }
 
+fn has_grant_field(document: &Value) -> bool {
+    ["access_token", "id_token", "refresh_token"]
+        .iter()
+        .any(|key| document.get(key).is_some())
+}
+
 fn validate_grant_envelope(body: &[u8]) -> Result<(), OidcError> {
-    let has_grant_field = |document: &Value| {
-        ["access_token", "id_token", "refresh_token"]
-            .iter()
-            .any(|key| document.get(key).is_some())
-    };
     let document = profile::parse(body).map_err(|_| {
         // An unreadable response provides no identity decision. Use the lenient
         // parser only to distinguish a malformed grant from a gateway error.
