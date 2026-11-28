@@ -164,6 +164,20 @@ file makes the original producer's retry fail. Apply
 before upgrading producers.
 The primary row and the producer's reservation stay in place through handoff.
 
+After handoff, a live transfer waits for its producer task to exit and the
+filesystem driver to verify the complete published copy. The original claim records
+a commitment to the driver’s publication response before I/O. Storage verifies
+that response before it releases the reservation. It also confirms the
+original catalog receipt and current location. One transaction records
+completion, releases the producer and parent, and unpins the capture. A lost
+commit response can be confirmed with the same producer evidence. If the
+transaction fails, the reservation stays available for retry or offline recovery.
+Both the primary version and the published bytes survive completion.
+
+Apply `2026-11-28-000009_live_archive_completion` and refresh runtime function
+grants before starting the updated producer. After the first live completion,
+use roll-forward recovery.
+
 ## Synchronizing runtime migrations
 
 Apply `2026-11-11-000001_archive_runtime_compatibility` after bringing the runtime

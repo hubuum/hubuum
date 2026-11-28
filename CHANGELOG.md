@@ -9,6 +9,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- A filesystem archive transfer can release its producer, capture pin and
+  reservation while the server is running. The published file and primary
+  history remain available. **Breaking storage SDK 0.20 change.** Implement
+  `complete_history_archive_handoff`, apply the live completion migration
+  offline and refresh runtime grants before deploying producers. Once a live
+  completion is recorded, schema recovery requires rolling forward.
+
 - Offline control recovery can settle a filesystem archive handoff after the
   producer stops. It verifies the original published bytes, preserves primary
   history and records completion before releasing the producer reservation.

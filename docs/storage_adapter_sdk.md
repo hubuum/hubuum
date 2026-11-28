@@ -1317,6 +1317,18 @@ lost response, the recorded generation and member must both match. Preserve
 the primary row, capture pin and producer reservation. Exclude committed
 handoffs from interrupted-publication cleanup.
 
+Implement `complete_history_archive_handoff` for a live producer. Its evidence
+binds the joined producer to the driver’s full readback of the original
+published file. The live claim includes the filesystem issuer’s commitment to a
+publication-specific response. Verify its SHA-256 digest against that commitment
+at the settlement boundary before releasing any owner. Existing claims without
+this field remain eligible for offline reconciliation. Under the original
+authority, verify the committed generation
+and its exact member in the locked current catalog. Atomically store the
+completion receipt, release parent and child, unpin the capture and release
+the reservation. A retry may confirm a completed receipt with the same
+ownership and intent after the transient owners have gone.
+
 Complete adapters must implement `load_history_archive_handoff` and
 `settle_history_archive_handoff`. Keep a durable handoff record after offline
 reconciliation. Read and settle under the original process isolation and the

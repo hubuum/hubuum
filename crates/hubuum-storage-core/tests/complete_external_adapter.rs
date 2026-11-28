@@ -2806,6 +2806,12 @@ impl TaskArtifactStore for CompleteExternalAdapter {
 
 #[async_trait]
 impl HistoryArchiveStorage for CompleteExternalAdapter {
+    async fn complete_history_archive_handoff(
+        &self,
+        completion: &HistoryArchiveLiveHandoff,
+    ) -> Result<(), StorageError> {
+        fixture_result()
+    }
     async fn load_history_archive_handoff(
         &self,
         request: &HistoryArchiveCleanupRequest,

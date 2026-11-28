@@ -209,10 +209,27 @@ impl HistoryArchiveExecutionOwner {
         D: Future<Output = Result<(), StorageError>>,
         P: Future<Output = Result<(), StorageError>>,
     {
-        let driver = self.publication.archive_driver_released(driver).await?;
+        let (settlement, ()) = self.after_drained_with_evidence(driver, producer).await?;
+        Ok(settlement)
+    }
+
+    /// Carry a driver's terminal receipt to settlement only after the issued producer also joins.
+    pub async fn after_drained_with_evidence<D, P, Evidence>(
+        self,
+        driver: D,
+        producer: P,
+    ) -> Result<(HistoryArchiveExecutionSettlement, Evidence), StorageError>
+    where
+        D: Future<Output = Result<Evidence, StorageError>>,
+        P: Future<Output = Result<(), StorageError>>,
+    {
+        let (driver, evidence) = self.publication.archive_driver_released(driver).await?;
         let child = self.producer.after_completed(producer).await?;
         let parent = self.publication.after_archive_drained(driver, &child)?;
-        Ok(HistoryArchiveExecutionSettlement { child, parent })
+        Ok((
+            HistoryArchiveExecutionSettlement { child, parent },
+            evidence,
+        ))
     }
 }
 

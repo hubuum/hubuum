@@ -251,15 +251,15 @@ impl HistoryPublicationOwner {
         self.0.clone()
     }
 
-    pub(crate) async fn archive_driver_released<D>(
+    pub(crate) async fn archive_driver_released<D, Evidence>(
         &self,
         driver: D,
-    ) -> Result<HistoryDriverRelease, StorageError>
+    ) -> Result<(HistoryDriverRelease, Evidence), StorageError>
     where
-        D: Future<Output = Result<(), StorageError>>,
+        D: Future<Output = Result<Evidence, StorageError>>,
     {
-        driver.await?;
-        Ok(HistoryDriverRelease(self.0.clone()))
+        let evidence = driver.await?;
+        Ok((HistoryDriverRelease(self.0.clone()), evidence))
     }
     pub(crate) fn after_archive_drained(
         self,
@@ -617,6 +617,44 @@ impl HistoryPublicationRegistry {
         settlement: &crate::HistoryArchiveHandoffSettlement,
     ) -> Result<(), StorageError> {
         self.finish_isolated_archive(settlement.handoff().attempt())
+    }
+
+    pub fn complete_live_archive(
+        &mut self,
+        completion: &crate::HistoryArchiveLiveHandoff,
+        generation: crate::HistoryArchiveCatalogGeneration,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<crate::HistoryArchiveHandoffRecord, StorageError> {
+        let producer = completion.permit().producer();
+        let parent = producer.parent();
+        let id = parent.id();
+        self.check_producer(producer, parent.epoch())?;
+        if !self
+            .producers
+            .get(&id)
+            .is_some_and(|child| child.publication_claimed)
+        {
+            return Err(StorageError::conflict(
+                "Original archive producer has no publication claim",
+            ));
+        }
+        let isolation = self
+            .isolation
+            .get(&id)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| {
+                StorageError::unavailable("Original archive isolation is unavailable")
+            })?;
+        let record = crate::HistoryArchiveHandoffRecord::from_live(
+            completion,
+            generation,
+            isolation.clone(),
+            now,
+        );
+        self.producers.remove(&id);
+        self.owners.remove(&id);
+        self.isolation.remove(&id);
+        Ok(record)
     }
 
     fn finish_isolated_archive(

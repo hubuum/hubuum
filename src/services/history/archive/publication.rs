@@ -9,9 +9,11 @@ use hubuum_budget::ByteLimit;
 use hubuum_storage_core::{
     ExecutionStorage, HISTORY_ARCHIVE_PUBLICATION_BYTES, HistoryArchiveCapture,
     HistoryArchiveCatalog, HistoryArchiveCatalogHandoff, HistoryArchiveEncodedArtifactIntent,
-    HistoryArchiveExecutionPermit, HistoryArchivePublicationClaim,
-    HistoryArchivePublicationManifest, HistoryArchivePublicationRequest, HistoryArchiveStorage,
+    HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit, HistoryArchiveLiveHandoff,
+    HistoryArchivePublicationClaim, HistoryArchivePublicationManifest,
+    HistoryArchivePublicationRequest, HistoryArchiveStorage, StorageError,
 };
+use tokio::sync::oneshot;
 
 use crate::errors::ApiError;
 use crate::services::artifacts::error as artifact_error;
@@ -26,6 +28,35 @@ use crate::storage::StorageHandle;
 pub struct ClaimedFilesystemHistory {
     storage: StorageHandle,
     claim: HistoryArchivePublicationClaim,
+}
+
+struct PublishedFilesystemHistory {
+    verified: VerifiedArtifact,
+    catalog: HistoryArchiveCatalog,
+    format_version: u16,
+}
+
+pub(crate) struct DrainedFilesystemHistory {
+    storage: StorageHandle,
+    completion: HistoryArchiveLiveHandoff,
+    catalog: HistoryArchiveCatalog,
+}
+
+impl DrainedFilesystemHistory {
+    pub(crate) async fn settle(&self) -> Result<(), ApiError> {
+        let scope = self
+            .completion
+            .permit()
+            .reenter_scope(&self.storage.current_execution_scope())?;
+        self.storage
+            .run_in_scope_send(
+                scope,
+                self.storage
+                    .complete_history_archive_handoff(&self.completion),
+            )
+            .await?;
+        Ok(())
+    }
 }
 
 /// Exact bytes independently read back from this claim's sealed destination.
@@ -45,12 +76,133 @@ impl SealedFilesystemHistory<'_> {
 }
 
 impl ClaimedFilesystemHistory {
+    /// Run one filesystem transfer under its original archive owner. Interrupted work retains
+    /// the durable claim for recovery. No task or provider I/O is joined inside a transaction.
+    pub async fn transfer(
+        storage: &StorageHandle,
+        store: &FilesystemArtifactStore,
+        owner: HistoryArchiveExecutionOwner,
+        capture: HistoryArchiveCapture,
+        location: ArtifactIdentity,
+    ) -> Result<HistoryArchiveCatalog, ApiError> {
+        let transfer = Self::drain(storage, store, owner, capture, location).await?;
+        transfer.settle().await?;
+        Ok(transfer.catalog)
+    }
+
+    pub(crate) async fn drain(
+        storage: &StorageHandle,
+        store: &FilesystemArtifactStore,
+        owner: HistoryArchiveExecutionOwner,
+        capture: HistoryArchiveCapture,
+        location: ArtifactIdentity,
+    ) -> Result<DrainedFilesystemHistory, ApiError> {
+        let permit = owner.permit().clone();
+        let scope = permit.reenter_scope(&storage.current_execution_scope())?;
+        let worker_storage = storage.clone();
+        let worker_store = store.clone();
+        let (report, result) = oneshot::channel();
+        let producer = tokio::spawn(async move {
+            let transfer = worker_storage
+                .run_in_scope_send(scope, async {
+                    let challenge = worker_store
+                        .live_publication_commitment(
+                            &location,
+                            *permit.producer().id().as_bytes(),
+                            *permit.application().fence().incarnation().as_bytes(),
+                        )
+                        .await
+                        .map_err(artifact_error)?;
+                    let manifest = HistoryArchivePublicationManifest::from_capture(
+                        &capture,
+                        &permit,
+                        location,
+                        Utc::now(),
+                    )?
+                    .with_live_publication_commitment(challenge)?;
+                    let attempt = Self::reserve_manifest(
+                        &worker_storage,
+                        &worker_store,
+                        &capture,
+                        &permit,
+                        manifest,
+                    )
+                    .await?;
+                    attempt.seal(&worker_store).await?;
+                    let published = attempt.publish_verified(&worker_store).await?;
+                    Ok::<_, ApiError>((attempt, capture, published))
+                })
+                .await;
+            report
+                .send(transfer)
+                .map_err(|_| StorageError::unavailable("Filesystem transfer supervisor stopped"))
+        });
+        let (attempt, capture, published) = match result.await {
+            Ok(Ok(transfer)) => transfer,
+            Ok(Err(error)) => {
+                let _ = producer.await;
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = producer.await;
+                return Err(ApiError::ServiceUnavailable(
+                    "Filesystem producer stopped before reporting its handoff".into(),
+                ));
+            }
+        };
+        let intent = ArtifactCreationIntent::decode(attempt.claim.request().intent().encoded())
+            .map_err(artifact_error)?;
+        let reference = published.verified.reference();
+        let driver = async {
+            store
+                .verify_owned_publication(&intent, &reference)
+                .await
+                .map_err(|_| {
+                    StorageError::unavailable(
+                        "Filesystem driver could not verify its published copy",
+                    )
+                })
+        };
+        let joined = async {
+            producer
+                .await
+                .map_err(|_| StorageError::unavailable("Filesystem producer did not join"))?
+        };
+        let (drained, receipt) = owner.after_drained_with_evidence(driver, joined).await?;
+        let handoff = HistoryArchiveCatalogHandoff::from_published(
+            &attempt.claim,
+            &capture,
+            &published.verified,
+            &reference,
+            published.format_version,
+            Utc::now(),
+        )?
+        .after_drained(drained, &receipt)?;
+        Ok(DrainedFilesystemHistory {
+            storage: storage.clone(),
+            completion: handoff,
+            catalog: published.catalog,
+        })
+    }
+
     pub async fn reserve(
         storage: &StorageHandle,
         store: &FilesystemArtifactStore,
         capture: &HistoryArchiveCapture,
         permit: &HistoryArchiveExecutionPermit,
         location: ArtifactIdentity,
+    ) -> Result<Self, ApiError> {
+        let manifest =
+            HistoryArchivePublicationManifest::from_capture(capture, permit, location, Utc::now())?;
+        Self::reserve_manifest(storage, store, capture, permit, manifest).await
+    }
+
+    async fn reserve_manifest(
+        storage: &StorageHandle,
+        store: &FilesystemArtifactStore,
+        capture: &HistoryArchiveCapture,
+        permit: &HistoryArchiveExecutionPermit,
+        manifest: HistoryArchivePublicationManifest,
     ) -> Result<Self, ApiError> {
         let scope = permit.reenter_scope(&storage.current_execution_scope())?;
         permit.validate_scope(&scope)?;
@@ -59,8 +211,6 @@ impl ClaimedFilesystemHistory {
                 "History version already has an archive location".into(),
             ));
         }
-        let manifest =
-            HistoryArchivePublicationManifest::from_capture(capture, permit, location, Utc::now())?;
         let limits = ArtifactLimits::builder()
             .block_bytes(BLOCK_BYTES)
             .artifact_bytes(HISTORY_ARCHIVE_PUBLICATION_BYTES)
@@ -120,6 +270,13 @@ impl ClaimedFilesystemHistory {
         &self,
         store: &FilesystemArtifactStore,
     ) -> Result<HistoryArchiveCatalog, ApiError> {
+        Ok(self.publish_verified(store).await?.catalog)
+    }
+
+    async fn publish_verified(
+        &self,
+        store: &FilesystemArtifactStore,
+    ) -> Result<PublishedFilesystemHistory, ApiError> {
         let permit = self.claim.permit();
         let scope = permit.reenter_scope(&self.storage.current_execution_scope())?;
         self.storage
@@ -206,7 +363,12 @@ impl ClaimedFilesystemHistory {
                     segment.format_version(),
                     Utc::now(),
                 )?;
-                Ok(self.storage.handoff_history_archive(handoff).await?)
+                let catalog = self.storage.handoff_history_archive(handoff).await?;
+                Ok(PublishedFilesystemHistory {
+                    verified,
+                    catalog,
+                    format_version: segment.format_version(),
+                })
             })
             .await
     }

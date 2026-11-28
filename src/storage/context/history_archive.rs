@@ -5,13 +5,30 @@ use hubuum_storage_core::{
     HistoryArchiveCatalogGeneration, HistoryArchiveCatalogHandoff, HistoryArchiveCleanupClaim,
     HistoryArchiveCleanupRequest, HistoryArchiveCleanupSettlement, HistoryArchiveDescriptor,
     HistoryArchiveExecutionPermit, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
-    HistoryArchivePublicationClaim, HistoryArchivePublicationRequest, HistoryArchiveStorage,
-    HistoryArchiveVerifiedCheckpoint,
+    HistoryArchiveLiveHandoff, HistoryArchivePublicationClaim, HistoryArchivePublicationRequest,
+    HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint,
 };
 use uuid::Uuid;
 
 #[async_trait]
 impl HistoryArchiveStorage for StorageHandle {
+    async fn complete_history_archive_handoff(
+        &self,
+        completion: &HistoryArchiveLiveHandoff,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "complete_history_archive_handoff",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .complete_history_archive_handoff(completion)
+                    .await)
+            },
+        )
+        .await
+    }
+
     async fn load_history_archive_handoff(
         &self,
         request: &HistoryArchiveCleanupRequest,

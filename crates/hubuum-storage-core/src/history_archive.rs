@@ -1034,6 +1034,11 @@ pub trait HistoryArchiveStorage: Send + Sync {
         &self,
         settlement: HistoryArchiveHandoffSettlement,
     ) -> Result<(), StorageError>;
+    /// Confirm the live producer's published receipt and atomically release its original claim.
+    async fn complete_history_archive_handoff(
+        &self,
+        completion: &HistoryArchiveLiveHandoff,
+    ) -> Result<(), StorageError>;
     /// Offline control transaction under exclusive process isolation.
     async fn load_history_archive_cleanup(
         &self,
@@ -1105,7 +1110,7 @@ pub use execution::{
 mod publication;
 pub use publication::{
     HISTORY_ARCHIVE_PUBLICATION_BYTES, HISTORY_ARCHIVE_PUBLICATION_MANIFEST_BYTES,
-    HistoryArchiveCatalogHandoff, HistoryArchivePublicationClaim,
+    HistoryArchiveCatalogHandoff, HistoryArchiveLiveHandoff, HistoryArchivePublicationClaim,
     HistoryArchivePublicationManifest, HistoryArchiveVerifiedCheckpoint,
 };
 

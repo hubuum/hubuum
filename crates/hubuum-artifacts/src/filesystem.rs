@@ -722,11 +722,7 @@ impl FilesystemArtifactStore {
         Ok(removed)
     }
 
-    fn filesystem_binding(
-        &self,
-        intent: &ArtifactCreationIntent,
-        initialize: bool,
-    ) -> Result<(FilesystemBinding, [u8; 32])> {
+    fn issuer_secret(&self, initialize: bool) -> Result<[u8; 32]> {
         let secret: [u8; 32] = match read(&self.root, "issuer", 32) {
             Ok(bytes) => bytes.try_into().map_err(|_| invalid())?,
             Err(FilesystemError::Io(error))
@@ -745,8 +741,17 @@ impl FilesystemArtifactStore {
         if secret == [0; 32] {
             return Err(invalid());
         }
-        let metadata = self.root.metadata()?;
         self.sync(&self.root)?;
+        Ok(secret)
+    }
+
+    fn filesystem_binding(
+        &self,
+        intent: &ArtifactCreationIntent,
+        initialize: bool,
+    ) -> Result<(FilesystemBinding, [u8; 32])> {
+        let secret = self.issuer_secret(initialize)?;
+        let metadata = self.root.metadata()?;
         let mut mac = Hmac::<Sha256>::new_from_slice(&secret).expect("HMAC accepts a 32 byte key");
         mac.update(b"hubuum-filesystem-cleanup-v2");
         mac.update(&metadata.dev().to_be_bytes());
@@ -761,6 +766,43 @@ impl FilesystemArtifactStore {
             },
             response,
         ))
+    }
+
+    fn publication_response(
+        &self,
+        identity: &ArtifactIdentity,
+        operation: &[u8; 16],
+        incarnation: &[u8; 16],
+        initialize: bool,
+    ) -> Result<[u8; 32]> {
+        let secret = self.issuer_secret(initialize)?;
+        let metadata = self.root.metadata()?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(&secret).expect("HMAC accepts a 32 byte key");
+        mac.update(b"hubuum-filesystem-live-publication-v1");
+        mac.update(&metadata.dev().to_be_bytes());
+        mac.update(&metadata.ino().to_be_bytes());
+        mac.update(identity.artifact().as_bytes());
+        mac.update(identity.attempt().as_bytes());
+        mac.update(identity.destination().as_bytes());
+        mac.update(identity.version().as_bytes());
+        mac.update(operation);
+        mac.update(incarnation);
+        Ok(mac.finalize().into_bytes().into())
+    }
+
+    /// Commit before admission to the response issued after durable published readback.
+    pub async fn live_publication_commitment(
+        &self,
+        identity: &ArtifactIdentity,
+        operation: [u8; 16],
+        incarnation: [u8; 16],
+    ) -> ArtifactResult<[u8; 32]> {
+        let identity = identity.clone();
+        self.run(move |store| {
+            let response = store.publication_response(&identity, &operation, &incarnation, true)?;
+            Ok(Sha256::digest(response).into())
+        })
+        .await
     }
 
     /// Persist the returned canonical intent in the claim before provider admission.
@@ -864,10 +906,17 @@ impl FilesystemArtifactStore {
             }
             let verified = verifier.finish()?;
             store.sync(&directory)?;
-            Ok(ArtifactPublicationReceipt::from_provider(
+            let publication_response = store.publication_response(
+                intent.identity(),
+                intent.operation(),
+                intent.incarnation(),
+                false,
+            )?;
+            Ok(ArtifactPublicationReceipt::from_provider_with_completion(
                 intent.encode()?,
                 response,
                 verified,
+                publication_response,
             )?)
         })
         .await

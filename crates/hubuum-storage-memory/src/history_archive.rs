@@ -1,7 +1,7 @@
 use super::*;
 use hubuum_storage_core::{
     HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
-    HistoryArchiveRecoveryAttempt, HistoryArchiveRetainedHandoff,
+    HistoryArchiveLiveHandoff, HistoryArchiveRecoveryAttempt, HistoryArchiveRetainedHandoff,
 };
 use serde_json::json;
 
@@ -318,8 +318,102 @@ fn handoff_status(
     Ok(HistoryArchiveHandoffStatus::Published(Box::new(handoff)))
 }
 
+fn verify_handoff_source(
+    state: &MemoryState,
+    permit: &HistoryArchiveExecutionPermit,
+    manifest: &HistoryArchivePublicationManifest,
+    descriptor: &HistoryArchiveDescriptor,
+) -> Result<(), StorageError> {
+    let resource = manifest.identity().resource();
+    let capture = state
+        .history_archive
+        .captures
+        .get(&manifest.capture())
+        .ok_or_else(|| StorageError::unavailable("Original archive capture is unavailable"))?;
+    manifest.validate_capture(capture, permit, Utc::now())?;
+    if expiry_pending(state, resource) {
+        return Err(StorageError::conflict(
+            "Archive handoff conflicts with expiry",
+        ));
+    }
+    let selection = HistoryArchiveSelection::new(
+        StorageBackupHistorySection::CollectionHistory,
+        resource,
+        HistoryArchivePoint::Exact {
+            version: manifest.identity().version(),
+        },
+    );
+    let HistoryArchiveInput::Available(row) = select(state, &selection, &mut 0)? else {
+        return Err(StorageError::conflict(
+            "Archive handoff requires the exact retained primary version",
+        ));
+    };
+    if !descriptor.matches_row(&row)? {
+        return Err(StorageError::conflict(
+            "Archive handoff differs from the retained primary version",
+        ));
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl HistoryArchiveStorage for MemoryStorage {
+    async fn complete_history_archive_handoff(
+        &self,
+        completion: &HistoryArchiveLiveHandoff,
+    ) -> Result<(), StorageError> {
+        let permit = completion.permit();
+        permit.validate_scope(&self.current_execution_scope())?;
+        let manifest = completion.request().manifest();
+        let id = manifest.publication_id();
+        let mut state = match self.state.write_history_archive(permit).await {
+            Ok(state) => state,
+            Err(error) => {
+                let state = self.state.read_control().await;
+                return match state.history_archive.handoff_records.get(&id) {
+                    Some(record) if !state.history_archive.claims.contains_key(&id) => {
+                        record.confirm_live(completion)
+                    }
+                    _ => Err(error),
+                };
+            }
+        };
+        entry(&state, permit)?;
+        let archive = &state.history_archive;
+        let missing =
+            || StorageError::conflict("Original committed archive handoff is unavailable");
+        let recorded = archive
+            .claims
+            .get(&id)
+            .filter(|claim| {
+                &claim.request == completion.request()
+                    && claim.verified_manifest_digest.as_ref()
+                        == Some(completion.descriptor().location().manifest_digest())
+            })
+            .and_then(|claim| claim.catalog_generation)
+            .ok_or_else(missing)?;
+        if archive.handoff_records.contains_key(&id) {
+            return Err(StorageError::conflict(
+                "Archive completion still has an active claim",
+            ));
+        }
+        verify_handoff_source(&state, permit, manifest, completion.descriptor())?;
+        let catalog = archive
+            .catalogs
+            .get(&manifest.identity().resource())
+            .ok_or_else(missing)?;
+        completion.verify_catalog(catalog, recorded)?;
+        let remaining = archive.remaining_after_claim(id)?;
+        let record =
+            state
+                .history_publications
+                .complete_live_archive(completion, recorded, Utc::now())?;
+        state.history_archive.handoff_records.insert(id, record);
+        state.history_archive.claims.remove(&id);
+        state.history_archive.publication_claim_bytes = remaining;
+        Ok(())
+    }
+
     async fn load_history_archive_handoff(
         &self,
         request: &HistoryArchiveCleanupRequest,
@@ -458,34 +552,7 @@ impl HistoryArchiveStorage for MemoryStorage {
                 StorageError::conflict("Original verified archive claim is unavailable")
             })?;
         let recorded = retained.catalog_generation;
-        let capture = state
-            .history_archive
-            .captures
-            .get(&manifest.capture())
-            .ok_or_else(|| StorageError::unavailable("Original archive capture is unavailable"))?;
-        manifest.validate_capture(capture, permit, Utc::now())?;
-        if expiry_pending(&state, resource) {
-            return Err(StorageError::conflict(
-                "Archive handoff conflicts with expiry",
-            ));
-        }
-        let selection = HistoryArchiveSelection::new(
-            StorageBackupHistorySection::CollectionHistory,
-            resource,
-            HistoryArchivePoint::Exact {
-                version: manifest.identity().version(),
-            },
-        );
-        let HistoryArchiveInput::Available(row) = select(&state, &selection, &mut 0)? else {
-            return Err(StorageError::conflict(
-                "Archive handoff requires the exact retained primary version",
-            ));
-        };
-        if !handoff.descriptor().matches_row(&row)? {
-            return Err(StorageError::conflict(
-                "Archive handoff differs from the retained primary version",
-            ));
-        }
+        verify_handoff_source(&state, permit, manifest, handoff.descriptor())?;
         let current = state
             .history_archive
             .catalogs
