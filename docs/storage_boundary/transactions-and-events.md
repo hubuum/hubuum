@@ -600,6 +600,13 @@ location. Claims created before this checkpoint have no verified reference.
 The provider phase, catalog handoff and hot-copy retirement each require
 independent evidence. A recording alone leaves the capture and bytes charged.
 
+`HistoryArchiveStorage::handoff_history_archive` appends one verified filesystem
+location to the captured resource's catalog and records the successor generation
+on the original claim in one transaction. It rechecks the live producer, pinned
+capture, original deadline and primary row under the resource lock. A retry
+requires the receipt on the same claim and its exact catalog member at that
+generation. The primary row, capture pin and producer reservation remain live.
+
 During isolated offline recovery, `HistoryArchiveStorage::load_history_archive_cleanup`
 reads the original claim, pinned capture and target version’s copy history under
 the quarantined application fence. A matching physical identity keeps the claim

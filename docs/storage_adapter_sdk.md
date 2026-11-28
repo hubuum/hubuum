@@ -1358,6 +1358,13 @@ configured for repeatable read or serializable isolation rejects this write.
 Apply the migration and reconcile runtime function grants before deployment.
 Reconcile all checkpointed claims before rolling back the migration.
 
+Implement `handoff_history_archive` to append a single verified descriptor and
+stamp the original claim with the resulting generation atomically. Require the
+same live owner, original capture and exact primary row on each call. After a
+lost response, the recorded generation and member must both match. Preserve
+the primary row, capture pin and producer reservation. Exclude committed
+handoffs from interrupted-publication cleanup.
+
 The archive execution admission returns a coupled affine parent/producer owner
 and private, non-serializable execution permit only after both slots commit.
 Adapters must preserve original effective application, API, task/deadline, budget,

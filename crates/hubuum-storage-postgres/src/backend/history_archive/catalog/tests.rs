@@ -153,7 +153,7 @@ async fn operator_snapshot_changes_at_the_json_to_packed_relocation_commit() {
         };
         let during = with_transaction(&runtime, async |conn| {
             store(conn,update.catalog(),first.generation(),&permit).await?;
-            pins::record_displacements(conn,&update,&permit).await?;
+            pins::record_displacements(conn,update.catalog(),update.displaced(),&permit).await?;
             // The independent operator connection sees the old committed generation
             // even after both new catalog and history rows exist in the open writer.
             observe().await

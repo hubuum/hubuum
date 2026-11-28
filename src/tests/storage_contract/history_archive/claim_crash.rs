@@ -21,6 +21,7 @@ use hubuum_artifacts::{
 use hubuum_storage_postgres::test_support::{IsolatedRestoreTarget, integration_test_database_url};
 use hubuum_storage_postgres::{PostgresPool, PostgresStorageError, with_connection};
 use std::fs;
+use std::future::ready;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use tokio::process::Command;
@@ -358,7 +359,238 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
     for sealed in [false, true] {
         recover_interrupted_claim(&fixture, &admin, &provider, sealed).await;
     }
-    recover_unstarted_claim(&fixture, runtime, &provider).await;
+    recover_unstarted_claim(&fixture, runtime.clone(), &provider).await;
+    let source = archive_source(runtime, &fixture.root.canonicalize().unwrap()).await;
+    assert_catalog_rollback_can_resume(&source, &admin).await;
+}
+
+// This database belongs only to the interrupted-claim fixture. Fail the final receipt write
+// after the real filesystem publication, then reconnect and retry through the original owner.
+async fn assert_catalog_rollback_can_resume(source: &ArchiveSource, admin: &PostgresPool) {
+    let attempt = source.reserve().await;
+    let sealed = attempt.seal(&source.store).await.unwrap();
+    let reference = sealed.artifact().reference();
+    let table = "hubuum_control.history_archive_publication_claims";
+    with_connection(admin, async |connection| {
+        sql_query(format!("ALTER TABLE {table} ADD CONSTRAINT handoff_rollback_fixture CHECK (catalog_generation IS NULL) NOT VALID"))
+            .execute(connection).await.map_err(PostgresStorageError::from)
+    }).await.unwrap();
+    let failed = attempt.handoff(&source.store).await;
+    with_connection(admin, async |connection| {
+        sql_query(format!(
+            "ALTER TABLE {table} DROP CONSTRAINT handoff_rollback_fixture"
+        ))
+        .execute(connection)
+        .await
+        .map_err(PostgresStorageError::from)
+    })
+    .await
+    .unwrap();
+    assert!(failed.is_err());
+    assert!(source.store.published_manifest(&reference).await.is_ok());
+    let original = source
+        .storage
+        .run_in_scope(
+            source.permit.execution_scope().clone(),
+            source
+                .storage
+                .history_archive_catalog(source.capture.selection().resource(), &source.permit),
+        )
+        .await
+        .unwrap();
+    assert_eq!(original.generation(), source.capture.generation());
+    let published = attempt.handoff(&source.store).await.unwrap();
+    assert_eq!(published.versions()[0].location(), &reference);
+    assert_eq!(attempt.handoff(&source.store).await.unwrap(), published);
+    assert_catalog_input_pins(source, &published).await;
+    let packed = handoff_next_closed_version(source, &published).await;
+    let legacy = install_legacy_catalog_generation(admin, source, &packed).await;
+    handoff_next_closed_version(source, &legacy).await;
+}
+
+async fn assert_catalog_input_pins(source: &ArchiveSource, published: &HistoryArchiveCatalog) {
+    let row = source.capture.hot().unwrap();
+    let resource = row.identity().resource();
+    for point in [
+        HistoryArchivePoint::Exact {
+            version: row.identity().version(),
+        },
+        HistoryArchivePoint::AsOf {
+            at: row.valid_from(),
+        },
+    ] {
+        let fresh = source
+            .storage
+            .run_in_scope(
+                source.permit.execution_scope().clone(),
+                source.storage.capture_history_archive(
+                    HistoryArchiveCaptureRequest::new(
+                        source.capture.principal(),
+                        HistoryArchiveSelection::new(
+                            source.capture.selection().family(),
+                            resource,
+                            point,
+                        ),
+                        published.generation(),
+                        source.capture.available_until(),
+                    ),
+                    &source.permit,
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fresh.archive(), Some(&published.versions()[0]));
+    }
+    let original = source
+        .storage
+        .run_in_scope(
+            source.permit.execution_scope().clone(),
+            source.storage.history_archive_capture(
+                source.capture.id(),
+                source.capture.principal(),
+                &source.permit,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(original.archive(), None);
+    assert_eq!(original.hot().unwrap(), row);
+}
+
+async fn handoff_next_closed_version(
+    source: &ArchiveSource,
+    previous: &HistoryArchiveCatalog,
+) -> HistoryArchiveCatalog {
+    let storage = &source.storage;
+    let collection = source.capture.hot().unwrap().collection().id();
+    let scope = StorageExecutionScope::default()
+        .with_application_access(storage.admit_application_work().await.unwrap());
+    let update = storage
+        .run_in_scope(
+            scope.clone(),
+            storage.admit_history_publication(HistoryPublicationKind::HttpResponse),
+        )
+        .await
+        .unwrap();
+    let identity = storage
+        .run_in_scope(scope.clone().with_history_read(update.context()), async {
+            let identity = storage
+                .resolve_logical_identity(StorageIdentityTarget::Resource {
+                    kind: StorageIdentityResourceKind::Collection,
+                    id: collection.into(),
+                })
+                .await
+                .unwrap()
+                .subject()
+                .and_then(StorageIdentitySubject::record_identity)
+                .unwrap();
+            storage
+                .collection_store()
+                .update_collection(
+                    collection,
+                    StorageCollectionUpdate::new(None, Some(prefix("next closed version"))),
+                    &EventContext::system(),
+                )
+                .await
+                .unwrap()
+                .into_value();
+            identity
+        })
+        .await;
+    storage
+        .settle_history_publication(
+            update
+                .after_drained(ready(Ok(())), ready(Ok(())))
+                .await
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let owner = storage
+        .run_in_scope(scope, storage.admit_history_archive_execution())
+        .await
+        .unwrap();
+    let permit = owner.permit();
+    let capture = storage
+        .run_in_scope(
+            permit.execution_scope().clone(),
+            storage.capture_history_archive(
+                HistoryArchiveCaptureRequest::new(
+                    source.capture.principal(),
+                    HistoryArchiveSelection::new(
+                        source.capture.selection().family(),
+                        identity.resource(),
+                        HistoryArchivePoint::Exact {
+                            version: identity.version(),
+                        },
+                    ),
+                    previous.generation(),
+                    source.capture.available_until(),
+                ),
+                permit,
+            ),
+        )
+        .await
+        .unwrap();
+    let attempt = ClaimedFilesystemHistory::reserve(
+        storage,
+        &source.store,
+        &capture,
+        permit,
+        ArtifactIdentity::new(source.location.destination()),
+    )
+    .await
+    .unwrap();
+    let reference = attempt
+        .seal(&source.store)
+        .await
+        .unwrap()
+        .artifact()
+        .reference();
+    let published = attempt.handoff(&source.store).await.unwrap();
+    let (new, earlier) = published.versions().split_last().unwrap();
+    assert_eq!(new.location(), &reference);
+    assert_eq!(earlier, previous.versions());
+    assert_eq!(attempt.handoff(&source.store).await.unwrap(), published);
+    published
+}
+
+// Seed the legacy JSON representation through the ordinary protected writer. All locations
+// are unchanged. The next filesystem producer must decode it before appending its version.
+async fn install_legacy_catalog_generation(
+    admin: &PostgresPool,
+    source: &ArchiveSource,
+    previous: &HistoryArchiveCatalog,
+) -> HistoryArchiveCatalog {
+    let next = previous
+        .publish(previous.generation(), previous.versions().to_vec())
+        .unwrap();
+    let app = source.permit.application();
+    let owner = app.owner().unwrap();
+    let resource = Uuid::from_bytes(*previous.resource().as_bytes());
+    #[derive(QueryableByName)]
+    struct Outcome {
+        #[diesel(sql_type = sql_types::Bool)]
+        committed: bool,
+    }
+    hubuum_storage_postgres::with_transaction(admin, async |conn| {
+        let stored = sql_query("SELECT public.hubuum_history_archive_catalog_store($1,$2,$3,NULL,NULL,$4,$5,$6,$7) AS committed")
+            .bind::<sql_types::Uuid,_>(resource).bind::<sql_types::BigInt,_>(previous.generation().value())
+            .bind::<sql_types::Jsonb,_>(serde_json::to_value(&next).unwrap())
+            .bind::<sql_types::Uuid,_>(owner.id()).bind::<sql_types::Uuid,_>(owner.ownership_token())
+            .bind::<sql_types::Uuid,_>(app.fence().incarnation()).bind::<sql_types::BigInt,_>(app.fence().revision())
+            .get_result::<Outcome>(conn).await?;
+        assert!(stored.committed);
+        let accounted = sql_query("SELECT public.hubuum_history_archive_record_displacements($1,$2,'[]'::jsonb,$3,$4,$5,$6) AS committed")
+            .bind::<sql_types::Uuid,_>(resource).bind::<sql_types::BigInt,_>(next.generation().value())
+            .bind::<sql_types::Uuid,_>(owner.id()).bind::<sql_types::Uuid,_>(owner.ownership_token())
+            .bind::<sql_types::Uuid,_>(app.fence().incarnation()).bind::<sql_types::BigInt,_>(app.fence().revision())
+            .get_result::<Outcome>(conn).await?;
+        assert!(accounted.committed);
+        Ok::<_,PostgresStorageError>(())
+    }).await.unwrap();
+    next
 }
 
 async fn recover_interrupted_claim(
@@ -809,6 +1041,77 @@ async fn other_segment(source: &ArchiveSource) -> HistorySegment {
     HistorySegment::stage(&source.store, other, scope, [record])
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn filesystem_handoff_retry_returns_the_committed_catalog_generation() {
+    let (_fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    let reference = attempt
+        .seal(&source.store)
+        .await
+        .unwrap()
+        .artifact()
+        .reference();
+    let catalog = attempt.handoff(&source.store).await.unwrap();
+    assert_eq!(catalog.versions()[0].location(), &reference);
+    assert_eq!(
+        catalog.generation().value(),
+        source.capture.generation().value() + 1
+    );
+    assert_eq!(attempt.handoff(&source.store).await.unwrap(), catalog);
+}
+
+#[tokio::test]
+async fn filesystem_handoff_rejects_an_identical_location_published_without_its_claim() {
+    let (_fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    let sealed = attempt.seal(&source.store).await.unwrap();
+    let intent =
+        ArtifactCreationIntent::decode(attempt.claim().request().intent().encoded()).unwrap();
+    let OwnedArtifactResolution::Established { artifact, .. } =
+        source.store.resolve_owned(&intent).await.unwrap()
+    else {
+        panic!("sealed attempt missing");
+    };
+    let reference = source
+        .store
+        .publish_owned(&artifact, sealed.artifact())
+        .await
+        .unwrap();
+    let descriptor =
+        HistoryArchiveDescriptor::new(source.capture.hot().unwrap(), vec![], 2, reference.clone())
+            .unwrap();
+    source
+        .storage
+        .run_in_scope(
+            source.permit.execution_scope().clone(),
+            source.storage.publish_history_archive(
+                source.capture.generation(),
+                vec![descriptor],
+                &source.permit,
+            ),
+        )
+        .await
+        .unwrap();
+    let handoff = HistoryArchiveCatalogHandoff::from_published(
+        attempt.claim(),
+        &source.capture,
+        sealed.artifact(),
+        &reference,
+        2,
+        Utc::now(),
+    )
+    .unwrap();
+    let rejected = source
+        .storage
+        .run_in_scope(
+            source.permit.execution_scope().clone(),
+            source.storage.handoff_history_archive(handoff),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.kind(), StorageErrorKind::Conflict);
 }
 
 #[tokio::test]

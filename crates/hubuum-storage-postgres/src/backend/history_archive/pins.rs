@@ -1,6 +1,7 @@
 use super::*;
 use diesel::OptionalExtension;
 use diesel::sql_types::Integer;
+use hubuum_domain::VersionIdentity;
 use hubuum_storage_core::artifacts::ArtifactReference;
 
 #[derive(QueryableByName)]
@@ -92,15 +93,15 @@ pub(super) async fn read_on(
 
 pub(super) async fn record_displacements(
     connection: &mut PostgresConnection,
-    publication: &HistoryArchiveCatalogUpdate,
+    catalog: &HistoryArchiveCatalog,
+    displaced: &[(VersionIdentity, ArtifactReference)],
     permit: &StorageExecutionPermit,
 ) -> Result<(), PostgresStorageError> {
-    let catalog = publication.catalog();
     let recorded = fenced!(
         sql_query("SELECT public.hubuum_history_archive_record_displacements($1,$2,$3,$4,$5,$6,$7) AS allowed")
             .bind::<SqlUuid,_>(Uuid::from_bytes(*catalog.resource().as_bytes()))
             .bind::<BigInt,_>(catalog.generation().value())
-            .bind::<Jsonb,_>(json(&publication.displaced(), HISTORY_ARCHIVE_BATCH_BYTES)?),
+            .bind::<Jsonb,_>(json(&displaced, HISTORY_ARCHIVE_BATCH_BYTES)?),
         permit
     ).get_result::<Allowed>(connection).await?;
     if !recorded.allowed {

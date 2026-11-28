@@ -2,9 +2,9 @@ use super::*;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity};
 use hubuum_storage_core::{
     ApplicationFence, HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
-    HistoryArchiveCatalogGeneration, HistoryArchiveCleanupClaim, HistoryArchiveCleanupRequest,
-    HistoryArchiveCleanupSettlement, HistoryArchiveCopyHistory, HistoryArchiveDescriptor,
-    HistoryArchiveExecutionPermit, HistoryArchivePublicationClaim,
+    HistoryArchiveCatalogGeneration, HistoryArchiveCatalogHandoff, HistoryArchiveCleanupClaim,
+    HistoryArchiveCleanupRequest, HistoryArchiveCleanupSettlement, HistoryArchiveCopyHistory,
+    HistoryArchiveDescriptor, HistoryArchiveExecutionPermit, HistoryArchivePublicationClaim,
     HistoryArchivePublicationRequest, HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint,
     StorageRecordIdentity,
 };
@@ -73,6 +73,22 @@ impl HistoryArchiveStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .checkpoint_verified_history_archive(checkpoint)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn handoff_history_archive(
+        &self,
+        handoff: HistoryArchiveCatalogHandoff<'_>,
+    ) -> Result<HistoryArchiveCatalog, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "handoff_history_archive",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .handoff_history_archive(handoff)
                     .await)
             },
         )
