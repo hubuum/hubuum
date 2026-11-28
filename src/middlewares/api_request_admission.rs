@@ -26,6 +26,13 @@ pub(crate) fn operation(method: &Method, path: &str) -> Option<ApiRequestClass> 
         return match path {
             "/api/v1/imports" => Some(ApiRequestClass::ImportSubmission),
             "/api/v1/exports" => Some(ApiRequestClass::ExportSubmission),
+            _ if path
+                .strip_prefix("/api/v1/export-templates/")
+                .and_then(|suffix| suffix.split_once('/'))
+                .is_some_and(|(id, action)| !id.is_empty() && action == "exports") =>
+            {
+                Some(ApiRequestClass::ExportSubmission)
+            }
             _ => None,
         };
     }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 pub(super) async fn build_export_artifact(
     runtime: &ExportRuntime,
+    collection_templates: &[ExportTemplate],
     execution: ExportExecution,
     timings: ExportExecutionTimings,
     output: &crate::services::artifacts::TaskOutput,
@@ -45,7 +46,7 @@ pub(super) async fn build_export_artifact(
         let context = export_template_context(&runtime.export, &execution);
         let rendered = render_template_spooled(
             template,
-            &runtime.collection_templates,
+            collection_templates,
             &context,
             Arc::new(execution.rows),
             runtime.missing_data_policy,

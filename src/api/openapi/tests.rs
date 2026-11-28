@@ -1019,6 +1019,7 @@ async fn openapi_operations_resolve_to_mounted_routes() {
 #[case("/api/v1/classes/by-name/{class_name}/object-aggregates", "get", "413")]
 #[case("/api/v1/imports", "post", "429")]
 #[case("/api/v1/exports", "post", "429")]
+#[case("/api/v1/export-templates/{template_id}/exports", "post", "429")]
 fn admission_preserves_existing_error_response_schema(
     #[case] path: &str,
     #[case] method: &str,

@@ -568,6 +568,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Breaking request-admission change.** Template export submissions now share
+  the deployment, principal, time and byte limits for direct export submissions.
+  Handle the documented capacity responses when posting to
+  `/api/v1/export-templates/{template_id}/exports`. The worker loads the
+  collection's rendering templates once the task starts.
 - PostgreSQL now decodes each retained expiry decision once when reconciling
   history exclusions. Admission and restore check the original version, intent
   and interval before adding missing exclusions.

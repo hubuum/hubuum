@@ -26,8 +26,16 @@ where
             template
         );
     }
-    let runtime = prepare_export_runtime(pool, payload.export, template).await?;
-    validate_export_submission(&runtime)?;
+    let runtime = prepare_export_runtime(payload.export, template)?;
+    validated_export_query_options(&runtime)?;
+    let collection_templates = match &runtime.template {
+        Some(template) => {
+            CollectionID::new(template.collection_id)?
+                .export_templates(pool, None)
+                .await?
+        }
+        None => Vec::new(),
+    };
     let exporter = PermissionAwareExport::new(backend, subject, scopes).await?;
     let metric_template_id = runtime
         .template
@@ -104,8 +112,15 @@ where
         crate::tasks::control::checkpoint()?;
         // Await the bounded render job so its child has been reaped before the
         // worker acknowledges a stop and releases its claim.
-        let artifact =
-            build_export_artifact(&runtime, execution, timings, &output, availability).await?;
+        let artifact = build_export_artifact(
+            &runtime,
+            &collection_templates,
+            execution,
+            timings,
+            &output,
+            availability,
+        )
+        .await?;
         crate::tasks::control::checkpoint()?;
         let mut timings = artifact.timings;
         if let Err(error) =
