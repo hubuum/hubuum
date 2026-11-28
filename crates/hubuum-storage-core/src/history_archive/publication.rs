@@ -405,7 +405,7 @@ impl<'a> HistoryArchiveCatalogHandoff<'a> {
         &self.descriptor
     }
 
-    /// A retry may observe only the generation recorded for this claim and its exact member.
+    /// A retry returns the current catalog while it retains the exact member from the recorded handoff.
     pub fn catalog_after(
         &self,
         current: &HistoryArchiveCatalog,
@@ -418,7 +418,7 @@ impl<'a> HistoryArchiveCatalogHandoff<'a> {
             .find(|item| item.identity() == manifest.identity());
         if let Some(generation) = recorded {
             if current.resource() == manifest.identity().resource()
-                && current.generation() == generation
+                && current.generation().value() >= generation.value()
                 && manifest.generation().value().checked_add(1) == Some(generation.value())
                 && member == Some(&self.descriptor)
             {

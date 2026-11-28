@@ -156,8 +156,12 @@ The filesystem producer reopens the published segment and reads the original
 version by identity before registering the file in the catalog. New captures
 can select that location once the catalog transaction commits. Existing captures
 retain their original inputs. If the transaction rolls back after the file was
-published, the live producer can retry with the same file and claim. If only
-the commit response was lost, the retry returns the recorded generation.
+published, the live producer can retry with the same file and claim. After a
+lost commit response, a retry checks the original receipt and returns the current
+catalog if it still contains the verified copy. Moving that version to a different
+file makes the original producer's retry fail. Apply
+`2026-11-28-000008_archive_handoff_replay` and refresh the runtime role grants
+before upgrading producers.
 The primary row and the producer's reservation stay in place through handoff.
 
 ## Synchronizing runtime migrations

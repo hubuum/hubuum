@@ -475,6 +475,24 @@ async fn assert_catalog_rollback_can_resume(source: &ArchiveSource, admin: &Post
     let published = attempt.handoff(&source.store).await.unwrap();
     assert_eq!(published.versions()[0].location(), &reference);
     assert_eq!(attempt.handoff(&source.store).await.unwrap(), published);
+    let newer = republish_member(source, &published, true).await;
+    assert_eq!(attempt.handoff(&source.store).await.unwrap(), newer);
+    #[derive(QueryableByName)]
+    struct Recorded {
+        #[diesel(sql_type=sql_types::BigInt)]
+        generation: i64,
+    }
+    let receipt = with_connection(admin, async |connection| {
+        sql_query("SELECT catalog_generation AS generation FROM hubuum_control.history_archive_publication_claims WHERE publication_id=$1")
+            .bind::<sql_types::Uuid,_>(source.permit.producer().parent().id())
+            .get_result::<Recorded>(connection).await.map_err(PostgresStorageError::from)
+    }).await.unwrap();
+    assert_eq!(receipt.generation, published.generation().value());
+    republish_member(source, &newer, false).await;
+    assert!(matches!(
+        attempt.handoff(&source.store).await,
+        Err(ApiError::Conflict(_))
+    ));
 }
 
 async fn recover_interrupted_claim(
@@ -833,21 +851,15 @@ async fn committed_handoff_recovery_preserves_the_original_file_and_replays_its_
     fixture.storage.admit_application_work().await.unwrap();
 }
 
-#[rstest]
-#[case::retained(true)]
-#[case::relocated(false)]
-#[tokio::test]
-async fn handoff_recovery_checks_the_member_after_a_later_catalog_publication(
-    #[case] retained: bool,
-) {
-    let (fixture, source) = memory_source().await;
-    let attempt = source.reserve().await;
-    attempt.seal(&source.store).await.unwrap();
-    let original = attempt.handoff(&source.store).await.unwrap();
+async fn republish_member(
+    source: &ArchiveSource,
+    original: &HistoryArchiveCatalog,
+    retained: bool,
+) -> HistoryArchiveCatalog {
     let replacement = if retained {
         original.versions()[0].clone()
     } else {
-        let other = other_segment(&source).await;
+        let other = other_segment(source).await;
         let reference = source.store.publish(other.proof()).await.unwrap();
         HistoryArchiveDescriptor::new(
             source.capture.hot().unwrap(),
@@ -868,7 +880,41 @@ async fn handoff_recovery_checks_the_member_after_a_later_catalog_publication(
             ),
         )
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[rstest]
+#[case::retained(true)]
+#[case::relocated(false)]
+#[tokio::test]
+async fn live_handoff_retry_checks_the_original_member_after_catalog_advance(
+    #[case] retained: bool,
+) {
+    let (_fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    attempt.seal(&source.store).await.unwrap();
+    let published = attempt.handoff(&source.store).await.unwrap();
+    let current = republish_member(&source, &published, retained).await;
+    let replay = attempt.handoff(&source.store).await;
+    if retained {
+        assert_eq!(replay.unwrap(), current);
+    } else {
+        assert!(matches!(replay, Err(ApiError::Conflict(_))));
+    }
+}
+
+#[rstest]
+#[case::retained(true)]
+#[case::relocated(false)]
+#[tokio::test]
+async fn handoff_recovery_checks_the_member_after_a_later_catalog_publication(
+    #[case] retained: bool,
+) {
+    let (fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    attempt.seal(&source.store).await.unwrap();
+    let original = attempt.handoff(&source.store).await.unwrap();
+    republish_member(&source, &original, retained).await;
     let id = source.permit.producer().parent().id();
     source.lifetime.release();
     let provider = fixture.root.join("provider").canonicalize().unwrap();
@@ -1016,8 +1062,13 @@ async fn filesystem_handoff_retry_returns_the_committed_catalog_generation() {
     assert_eq!(attempt.handoff(&source.store).await.unwrap(), catalog);
 }
 
+#[rstest]
+#[case::successor(1)]
+#[case::later(2)]
 #[tokio::test]
-async fn filesystem_handoff_rejects_an_identical_location_published_without_its_claim() {
+async fn filesystem_handoff_rejects_an_identical_location_published_without_its_claim(
+    #[case] publications: usize,
+) {
     let (_fixture, source) = memory_source().await;
     let attempt = source.reserve().await;
     let sealed = attempt.seal(&source.store).await.unwrap();
@@ -1036,18 +1087,22 @@ async fn filesystem_handoff_rejects_an_identical_location_published_without_its_
     let descriptor =
         HistoryArchiveDescriptor::new(source.capture.hot().unwrap(), vec![], 2, reference.clone())
             .unwrap();
-    source
-        .storage
-        .run_in_scope(
-            source.permit.execution_scope().clone(),
-            source.storage.publish_history_archive(
-                source.capture.generation(),
-                vec![descriptor],
-                &source.permit,
-            ),
-        )
-        .await
-        .unwrap();
+    let mut generation = source.capture.generation();
+    for _ in 0..publications {
+        generation = source
+            .storage
+            .run_in_scope(
+                source.permit.execution_scope().clone(),
+                source.storage.publish_history_archive(
+                    generation,
+                    vec![descriptor.clone()],
+                    &source.permit,
+                ),
+            )
+            .await
+            .unwrap()
+            .generation();
+    }
     let handoff = HistoryArchiveCatalogHandoff::from_published(
         attempt.claim(),
         &source.capture,

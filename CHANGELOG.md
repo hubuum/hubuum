@@ -477,6 +477,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- A filesystem archive producer can retry a committed handoff after later catalog
+  updates if the catalog still contains its verified copy. Apply the handoff
+  replay migration and refresh the runtime role grants before upgrading producers.
+
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility
