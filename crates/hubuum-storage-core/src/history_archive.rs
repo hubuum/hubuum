@@ -1068,8 +1068,9 @@ pub use pins::HistoryArchiveCopyHistory;
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {
-    /// Observe the catalog generation, current location, query pins and retained copy history
-    /// for an exact version in a single fenced snapshot under operator database authority.
+    /// Observe the catalog generation, current location, retained pins and displacements,
+    /// and pending producer claims for one exact version in a single operator snapshot
+    /// under the supplied application fence.
     async fn history_archive_copy_history(
         &self,
         target: StorageRecordIdentity,

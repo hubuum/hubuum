@@ -11,8 +11,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Operators can include the recorded archive inventory for an exact resource
   version in `hubuum-admin --control-status` with `--archive-copy-target`.
-  The report gives the catalog generation, distinct location count and a
-  fingerprint for detecting changes while reviewing erasure scope.
+  The report gives the catalog generation, distinct location count, pending
+  publication count and a fingerprint for detecting changes while reviewing
+  erasure scope. A reserved or interrupted write remains visible until its
+  claim settles, including writes without a catalog entry.
 
 - Backup and export downloads include the exact `Content-Length` and an RFC 9530
   SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
@@ -24,7 +26,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Update draft-branch dashboards to the new label. Query reclamation and catalog
   replacement preserve the immutable location of each former copy, including
   copies never held by queries. Pass the resource catalog from the same snapshot
-  to the copy-history constructors. Operators receive the current generation and
+  to the copy-history constructors. Pass pending publication commitments to
+  `HistoryArchiveCopyHistory::from_sources` from the same snapshot. Operators receive the current generation and
   location together with all distinct recorded locations. Stop API and worker processes, back up the
   database, apply the archive migrations, reconcile grants and start matching
   writers. Roll forward once displaced locations are recorded. The migrations

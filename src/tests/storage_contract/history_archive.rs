@@ -637,6 +637,7 @@ async fn operator_archive_copy_review_exposes_only_the_selected_version_inventor
                 "catalog_generation": publications,
                 "currently_catalogued": publications > 0,
                 "recorded_locations": publications,
+                "pending_publications": 0,
                 "inventory_fingerprint": fingerprint,
             })
         );

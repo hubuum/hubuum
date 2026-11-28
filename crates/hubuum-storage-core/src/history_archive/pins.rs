@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
+use crate::HistoryPublicationRegistry;
+
 use super::{
     ApplicationFence, ArtifactReference, HISTORY_ARCHIVE_MAX_CAPTURES, HistoryArchiveCatalog,
     HistoryArchiveCatalogGeneration, StorageError, StorageRecordIdentity,
@@ -15,6 +17,7 @@ pub struct HistoryArchiveCopyHistory {
     catalog_generation: HistoryArchiveCatalogGeneration,
     current: Option<ArtifactReference>,
     locations: Vec<ArtifactReference>,
+    pending_publications: Vec<[u8; 32]>,
 }
 
 impl HistoryArchiveCopyHistory {
@@ -24,7 +27,7 @@ impl HistoryArchiveCopyHistory {
         catalog: &HistoryArchiveCatalog,
         locations: impl IntoIterator<Item = ArtifactReference>,
     ) -> Result<Self, StorageError> {
-        Self::from_sources(target, fence, catalog, locations, std::iter::empty())
+        Self::from_sources(target, fence, catalog, locations, [], [])
     }
 
     pub fn from_sources(
@@ -33,6 +36,7 @@ impl HistoryArchiveCopyHistory {
         catalog: &HistoryArchiveCatalog,
         live: impl IntoIterator<Item = ArtifactReference>,
         historical: impl IntoIterator<Item = ArtifactReference>,
+        pending: impl IntoIterator<Item = [u8; 32]>,
     ) -> Result<Self, StorageError> {
         if catalog.resource() != target.resource() {
             return Err(StorageError::invalid_input(
@@ -76,12 +80,31 @@ impl HistoryArchiveCopyHistory {
                 Entry::Occupied(_) => {}
             }
         }
+        // Each registered owner can retain one unsettled publication. Read one extra
+        // element so even a malformed adapter input stays bounded.
+        let limit = HistoryPublicationRegistry::MAX_OWNERS;
+        let mut pending_publications: Vec<_> = pending.into_iter().take(limit + 1).collect();
+        if pending_publications.len() > limit {
+            return Err(StorageError::input_too_large(
+                "Too many pending archive publications",
+            ));
+        }
+        pending_publications.sort_unstable();
+        if pending_publications
+            .windows(2)
+            .any(|pair| pair[0] == pair[1])
+        {
+            return Err(StorageError::conflict(
+                "Duplicate pending archive publication",
+            ));
+        }
         Ok(Self {
             target,
             fence,
             catalog_generation: catalog.generation(),
             current: current.cloned(),
             locations: distinct.into_values().collect(),
+            pending_publications,
         })
     }
 
@@ -96,6 +119,11 @@ impl HistoryArchiveCopyHistory {
     }
     pub fn current_location(&self) -> Option<&ArtifactReference> {
         self.current.as_ref()
+    }
+    /// Commitments of unsettled writes for this target, including pre-publication
+    /// attempts with no verified archive location.
+    pub fn pending_publications(&self) -> &[[u8; 32]] {
+        &self.pending_publications
     }
     /// Every distinct published or recorded location for the target in this snapshot.
     pub fn locations(&self) -> &[ArtifactReference] {
@@ -121,6 +149,26 @@ mod tests {
             &HistoryArchiveCatalog::empty(target.resource()),
             locations,
         )
+    }
+
+    #[rstest::rstest]
+    #[case::duplicate(vec![[9; 32]; 2], crate::StorageErrorKind::Conflict)]
+    #[case::too_many(vec![[9; 32]; HistoryPublicationRegistry::MAX_OWNERS + 1], crate::StorageErrorKind::InputTooLarge)]
+    fn malformed_pending_claims_cannot_grant_an_inventory(
+        #[case] pending: Vec<[u8; 32]>,
+        #[case] kind: crate::StorageErrorKind,
+    ) {
+        let target =
+            StorageRecordIdentity::new(ResourceIdentity::generate(), VersionIdentity::generate());
+        let result = HistoryArchiveCopyHistory::from_sources(
+            target,
+            ApplicationFence::new(Uuid::new_v4(), 0).unwrap(),
+            &HistoryArchiveCatalog::empty(target.resource()),
+            [],
+            [],
+            pending,
+        );
+        assert_eq!(result.unwrap_err().kind(), kind);
     }
 
     #[test]
@@ -155,6 +203,7 @@ mod tests {
             &HistoryArchiveCatalog::empty(target.resource()),
             live,
             [historical],
+            [],
         );
         if shared {
             assert_eq!(

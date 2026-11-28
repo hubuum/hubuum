@@ -66,6 +66,7 @@ struct ArchiveCopyInventory {
     catalog_generation: HistoryArchiveCatalogGeneration,
     currently_catalogued: bool,
     recorded_locations: usize,
+    pending_publications: usize,
     inventory_fingerprint: String,
 }
 
@@ -73,7 +74,16 @@ impl From<HistoryArchiveCopyHistory> for ArchiveCopyInventory {
     fn from(history: HistoryArchiveCopyHistory) -> Self {
         let target = history.target();
         let mut digest = Sha256::new();
-        digest.update(b"hubuum/archive-copy-inventory/v1\0");
+        let pending = history.pending_publications();
+        // Preserve earlier fingerprints when there is no claim. With claims,
+        // frame both sets explicitly before hashing their fixed-width members.
+        if pending.is_empty() {
+            digest.update(b"hubuum/archive-copy-inventory/v1\0");
+        } else {
+            digest.update(b"hubuum/archive-copy-inventory/v2\0");
+            digest.update((history.locations().len() as u64).to_be_bytes());
+            digest.update((pending.len() as u64).to_be_bytes());
+        }
         digest.update(target.resource().as_bytes());
         digest.update(target.version().as_bytes());
         digest.update(history.fence().incarnation().as_bytes());
@@ -88,11 +98,15 @@ impl From<HistoryArchiveCopyHistory> for ArchiveCopyInventory {
             digest.update(id.version().as_bytes());
             digest.update(location.manifest_digest());
         }
+        for commitment in pending {
+            digest.update(commitment);
+        }
         Self {
             target,
             catalog_generation: history.catalog_generation(),
             currently_catalogued: history.current_location().is_some(),
             recorded_locations: history.locations().len(),
+            pending_publications: pending.len(),
             inventory_fingerprint: URL_SAFE_NO_PAD.encode(digest.finalize()),
         }
     }
@@ -306,6 +320,26 @@ mod tests {
     use hubuum_domain::{ResourceIdentity, VersionIdentity};
     use hubuum_storage_core::{ApplicationFence, HistoryArchiveCatalog};
     use rstest::rstest;
+
+    #[rstest]
+    #[case::same_claims_reordered([[2; 32], [1; 32]], true)]
+    #[case::different_claim_with_same_count([[3; 32], [1; 32]], false)]
+    fn pending_inventory_fingerprint_binds_the_claims(
+        #[case] next: [[u8; 32]; 2],
+        #[case] equal: bool,
+    ) {
+        let target =
+            StorageRecordIdentity::new(ResourceIdentity::generate(), VersionIdentity::generate());
+        let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+        let catalog = HistoryArchiveCatalog::empty(target.resource());
+        let fingerprint = |claims| {
+            let history =
+                HistoryArchiveCopyHistory::from_sources(target, fence, &catalog, [], [], claims)
+                    .unwrap();
+            ArchiveCopyInventory::from(history).inventory_fingerprint
+        };
+        assert_eq!(fingerprint([[1; 32], [2; 32]]) == fingerprint(next), equal);
+    }
 
     #[rstest]
     #[case::same_inventory(true, false, false)]

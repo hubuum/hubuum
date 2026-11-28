@@ -260,7 +260,13 @@ impl HistoryArchiveStorage for MemoryStorage {
             .catalogs
             .get(&target.resource())
             .unwrap_or(&empty);
-        HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed)
+        let pending = state
+            .history_archive
+            .claims
+            .values()
+            .filter(|request| request.manifest().identity() == target)
+            .map(HistoryArchivePublicationRequest::inventory_commitment);
+        HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)
     }
 
     async fn load_history_archive_cleanup(

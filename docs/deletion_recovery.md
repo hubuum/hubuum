@@ -447,9 +447,15 @@ optional `archive_copy_inventory` object identifies the exact target and catalog
 generation. `currently_catalogued` reports whether the current catalog names
 that version. `recorded_locations` counts distinct immutable locations in the
 current catalog, retained query captures and recorded prior locations.
+`pending_publications` counts producer claims for that same resource and
+version awaiting settlement. It includes attempts whose bytes have yet to
+reach a catalog and can overlap a recorded location after handoff. Keep the
+two counts separate when reviewing the scope. An interrupted or abandoned
+producer can still own a physical copy.
 
 Compare `inventory_fingerprint` across reviews of the same target. It changes
-when the recorded locations, their manifests, current catalog membership,
+when a pending claim changes or settles, or when the recorded locations,
+their manifests, current catalog membership,
 catalog generation, application incarnation or deletion revision change. Run
 the command again after such a change. The review is an observation at the
 time of the query. A zero count covers only these archive records. Backups,
