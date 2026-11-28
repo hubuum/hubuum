@@ -609,7 +609,20 @@ impl HistoryPublicationRegistry {
         &mut self,
         settlement: &crate::HistoryArchiveCleanupSettlement,
     ) -> Result<(), StorageError> {
-        let claim = settlement.claim();
+        self.finish_isolated_archive(settlement.attempt())
+    }
+
+    pub fn settle_isolated_handoff(
+        &mut self,
+        settlement: &crate::HistoryArchiveHandoffSettlement,
+    ) -> Result<(), StorageError> {
+        self.finish_isolated_archive(settlement.handoff().attempt())
+    }
+
+    fn finish_isolated_archive(
+        &mut self,
+        claim: &crate::HistoryArchiveRecoveryAttempt,
+    ) -> Result<(), StorageError> {
         let tokens = self.isolated_archive_ownership(claim.request(), claim.manifest())?;
         if !claim.matches_ownership(tokens) {
             return Err(StorageError::conflict(

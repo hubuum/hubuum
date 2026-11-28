@@ -1,4 +1,8 @@
 use super::*;
+use hubuum_storage_core::{
+    HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
+    HistoryArchiveRecoveryAttempt, HistoryArchiveRetainedHandoff,
+};
 use serde_json::json;
 
 #[derive(Clone)]
@@ -19,12 +23,19 @@ pub(super) struct MemoryHistoryArchive {
     catalogs: BTreeMap<ResourceIdentity, HistoryArchiveCatalog>,
     pub(super) claims: BTreeMap<Uuid, RetainedPublication>,
     pub(super) publication_claim_bytes: usize,
+    handoff_records: BTreeMap<Uuid, HistoryArchiveHandoffRecord>,
     captures: BTreeMap<Uuid, HistoryArchiveCapture>,
     staging_bytes: usize,
     capture_reservations: BTreeMap<Uuid, usize>,
 }
 
 impl MemoryHistoryArchive {
+    fn remaining_after_claim(&self, id: Uuid) -> Result<usize, StorageError> {
+        let bytes = self.claims[&id].request.retained_manifest_bytes()?;
+        self.publication_claim_bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| StorageError::unavailable("Archive reservation accounting differs"))
+    }
     pub(super) fn require_no_publication_claim(&self, parent: Uuid) -> Result<(), StorageError> {
         if self.claims.contains_key(&parent) {
             return Err(StorageError::unavailable(
@@ -197,10 +208,10 @@ fn select(
     }))
 }
 
-fn cleanup_claim(
+fn require_archive_recovery(
     state: &MemoryState,
     request: &HistoryArchiveCleanupRequest,
-) -> Result<HistoryArchiveCleanupClaim, StorageError> {
+) -> Result<(), StorageError> {
     if state.application_control.fence() != request.fence()
         || state.application_control.released_revision().is_some()
         || !state.runtime_registrations.is_empty()
@@ -209,16 +220,14 @@ fn cleanup_claim(
             "Offline archive cleanup requires the same quarantined image",
         ));
     }
-    let claim = state
-        .history_archive
-        .claims
-        .get(&request.publication())
-        .ok_or_else(|| StorageError::unavailable("Original archive claim is unavailable"))?;
-    if claim.catalog_generation.is_some() {
-        return Err(StorageError::conflict(
-            "Catalogued history requires retained-copy reconciliation",
-        ));
-    }
+    Ok(())
+}
+
+fn retained_capture<'a>(
+    state: &'a MemoryState,
+    request: &HistoryArchiveCleanupRequest,
+    claim: &RetainedPublication,
+) -> Result<(&'a HistoryArchiveCapture, [Uuid; 2]), StorageError> {
     let manifest = claim.manifest();
     let capture = state
         .history_archive
@@ -237,6 +246,26 @@ fn cleanup_claim(
     let ownership = state
         .history_publications
         .isolated_archive_ownership(request, manifest)?;
+    Ok((capture, ownership))
+}
+
+fn cleanup_claim(
+    state: &MemoryState,
+    request: &HistoryArchiveCleanupRequest,
+) -> Result<HistoryArchiveCleanupClaim, StorageError> {
+    require_archive_recovery(state, request)?;
+    let claim = state
+        .history_archive
+        .claims
+        .get(&request.publication())
+        .ok_or_else(|| StorageError::unavailable("Original archive claim is unavailable"))?;
+    if claim.catalog_generation.is_some() {
+        return Err(StorageError::conflict(
+            "Catalogued history requires retained-copy reconciliation",
+        ));
+    }
+    let manifest = claim.manifest();
+    let (capture, ownership) = retained_capture(state, request, claim)?;
     HistoryArchiveCleanupClaim::from_retained(
         request,
         manifest.clone(),
@@ -247,8 +276,88 @@ fn cleanup_claim(
     )
 }
 
+fn handoff_status(
+    state: &MemoryState,
+    request: &HistoryArchiveCleanupRequest,
+) -> Result<HistoryArchiveHandoffStatus, StorageError> {
+    require_archive_recovery(state, request)?;
+    let claim = state.history_archive.claims.get(&request.publication());
+    if let Some(record) = state
+        .history_archive
+        .handoff_records
+        .get(&request.publication())
+    {
+        if claim.is_some() {
+            return Err(StorageError::conflict(
+                "Reconciled archive still has an active claim",
+            ));
+        }
+        record.confirm(request)?;
+        return Ok(HistoryArchiveHandoffStatus::Reconciled);
+    }
+    let Some((claim, generation)) = claim.and_then(|c| c.catalog_generation.map(|g| (c, g))) else {
+        return Ok(HistoryArchiveHandoffStatus::Unrecorded);
+    };
+    let (capture, ownership) = retained_capture(state, request, claim)?;
+    let manifest = claim.manifest();
+    let catalog = state
+        .history_archive
+        .catalogs
+        .get(&manifest.identity().resource())
+        .ok_or_else(|| StorageError::conflict("Published catalog is missing"))?;
+    let attempt = HistoryArchiveRecoveryAttempt::from_retained(
+        request,
+        manifest.clone(),
+        capture,
+        claim.request.intent().encoded().to_vec(),
+        ownership,
+        claim.verified_manifest_digest,
+    )?;
+    let handoff =
+        HistoryArchiveRetainedHandoff::from_catalog(attempt, capture, generation, catalog)?;
+    Ok(HistoryArchiveHandoffStatus::Published(Box::new(handoff)))
+}
+
 #[async_trait]
 impl HistoryArchiveStorage for MemoryStorage {
+    async fn load_history_archive_handoff(
+        &self,
+        request: &HistoryArchiveCleanupRequest,
+    ) -> Result<HistoryArchiveHandoffStatus, StorageError> {
+        let state = self.state.read_control().await;
+        handoff_status(&state, request)
+    }
+
+    async fn settle_history_archive_handoff(
+        &self,
+        settlement: HistoryArchiveHandoffSettlement,
+    ) -> Result<(), StorageError> {
+        let mut state = self.state.write_control().await;
+        let handoff = settlement.handoff();
+        let request = handoff.attempt().request();
+        let HistoryArchiveHandoffStatus::Published(current) = handoff_status(&state, request)?
+        else {
+            return Err(StorageError::conflict(
+                "Original published handoff is unavailable",
+            ));
+        };
+        if *current != *handoff {
+            return Err(StorageError::conflict(
+                "Archive handoff changed during verification",
+            ));
+        }
+        let id = request.publication();
+        let remaining = state.history_archive.remaining_after_claim(id)?;
+        let record = HistoryArchiveHandoffRecord::from_settlement(&settlement, Utc::now());
+        state
+            .history_publications
+            .settle_isolated_handoff(&settlement)?;
+        state.history_archive.handoff_records.insert(id, record);
+        state.history_archive.claims.remove(&id);
+        state.history_archive.publication_claim_bytes = remaining;
+        Ok(())
+    }
+
     async fn load_history_archive_cleanup(
         &self,
         request: &HistoryArchiveCleanupRequest,
@@ -269,14 +378,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             ));
         }
         let id = claim.request().publication();
-        let bytes = state.history_archive.claims[&id]
-            .request
-            .retained_manifest_bytes()?;
-        let remaining = state
-            .history_archive
-            .publication_claim_bytes
-            .checked_sub(bytes)
-            .ok_or_else(|| StorageError::unavailable("Archive reservation accounting differs"))?;
+        let remaining = state.history_archive.remaining_after_claim(id)?;
         state
             .history_publications
             .settle_isolated_archive(&settlement)?;

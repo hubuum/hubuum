@@ -1024,6 +1024,16 @@ impl HistoryArchiveCapture {
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {
+    /// Inspect a catalog-committed handoff or its durable completion under offline isolation.
+    async fn load_history_archive_handoff(
+        &self,
+        request: &HistoryArchiveCleanupRequest,
+    ) -> Result<HistoryArchiveHandoffStatus, StorageError>;
+    /// Preserve the committed receipt and release transient ownership after published readback.
+    async fn settle_history_archive_handoff(
+        &self,
+        settlement: HistoryArchiveHandoffSettlement,
+    ) -> Result<(), StorageError>;
     /// Offline control transaction under exclusive process isolation.
     async fn load_history_archive_cleanup(
         &self,

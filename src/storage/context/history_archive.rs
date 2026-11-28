@@ -4,13 +4,46 @@ use hubuum_storage_core::{
     HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
     HistoryArchiveCatalogGeneration, HistoryArchiveCatalogHandoff, HistoryArchiveCleanupClaim,
     HistoryArchiveCleanupRequest, HistoryArchiveCleanupSettlement, HistoryArchiveDescriptor,
-    HistoryArchiveExecutionPermit, HistoryArchivePublicationClaim,
-    HistoryArchivePublicationRequest, HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint,
+    HistoryArchiveExecutionPermit, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
+    HistoryArchivePublicationClaim, HistoryArchivePublicationRequest, HistoryArchiveStorage,
+    HistoryArchiveVerifiedCheckpoint,
 };
 use uuid::Uuid;
 
 #[async_trait]
 impl HistoryArchiveStorage for StorageHandle {
+    async fn load_history_archive_handoff(
+        &self,
+        request: &HistoryArchiveCleanupRequest,
+    ) -> Result<HistoryArchiveHandoffStatus, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "load_history_archive_handoff",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .load_history_archive_handoff(request)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn settle_history_archive_handoff(
+        &self,
+        settlement: HistoryArchiveHandoffSettlement,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "settle_history_archive_handoff",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .settle_history_archive_handoff(settlement)
+                    .await)
+            },
+        )
+        .await
+    }
     async fn load_history_archive_cleanup(
         &self,
         request: &HistoryArchiveCleanupRequest,
