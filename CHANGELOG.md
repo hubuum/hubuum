@@ -456,6 +456,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- PostgreSQL object aggregates with computed filters can group matching rows
+  when an earlier object has a large payload that the filter excludes.
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility
