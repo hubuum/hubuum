@@ -480,6 +480,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   collection and class selectors. Grant the read actions and parent collection
   scopes required by existing imports before upgrading.
 
+- Archive catalog publication rejects a batch that gives one history version
+  conflicting formats or locations. Both adapters preserve the previous catalog
+  and generation when they reject the batch.
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility
