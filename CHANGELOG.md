@@ -9,9 +9,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Backup and export downloads include the exact `Content-Length` and an RFC 9530
+  SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
+  a file. Existing backup digest headers remain available.
+
 - Task responses include a timestamped progress observation. Clients can
   distinguish waiting for a worker from waiting for a durable continuation and
   see when an active task has a pending cancellation.
+
 - Offline recovery can reconcile an interrupted filesystem archive publication
   against its original private root and committed v2 intent, including a crash
   while reserving IDs before staging begins. Signed reapplication
@@ -283,6 +288,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   restore; stale claims cannot occupy capacity after reconciliation.
 
 ### Changed
+
+- **Breaking for older experimental archive readers.** New history segments use
+  a compact v2 index and 64 KiB blocks to reduce cold exact and as-of reads.
+  Upgrade all archive readers and recovery tools before publishing v2 segments.
+  Existing v1 segments remain readable without conversion.
 
 - Opening a retained history segment now reuses verified header and footer
   blocks while loading the index. Each new open and each subsequent record
