@@ -13,6 +13,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
   a file. Existing backup digest headers remain available.
 
+- **Breaking storage SDK 0.20 change.** Complete adapters must implement
+  `handoff_history_archive`. Deploy the claim-receipt migration and update
+  runtime function grants before running the filesystem producer. A verified
+  archive becomes queryable when its catalog entry and claim receipt commit.
+  The original producer can retry after a lost response. Reconcile committed
+  handoffs before downgrading the schema.
+
 - **Breaking storage SDK 0.20 change.** Complete storage adapters must implement
   `checkpoint_verified_history_archive` and load the optional verified manifest
   digest during isolated cleanup. Upgrade adapters and recovery tools together.

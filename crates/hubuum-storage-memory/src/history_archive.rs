@@ -5,6 +5,7 @@ use serde_json::json;
 pub(super) struct RetainedPublication {
     request: HistoryArchivePublicationRequest,
     verified_manifest_digest: Option<[u8; 32]>,
+    catalog_generation: Option<HistoryArchiveCatalogGeneration>,
 }
 
 impl RetainedPublication {
@@ -213,6 +214,11 @@ fn cleanup_claim(
         .claims
         .get(&request.publication())
         .ok_or_else(|| StorageError::unavailable("Original archive claim is unavailable"))?;
+    if claim.catalog_generation.is_some() {
+        return Err(StorageError::conflict(
+            "Catalogued history requires retained-copy reconciliation",
+        ));
+    }
     let manifest = claim.manifest();
     let capture = state
         .history_archive
@@ -327,6 +333,79 @@ impl HistoryArchiveStorage for MemoryStorage {
         Ok(())
     }
 
+    async fn handoff_history_archive(
+        &self,
+        handoff: HistoryArchiveCatalogHandoff<'_>,
+    ) -> Result<HistoryArchiveCatalog, StorageError> {
+        let checkpoint = handoff.checkpoint();
+        let claim = checkpoint.claim();
+        let permit = claim.permit();
+        let manifest = claim.manifest();
+        let resource = manifest.identity().resource();
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        let retained = state
+            .history_archive
+            .claims
+            .get(&manifest.publication_id())
+            .filter(|saved| {
+                &saved.request == claim.request()
+                    && saved.verified_manifest_digest.as_ref() == Some(checkpoint.manifest_digest())
+            })
+            .ok_or_else(|| {
+                StorageError::conflict("Original verified archive claim is unavailable")
+            })?;
+        let recorded = retained.catalog_generation;
+        let capture = state
+            .history_archive
+            .captures
+            .get(&manifest.capture())
+            .ok_or_else(|| StorageError::unavailable("Original archive capture is unavailable"))?;
+        manifest.validate_capture(capture, permit, Utc::now())?;
+        if expiry_pending(&state, resource) {
+            return Err(StorageError::conflict(
+                "Archive handoff conflicts with expiry",
+            ));
+        }
+        let selection = HistoryArchiveSelection::new(
+            StorageBackupHistorySection::CollectionHistory,
+            resource,
+            HistoryArchivePoint::Exact {
+                version: manifest.identity().version(),
+            },
+        );
+        let HistoryArchiveInput::Available(row) = select(&state, &selection, &mut 0)? else {
+            return Err(StorageError::conflict(
+                "Archive handoff requires the exact retained primary version",
+            ));
+        };
+        if !handoff.descriptor().matches_row(&row)? {
+            return Err(StorageError::conflict(
+                "Archive handoff differs from the retained primary version",
+            ));
+        }
+        let current = state
+            .history_archive
+            .catalogs
+            .get(&resource)
+            .cloned()
+            .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
+        let next = handoff.catalog_after(&current, recorded)?;
+        if recorded.is_none() {
+            state
+                .history_archive
+                .claims
+                .get_mut(&manifest.publication_id())
+                .expect("original claim locked")
+                .catalog_generation = Some(next.generation());
+            state
+                .history_archive
+                .catalogs
+                .insert(resource, next.clone());
+        }
+        Ok(next)
+    }
+
     async fn claim_history_archive_publication(
         &self,
         request: HistoryArchivePublicationRequest,
@@ -378,6 +457,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             RetainedPublication {
                 request: request.clone(),
                 verified_manifest_digest: None,
+                catalog_generation: None,
             },
         );
         drop(state);

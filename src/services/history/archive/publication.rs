@@ -8,15 +8,16 @@ use hubuum_artifacts::{
 use hubuum_budget::ByteLimit;
 use hubuum_storage_core::{
     ExecutionStorage, HISTORY_ARCHIVE_PUBLICATION_BYTES, HistoryArchiveCapture,
-    HistoryArchiveEncodedArtifactIntent, HistoryArchiveExecutionPermit,
-    HistoryArchivePublicationClaim, HistoryArchivePublicationManifest,
-    HistoryArchivePublicationRequest, HistoryArchiveStorage,
+    HistoryArchiveCatalog, HistoryArchiveCatalogHandoff, HistoryArchiveEncodedArtifactIntent,
+    HistoryArchiveExecutionPermit, HistoryArchivePublicationClaim,
+    HistoryArchivePublicationManifest, HistoryArchivePublicationRequest, HistoryArchiveStorage,
 };
 
 use crate::errors::ApiError;
 use crate::services::artifacts::error as artifact_error;
 use crate::services::history::segments::{
-    BLOCK_BYTES, SegmentRecord, SegmentScope, VersionInterval, encode_claimed_record,
+    BLOCK_BYTES, RetainedHistorySegment, SegmentRecord, SegmentScope, VersionInterval,
+    encode_claimed_record,
 };
 use crate::storage::StorageHandle;
 
@@ -103,15 +104,6 @@ impl ClaimedFilesystemHistory {
     async fn original_capture(&self) -> Result<HistoryArchiveCapture, ApiError> {
         let manifest = self.claim.manifest();
         let permit = self.claim.permit();
-        let catalog = self
-            .storage
-            .history_archive_catalog(manifest.identity().resource(), permit)
-            .await?;
-        if catalog.generation() != manifest.generation() {
-            return Err(ApiError::Conflict(
-                "History archive catalog changed during staging".into(),
-            ));
-        }
         let capture = self
             .storage
             .history_archive_capture(manifest.capture(), manifest.principal(), permit)
@@ -119,6 +111,104 @@ impl ClaimedFilesystemHistory {
             .ok_or_else(|| ApiError::Gone("Claimed history capture is unavailable".into()))?;
         manifest.validate_capture(&capture, permit, Utc::now())?;
         Ok(capture)
+    }
+
+    /// Make the verified filesystem copy queryable. A failed catalog transaction leaves the
+    /// original claim charged and the primary version intact. The same live claim can retry
+    /// after provider publication or after loss of the catalog commit response.
+    pub async fn handoff(
+        &self,
+        store: &FilesystemArtifactStore,
+    ) -> Result<HistoryArchiveCatalog, ApiError> {
+        let permit = self.claim.permit();
+        let scope = permit.reenter_scope(&self.storage.current_execution_scope())?;
+        self.storage
+            .run_in_scope_send(scope, async {
+                let capture = self.original_capture().await?;
+                let intent =
+                    ArtifactCreationIntent::decode(self.claim.request().intent().encoded())
+                        .map_err(artifact_error)?;
+                let OwnedArtifactResolution::Established {
+                    artifact: receipt,
+                    phase,
+                } = store
+                    .resolve_owned(&intent)
+                    .await
+                    .map_err(|error| artifact_error(error.into()))?
+                else {
+                    return Err(ApiError::Conflict(
+                        "Original filesystem archive is missing".into(),
+                    ));
+                };
+                let published = match phase {
+                    OwnedArtifactPhase::Sealed => None,
+                    OwnedArtifactPhase::Published(reference) => Some(reference),
+                    _ => {
+                        return Err(ApiError::Conflict(
+                            "Original filesystem archive is not sealed".into(),
+                        ));
+                    }
+                };
+                let location = intent.identity().clone();
+                let limits = intent.limits();
+                let (capture, manifest) = tokio::task::spawn_blocking(move || {
+                    let (_, manifest) = encode_attempt(location, limits, &capture)?;
+                    Ok::<_, ApiError>((capture, manifest))
+                })
+                .await
+                .map_err(|_| {
+                    ApiError::ServiceUnavailable("History segment encoding was interrupted".into())
+                })??;
+                let verified = verify(&receipt.session(store), &manifest)
+                    .await
+                    .map_err(artifact_error)?;
+                let reference = if let Some(reference) = published {
+                    reference
+                } else {
+                    self.storage
+                        .checkpoint_verified_history_archive(
+                            self.claim.verified_checkpoint(&verified)?,
+                        )
+                        .await?;
+                    store
+                        .publish_owned(&receipt, &verified)
+                        .await
+                        .map_err(|error| artifact_error(error.into()))?
+                };
+                if reference != verified.reference() {
+                    return Err(ApiError::Conflict(
+                        "Filesystem publication differs from verified history".into(),
+                    ));
+                }
+                let mut budget = ByteLimit::new(HISTORY_ARCHIVE_PUBLICATION_BYTES as usize).start();
+                let segment = RetainedHistorySegment::open(store, &reference, &mut budget)
+                    .await
+                    .map_err(artifact_error)?;
+                let identity = self.claim.manifest().identity();
+                if segment.record_count() != 1
+                    || segment.scope()
+                        != &SegmentScope::new(capture.selection().family(), identity.resource())
+                    || segment
+                        .exact(store, identity.resource(), identity.version(), &mut budget)
+                        .await
+                        .map_err(artifact_error)?
+                        .is_none()
+                {
+                    return Err(ApiError::Conflict(
+                        "Published archive cannot resolve the claimed version".into(),
+                    ));
+                }
+                let handoff = HistoryArchiveCatalogHandoff::from_published(
+                    &self.claim,
+                    &capture,
+                    &verified,
+                    &reference,
+                    segment.format_version(),
+                    Utc::now(),
+                )?;
+                Ok(self.storage.handoff_history_archive(handoff).await?)
+            })
+            .await
     }
 
     pub async fn seal(
@@ -130,6 +220,16 @@ impl ClaimedFilesystemHistory {
         permit.validate_scope(&scope)?;
         self.storage
             .run_in_scope_send(scope, async {
+                let manifest = self.claim.manifest();
+                let catalog = self
+                    .storage
+                    .history_archive_catalog(manifest.identity().resource(), permit)
+                    .await?;
+                if catalog.generation() != manifest.generation() {
+                    return Err(ApiError::Conflict(
+                        "History archive catalog changed during staging".into(),
+                    ));
+                }
                 let capture = self.original_capture().await?;
                 let intent =
                     ArtifactCreationIntent::decode(self.claim.request().intent().encoded())
@@ -137,7 +237,7 @@ impl ClaimedFilesystemHistory {
                 let location = intent.identity().clone();
                 let limits = intent.limits();
                 let (bytes, manifest) =
-                    tokio::task::spawn_blocking(move || encode_attempt(location, limits, capture))
+                    tokio::task::spawn_blocking(move || encode_attempt(location, limits, &capture))
                         .await
                         .map_err(|_| {
                             ApiError::ServiceUnavailable(
@@ -225,7 +325,7 @@ impl ClaimedFilesystemHistory {
 fn encode_attempt(
     location: ArtifactIdentity,
     limits: ArtifactLimits,
-    capture: HistoryArchiveCapture,
+    capture: &HistoryArchiveCapture,
 ) -> Result<(Vec<u8>, ArtifactManifest), ApiError> {
     let row = capture
         .hot()

@@ -48,7 +48,7 @@ pub(super) async fn claim_on(
            ON c.publication_id=p.id AND c.publication_ownership=p.ownership_token
            AND c.id=a.producer_id AND c.ownership_token=a.producer_ownership
          JOIN hubuum_control.history_archive_captures h ON h.id=a.capture_id
-         WHERE p.id=$1 AND p.kind='archive_read' AND p.producer_assigned AND p.producer_count=1
+         WHERE p.id=$1 AND a.catalog_generation IS NULL AND p.kind='archive_read' AND p.producer_assigned AND p.producer_count=1
            AND NOT c.retired AND c.publication_claimed AND h.publication_claimed
            AND p.isolation IS NOT NULL AND p.incarnation<>$2
            AND p.runtime_id=(h.material->>'runtime')::uuid

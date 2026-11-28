@@ -150,6 +150,16 @@ errors do not establish authorized coverage. Error display/debug and transport
 serialization omit these facts. This does not establish a publication fence or
 activate the service alongside retained online expiry.
 
+## Publishing a claimed filesystem copy
+
+The filesystem producer reopens the published segment and reads the original
+version by identity before registering the file in the catalog. New captures
+can select that location once the catalog transaction commits. Existing captures
+retain their original inputs. If the transaction rolls back after the file was
+published, the live producer can retry with the same file and claim. If only
+the commit response was lost, the retry returns the recorded generation.
+The primary row and the producer's reservation stay in place through handoff.
+
 ## Synchronizing runtime migrations
 
 Apply `2026-11-11-000001_archive_runtime_compatibility` after bringing the runtime

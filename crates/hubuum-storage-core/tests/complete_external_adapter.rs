@@ -2824,6 +2824,12 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
     ) -> Result<(), StorageError> {
         fixture_result()
     }
+    async fn handoff_history_archive(
+        &self,
+        handoff: HistoryArchiveCatalogHandoff<'_>,
+    ) -> Result<HistoryArchiveCatalog, StorageError> {
+        fixture_result()
+    }
     async fn claim_history_archive_publication(
         &self,
         request: HistoryArchivePublicationRequest,

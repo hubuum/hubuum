@@ -16,6 +16,11 @@ The normative semantics of that Rust surface are documented in the
 [storage contract](../storage_boundary/contract.md). The Rust declarations,
 semantic coverage inventory, and contract documentation must change together.
 
+SDK 0.20 adds `HistoryArchiveStorage::handoff_history_archive`. Implement the
+catalog append and claim receipt as one transaction. Retry requires the
+original verified file and the receipt for that generation. See the
+[storage adapter guide](../storage_adapter_sdk.md#unreleased-producer-slot-contract).
+
 SDK 0.19 adds required `HistoryArchiveStorage` to `QueryStorage`. Implement
 persisted collection-history catalogs, bounded captures and immutable pins under
 original registered Legacy owners. See the

@@ -1041,6 +1041,12 @@ pub trait HistoryArchiveStorage: Send + Sync {
         &self,
         checkpoint: HistoryArchiveVerifiedCheckpoint<'_>,
     ) -> Result<(), StorageError>;
+    /// Publish one verified owned copy and record the resulting catalog generation on its
+    /// original claim in the same transaction. The source and reservation remain retained.
+    async fn handoff_history_archive(
+        &self,
+        handoff: HistoryArchiveCatalogHandoff<'_>,
+    ) -> Result<HistoryArchiveCatalog, StorageError>;
     async fn claim_history_archive_publication(
         &self,
         request: HistoryArchivePublicationRequest,
@@ -1089,8 +1095,8 @@ pub use execution::{
 mod publication;
 pub use publication::{
     HISTORY_ARCHIVE_PUBLICATION_BYTES, HISTORY_ARCHIVE_PUBLICATION_MANIFEST_BYTES,
-    HistoryArchivePublicationClaim, HistoryArchivePublicationManifest,
-    HistoryArchiveVerifiedCheckpoint,
+    HistoryArchiveCatalogHandoff, HistoryArchivePublicationClaim,
+    HistoryArchivePublicationManifest, HistoryArchiveVerifiedCheckpoint,
 };
 
 mod artifact_intent;

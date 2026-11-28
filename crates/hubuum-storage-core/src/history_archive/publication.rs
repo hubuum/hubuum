@@ -359,3 +359,80 @@ impl HistoryArchiveVerifiedCheckpoint<'_> {
         &self.manifest_digest
     }
 }
+
+/// A published provider reference verified against the fixed output and original capture.
+/// Construct this after the provider has published the owned attempt and its reader has
+/// reopened the same reference. Only the storage transaction can install the descriptor.
+pub struct HistoryArchiveCatalogHandoff<'a> {
+    checkpoint: HistoryArchiveVerifiedCheckpoint<'a>,
+    descriptor: HistoryArchiveDescriptor,
+}
+
+impl<'a> HistoryArchiveCatalogHandoff<'a> {
+    pub fn from_published(
+        claim: &'a HistoryArchivePublicationClaim,
+        capture: &HistoryArchiveCapture,
+        verified: &VerifiedArtifact,
+        reference: &ArtifactReference,
+        format_version: u16,
+        now: DateTime<Utc>,
+    ) -> Result<Self, StorageError> {
+        claim
+            .manifest()
+            .validate_capture(capture, claim.permit(), now)?;
+        let checkpoint = claim.verified_checkpoint(verified)?;
+        if capture.archive().is_some() || reference != &verified.reference() {
+            return Err(StorageError::conflict(
+                "Archive handoff differs from the original attempt",
+            ));
+        }
+        let row = capture
+            .hot()
+            .ok_or_else(|| StorageError::unavailable("Original archive row is missing"))?;
+        let descriptor =
+            HistoryArchiveDescriptor::new(row, Vec::new(), format_version, reference.clone())?;
+        Ok(Self {
+            checkpoint,
+            descriptor,
+        })
+    }
+
+    pub const fn checkpoint(&self) -> &HistoryArchiveVerifiedCheckpoint<'a> {
+        &self.checkpoint
+    }
+
+    pub const fn descriptor(&self) -> &HistoryArchiveDescriptor {
+        &self.descriptor
+    }
+
+    /// A retry may observe only the generation recorded for this claim and its exact member.
+    pub fn catalog_after(
+        &self,
+        current: &HistoryArchiveCatalog,
+        recorded: Option<HistoryArchiveCatalogGeneration>,
+    ) -> Result<HistoryArchiveCatalog, StorageError> {
+        let manifest = self.checkpoint.claim().manifest();
+        let member = current
+            .versions()
+            .iter()
+            .find(|item| item.identity() == manifest.identity());
+        if let Some(generation) = recorded {
+            if current.resource() == manifest.identity().resource()
+                && current.generation() == generation
+                && manifest.generation().value().checked_add(1) == Some(generation.value())
+                && member == Some(&self.descriptor)
+            {
+                return Ok(current.clone());
+            }
+            return Err(StorageError::conflict(
+                "Archive handoff receipt differs from the current catalog",
+            ));
+        }
+        if member.is_some() || current.resource() != manifest.identity().resource() {
+            return Err(StorageError::conflict(
+                "Claimed archive version already has a location or belongs to another resource",
+            ));
+        }
+        current.publish(manifest.generation(), vec![self.descriptor.clone()])
+    }
+}
