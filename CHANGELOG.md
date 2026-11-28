@@ -456,6 +456,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- New online history expiry audit records hash the documented v1 membership
+  bytes. Each copy-removal record identifies the exact version removed from
+  that collection. Older protected intents replay their original audit records.
+  **Breaking control-format change.** Upgrade server writers and recovery tools
+  together before admitting new expiry batches. Older binaries cannot read the
+  new intent encoding field.
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility

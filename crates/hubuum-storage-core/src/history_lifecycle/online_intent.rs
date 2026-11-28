@@ -82,12 +82,22 @@ impl HistoryExpiryCancellation {
     }
 }
 
+/// Stored with the intent so replay reproduces already committed audit rows.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ExpiryMembershipEncoding {
+    CanonicalV1,
+}
+
 /// Retain membership after cancellation, changed policy, holds and physical
 /// completion. Restored descendants remain excluded by immutable UUIDs.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "IntentInput")]
 pub struct HistoryExpiryIntent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    membership_encoding: Option<ExpiryMembershipEncoding>,
     manifest: HistoryExpiryManifest,
     cancellation: Option<HistoryExpiryCancellation>,
     removals: Vec<HistoryExpiryRemovalReceipt>,
@@ -95,6 +105,7 @@ pub struct HistoryExpiryIntent {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IntentInput {
+    membership_encoding: Option<ExpiryMembershipEncoding>,
     manifest: HistoryExpiryManifest,
     cancellation: Option<HistoryExpiryCancellation>,
     removals: Vec<HistoryExpiryRemovalReceipt>,
@@ -132,6 +143,7 @@ impl TryFrom<IntentInput> for HistoryExpiryIntent {
             previous = Some(identity);
         }
         Ok(Self {
+            membership_encoding: value.membership_encoding,
             manifest: value.manifest,
             cancellation: value.cancellation,
             removals: value.removals,
@@ -141,10 +153,17 @@ impl TryFrom<IntentInput> for HistoryExpiryIntent {
 impl HistoryExpiryIntent {
     pub fn new(manifest: HistoryExpiryManifest) -> Self {
         Self {
+            membership_encoding: Some(ExpiryMembershipEncoding::CanonicalV1),
             manifest,
             cancellation: None,
             removals: Vec::new(),
         }
+    }
+    pub(super) const fn canonical_membership(&self) -> bool {
+        matches!(
+            self.membership_encoding,
+            Some(ExpiryMembershipEncoding::CanonicalV1)
+        )
     }
     pub const fn identity(&self) -> Uuid {
         self.manifest.identity()
@@ -248,7 +267,8 @@ impl HistoryExpiryIntent {
         Ok(next)
     }
     pub fn covers(&self, required: &Self) -> bool {
-        self.manifest == required.manifest
+        self.membership_encoding == required.membership_encoding
+            && self.manifest == required.manifest
             && required
                 .cancellation
                 .as_ref()
@@ -261,7 +281,8 @@ impl HistoryExpiryIntent {
     /// Merge compatible descendants without losing newer local outcomes. Two
     /// contradictory original receipts or cancellation facts fail closed.
     pub fn merge(&self, required: &Self) -> Result<Self, StorageValidationError> {
-        if self.manifest != required.manifest
+        if self.membership_encoding != required.membership_encoding
+            || self.manifest != required.manifest
             || matches!((&self.cancellation, &required.cancellation), (Some(local), Some(other)) if local != other)
             || self.removals.iter().any(|local| {
                 required

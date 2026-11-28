@@ -236,6 +236,13 @@ that complete immutable manifest; a single partial page cannot verify its
 whole-manifest digest. The shared complete two-member example includes the
 matching SHA-256 and length.
 
+Online expiry pins the encoding when admitting a batch. A new removal receipt
+binds its membership to the removed resource/version pair, the historical
+collection and the removal operation. Earlier online intents have no encoding
+field. Recovery reproduces their original sorted JSON batch digests, including
+on a single-copy removal. Those historical digests cannot verify a v1 page.
+Upgrade writers and recovery tools together before admitting a new batch.
+
 ## Atomicity and recovery
 
 Each complete backend must implement an operation-shaped lifecycle transition

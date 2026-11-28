@@ -1,7 +1,7 @@
+use crate::lifecycle_membership::canonical_membership;
 use chrono::{DateTime, Utc};
 use hubuum_events_core::{Action, ActorKind, AuditDocument, EntityType, EventId, NewEvent};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use uuid::Variant;
 
@@ -279,14 +279,11 @@ impl DeletionAudit {
             .values()
             .next()
             .ok_or_else(|| invalid("Missing audited copy"))?;
-        let target = binding.target();
-        let membership_bytes = format!(
-            "hubuum-lifecycle-membership-v1\n{}\n{}\n{}\n{}\t{}\n",
+        let membership = canonical_membership(
             self.membership,
             self.collection,
             operation,
-            target.resource(),
-            target.version()
+            vec![binding.target()],
         );
         let document = AuditDocument::builder("Lifecycle erasure state changed")
             .metadata(json!({"lifecycle": {
@@ -304,10 +301,7 @@ impl DeletionAudit {
                 "attribution": {"actor_principal_uuid": null, "initiator_principal_uuid": null, "trigger": "manual"},
                 "authority": {"policy_id": null, "policy_revision": null, "review_id": null, "hold_generation": null, "deletion_generation": intent.generation.to_string()},
                 "copies": {"source_tier": "hot", "destination_tier": null, "destination_id": null, "artifact_id": null, "source_destination_id": null, "source_artifact_id": null},
-                "evidence": {"membership": {"membership_id": self.membership, "format_version": 1,
-                    "sha256": Sha256::digest(membership_bytes.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>(), "count": 1,
-                    "encoded_bytes": membership_bytes.len(), "expires_at": null, "retention": "control_lineage"},
-                    "verification_id": null, "receipt_id": operation},
+                "evidence": {"membership": membership, "verification_id": null, "receipt_id": operation},
                 "delivery": null
             }}))
             .try_build()

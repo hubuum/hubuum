@@ -40,6 +40,7 @@ mod history;
 mod history_archive;
 pub use history_archive::*;
 mod history_lifecycle;
+mod lifecycle_membership;
 pub use history_lifecycle::*;
 mod identity;
 mod identity_operations;
