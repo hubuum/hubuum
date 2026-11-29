@@ -20,6 +20,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
   a file. Existing backup digest headers remain available.
 
+- The internal collection history service can read exact versions and as-of
+  snapshots from a registered Unix filesystem archive. Set
+  `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM` to its destination UUID and private
+  directory, joined by `=`. Only published copies are readable.
+
 - **Breaking storage SDK 0.20 change.** Complete adapters must implement
   `history_archive_copy_history` for privileged erasure review. This replaces
   the unreleased `history_archive_pinned_copies` method and metric label.
@@ -27,11 +32,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   replacement preserve the immutable location of each former copy, including
   copies never held by queries. Pass the resource catalog from the same snapshot
   to the copy-history constructors. Pass pending publication commitments to
-  `HistoryArchiveCopyHistory::from_sources` from the same snapshot. Operators receive the current generation and
-  location together with all distinct recorded locations. Stop API and worker processes, back up the
-  database, apply the archive migrations, reconcile grants and start matching
-  writers. Roll forward once displaced locations are recorded. The migrations
-  cannot reconstruct locations lost before installation.
+  `HistoryArchiveCopyHistory::from_sources` from the same snapshot. Operators
+  receive the current generation, current location and all distinct recorded
+  locations. Stop API and worker processes, back up the database, apply
+  `2026-11-29-000002_archive_copy_inventory`, reconcile grants and start matching
+  writers. Roll forward once displaced locations are recorded. Inventory coverage
+  begins when the migration is installed.
 
 - Offline recovery can reconcile an interrupted filesystem archive publication
   against its original private root and committed v2 intent, including a crash
@@ -305,10 +311,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Task submissions use less temporary memory when hashing large JSON requests.
+  Existing idempotency keys and stored request hashes continue to work.
+
 - **Breaking for older experimental archive readers.** New history segments use
-  a compact v2 index and 64 KiB blocks to reduce cold exact and as-of reads.
-  Upgrade all archive readers and recovery tools before publishing v2 segments.
-  Existing v1 segments remain readable without conversion.
+  64 KiB blocks and a v3 index. Only the fixed-width index is compressed.
+  Upgrade every archive reader and recovery tool before publishing v3 segments.
+  Readers continue to open the JSON v1 and fixed-width v2 formats.
 
 - Opening a retained history segment now reuses verified header and footer
   blocks while loading the index. Each new open and each subsequent record
@@ -476,6 +485,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Archive catalog publication rejects a batch that gives one history version
+  conflicting formats or locations. Both adapters preserve the previous catalog
+  and generation when they reject the batch.
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility
