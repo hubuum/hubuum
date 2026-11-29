@@ -749,6 +749,65 @@ mod tests {
 
     #[rstest]
     #[actix_web::test]
+    async fn template_export_worker_renders_a_same_collection_fragment(
+        #[future(awt)] test_context: TestContext,
+    ) {
+        let context = test_context;
+        let classes = create_test_classes(&context, "export_worker_fragment").await;
+        let class = &classes[0];
+        NewExportTemplate {
+            collection_id: class.collection_id,
+            name: "footer.txt".into(),
+            description: String::new(),
+            content_type: ExportContentType::TextPlain,
+            template: "from the collection fragment".into(),
+            kind: ExportTemplateKind::Fragment,
+            scope_kind: None,
+            class_id: None,
+            default_query: None,
+            include: None,
+            relation_context: None,
+            default_missing_data_policy: None,
+            default_limits: None,
+        }
+        .save_without_events(&context.pool)
+        .await
+        .unwrap();
+        let template = create_template(
+            &context.pool,
+            class.collection_id,
+            class.id,
+            ExportScopeKind::ObjectsInClass,
+            "with-footer",
+            ExportContentType::TextPlain,
+            r#"{% include "footer.txt" %}"#,
+        )
+        .await;
+        let accepted = post_request_with_headers(
+            &context.pool,
+            &context.admin_token,
+            &format!("/api/v1/export-templates/{template}/exports"),
+            &serde_json::json!({}),
+            vec![],
+        )
+        .await;
+        let task: TaskResponse =
+            test::read_body_json(assert_response_status(accepted, StatusCode::ACCEPTED).await)
+                .await;
+        wait_for_task(&context, task.id, &[TaskStatus::Succeeded]).await;
+        let output = get_request(
+            &context.pool,
+            &context.admin_token,
+            &format!("/api/v1/exports/{}/output", task.id),
+        )
+        .await;
+        let bytes = test::read_body(assert_response_status(output, StatusCode::OK).await).await;
+        assert_eq!(&bytes[..], b"from the collection fragment");
+        cleanup(&classes).await;
+    }
+
+    #[rstest]
+    #[actix_web::test]
     async fn test_export_output_stays_stable_after_template_and_data_changes(
         #[future(awt)] test_context: TestContext,
     ) {

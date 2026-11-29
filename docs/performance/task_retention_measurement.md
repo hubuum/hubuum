@@ -130,6 +130,16 @@ original overall timeout/pass limit. Contention delays remain part of observed
 expiry lag; no source deadline or measurement window is renewed. Key mismatches,
 recovery-required outcomes and other failures still stop the run.
 
+Every database scan records the first time it sees each admitted task's detail
+rows or receipt absent, including scans followed by a busy administrator status
+check. The raw lifetimes retain those query-completion upper bounds alongside the
+first independently verified observations. For details and receipts separately,
+`physical_absence` reports the distribution of these lags in the steady window,
+the number of eligible identities whose absence was never observed, and the time
+between the two observations for each matched identity. A long gap can include
+checkpoint publication, lock contention, and sampling intervals. The 60-second
+acceptance check still uses the independently verified observations.
+
 Application startup also retries only an exited process whose exact fatal
 diagnostic identifies repository-lock contention, for at most 30 seconds from
 the original startup attempt. Every restart and total elapsed time is retained
