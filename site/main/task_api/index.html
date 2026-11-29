@@ -5169,7 +5169,10 @@ class rebuild endpoint.</p>
 <p>Access rules:</p>
 <ul>
 <li>the submitting user can view the task</li>
-<li>admins can view any task</li>
+<li>unscoped administrators can view any task under local authorization</li>
+<li>a scoped token can read only tasks submitted by its principal, subject to
+  the configured policy backend and the separate restrictions on schema tasks
+  and output downloads</li>
 </ul>
 <h2 id="task-kinds">Task kinds<a class="headerlink" href="#task-kinds" title="Permanent link">&para;</a></h2>
 <p>Current task kinds:</p>
@@ -5384,7 +5387,9 @@ Restore confirmation itself is outside the generic task cancellation protocol.</
 <p>This returns a paginated list of tasks visible to the caller.</p>
 <p>Visibility rules:</p>
 <ul>
-<li>admins see all tasks</li>
+<li>unscoped administrators see all tasks under local authorization</li>
+<li>scoped credentials list only tasks submitted by their principal, including
+  when an external task-read policy grants broader access</li>
 <li>non-admin users automatically see only their own tasks; no <code>submitted_by</code> parameter is needed or effective</li>
 </ul>
 <p>Example response:</p>
