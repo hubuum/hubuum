@@ -12,9 +12,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A filesystem archive transfer can release its producer, capture pin and
   reservation while the server is running. The published file and primary
   history remain available. **Breaking storage SDK 0.20 change.** Implement
-  `complete_history_archive_handoff`, apply the live completion migration
-  offline and refresh runtime grants before deploying producers. Once a live
-  completion is recorded, schema recovery requires rolling forward.
+  `complete_history_archive_handoff`. Apply the consolidated migration
+  `2026-11-29-000001_filesystem_archive_handoffs` offline and refresh runtime
+  grants before deploying producers. Once a live completion is recorded,
+  schema recovery requires rolling forward.
 
 - Offline control recovery can settle a filesystem archive handoff after the
   producer stops. It verifies the original published bytes, preserves primary
@@ -27,6 +28,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Backup and export downloads include the exact `Content-Length` and an RFC 9530
   SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
   a file. Existing backup digest headers remain available.
+
+- The internal collection history service can read exact versions and as-of
+  snapshots from a registered Unix filesystem archive. Set
+  `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM` to its destination UUID and private
+  directory, joined by `=`. Only published copies are readable.
 
 - **Breaking storage SDK 0.20 change.** Complete adapters must implement
   `handoff_history_archive`. Deploy the claim-receipt migration and update
@@ -313,10 +319,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Task submissions use less temporary memory when hashing large JSON requests.
+  Existing idempotency keys and stored request hashes continue to work.
+
 - **Breaking for older experimental archive readers.** New history segments use
-  a compact v2 index and 64 KiB blocks to reduce cold exact and as-of reads.
-  Upgrade all archive readers and recovery tools before publishing v2 segments.
-  Existing v1 segments remain readable without conversion.
+  64 KiB blocks and a v3 index. Only the fixed-width index is compressed.
+  Upgrade every archive reader and recovery tool before publishing v3 segments.
+  Readers continue to open the JSON v1 and fixed-width v2 formats.
 
 - Opening a retained history segment now reuses verified header and footer
   blocks while loading the index. Each new open and each subsequent record
@@ -484,9 +493,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Archive catalog publication rejects a batch that gives one history version
+  conflicting formats or locations. Both adapters preserve the previous catalog
+  and generation when they reject the batch.
+
 - A filesystem archive producer can retry a committed handoff after later catalog
-  updates if the catalog still contains its verified copy. Apply the handoff
-  replay migration and refresh the runtime role grants before upgrading producers.
+  updates if the catalog still contains its verified copy.
 
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.

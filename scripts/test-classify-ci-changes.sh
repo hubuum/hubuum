@@ -132,8 +132,8 @@ for policy_storage_input in crates/hubuum-storage-postgres/tests/history_lifecyc
 done
 
 for checkpoint_input in \
-  crates/hubuum-storage-postgres/migrations/2026-11-28-000004_verified_archive_checkpoint/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-28-000004_verified_archive_checkpoint/down.sql; do
+  crates/hubuum-storage-postgres/migrations/2026-11-29-000001_filesystem_archive_handoffs/up.sql \
+  crates/hubuum-storage-postgres/migrations/2026-11-29-000001_filesystem_archive_handoffs/down.sql; do
   checkpoint_output="$(bash "$classifier" "$checkpoint_input")"
   assert_flag "$checkpoint_output" rust true
   assert_flag "$checkpoint_output" container true
@@ -292,10 +292,12 @@ done
 assert_flag "$(bash "$classifier" new-build-input.bin)" regex_fuzz true
 
 for corpus_path in .gitattributes test-corpora/comprehensive.json test-corpora/comprehensive.manifest.json \
+  tests/python/integration/api_admission.py \
   test-corpora/recipe.json test-corpora/README.md tests/python/integration/corpus.py tests/python/unit/tooling/test_corpus.py \
   docs/assets/atlas/atlas.import.json docs/assets/atlas/atlas.backup.json \
   docs/assets/atlas/atlas.manifest.json docs/getting-started/example-dataset.md \
-  tests/python/integration/atlas.py tests/python/unit/tooling/test_atlas.py; do
+  tests/python/integration/atlas.py tests/python/unit/tooling/test_atlas.py \
+  tests/python/integration/task_reconnect.py; do
   corpus_output="$(bash "$classifier" "$corpus_path")"
   assert_flag "$corpus_output" code true
   assert_flag "$corpus_output" container true
