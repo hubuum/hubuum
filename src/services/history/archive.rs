@@ -1,7 +1,9 @@
 //! Inactive public-path, collection-only query service. A caller must already
 //! own a registered Legacy runtime; this module never advertises online expiry.
 use chrono::{DateTime, Utc};
-use hubuum_artifacts::ArtifactError;
+use std::sync::Arc;
+
+use hubuum_artifacts::{ArtifactError, ArtifactStore};
 use hubuum_budget::ByteLimit;
 use hubuum_domain::{CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity};
 use hubuum_storage_core::{
@@ -12,6 +14,7 @@ use hubuum_storage_core::{
     LogicalIdentityStorage, StorageAuthorizationResource, StorageAuthorizationResourceKey,
     StorageAuthorizationResourcesQuery, StorageBackupHistorySection, StorageErrorKind,
     StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
+    StorageRecordIdentity,
 };
 use tracing::{Instrument, instrument::WithSubscriber};
 use uuid::Uuid;
@@ -73,6 +76,7 @@ pub struct HistoryArchiveQuery {
     permit: HistoryArchiveExecutionPermit,
     owner: HistoryArchiveExecutionOwner,
     storage: StorageHandle,
+    archive_reader: Option<Arc<dyn ArtifactStore>>,
 }
 
 async fn principal<S: AuthzSubject + ?Sized>(
@@ -201,7 +205,8 @@ impl HistoryArchiveQuery {
                     selection,
                     catalog.generation(),
                     request.available_until,
-                );
+                )
+                .for_retained_read();
                 let capture = match storage
                     .capture_history_archive(capture_request.clone(), &permit)
                     .await
@@ -271,6 +276,10 @@ impl HistoryArchiveQuery {
                     permit: permit.clone(),
                     owner,
                     storage: storage.clone(),
+                    archive_reader: capture.archive().map(|descriptor| {
+                        context
+                            .history_archive_store(descriptor.location().identity().destination())
+                    }),
                 };
                 // Configured authorization may outlive the original runtime or
                 // application fence. Never admit a handle using stale authority.
@@ -390,7 +399,9 @@ impl HistoryArchiveQuery {
                     Err(error) => return Err(error.into()),
                 };
                 let descriptor = capture.archive().expect("captured pin");
-                let store = self.storage.artifact_store();
+                let store = self.archive_reader.as_ref().ok_or_else(|| {
+                    ApiError::ServiceUnavailable("Captured archive destination unavailable".into())
+                })?;
                 let mut budget = ByteLimit::new(ATTEMPT_BYTES).start();
                 let read = async {
                     let segment = RetainedHistorySegment::open(
@@ -421,22 +432,19 @@ impl HistoryArchiveQuery {
                         .ok_or_else(|| {
                             ArtifactError::Corrupt("Pinned archive version missing".into())
                         })?;
-                    let expected = capture.hot().ok_or_else(|| {
-                        ArtifactError::Corrupt("Pinned primary capture missing".into())
-                    })?;
-                    if record.payload() != expected.payload()
-                        || record.dependencies() != descriptor.dependencies()
-                        || record.interval().valid_from() != expected.valid_from()
-                        || Some(record.interval().valid_to()) != expected.valid_to()
-                        || !descriptor.matches_row(expected).map_err(|_| {
-                            ArtifactError::Corrupt("Pinned version commitment invalid".into())
-                        })?
-                    {
-                        return Err(ArtifactError::Corrupt(
-                            "Pinned archive differs from captured version".into(),
-                        ));
-                    }
-                    Ok(expected.clone())
+                    let (interval, dependencies, payload) = record.into_parts();
+                    capture
+                        .resolve_retained_row(
+                            StorageRecordIdentity::new(interval.resource(), interval.version()),
+                            interval.valid_from()..interval.valid_to(),
+                            &dependencies,
+                            payload,
+                        )
+                        .map_err(|_| {
+                            ArtifactError::Corrupt(
+                                "Pinned archive differs from captured version".into(),
+                            )
+                        })
                 }
                 .await;
                 charged = budget.used();

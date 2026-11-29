@@ -31,52 +31,65 @@ static ARCHIVE_METRICS: LazyLock<()> =
 // rather than the database later used for destructive restore certification.
 #[cfg(feature = "integration-test-support")]
 async fn with_overflow_backend(test: impl for<'a> AsyncFn(&'a mut TestContext)) {
-    let _guard = crate::test_support::RESTORE_TEST_LOCK.lock().await;
+    let runtime_url = crate::test_support::archive_test_runtime_database_url();
     for kind in [StorageBackendKind::Memory, StorageBackendKind::Postgres] {
-        let owner_url = crate::test_support::archive_test_migration_database_url();
-        let target = hubuum_storage_postgres::test_support::IsolatedRestoreTarget::new(
-            &owner_url,
-            &hubuum_storage_postgres::test_support::integration_test_database_url(),
-        )
+        with_isolated_archive_backend(kind, &runtime_url, &test).await;
+    }
+}
+
+#[cfg(feature = "integration-test-support")]
+async fn with_isolated_archive_backend(
+    kind: StorageBackendKind,
+    runtime_url: &str,
+    test: impl for<'a> AsyncFnOnce(&'a mut TestContext),
+) {
+    let _guard = crate::test_support::RESTORE_TEST_LOCK.lock().await;
+    let owner_url = crate::test_support::archive_test_migration_database_url();
+    let target = hubuum_storage_postgres::test_support::IsolatedRestoreTarget::new(
+        &owner_url,
+        &hubuum_storage_postgres::test_support::integration_test_database_url(),
+    )
+    .unwrap();
+    let owner_pool = crate::test_support::postgres_test_pool_with_timeout(
+        &owner_url,
+        8,
+        crate::config::DEFAULT_DB_STATEMENT_TIMEOUT_MS,
+    );
+    let fixture = crate::test_support::RestoreContractFixture::new(kind, owner_pool.clone())
+        .await
         .unwrap();
-        let owner_pool = crate::test_support::postgres_test_pool_with_timeout(
-            &owner_url,
-            8,
-            crate::config::DEFAULT_DB_STATEMENT_TIMEOUT_MS,
-        );
-        let fixture = crate::test_support::RestoreContractFixture::new(kind, owner_pool.clone())
+    let backend = match kind {
+        StorageBackendKind::Memory => fixture.storage().clone(),
+        StorageBackendKind::Postgres => {
+            let pool = crate::test_support::postgres_test_pool_with_timeout(
+                runtime_url,
+                8,
+                crate::config::DEFAULT_DB_STATEMENT_TIMEOUT_MS,
+            );
+            crate::storage::StorageHandle::postgres(pool)
+        }
+    };
+    let result = AssertUnwindSafe(TestContext::run(backend, async |ctx| {
+        let outcome = AssertUnwindSafe(test(ctx)).catch_unwind().await;
+        if kind == StorageBackendKind::Postgres {
+            hubuum_storage_postgres::test_support::delete_isolated_history_archive_captures(
+                &owner_pool,
+                &target,
+                ctx.permit.owner().unwrap().id(),
+                ctx.resource,
+            )
             .await
             .unwrap();
-        let backend = match kind {
-            StorageBackendKind::Memory => fixture.storage().clone(),
-            StorageBackendKind::Postgres => {
-                let runtime_url = crate::test_support::archive_test_runtime_database_url();
-                let pool = crate::test_support::postgres_test_pool_with_timeout(
-                    &runtime_url,
-                    8,
-                    crate::config::DEFAULT_DB_STATEMENT_TIMEOUT_MS,
-                );
-                crate::storage::StorageHandle::postgres(pool)
-            }
-        };
-        let result =
-            AssertUnwindSafe(TestContext::run(backend, async |ctx| {
-                let outcome = AssertUnwindSafe(test(ctx)).catch_unwind().await;
-                if kind == StorageBackendKind::Postgres {
-                    hubuum_storage_postgres::test_support::delete_isolated_history_archive_captures(
-                    &owner_pool, &target, ctx.permit.owner().unwrap().id(), ctx.resource,
-                ).await.unwrap();
-                }
-                if let Err(panic) = outcome {
-                    resume_unwind(panic);
-                }
-            }))
-            .catch_unwind()
-            .await;
-        fixture.restore_original().await.unwrap();
-        if let Err(panic) = result {
+        }
+        if let Err(panic) = outcome {
             resume_unwind(panic);
         }
+    }))
+    .catch_unwind()
+    .await;
+    fixture.restore_original().await.unwrap();
+    if let Err(panic) = result {
+        resume_unwind(panic);
     }
 }
 
@@ -526,6 +539,58 @@ async fn catalog_persists_and_service_reads_retained_segment(#[case] as_of: bool
     }
 }
 
+#[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::with_primary_commitment(true)]
+#[case::legacy_full_primary(false)]
+#[actix_web::test]
+async fn retained_read_reconstructs_the_original_large_escaped_description(
+    #[case] has_commitment: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        let description = "δ\n\"\\x".repeat(200_000);
+        ctx.storage
+            .collection_store()
+            .update_collection(
+                ctx.fixture.collection.id(),
+                StorageCollectionUpdate::new(None, Some(description)),
+                &EventContext::system(),
+            )
+            .await
+            .unwrap()
+            .into_value();
+        let row = ctx.closed().await;
+        let descriptor = ctx.descriptor(&row, false, Vec::new()).await;
+        let descriptor = if has_commitment {
+            descriptor
+        } else {
+            let mut legacy = serde_json::to_value(descriptor).unwrap();
+            legacy
+                .as_object_mut()
+                .unwrap()
+                .remove("primary_commitment_v1")
+                .unwrap();
+            serde_json::from_value(legacy).unwrap()
+        };
+        ctx.publish(descriptor).await;
+        let query = ctx
+            .query(HistoryArchivePoint::Exact {
+                version: row.identity().version(),
+            })
+            .await;
+        let result = query
+            .execute(&ctx.context, &ctx.subject, None)
+            .await
+            .unwrap();
+        let view = result
+            .access(&ctx.context, &ctx.subject, None)
+            .await
+            .unwrap();
+        assert_eq!(view.row(), Some(&row));
+    })
+    .await;
+}
+
 #[actix_web::test]
 async fn captured_open_version_is_unchanged_by_later_closure() {
     let _permit = postgres_permit().await;
@@ -682,6 +747,44 @@ async fn empty_coverage_is_distinct_from_missing_history(
                 .unwrap();
             assert_eq!(view.coverage(), expected);
             assert!(view.row().is_none());
+        })
+        .await;
+    }
+}
+
+#[rstest]
+#[case::first_publication(false)]
+#[case::replacement(true)]
+#[actix_web::test]
+async fn conflicting_destinations_leave_the_archive_catalog_unchanged(#[case] existing: bool) {
+    let _permit = postgres_permit().await;
+    for backend in available_backends() {
+        TestContext::run(backend, async |ctx| {
+            let row = ctx.closed().await;
+            let first = ctx.descriptor(&row, false, vec![]).await;
+            let second = ctx.descriptor(&row, false, vec![]).await;
+            let before = if existing {
+                ctx.publish(first.clone()).await
+            } else {
+                HistoryArchiveCatalog::empty(ctx.resource)
+            };
+            let error = ctx
+                .with_archive(ctx.storage.publish_history_archive(
+                    before.generation(),
+                    vec![second, first],
+                    &ctx.archive_permit,
+                ))
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), StorageErrorKind::InvalidInput);
+            let after = ctx
+                .with_archive(
+                    ctx.storage
+                        .history_archive_catalog(ctx.resource, &ctx.archive_permit),
+                )
+                .await
+                .unwrap();
+            assert_eq!(after, before);
         })
         .await;
     }
@@ -1312,3 +1415,9 @@ mod allocation;
 
 #[cfg(all(unix, feature = "integration-test-support"))]
 mod claim_crash;
+
+#[cfg(unix)]
+mod filesystem;
+
+#[cfg(feature = "integration-test-support")]
+mod read_traffic;

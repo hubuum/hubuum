@@ -368,6 +368,25 @@ captured identities, intervals, generation, owner and deadline. Never refresh an
 old permit after external work. Catalog replacement must not rebind existing
 pins. Keep capture/catalog allocations and cumulative physical work bounded.
 
+The shared capture constructor defaults to a full-row snapshot. The collection
+read service opts into `HistoryArchiveCaptureRequest::for_retained_read`. An
+adapter must supply its actual observed primary and preserve the resulting
+capture across reload and read reservation. Use `resolve_retained_row` with the
+verified segment frame to return a pinned archive row. A verified pin has
+historical authorization facts and a SHA-256 commitment, so `hot()` returns
+`None` for that representation. Upgrade readers of persisted query pins before
+admitting compact pins. Publication continues to use full-row snapshots.
+
+For large collection descriptions, `retained_primary_descriptor` identifies
+the one supported entry for which a native projection is valid. The adapter
+can return a normal full row or pass a single snapshot's description digest,
+escaped UTF-8 byte count and projected row to `observe_primary_description`.
+The projected row has an empty description. The returned input preserves the
+bounded historical authorization facts for incomplete coverage, and only an
+observed match can create a verified read pin. Full captures and publication
+must still read the original row. Upgrade exhaustive matches on
+`HistoryArchiveInput` for `ObservedPrimary` and `CorruptPrimary`.
+
 Deploy migrations through `2026-11-19-000001_idle_task_scheduling` and refresh
 runtime function grants before running this server. The archive migrations
 install a protected fixed-true

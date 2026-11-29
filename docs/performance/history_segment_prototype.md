@@ -286,6 +286,194 @@ online state or a different resource distribution can consume this margin.
 All five JSONB totals exceeded the allowance at both sizes. Packed catalog
 storage in this diagnostic is experimental.
 
+## PostgreSQL traffic for a complete collection lookup
+
+The collection archive service exceeded P2 for a 3 MiB description on PostgreSQL
+18.7. Exact lookup received 31,729,712 bytes at p95 against a 5,243,437-byte
+allowance. As-of lookup received 31,729,608 bytes against its 7,340,589-byte
+allowance. Both modes returned the original row with complete coverage.
+
+The fixture published 100 closed revisions of one collection into one v3 segment
+and one packed catalog. It used 98 descriptions of 256 bytes, one of 64 KiB and
+one of 3 MiB. The primary rows stayed present. A collection reader with a native
+group grant requested each selected revision by version and by its original
+interval start. Each lookup created a fresh capture, executed the retained read
+and accessed the result under current authorization. Fixture setup and cleanup
+ran outside the measurement.
+
+A loopback relay counted bytes between the application's runtime-role connection
+pool and PostgreSQL. Reply traffic includes catalog selection, capture,
+permission and fence checks, artifact verification and final access. The
+provider read counter measures the artifact I/O included in this path. The
+diagnostic also emits
+client-to-database bytes separately. PostgreSQL page reads, process RSS and
+public HTTP serialization require separate measurements.
+
+Five fresh databases after one warm-up produced the following results. P95 is the
+largest of the five observations. The allowance uses the encoded result payload
+and the smaller of P2's two limits.
+
+| Description size | Lookup | Payload bytes | Median reply bytes | P95 reply bytes | P2 allowance |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 256 B | Exact | 811 | 263,221 | 263,335 | 1,055,064 |
+| 256 B | As-of | 811 | 261,483 | 261,577 | 2,110,128 |
+| 64 KiB | Exact | 66,093 | 915,256 | 915,346 | 1,577,320 |
+| 64 KiB | As-of | 66,093 | 915,129 | 915,218 | 3,154,640 |
+| 3 MiB | Exact | 3,146,285 | 31,729,536 | 31,729,712 | 5,243,437 |
+| 3 MiB | As-of | 3,146,285 | 31,729,451 | 31,729,608 | 7,340,589 |
+
+For the 3 MiB exact case, median replies were 6,322,406 bytes during capture,
+19,102,244 during execution and 6,304,882 during access. The artifact reader
+charged 3,309,631 bytes. The service loads the persisted capture, including its
+hot payload, on both sides of authorization and again for the read reservation.
+Current permission, original runtime ownership, deletion and expiry checks must
+continue to hold as this repeated payload transfer is reduced. P2 qualification
+remains open for large results and the named deployment workload.
+
+Run the diagnostic with the normal split-role test fixture and a local
+PostgreSQL endpoint. Each of the six observations checks the returned row
+against its original captured value.
+
+```bash
+source .env
+./run_tests.sh --lib postgres_archive_service_wire_traffic -- --ignored --nocapture
+```
+
+### Rechecking a retained primary through a compact pin
+
+Commit `4fee7bb3` ran the same six lookups with a verified primary pin. One
+warm-up and five measurements each used a fresh PostgreSQL database. All 36
+lookups returned the original closed row with complete coverage.
+
+| Description size | Lookup | Median reply bytes | P95 reply bytes | P2 allowance |
+| --- | --- | --- | --- | --- |
+| 256 B | Exact | 258,623 | 259,009 | 1,055,064 |
+| 256 B | As-of | 256,902 | 257,218 | 2,110,128 |
+| 64 KiB | Exact | 388,466 | 388,780 | 1,577,320 |
+| 64 KiB | As-of | 388,378 | 388,683 | 3,154,640 |
+| 3 MiB | Exact | 6,561,083 | 6,561,667 | 5,243,437 |
+| 3 MiB | As-of | 6,561,036 | 6,561,515 | 7,340,589 |
+
+Median replies for the 3 MiB exact lookup were 3,176,318 bytes during capture,
+3,371,986 during execution and 12,792 during authorized result access. The
+artifact read accounted for 3,309,615 bytes. The as-of lookup now fits its
+wire allowance. The exact lookup still exceeds its allowance because admission
+retrieves the closed primary's description and execution reads it again from
+the verified artifact. These measurements exclude PostgreSQL storage I/O.
+
+### Verifying a large primary inside PostgreSQL
+
+With commit `a8b59892`, the database returned the digest and encoded length
+of the 3 MiB primary description during admission. The service verified the
+archived payload during execution. One warm-up and five measured runs used a
+fresh database each. All 36 exact and as-of lookups returned the original
+closed revision with complete coverage. The table gives PostgreSQL reply bytes
+for the complete lookup. With five measurements, nearest-rank p95 is the maximum.
+
+| Description size | Lookup | Median reply bytes | P95 reply bytes | P2 allowance |
+| --- | --- | --- | --- | --- |
+| 256 B | Exact | 258,960 | 259,009 | 1,055,064 |
+| 256 B | As-of | 257,210 | 257,259 | 2,110,128 |
+| 64 KiB | Exact | 388,774 | 388,835 | 1,577,320 |
+| 64 KiB | As-of | 388,680 | 388,700 | 3,154,640 |
+| 3 MiB | Exact | 3,417,182 | 3,417,261 | 5,243,437 |
+| 3 MiB | As-of | 3,417,055 | 3,417,167 | 7,340,589 |
+
+Median replies for the 3 MiB exact lookup were 31,115 bytes during admission,
+3,372,945 during execution and 13,154 during final authorized access. The
+verified artifact reader charged 3,309,629 bytes within that traffic. Both
+lookups now fit their wire allowances. PostgreSQL still reads the retained
+description to compute its digest.
+
+### Database pages used to check the 3 MiB primary
+
+The production admission statement ran separately on PostgreSQL 18.7 with
+2 vCPUs and 2 GiB of memory. Each collection had 98 small updates followed by
+a 3 MiB description and a closing update. One description repeated `x`. The
+other concatenated the hexadecimal MD5 strings of integers 1 through 98,304.
+PostgreSQL stored those descriptions in 36,015 and 3,145,728 bytes respectively.
+
+Before each of five executions per shape and lookup, the fixture evicted only
+the disposable collections' live and history tables, their indexes and their
+TOAST relations from PostgreSQL shared buffers. All reported evictions
+completed. Each execution used the original version, resource and start time
+with the SQL in `crates/hubuum-storage-postgres/src/backend/history_archive/hot.sql`.
+The top-level execution counters from `EXPLAIN (ANALYZE, BUFFERS)` include
+index and TOAST access. Read counts were identical across the five runs.
+[PostgreSQL buffer counters](https://www.postgresql.org/docs/18/sql-explain.html)
+and [relation eviction](https://www.postgresql.org/docs/18/pgbuffercache.html).
+
+| Description | Lookup | 8 KiB shared blocks read | Median shared-buffer hits | Median execution time |
+| --- | --- | --- | --- | --- |
+| Repeated | Exact | 11 | 38 | 13.78 ms |
+| Repeated | As-of | 29 | 38 | 12.92 ms |
+| Low compression | Exact | 406 | 432 | 13.35 ms |
+| Low compression | As-of | 443 | 432 | 13.41 ms |
+
+Exact admission of the low-compression description read 3,325,952 bytes into
+shared buffers. The operating system could serve those reads from its own cache.
+Temporary block reads and writes were zero. The next measurement includes the
+rest of the authorized lookup.
+
+### Measuring the complete service lookup
+
+The ignored `postgres_archive_service_cold_page_traffic` diagnostic runs the
+same six authorized service lookups as the wire diagnostic. Two additional
+lookups read a 3 MiB description made from the MD5 sequence used in the
+single-statement measurement above. All four shapes belong to the same
+100-revision collection. Before each lookup the diagnostic evicts the
+disposable archive database's application and control tables, their indexes,
+and their TOAST data and indexes. It then measures
+PostgreSQL shared-buffer hits and reads, temporary block traffic and wire bytes
+from admission through final authorized access.
+
+Use a dedicated PostgreSQL 18 instance with `pg_stat_statements` in
+`shared_preload_libraries`. Enable `pg_stat_statements.track_planning` to
+include planning work and make the PostgreSQL contrib extensions available.
+After the split-role migrations finish, the diagnostic installs
+`pg_stat_statements` and `pg_buffercache` in the isolated archive database using
+the test runner's administrative login.
+
+Point the repository test environment at that instance and run the split-role
+fixture.
+
+```bash
+source .env
+./run_tests.sh --lib postgres_archive_service_cold_page_traffic -- --ignored --nocapture
+```
+
+`ARCHIVE_SERVICE_PAGES` reports top-level statement counter deltas for the
+runtime login in the archive fixture database. The observer uses the runner's
+administrative login. A skipped eviction, statement-counter reset or eviction
+of a statement entry invalidates the sample. Each PostgreSQL shared-buffer
+read may be served from the operating system's file cache. The accompanying
+`ARCHIVE_SERVICE_WIRE` output records protocol traffic and the charged
+artifact bytes. [PostgreSQL statement counters](https://www.postgresql.org/docs/18/pgstatstatements.html)
+
+On PostgreSQL 18.7 with two CPUs and 2 GiB of memory, one warm-up and five
+fresh split-role fixtures each returned the expected revision for all eight lookups. The table
+gives the nearest-rank p95 across the five measured fixtures. Each allowance
+uses the serialized result size. The last column counts fixtures in which
+PostgreSQL shared-buffer read bytes exceeded that allowance.
+
+| Description | Lookup | Shared read bytes p95 | PostgreSQL reply bytes p95 | P2 allowance (bytes) | Reads over allowance |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 256 B | Exact | 794,624 | 260,835 | 1,055,064 | 0/5 |
+| 256 B | As-of | 753,664 | 259,053 | 2,110,128 | 0/5 |
+| 64 KiB | Exact | 819,200 | 390,600 | 1,577,320 | 0/5 |
+| 64 KiB | As-of | 966,656 | 390,465 | 3,154,640 | 0/5 |
+| 3 MiB repeated | Exact | 851,968 | 3,418,797 | 5,243,437 | 0/5 |
+| 3 MiB repeated | As-of | 999,424 | 3,418,685 | 7,340,589 | 0/5 |
+| 3 MiB low compression | Exact | 7,323,648 | 3,436,304 | 5,243,436 | 5/5 |
+| 3 MiB low compression | As-of | 7,495,680 | 3,436,168 | 7,340,588 | 5/5 |
+
+For the low-compression description, p95 exact reads exceeded the P2 allowance
+by 2,080,212 bytes and as-of reads exceeded it by 155,092 bytes. PostgreSQL
+reply traffic stayed within both allowances. The runtime executed 421 to 757
+top-level statements per lookup. All 40 measured lookups recorded zero
+temporary blocks read or written. The complete cold-read budget remains open
+for both low-compression lookups.
+
 ## Remaining acceptance
 
 Project #3 tracks the remaining #514 work on `project/workload-lifecycle`.

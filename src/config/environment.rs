@@ -189,6 +189,7 @@ pub const APP_CONFIG_ENVIRONMENT: &[EnvironmentVariable] = &[
     option!("HUBUUM_BACKUP_MAX_CAPTURE_ROWS", Backups),
     option!("HUBUUM_RESTORE_STAGE_RETENTION_MINUTES", Restores),
     option!("HUBUUM_RESTORE_MAX_UPLOAD_BYTES", Restores),
+    option!("HUBUUM_HISTORY_ARCHIVE_FILESYSTEM", Operations, metadata),
     option!("HUBUUM_CONTROL_RECOVERY_DIRECTORY", Restores, metadata),
     option!("HUBUUM_CONTROL_RECOVERY_KEY", Restores, metadata),
     option!("HUBUUM_EXPORT_MAX_ACTIVE_TASKS_PER_USER", Exports),
@@ -294,6 +295,8 @@ pub const PROCESS_ENVIRONMENT: &[EnvironmentVariable] = &[
     option!("HUBUUM_MEASUREMENT_CPU_AFFINITY", Operations),
     option!("HUBUUM_MIGRATION_DATABASE_URL", Database, sensitive),
     option!("HUBUUM_DATABASE_ROLE_TESTS", Operations),
+    option!("HUBUUM_TEST_DB_USER", Operations, metadata),
+    option!("HUBUUM_TEST_DB_PASSWORD", Operations, sensitive),
     option!(
         "HUBUUM_RESTORE_TEST_MIGRATION_DATABASE_URL",
         Operations,

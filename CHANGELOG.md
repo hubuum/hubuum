@@ -13,6 +13,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
   a file. Existing backup digest headers remain available.
 
+- The internal collection history service can read exact versions and as-of
+  snapshots from a registered Unix filesystem archive. Set
+  `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM` to its destination UUID and private
+  directory, joined by `=`. Only published copies are readable.
+
 - Offline recovery can reconcile an interrupted filesystem archive publication
   against its original private root and committed v2 intent, including a crash
   while reserving IDs before staging begins. Signed reapplication
@@ -285,12 +290,30 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Task submissions use less temporary memory when hashing large JSON requests.
+  Existing idempotency keys and stored request hashes continue to work.
+
+
 - **Breaking for older PostgreSQL archive readers.** New publications store
   compact per-resource catalogs with complete version UUIDs and payload digests.
   Stop old API, worker and recovery binaries, back up the database, apply
   `2026-11-27-000001_packed_history_catalogs`, reconcile role grants and
   deploy matching binaries. Existing JSONB catalogs remain readable. Downgrade
   requires a pre-upgrade backup once packed rows exist.
+
+- **Breaking archive catalog reader change.** Newly published collection
+  descriptors with descriptions of at least 1 MiB include
+  `primary_commitment_v1`. PostgreSQL can then verify the observed primary
+  without transferring the description to the server process. Upgrade archive
+  catalog, query-pin and recovery readers before publishing such versions.
+  Existing descriptors continue to use full-primary verification. Storage
+  adapters with exhaustive matches on `HistoryArchiveInput` must handle the
+  observed-primary and corrupt-primary outcomes.
+- Retained collection history reads now verify the closed primary once and
+  reuse its identity, interval, historical authorization and content digest for
+  later checks. **Breaking persisted archive pin format.** Upgrade processes
+  that reopen query pins before admitting reads that write `verified_primary_v1`.
+  Updated readers also accept existing full-row pins.
 
 - **Breaking for older experimental archive readers.** New history segments use
   64 KiB blocks and a v3 index. Only the fixed-width index is compressed.
@@ -463,6 +486,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Archive catalog publication rejects a batch that gives one history version
+  conflicting formats or locations. Both adapters preserve the previous catalog
+  and generation when they reject the batch.
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility

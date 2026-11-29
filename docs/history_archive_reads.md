@@ -35,6 +35,26 @@ migration history to activate expiry. Rollback conservatively refuses any of the
 lifecycle control, expiry-membership or publication tables, even when empty, as
 well as retained catalog records or query pins.
 
+## Reading a warm filesystem destination
+
+On Unix, set `--history-archive-filesystem UUID=ABSOLUTE_DIRECTORY` or
+`HUBUUM_HISTORY_ARCHIVE_FILESYSTEM` to read published collection history from
+one private filesystem destination. Supply the UUID registered by the writer
+and the absolute path to its existing owner-only artifact directory. Use a path
+without symbolic links. Every server or worker configured with this setting
+needs access to the same root.
+Startup checks the directory layout and registration. The administrator
+configuration reports `history_archive_filesystem_configured` and keeps the
+directory and UUID private.
+
+An exact-version or as-of query keeps its selected reader for the life of its
+capture. Reads verify the published manifest and segment against the captured
+reference. A sealed copy returns unavailable coverage even if another store
+holds the same bytes. References to other destination IDs continue to use the
+primary artifact store. The current service still requires the captured primary
+history row for verification.
+
+
 ## PostgreSQL catalog upgrade
 
 Stop older API, worker and recovery processes and take a database backup.
@@ -49,7 +69,7 @@ A packed row contains the resource and generation, version count, compressed
 metadata, and the complete UUID and SHA-256 commitment of each version.
 The database checks that the envelope matches the row and that its declared
 length covers every commitment. The reader reconstructs and validates the full
-logical catalog. Query captures keep their existing format.
+logical catalog. The catalog migration does not rewrite existing query captures.
 
 An older reader reports an upgrade error when it encounters a packed row.
 The down migration refuses to proceed while any packed row exists. Roll
@@ -65,6 +85,10 @@ format version and immutable artifact reference. Locations contain destination,
 object version, attempt and trusted manifest digest. Catalog descriptors contain
 no payload. Publication checks the exact retained primary version and uses a
 short generation-checked transaction. A stale generation requires replanning.
+Within one publication, repeated entries for a version must agree on every
+descriptor field, including its format and immutable location. Conflicting
+entries reject the entire batch and preserve the previous catalog generation.
+A later generation can still relocate a version whose logical content matches.
 
 Admission takes a short snapshot of at most one matching hot collection version
 and pins the selected catalog descriptor in the same transaction. PostgreSQL uses
@@ -72,6 +96,37 @@ one bounded statement for candidate selection and canonical collection presence.
 A concurrent hot closure cannot alter the captured row. Catalog replacement
 cannot rebind an admitted pin: the pin retains its original immutable location
 and generation. Publication does not delete or move any artifact or primary row.
+
+For a retained collection read, admission compares the observed closed primary
+with the selected descriptor. If the identity, half-open interval and SHA-256
+commitment match, the query pin records those facts and the historical
+collection ID and name under `hot.verified_primary_v1`. Subsequent permission,
+owner, expiry and read-budget checks reload that small pin. Execution hashes the
+payload from the selected segment before normalizing it, checks the frame's
+identity, interval and dependencies, and reconstructs the original collection.
+An absent or changed primary cannot produce a verified pin. A hot-only query
+retains its original full-row snapshot.
+
+When a new collection descriptor covers a description of at least 1 MiB, it
+also records `primary_commitment_v1`. This commits to the SHA-256 digest of
+the description's UTF-8 bytes and the complete remaining collection payload,
+including historical identity evidence and any additional fields. Publication
+checks both commitments against the original closed row. At read admission
+PostgreSQL returns the description digest, its escaped byte count and the rest
+of the primary from one statement snapshot. Admission charges the original
+encoded row size. Changed data fails verification. The verified archive frame
+still has to match the original full-payload SHA-256 digest before delivery.
+
+Upgrade catalog, query-pin and recovery readers before publishing large
+descriptions with the added field. Old descriptors take the full-primary path
+without a catalog rewrite. An older reader rejects a descriptor with the new
+field. Preserve the catalog and use a matching reader to recover those entries.
+
+**Query pin compatibility.** Updated readers can reopen full-row and verified
+pins. Upgrade processes that read persisted pins before admitting retained
+queries with the updated service. Older readers reject `verified_primary_v1`.
+If recovery must reopen such a pin, use a matching reader and preserve its
+original ownership and deadline.
 
 Segment work happens after that transaction ends. Readers resolve durable artifact
 publication and verify the trusted manifest, index blocks, selected record and

@@ -179,8 +179,11 @@ for artifact_input in crates/hubuum-artifacts/Cargo.toml \
   src/services/history/segments.rs src/services/history/segments/tests.rs \
   src/services/history/segments/index.rs src/services/history/archive.rs \
   crates/hubuum-storage-core/src/history_archive.rs \
+  crates/hubuum-storage-core/src/history_archive/primary_observation.rs \
+  crates/hubuum-storage-core/src/history_archive/primary_observation/tests.rs \
   crates/hubuum-storage-core/src/history_archive/tests.rs \
   crates/hubuum-storage-postgres/src/backend/history_archive.rs \
+  crates/hubuum-storage-postgres/src/backend/history_archive/hot.sql \
   crates/hubuum-storage-postgres/migrations/2026-11-03-000004_history_archive_reads/up.sql \
   crates/hubuum-storage-postgres/migrations/2026-11-03-000004_history_archive_reads/down.sql \
   examples/history_segments.rs \
@@ -284,6 +287,7 @@ done
 assert_flag "$(bash "$classifier" new-build-input.bin)" regex_fuzz true
 
 for corpus_path in .gitattributes test-corpora/comprehensive.json test-corpora/comprehensive.manifest.json \
+  tests/python/integration/api_admission.py \
   test-corpora/recipe.json test-corpora/README.md tests/python/integration/corpus.py tests/python/unit/tooling/test_corpus.py \
   docs/assets/atlas/atlas.import.json docs/assets/atlas/atlas.backup.json \
   docs/assets/atlas/atlas.manifest.json docs/getting-started/example-dataset.md \
