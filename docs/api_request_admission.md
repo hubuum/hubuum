@@ -1,17 +1,18 @@
 # Expensive request admission
 
-This is the **partial occupancy and fencing slice** of
-[#521](https://github.com/hubuum/hubuum/issues/521). The issue remains open.
-The [measured request inventory](performance/api_admission.md) selects the first
-paths; [lifecycle H5](performance/lifecycle_budgets.md) remains the resource
-acceptance gate. This slice does **not** establish H5 candidate/scanned-input
-limits or a hard process-heap bound.
+The server reserves shared capacity for expensive requests and limits the number
+of candidates in each import submission. The [measured request inventory](performance/api_admission.md)
+identifies the paths covered by [#521](https://github.com/hubuum/hubuum/issues/521).
+Full [H5 resource qualification](performance/lifecycle_budgets.md) remains open.
 
 ## Policy and coverage
 
 Authenticated aggregate, history and audit GET requests, and POST submissions to
-`/api/v1/imports` and `/api/v1/exports`, reserve shared capacity before handler
-extraction and preparation. Existing authorization remains in each handler.
+`/api/v1/imports`, `/api/v1/exports` and
+`/api/v1/export-templates/{template_id}/exports`, reserve shared capacity before
+handler extraction and preparation. Template exports use the same request class
+and limits as direct exports. The worker loads the collection's rendering
+templates after it checks permission to read the selected template. Existing authorization remains in each handler.
 Health/readiness, ordinary resource reads, task status/cancel/event streams and
 artifact downloads are outside this request lane. Artifact producers and durable
 task admission retain their own accounting.
@@ -51,6 +52,29 @@ pool uses shared capacity and has weaker control-path progress guarantees.
 Cancellation uses the existing isolated operational pool. Settlement uses a
 primary-pool control transaction so waiting for an owner cannot occupy the
 connection needed to cancel that owner's productive work.
+
+## Import preparation
+
+One import may contain up to 10,000 candidates. Count each row in every graph
+section, each membership source, each permission in a collection grant, each
+related-object alias in an export template, each allowed remote-target subject
+type, and each subscription entity type and action. Multiple graph sections
+share the same allowance. A membership with two sources counts as three
+candidates and contributes one row to task progress.
+
+Every submission, including a dry run or retry, checks the decoded graph before
+hashing, looking up a receipt, consuming credential approval, or creating a
+task. Credential approval issuance checks the same limit before signing the
+operation. An over-limit request returns HTTP 413 with
+`api_capacity_candidates`. A rejected retry cannot establish whether an earlier
+attempt committed. Use the existing task ID or task discovery to inspect it,
+including for imports accepted before this limit was introduced.
+
+When dividing an import, keep references within each request or use stable
+keys for already committed dependencies. Each new import has its own
+transaction and idempotency key. Nested JSON values and collection key paths
+remain subject to byte limits. Decoding, hashing and template validation still
+require separate memory and scanned-byte qualification.
 
 ## Ownership, cancellation and restore
 
@@ -116,7 +140,7 @@ other principal's identity, counts or workload appears in the body.
 | --- | --- | --- |
 | 429 | `api_capacity_deployment`, `api_capacity_principal` | Yes, after capacity drains |
 | 503 | `api_capacity_identity_unavailable`, `api_capacity_reconciliation_required` | Yes, after recovery |
-| 413 | `api_capacity_input_bytes`, `api_capacity_output_bytes` | No; reduce the request |
+| 413 | `api_capacity_input_bytes`, `api_capacity_output_bytes`, `api_capacity_candidates` | No; reduce the request |
 | 422 | `api_capacity_deadline_exceeded` | No; reduce the request |
 
 ```http
@@ -152,8 +176,8 @@ configured execution allowances; they are not measurements of scanned bytes.
 | Aggregates | Shared occupancy/time; existing 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | Bound/charge request-wide actual candidates and source bytes; reject unknown-cost shapes; qualify local and delegated paths against H5 |
 | History lists, population and navigation | Shared occupancy/time; returned page count | Diesel can retain a complete page, including large JSON values, before publication checking | Bound retained source production and cumulative candidates/bytes before accepting results; qualify exact totals and as-of selection |
 | Audit | Shared occupancy/time; authorization discovery has its existing candidate bound | Complete stored-event page and enrichment precede publication checking | Bound actual audit-source production and visibility work; qualify exact totals, source bytes and large event documents |
-| Import submission | Actual ingress chunks and full configured time allowance | A decoded request exists before validation/hash/planning completes | Measure and bound preparation candidates/intermediates; demonstrate retry work charges and ambiguity-safe receipt behavior |
-| Export submission | Actual ingress chunks and full configured time allowance | Decoded request and template/runtime preparation precede durable task admission | Measure and bound preparation/source loads independently of artifact production; qualify duplicate preparation |
+| Import submission | Actual ingress chunks, shared time allowance and 10,000 graph preparation candidates per attempt | JSON decoding precedes the candidate check | Measure and bound scanned bytes and intermediate allocations, including duplicate preparation |
+| Export submission | Direct and template submissions share ingress, time and occupancy limits | Submission decodes the request and can load the selected template. Only the worker loads the collection's rendering templates | Measure and bound request preparation independently of artifact production, including duplicate preparation |
 
 H5 remains 10,000 candidates, 64 MiB captured/scanned input and 16 MiB results.
 SQL statement counts, response sizes and planner estimates cannot substitute for
@@ -161,9 +185,37 @@ actual source accounting. Unsupported or unknown-cost shapes must fail or use an
 explicit finite conservative bound in the remaining implementation. Physical
 retries remain chargeable. Partial work must never become a complete empty result.
 
-Live replica/disconnect/crash tests, large-row and exact-boundary resource tests,
-logical-restore charge tests, consumer contract qualification and the coordinated
-full suite/container checks remain required before closing #521.
+### Packaged replica and recovery test
+
+Run the shared-capacity check against a built server image.
+
+```bash
+python3 -I -S tests/python/run.py integration api-admission --image hubuum-server:verify
+```
+
+The fixture starts two API replicas on a private PostgreSQL database and gives
+one principal the only slot. A database transaction holds the first replica's
+history read while the other replica serves readiness and an ordinary collection
+read. History requests on the second replica receive the per-principal or
+deployment rejection according to their authenticated owner. Releasing the
+transaction lets the original read finish and the second replica reuse the slot.
+The fixture also disconnects a client during an admitted read and checks that
+the slot becomes available after the database work drains.
+
+In a separate read the fixture stops the owning process abruptly. Its charge
+survives on the second replica. The fixture stops that replica, applies the
+documented operator settlement, and verifies the retained attempt count and a
+successful read from a restarted replica.
+
+The fixture takes a history-inclusive backup before changing the policy. After
+the crash drill it stops the last replica and restores that older backup into
+the same disposable database using the packaged administrator. It checks that
+the application incarnation changed and both cumulative charges survived. A
+fresh login reads the retained policy revision and original history. That read
+adds one attempt and the duration from the retained policy.
+
+Large-row and exact-boundary resource tests, consumer contract qualification
+and final integration checks remain open for #521.
 
 ## Upgrade
 
