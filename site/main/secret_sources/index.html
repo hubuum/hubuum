@@ -4993,6 +4993,12 @@ as well as CLI/environment URLs to reject a production database as its target.</
 <td><code>--migration-database-url</code> (admin only)</td>
 </tr>
 <tr>
+<td>Active runtime encryption key named <code>deployment</code></td>
+<td><code>HUBUUM_RUNTIME_SETTINGS_KEY_DEPLOYMENT</code></td>
+<td><code>runtime-settings/deployment</code></td>
+<td>None</td>
+</tr>
+<tr>
 <td>Compatible single token-hash key</td>
 <td><code>HUBUUM_TOKEN_HASH_KEY</code></td>
 <td><code>token/key</code></td>
@@ -5033,10 +5039,19 @@ Missing and empty secrets are distinct; an empty secret value is rejected.
 The optional administrator migration URL treats an empty environment or CLI
 value as unset for compatibility with existing deployment automation. Empty
 URL files are errors.</p>
+<p>Every API and worker requires <code>HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF</code>.
+Set it to the alias of a 32-byte key in the selected source. For printable
+environment values use <code>base64:</code> followed by the output of <code>openssl rand -base64 32</code>.
+For a mounted file use <code>openssl rand 32</code> to generate raw bytes. Generate once
+and securely distribute the same key to all API and worker replicas. Preserve
+old aliases and their values while stored credentials or backups rely on them.
+The single-host installer provisions a key on first install or legacy upgrade
+and keeps existing versions during refresh and recreation.</p>
 <h2 id="mounted-file-source">Mounted File Source<a class="headerlink" href="#mounted-file-source" title="Permanent link">&para;</a></h2>
 <p>Set the source and root in the environment:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">HUBUUM_SECRET_SOURCE</span><span class="o">=</span>file
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">HUBUUM_SECRET_FILE_ROOT</span><span class="o">=</span>/run/secrets/hubuum
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="nb">export</span><span class="w"> </span><span class="nv">HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF</span><span class="o">=</span>deployment
 </code></pre></div>
 <p>Or supply the equivalent options to either binary:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>hubuum-server<span class="w"> </span>--secret-source<span class="w"> </span>file<span class="w"> </span>--secret-file-root<span class="w"> </span>/run/secrets/hubuum
@@ -5044,16 +5059,18 @@ URL files are errors.</p>
 </code></pre></div>
 <p>For example, a single-role workload's mounted directory can contain:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>/run/secrets/hubuum/
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>├── database/
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>│   └── url
-<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>├── event-sink/
-<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>│   └── inventory-api
-<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>├── ldap/
-<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>│   └── readonly_password
-<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>├── remote/
-<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>│   └── inventory-api
-<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>└── token/
-<a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>    └── key
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>├── runtime-settings/
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>│   └── deployment
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>├── database/
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>│   └── url
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>├── event-sink/
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>│   └── inventory-api
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>├── ldap/
+<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>│   └── readonly_password
+<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>├── remote/
+<a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>│   └── inventory-api
+<a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>└── token/
+<a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>    └── key
 </code></pre></div>
 <p>Each file contains the complete secret value. <code>database/url</code> contains a whole
 PostgreSQL connection URL, including any password and query parameters; it is
@@ -5078,7 +5095,8 @@ stable tokens are required: the legacy single-key mode otherwise retains its
 ephemeral-key fallback if <code>token/key</code> is absent.</p>
 <h2 id="single-role-deployment-example">Single-Role Deployment Example<a class="headerlink" href="#single-role-deployment-example" title="Permanent link">&para;</a></h2>
 <p>Prepare <code>./secrets/database/url</code> for an existing PostgreSQL database and
-<code>./secrets/token/key</code> with a stable key. Add integration files as needed.
+<code>./secrets/token/key</code> with a stable token key. Store the runtime encryption key
+in <code>./secrets/runtime-settings/deployment</code>. Add integration files as needed.
 For native binaries, export the source/root above, run
 <code>hubuum-admin --migrate</code>, then supervise <code>hubuum-admin --restore-executor</code> and
 <code>hubuum-server</code> as separate processes using those same settings. <code>single</code> is
@@ -5120,10 +5138,11 @@ be reachable from inside the containers.</p>
 <a id="__codelineno-3-32" name="__codelineno-3-32" href="#__codelineno-3-32"></a><span class="w">    </span><span class="nt">&lt;&lt;</span><span class="p">:</span><span class="w"> </span><span class="nv">*hubuum</span>
 <a id="__codelineno-3-33" name="__codelineno-3-33" href="#__codelineno-3-33"></a><span class="w">    </span><span class="nt">environment</span><span class="p">:</span>
 <a id="__codelineno-3-34" name="__codelineno-3-34" href="#__codelineno-3-34"></a><span class="w">      </span><span class="nt">&lt;&lt;</span><span class="p">:</span><span class="w"> </span><span class="nv">*secret-environment</span>
-<a id="__codelineno-3-35" name="__codelineno-3-35" href="#__codelineno-3-35"></a><span class="w">      </span><span class="nt">HUBUUM_BIND_IP</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0.0.0</span>
-<a id="__codelineno-3-36" name="__codelineno-3-36" href="#__codelineno-3-36"></a><span class="w">      </span><span class="nt">HUBUUM_CLIENT_ALLOWLIST</span><span class="p">:</span><span class="w"> </span><span class="s">"*"</span>
-<a id="__codelineno-3-37" name="__codelineno-3-37" href="#__codelineno-3-37"></a><span class="w">    </span><span class="nt">ports</span><span class="p">:</span>
-<a id="__codelineno-3-38" name="__codelineno-3-38" href="#__codelineno-3-38"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"127.0.0.1:8080:8080"</span>
+<a id="__codelineno-3-35" name="__codelineno-3-35" href="#__codelineno-3-35"></a><span class="w">      </span><span class="nt">HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">deployment</span>
+<a id="__codelineno-3-36" name="__codelineno-3-36" href="#__codelineno-3-36"></a><span class="w">      </span><span class="nt">HUBUUM_BIND_IP</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.0.0.0</span>
+<a id="__codelineno-3-37" name="__codelineno-3-37" href="#__codelineno-3-37"></a><span class="w">      </span><span class="nt">HUBUUM_CLIENT_ALLOWLIST</span><span class="p">:</span><span class="w"> </span><span class="s">"*"</span>
+<a id="__codelineno-3-38" name="__codelineno-3-38" href="#__codelineno-3-38"></a><span class="w">    </span><span class="nt">ports</span><span class="p">:</span>
+<a id="__codelineno-3-39" name="__codelineno-3-39" href="#__codelineno-3-39"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"127.0.0.1:8080:8080"</span>
 </code></pre></div>
 <p>Run the migration before starting the server and web-restore executor:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>docker<span class="w"> </span>compose<span class="w"> </span>--profile<span class="w"> </span>administration<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>migrate
@@ -5138,7 +5157,8 @@ its administrator readiness probe, so CLI overrides agree with the server.</p>
 <a href="../database_roles/#adopting-an-existing-single-role-database">the database role guide</a>.
 Set split mode consistently on the server, migration job, and restore executor.
 Give API/worker workloads a directory containing <code>database/url</code> with only the
-runtime login, the shared token keys, and their required integration secrets.
+runtime login, the shared token keys, the active and retained <code>runtime-settings/</code>
+encryption keys, and their required integration secrets.
 Give the migration job and restore executor a separate directory containing
 <code>database/migration-url</code> with the migrator login. Each workload may mount its
 own directory at the same <code>/run/secrets/hubuum</code> path; do not mount the migrator

@@ -5846,6 +5846,14 @@ shape does not match an existing table.</p>
 <li>counters are initialized to zero</li>
 <li>a <code>queued</code> event is appended</li>
 </ul>
+<p>Credential imports store an AES-256-GCM envelope for the request and a keyed
+fingerprint for idempotency. Configure <code>HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF</code>
+and its 32-byte key before starting any API or worker, including deployments
+that only submit dry runs. Keep each alias and its original key
+available while its tasks can still execute. Complete outstanding idempotent
+retries before switching the active alias. Drain existing credential imports
+before upgrading workers and API servers. Previously captured database backups
+retain the protection in effect when they were created.</p>
 <h2 id="worker-model">Worker model<a class="headerlink" href="#worker-model" title="Permanent link">&para;</a></h2>
 <p>The worker implementation lives in:</p>
 <ul>
@@ -5960,7 +5968,9 @@ their unscoped runtime-administrator requirement.</p>
 <li>finalize and redact</li>
 </ol>
 <h3 id="1-load-payload">1. Load payload<a class="headerlink" href="#1-load-payload" title="Permanent link">&para;</a></h3>
-<p>The worker deserializes <code>tasks.request_payload</code> into <code>ImportRequest</code>.</p>
+<p>The import worker opens credential-bearing envelopes with their persisted key
+reference and verifies the principal and request fingerprint. It then
+deserializes the authenticated bytes into <code>ImportRequest</code>.</p>
 <p>If the payload is missing or invalid, the task is marked failed.</p>
 <h3 id="2-plan-and-validate">2. Plan and validate<a class="headerlink" href="#2-plan-and-validate" title="Permanent link">&para;</a></h3>
 <p>Planning is implemented in:</p>

@@ -5235,6 +5235,9 @@ identity or behavior. In particular:</p>
   material) must be equivalent on all replicas except during the documented
   staged rotation boundary. Compare the redacted ring identity in runtime
   configuration before advancing a rollout.</li>
+<li>Set <code>HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF</code> on every API and worker.
+  Distribute the same active key and any keys still needed to decrypt stored
+  credentials. Run <code>hubuum-server --validate</code> on each replica before rollout.</li>
 <li>Authentication-provider configuration and referenced credentials must be
   equivalent on every API and worker replica.</li>
 <li>Task lease and event lock durations should be consistent across worker

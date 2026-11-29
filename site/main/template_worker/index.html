@@ -2885,6 +2885,23 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Template worker
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="././" class="md-nav__link md-nav__link--active">
         
   
@@ -2900,6 +2917,37 @@
   
 
       </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#operating-system-isolation" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Operating-system isolation
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -4594,6 +4642,11 @@
                       
                     
                     
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
                   
                   <div class="md-sidebar__inner">
                     
@@ -4605,6 +4658,25 @@
   
     
   
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#operating-system-isolation" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Operating-system isolation
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
   
 </nav>
                   </div>
@@ -4698,6 +4770,27 @@ transport. Worker allocation failure, timeout, or abnormal termination becomes
 a template error; it does not abort the server. The allocator budget does not
 claim to measure total resident memory: stack, executable pages, and allocator
 bookkeeping remain additional process overhead.</p>
+<h2 id="operating-system-isolation">Operating-system isolation<a class="headerlink" href="#operating-system-isolation" title="Permanent link">&para;</a></h2>
+<p>The worker installs its host policy before reading template input. A failure to
+establish that policy fails the render. Linux AMD64 and ARM64 require seccomp
+filters. The worker permits pipe input and output, clocks, random bytes and
+anonymous memory allocation. macOS uses a deny-by-default Seatbelt profile
+after the dynamic loader finishes. A host policy that prevents installation of
+the worker profile also prevents rendering.</p>
+<p>On Windows the service account needs a local profile and a writable
+<code>LOCALAPPDATA</code> directory. Brokers lock <code>Hubuum.TemplateWorker.lock</code> in that
+directory while setting up the shared AppContainer profile and starting a
+child. They release the lock before forwarding the render request.
+The broker and worker receive an allowlist of Windows profile and system
+directories. The executable search path is limited to System32. The worker starts a
+capability-free, less-privileged AppContainer
+named <code>Hubuum.TemplateWorker</code>. The broker pipes input to the isolated child
+under a kill-on-close job. Windows may grant access to resources explicitly
+assigned to that package. Keep deployment secrets in the service account's
+private storage. For a read-only installation, run
+<code>hubuum-template-worker.exe --prepare-sandbox</code> with permission to grant the
+package read and execute access to the worker executable during installation
+and after replacing the file.</p>
 <p>The server awaits worker admission, pipe I/O, and completion asynchronously.
 A dedicated runtime thread supervises children independently of HTTP runtimes.
 Cancellation removes queued work or kills an executing child; capacity is retained

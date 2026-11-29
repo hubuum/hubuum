@@ -1870,6 +1870,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#validate-a-deployment" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Validate a deployment
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#health-probes" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -4927,6 +4938,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#validate-a-deployment" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Validate a deployment
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#health-probes" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5272,6 +5294,18 @@ environment credentials. See <a href="../secret_sources/">Secret Sources</a> for
 precedence rules, environment/file mapping, and complete server, migration,
 and restore-executor deployment examples. Use <code>hubuum-server --help</code> or
 <code>hubuum-admin --help</code> to list each binary's CLI options.</p>
+<h3 id="validate-a-deployment">Validate a deployment<a class="headerlink" href="#validate-a-deployment" title="Permanent link">&para;</a></h3>
+<p>Run <code>hubuum-server --validate</code> with the same arguments, environment and secret
+mounts as the process you intend to start. It checks the selected runtime role,
+required encryption key, token key configuration, authentication configuration,
+TLS certificate and private key, database connectivity, schema readiness,
+configured database privilege policy and the effective authorization backend. It exits without bootstrapping identities,
+binding the listener or running jobs. Run it on each replica after migrating
+the database. Provision the same active key and retained key versions on every
+API and worker. Use <code>--validate=local</code> before migrating or when the database
+is offline. It checks local configuration and required secrets. The container
+entrypoint runs this check before waiting for the database. External identity
+providers have their own connection preflight.</p>
 <h3 id="health-probes">Health Probes<a class="headerlink" href="#health-probes" title="Permanent link">&para;</a></h3>
 <p>Hubuum exposes unauthenticated probe endpoints for container schedulers and load balancers:</p>
 <table>
@@ -5294,11 +5328,14 @@ and restore-executor deployment examples. Use <code>hubuum-server --help</code> 
 </table>
 <p>Probe paths bypass the client IP allowlist so platform health checks are not rejected before reaching the handler.</p>
 <h3 id="local-docker-compose">Local Docker Compose<a class="headerlink" href="#local-docker-compose" title="Permanent link">&para;</a></h3>
-<p>The development Compose stack requires a local, untracked <code>.env</code> file instead
-of using a password committed to the repository:</p>
+<p>The development Compose stack reads the database password and the key for the
+<code>deployment</code> alias from a local, untracked <code>.env</code> file. To use another alias,
+pass its matching key to the <code>hubuum</code> service in a Compose override.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nb">printf</span><span class="w"> </span><span class="s1">'POSTGRES_PASSWORD=%s\n'</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span>openssl<span class="w"> </span>rand<span class="w"> </span>-hex<span class="w"> </span><span class="m">32</span><span class="k">)</span><span class="s2">"</span><span class="w"> </span>&gt;<span class="w"> </span>.env
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>docker<span class="w"> </span>compose<span class="w"> </span>--profile<span class="w"> </span>administration<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>hubuum-migrate<span class="w"> </span>--migrate
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>docker<span class="w"> </span>compose<span class="w"> </span>up<span class="w"> </span>--build<span class="w"> </span>-d<span class="w"> </span>hubuum-restore-executor<span class="w"> </span>hubuum
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="nb">printf</span><span class="w"> </span><span class="s1">'HUBUUM_RUNTIME_SETTINGS_KEY_DEPLOYMENT=base64:%s\n'</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span>openssl<span class="w"> </span>rand<span class="w"> </span>-base64<span class="w"> </span><span class="m">32</span><span class="k">)</span><span class="s2">"</span><span class="w"> </span>&gt;&gt;<span class="w"> </span>.env
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>docker<span class="w"> </span>compose<span class="w"> </span>--profile<span class="w"> </span>administration<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>hubuum-migrate<span class="w"> </span>--migrate
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>docker<span class="w"> </span>compose<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>hubuum<span class="w"> </span>--validate
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>docker<span class="w"> </span>compose<span class="w"> </span>up<span class="w"> </span>--build<span class="w"> </span>-d<span class="w"> </span>hubuum-restore-executor<span class="w"> </span>hubuum
 </code></pre></div>
 <p>This default uses one PostgreSQL login for the server, one-shot migrations,
 and the isolated restore executor. To opt into separate least-privilege roles,
@@ -5443,6 +5480,11 @@ examples.</p>
 <td><code>HUBUUM_DATABASE_RUNTIME_ROLE</code></td>
 <td><code>hubuum_runtime</code></td>
 <td>Non-owning API and worker role used in <code>split</code> mode</td>
+</tr>
+<tr>
+<td><code>HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF</code></td>
+<td>Required</td>
+<td>Active runtime encryption key alias shared by every API and worker. Provision the corresponding 32-byte key through the <a href="../secret_sources/">selected secret source</a>.</td>
 </tr>
 <tr>
 <td><code>HUBUUM_DATABASE_PRIVILEGE_MODE</code></td>
