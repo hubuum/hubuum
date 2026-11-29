@@ -399,6 +399,18 @@ async fn initial_login_requires_nonce() {
 )]
 #[case::error_only(200, r#"{"error":"temporarily_unavailable"}"#, OidcError::Unavailable)]
 #[case::error_status(400, r#"{"error":"invalid_grant"}"#, OidcError::Denied)]
+#[case::outage_with_refresh_token(
+    400,
+    r#"{"error":"temporarily_unavailable","refresh_token":"replacement"}"#,
+    OidcError::InvalidResponse
+)]
+#[case::client_error_with_access_token(
+    401,
+    r#"{"error":"invalid_client","access_token":"access"}"#,
+    OidcError::InvalidResponse
+)]
+#[case::ordinary_client_error(401, r#"{"error":"invalid_client"}"#, OidcError::Configuration)]
+#[case::ordinary_outage(400, r#"{"error":"temporarily_unavailable"}"#, OidcError::Unavailable)]
 #[case::ambiguous_outage(
     200,
     r#"{"error":"unavailable","error":"unavailable"}"#,

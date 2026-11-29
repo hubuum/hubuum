@@ -44,10 +44,26 @@ impl Transport {
         self.send_with_dispatch(request, || true).await
     }
 
+    /// A mislabeled UserInfo reply cannot supply an identity decision, regardless of its body.
+    pub async fn send_userinfo(self, request: HttpRequest) -> Result<HttpResponse, ProtocolError> {
+        self.send_request(request, || true, skip_userinfo_body)
+            .await
+    }
+
     pub async fn send_with_dispatch(
         self,
         request: HttpRequest,
         dispatch: impl FnOnce() -> bool,
+    ) -> Result<HttpResponse, ProtocolError> {
+        let skip_get_body = get_body_policy(request.extensions().get::<OAuthProfile>());
+        self.send_request(request, dispatch, skip_get_body).await
+    }
+
+    async fn send_request(
+        self,
+        request: HttpRequest,
+        dispatch: impl FnOnce() -> bool,
+        skip_get_body: fn(u16, &serde_json::Value) -> bool,
     ) -> Result<HttpResponse, ProtocolError> {
         let _permit = REQUESTS
             .try_acquire()
@@ -72,7 +88,6 @@ impl Transport {
                 )
                 .map_err(|_| ProtocolError::Configuration)?;
         }
-        let skip_get_body = get_body_policy(request.extensions().get::<OAuthProfile>());
         let url = request.uri().to_string();
         let body =
             String::from_utf8(request.into_body()).map_err(|_| ProtocolError::Configuration)?;
@@ -151,6 +166,15 @@ fn get_body_policy(profile: Option<&OAuthProfile>) -> fn(u16, &serde_json::Value
     }
 }
 
+fn skip_userinfo_body(status: u16, headers: &serde_json::Value) -> bool {
+    status == 401
+        || status == 200
+            && !headers
+                .get("content-type")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(profile::is_json_content_type)
+}
+
 fn github_profile_status_decided_by_headers(status: u16, headers: &serde_json::Value) -> bool {
     // Preserve a definitive bearer rejection or explicit rate-limit signal even
     // when the error page is oversized or unreadable. Unmarked 403s still need
@@ -194,6 +218,22 @@ mod tests {
     ) {
         let skip = get_body_policy(profile.as_ref());
         assert_eq!(skip(status, &headers), expected);
+    }
+
+    #[rstest::rstest]
+    #[case::missing(None, true)]
+    #[case::non_json(Some("text/html"), true)]
+    #[case::multiple(Some("[multiple content-type values]"), true)]
+    #[case::json(Some("Application/JSON; charset=utf-8"), false)]
+    fn userinfo_media_type_decides_whether_to_read_the_body(
+        #[case] content_type: Option<&str>,
+        #[case] skip: bool,
+    ) {
+        let mut headers = serde_json::json!({});
+        if let Some(content_type) = content_type {
+            headers["content-type"] = content_type.into();
+        }
+        assert_eq!(skip_userinfo_body(200, &headers), skip);
     }
 
     #[test]

@@ -148,8 +148,10 @@ list of provider names whose definitions and activation cannot be changed.
 
 Omitted providers are disabled while authentication is runtime-owned. Removing,
 disabling or changing a provider revokes sessions, bearer credentials and pending
-approvals owned by its external principals; manual grants remain. Unchanged,
-enabled definitions retain their credentials. First adoption and release
+approvals owned by its external principals. It also clears their cached membership
+verification, so queued work needs fresh verification under the active provider
+configuration. Manual grants persist. Unchanged, enabled definitions retain their
+credentials and cached verification. First adoption and release
 conservatively revoke external credentials. A login started against an earlier
 configuration revision cannot issue credentials after the change commits.
 Rollback is another verified, approved revision and never revives revoked tokens.

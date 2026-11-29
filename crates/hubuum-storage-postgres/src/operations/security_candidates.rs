@@ -373,6 +373,11 @@ async fn invalidate_provider_credentials(
     // The authentication settings lock fences issuance before principal locks.
     sql_query("SELECT p.id FROM principals p JOIN identity_scopes s ON s.id=p.identity_scope_id WHERE s.name=ANY($1) ORDER BY p.id FOR UPDATE OF p")
         .bind::<Array<Text>,_>(scopes).execute(connection).await?;
+    // Queued work also consults the principal's cached membership verification.
+    sql_query("UPDATE principals p SET last_sync_attempted_at=NULL, last_sync_success_at=NULL
+        FROM identity_scopes s WHERE s.id=p.identity_scope_id AND s.name=ANY($1)
+        AND p.provider_managed AND (p.last_sync_attempted_at IS NOT NULL OR p.last_sync_success_at IS NOT NULL)")
+        .bind::<Array<Text>,_>(scopes).execute(connection).await?;
     sql_query("UPDATE auth_sessions SET revoked_at=timezone('UTC',clock_timestamp()), revocation_reason='provider_configuration_changed' WHERE revoked_at IS NULL AND principal_id IN (SELECT p.id FROM principals p JOIN identity_scopes s ON s.id=p.identity_scope_id WHERE s.name=ANY($1))")
         .bind::<Array<Text>,_>(scopes).execute(connection).await?;
     sql_query("UPDATE tokens SET revoked_at=GREATEST(issued, clock_timestamp() AT TIME ZONE 'UTC') WHERE revoked_at IS NULL AND principal_id IN (SELECT p.id FROM principals p JOIN identity_scopes s ON s.id=p.identity_scope_id WHERE s.name=ANY($1))")

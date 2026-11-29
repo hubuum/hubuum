@@ -167,7 +167,7 @@ impl RuntimeSettingsStorage for MemoryStorage {
             .filter(|scope| scope.name() != "local")
             .map(|scope| scope.id())
             .collect();
-        staged.invalidate_provider_credentials(&scopes);
+        staged.invalidate_provider_credentials(&scopes)?;
         staged.runtime_settings.discard_candidates();
         staged.auth_interactions.clear();
         staged.upstream_sessions.clear();
@@ -386,7 +386,7 @@ impl RuntimeSettingsStorage for MemoryStorage {
                     false
                 }
             });
-            staged.invalidate_provider_credentials(&revoked_scopes);
+            staged.invalidate_provider_credentials(&revoked_scopes)?;
             for scope in local_only {
                 staged.clear_provider_memberships(scope);
             }
@@ -418,14 +418,25 @@ impl RuntimeSettingsStorage for MemoryStorage {
 }
 
 impl MemoryState {
-    fn invalidate_provider_credentials(&mut self, scopes: &[IdentityScopeId]) {
+    fn invalidate_provider_credentials(
+        &mut self,
+        scopes: &[IdentityScopeId],
+    ) -> Result<(), StorageError> {
         let principals: Vec<_> = self
             .principals
             .values()
             .filter(|principal| scopes.contains(&principal.identity_scope_id()))
             .map(|principal| principal.id())
             .collect();
+        let now = Utc::now();
         for principal in &principals {
+            if self.users.get(&principal.id()).is_some_and(|user| {
+                user.provider_managed
+                    && (user.last_sync_attempted_at.is_some()
+                        || user.last_sync_success_at.is_some())
+            }) {
+                self.set_external_sync_timestamps(*principal, None, None)?;
+            }
             self.invalidate_principal_sessions(principal.id());
         }
         for token in self
@@ -433,14 +444,15 @@ impl MemoryState {
             .values_mut()
             .filter(|token| principals.contains(&token.principal_id) && token.revoked_at.is_none())
         {
-            token.revoked_at = Some(Utc::now());
+            token.revoked_at = Some(now);
             token.revision = token
                 .revision
                 .checked_advance()
                 .expect("credential revision");
         }
         self.credential_approvals
-            .invalidate_matching(Utc::now(), |id| principals.contains(&id));
+            .invalidate_matching(now, |id| principals.contains(&id));
+        Ok(())
     }
 
     pub(super) fn require_local_recovery_administrator(

@@ -14,12 +14,16 @@ use super::ProtocolError;
 /// Require one JSON media type, including when the provider sends parameters.
 pub fn has_json_content_type(headers: &HeaderMap) -> bool {
     let mut values = headers.get_all(CONTENT_TYPE).iter();
-    let content_type = values
+    let valid = values
         .next()
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| MediaType::parse(value.trim()).ok());
-    values.next().is_none()
-        && content_type.is_some_and(|mime| mime.essence() == MediaType::new(APPLICATION, JSON))
+        .is_some_and(is_json_content_type);
+    valid && values.next().is_none()
+}
+
+pub(super) fn is_json_content_type(value: &str) -> bool {
+    MediaType::parse(value.trim())
+        .is_ok_and(|mime| mime.essence() == MediaType::new(APPLICATION, JSON))
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Value, ProtocolError> {

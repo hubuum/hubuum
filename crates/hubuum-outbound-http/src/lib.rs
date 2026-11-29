@@ -203,8 +203,13 @@ pub fn validate_outbound_url(url: &str) -> Result<OutboundUrlParts, OutboundHttp
     let host = parsed
         .host_str()
         .filter(|host| !host.is_empty())
-        .ok_or(OutboundHttpError::MissingHost)?
-        .to_string();
+        .ok_or(OutboundHttpError::MissingHost)?;
+    // URL authorities enclose IPv6 literals in brackets; resolvers take a bare address.
+    let host = host
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .unwrap_or(host)
+        .to_owned();
 
     let port = parsed
         .port_or_known_default()
@@ -1076,6 +1081,23 @@ mod tests {
         assert!(validate_outbound_url("https://").is_err());
         assert!(validate_outbound_url("ftp://example.com").is_err());
         assert!(validate_outbound_url("https://example.com /hook").is_err());
+    }
+
+    #[rstest::rstest]
+    #[case::private_allowed(true)]
+    #[case::private_denied(false)]
+    #[tokio::test]
+    async fn literal_ipv6_targets_are_screened(#[case] allow_private: bool) {
+        let parts = validate_outbound_url("https://[::1]:8443/hook").unwrap();
+        let result = screen_host(parts.host(), parts.port(), allow_private, false).await;
+        let address = std::net::Ipv6Addr::LOCALHOST;
+        if allow_private {
+            assert_eq!(result.unwrap(), [SocketAddr::from((address, 8443))]);
+        } else {
+            assert!(
+                matches!(result, Err(OutboundHttpError::DisallowedAddress { address: blocked, .. }) if blocked == IpAddr::V6(address))
+            );
+        }
     }
 
     #[test]
