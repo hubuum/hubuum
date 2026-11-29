@@ -11,6 +11,7 @@ use utoipa::ToSchema;
 
 use crate::errors::{ApiError, InteractionError};
 use crate::models::credential_approval::CredentialOperation;
+use crate::runtime_settings_secrets::RuntimeEncryptionKey;
 
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -151,9 +152,8 @@ impl InteractionSecret {
             .expect("output length matches HKDF-SHA-256");
         output
     }
-    fn operation_key(&self) -> hubuum_secrets::SecretValue {
-        hubuum_secrets::SecretValue::new(self.derive(b"operation-encryption").to_vec())
-            .expect("32-byte key")
+    fn operation_key(&self) -> RuntimeEncryptionKey {
+        RuntimeEncryptionKey::parse(&self.derive(b"operation-encryption")).expect("32-byte key")
     }
     pub(crate) fn seal_operation(
         &self,

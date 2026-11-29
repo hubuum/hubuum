@@ -109,7 +109,7 @@ pub(super) async fn prepare_browser(
             let envelope = crate::runtime_settings_secrets::encrypt(
                 reference,
                 crate::runtime_settings_secrets::ALIAS_KEY_VERSION.into(),
-                key.value(),
+                &key,
                 &format!("authentication:{id}:client_secret"),
                 &plaintext,
             )
@@ -170,7 +170,7 @@ pub(crate) async fn browser_secret(
         .map_err(|_| ApiError::ServiceUnavailable("Provider credential key unavailable".into()))?;
     crate::runtime_settings_secrets::decrypt(
         &envelope,
-        key.value(),
+        &key,
         &format!(
             "authentication:{}:client_secret",
             provider
