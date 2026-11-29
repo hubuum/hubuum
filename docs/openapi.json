@@ -19533,8 +19533,42 @@
               }
             }
           },
+          "413": {
+            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
           "429": {
-            "description": "Shared task admission or byte capacity exhausted",
+            "description": "Shared task admission or byte capacity exhausted Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19544,7 +19578,7 @@
             }
           },
           "503": {
-            "description": "Task identity or control reconciliation unavailable",
+            "description": "Task identity or control reconciliation unavailable Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20303,6 +20337,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Import credential approval exceeds 10,000 preparation candidates (api_capacity_candidates). Reduce the import. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
                 }
               }
             }
@@ -25199,7 +25243,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The import exceeds 10,000 preparation candidates (api_capacity_candidates), or input/output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes). Reduce the request. Cache-Control: no-store; no Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -29596,6 +29640,7 @@
           "api_capacity_deployment",
           "api_capacity_principal",
           "api_capacity_input_bytes",
+          "api_capacity_candidates",
           "api_capacity_output_bytes",
           "api_capacity_deadline_exceeded",
           "api_capacity_identity_unavailable",
@@ -46391,6 +46436,85 @@
           }
         }
       },
+      "TaskActivity": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "wait_reason",
+              "phase"
+            ],
+            "properties": {
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "waiting"
+                ]
+              },
+              "wait_reason": {
+                "$ref": "#/components/schemas/TaskWaitReason"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "phase"
+            ],
+            "properties": {
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "validating"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "phase"
+            ],
+            "properties": {
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "processing"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A stop was requested and the task still holds an active status.",
+            "required": [
+              "phase"
+            ],
+            "properties": {
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "cancellation_pending"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "phase"
+            ],
+            "properties": {
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "finished"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "TaskAdmissionPolicy": {
         "type": "object",
         "description": "Complete deployment policy. No member binds an integer database identity.\nTask owners and collection membership are captured separately at admission.",
@@ -46957,6 +47081,17 @@
             "type": "integer",
             "format": "int32"
           },
+          "observation": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaskProgressObservation",
+                "description": "Present on current servers. Older task responses contain only the item counters."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "processed_items": {
             "type": "integer",
             "format": "int32"
@@ -46970,6 +47105,26 @@
             "format": "int32"
           }
         }
+      },
+      "TaskProgressObservation": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TaskActivity"
+          },
+          {
+            "type": "object",
+            "required": [
+              "updated_at"
+            ],
+            "properties": {
+              "updated_at": {
+                "type": "string",
+                "format": "date-time",
+                "description": "UTC time of the most recent persisted task-row update."
+              }
+            }
+          }
+        ]
       },
       "TaskQueueStateResponse": {
         "type": "object",
@@ -47381,6 +47536,13 @@
           "failed",
           "partially_succeeded",
           "cancelled"
+        ]
+      },
+      "TaskWaitReason": {
+        "type": "string",
+        "enum": [
+          "awaiting_claim",
+          "awaiting_resume"
         ]
       },
       "TestOperation": {

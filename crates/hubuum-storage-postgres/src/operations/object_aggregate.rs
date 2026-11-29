@@ -27,6 +27,7 @@ use self::accumulator::{
 use self::authorization::DelegatedObjectAggregateAuthorization;
 use self::candidate::{
     ObjectAggregateCandidate, ObjectAggregateCandidateQuery, load_aggregate_candidate_batch,
+    local_computed_filter_has_visible_candidates,
 };
 use self::computed::{ComputedAggregateDefinitions, load_computed_aggregate_definitions};
 use self::sql::{
@@ -43,6 +44,21 @@ struct ObjectAggregateRouteTarget {
     class_id: i32,
     class_name: String,
     collection_id: i32,
+}
+
+impl ObjectAggregateRouteTarget {
+    fn check_candidate(
+        &self,
+        class_id: i32,
+        collection_id: i32,
+    ) -> Result<(), PostgresStorageError> {
+        if class_id != self.class_id || collection_id != self.collection_id {
+            return Err(PostgresStorageError::database(
+                "Object aggregate candidates do not belong to the requested class and collection",
+            ));
+        }
+        Ok(())
+    }
 }
 
 struct ObjectAggregateExecution<'a> {
@@ -211,29 +227,6 @@ async fn aggregate_objects_with_local_authorization(
             aggregate_visible_filtered_objects_with_local_batches(connection, execution).await
         })
         .await
-}
-
-async fn local_computed_filter_has_visible_candidates(
-    connection: &mut crate::PostgresConnection,
-    execution: &ObjectAggregateExecution<'_>,
-) -> Result<bool, PostgresStorageError> {
-    let mut candidate_options =
-        object_aggregate_authorization_chunk_options(&execution.paging.query_options);
-    candidate_options
-        .set_limit(Some(1))
-        .expect("the fixed aggregate candidate limit must be valid");
-    let database_options = candidate_execution_options(&candidate_options)?;
-    let candidate_query = ObjectAggregateCandidateQuery::new(
-        &database_options,
-        execution.target.collection_id,
-        &execution.paging.spec,
-    )
-    .resource_scope(execution.visibility.resources());
-    let candidates = load_aggregate_candidate_batch(connection, candidate_query)
-        .await?
-        .into_page(&candidate_options)?;
-    validate_candidate_target(&candidates.items, &execution.target)?;
-    Ok(!candidates.items.is_empty())
 }
 
 async fn aggregate_visible_filtered_objects_with_local_batches(
@@ -478,14 +471,9 @@ fn validate_candidate_target(
     candidates: &[ObjectAggregateCandidate],
     target: &ObjectAggregateRouteTarget,
 ) -> Result<(), PostgresStorageError> {
-    if candidates.iter().any(|object| {
-        object.hubuum_class_id != target.class_id || object.collection_id != target.collection_id
-    }) {
-        return Err(PostgresStorageError::database(
-            "Object aggregate candidates do not belong to the requested class and collection",
-        ));
-    }
-    Ok(())
+    candidates
+        .iter()
+        .try_for_each(|object| target.check_candidate(object.hubuum_class_id, object.collection_id))
 }
 
 fn reject_unsupported_filters(options: &QueryOptions) -> Result<(), PostgresStorageError> {

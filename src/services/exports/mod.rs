@@ -13,7 +13,7 @@ mod submission;
 use hubuum_domain::ClassId;
 use hubuum_storage_core::StorageOutputAvailability;
 pub(crate) use submission::{ExportTaskSubmission, submit_export_task};
-use submission::{prepare_export_runtime, resolve_template, validate_export_submission};
+use submission::{prepare_export_runtime, resolve_template, validated_export_query_options};
 mod pagination;
 use pagination::{CandidateBudget, authorized_storage_page};
 
@@ -95,7 +95,6 @@ struct ExportRuntime {
     scope: ValidatedExportScope,
     missing_data_policy: ExportMissingDataPolicy,
     template: Option<ExportTemplate>,
-    collection_templates: Vec<ExportTemplate>,
 }
 
 impl ExportRuntime {
