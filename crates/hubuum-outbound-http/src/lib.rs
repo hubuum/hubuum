@@ -156,6 +156,7 @@ impl OutboundMethod {
 #[derive(Clone, PartialEq, Eq)]
 pub struct OutboundUrlParts {
     url: Url,
+    original_path: String,
     host: String,
     port: u16,
 }
@@ -182,6 +183,21 @@ impl OutboundUrlParts {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Path spelling supplied by the caller, before URL normalization.
+    pub fn original_path(&self) -> &str {
+        &self.original_path
+    }
+
+    /// Percent-encoded, dot-segment-normalized request path.
+    pub fn path(&self) -> &str {
+        self.url.path()
+    }
+
+    /// Percent-encoded query string, without the leading `?`.
+    pub fn query(&self) -> Option<&str> {
+        self.url.query()
     }
 }
 
@@ -215,8 +231,17 @@ pub fn validate_outbound_url(url: &str) -> Result<OutboundUrlParts, OutboundHttp
         .port_or_known_default()
         .ok_or(OutboundHttpError::MissingKnownPort)?;
 
+    let original_path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .split_once("://")
+        .and_then(|(_, rest)| rest.find(['/', '\\']).map(|index| &rest[index..]))
+        .unwrap_or("/")
+        .to_owned();
     Ok(OutboundUrlParts {
         url: parsed,
+        original_path,
         host,
         port,
     })
@@ -235,6 +260,7 @@ fn blocked_outbound_nets() -> &'static [IpNet] {
             "172.16.0.0/12",
             "192.0.0.0/24",
             "192.0.2.0/24",
+            "192.88.99.0/24",
             "192.168.0.0/16",
             "198.18.0.0/15",
             "198.51.100.0/24",
@@ -247,7 +273,11 @@ fn blocked_outbound_nets() -> &'static [IpNet] {
             "::ffff:0:0/96",
             "64:ff9b::/96",
             "100::/64",
+            "2001::/32",
+            "2001:10::/28",
+            "2001:20::/28",
             "2001:db8::/32",
+            "2002::/16",
             "fc00::/7",
             "fe80::/10",
             "ff00::/8",
@@ -1128,6 +1158,14 @@ mod tests {
     }
 
     #[test]
+    fn outbound_url_parts_expose_normalized_path_and_query() {
+        let parts = validate_outbound_url("https://example.com/a/../b/c?x=1&y=2#fragment").unwrap();
+
+        assert_eq!(parts.path(), "/b/c");
+        assert_eq!(parts.query(), Some("x=1&y=2"));
+    }
+
+    #[test]
     fn private_and_internal_ips_are_blocked() {
         use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -1138,6 +1176,13 @@ mod tests {
         assert!(ip_blocked(IpAddr::V6(Ipv6Addr::LOCALHOST)));
         assert!(ip_blocked("fd00::1".parse::<IpAddr>().unwrap()));
         assert!(ip_blocked("::ffff:127.0.0.1".parse::<IpAddr>().unwrap()));
+
+        // IPv6 transition and anycast ranges that can encode or reach private IPv4.
+        assert!(ip_blocked(IpAddr::V4(Ipv4Addr::new(192, 88, 99, 1))));
+        assert!(ip_blocked("2002:7f00:1::".parse::<IpAddr>().unwrap()));
+        assert!(ip_blocked("2001:0:4136:e378::1".parse::<IpAddr>().unwrap()));
+        assert!(ip_blocked("2001:10::1".parse::<IpAddr>().unwrap()));
+        assert!(ip_blocked("2001:20::1".parse::<IpAddr>().unwrap()));
 
         assert!(!ip_blocked(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
         assert!(!ip_blocked(

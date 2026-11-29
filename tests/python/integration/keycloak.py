@@ -242,7 +242,7 @@ class Fixture:
             "HUBUUM_AUTH_BROWSER": json.dumps({"origin": self.origin, "return_targets": [
                 {"id": "bff", "client_id": "oidc-qa", "uri": self.origin + "/fixture-callback"}]}),
             "HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF": "fixture",
-            "HUBUUM_RUNTIME_SETTINGS_KEY_FIXTURE": secrets.token_hex(16),
+            "HUBUUM_RUNTIME_SETTINGS_KEY_FIXTURE": "base64:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
             "HUBUUM_TOKEN_HASH_KEY": secrets.token_urlsafe(48),
         })
         self.server_env = server_env

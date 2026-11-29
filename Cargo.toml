@@ -50,6 +50,7 @@ members = [
 ]
 
 [dependencies]
+percent-encoding = "2"
 actix-rt = "2"
 actix-service = "2"
 actix-web = { version = "4.20", default-features = false, features = [
@@ -161,7 +162,6 @@ criterion = "0.8.2"
 gungraun = "0.20.0"
 hubuum-storage-conformance = { path = "crates/hubuum-storage-conformance" }
 hubuum-storage-postgres = { path = "crates/hubuum-storage-postgres", features = ["integration-test-support", "query-capture"] }
-percent-encoding = "2"
 regex = "1"
 rstest = "0.28"
 tokio-rustls = "0.26"

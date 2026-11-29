@@ -9,6 +9,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- `hubuum-server --validate` checks the selected role, required secrets,
+  listener configuration and storage readiness, then exits before starting
+  workers or serving traffic.
+
 - Server-owned OAuth authorization-code login with S256 PKCE, a pinned GitHub.com
   OAuth App profile and bounded authenticated-user JSON profiles. Candidate
   previews, CLI polling and BFF login share cookie-bound one-use callbacks and
@@ -40,6 +44,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   activation.
 
 ### Changed
+
+- **Breaking deployment change.** Every API and worker requires a resolvable
+  32-byte key named by `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` at
+  startup. Provision the same key on all replicas before upgrading. The
+  single-host installer generates and preserves it. Credential-bearing import
+  requests are encrypted when queued. Drain older requests before upgrading.
+
+- **Breaking change:** Review credentialed URLs before upgrading. Replace dynamic
+  query names and template control blocks with literal parameter names and value
+  expressions. Credential-bearing remote targets now bind the rendered request to the
+  administrator-approved path prefix, not only the origin, preventing
+  server-held credentials from being sent to other endpoints on the same
+  service.
+
+- **Breaking change:** Configure external scraper networks using
+  `--metrics-allow-cidr` during installer refresh. The single-host installer restricts `/metrics` to `--metrics-allow-cidr`
+  (default: the container bridge subnet) and disables the per-IP and
+  per-subnet login scopes that would otherwise turn a shared proxy address
+  into a deployment-wide lockout.
 
 - PostgreSQL computed-field rebuild and read-repair workers now read only the
   task settings row when selecting the size of each batch.
@@ -91,6 +114,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
 
 ### Fixed
+
+- Restore uploads reject oversized declarations before reading the body and return
+  HTTP 429 when staging capacity is exhausted. Backup validation now runs on a
+  blocking worker.
+
+- **Breaking permission change.** Import planning now requires read access to
+  collection and class selectors. Grant the read actions and parent collection
+  scopes required by existing imports before upgrading.
 
 - Changing an authentication provider's group mapping invalidates its cached
   membership verification. Queued work requires fresh verification under the
@@ -209,6 +240,44 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   subscription and its pending deliveries intact.
 
 ### Security
+
+- HTML export output is served with a sandboxed
+  `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and
+  `Cache-Control: private, no-store`, so template-authored markup cannot run
+  with the API or frontend origin.
+
+- Outbound HTTP screening now rejects 6to4, Teredo, ORCHID and the deprecated
+  6to4 relay anycast range.
+
+- Webhook `Retry-After` hints are clamped to one hour so a remote endpoint
+  cannot park its delivery indefinitely.
+
+- PostgreSQL cursor text and JSON literals now use escaped string syntax, so
+  they remain safe if a deployment disables `standard_conforming_strings`.
+
+- Deployment-configured files read through the bounded-file helper now reject
+  a path replacement between inspection and open while still following
+  administrator-managed symlinks.
+
+- **Breaking change:** Scoped credentials can list and read only tasks
+  submitted by their principal, including with delegated authorization. Use
+  an authorized unscoped credential for cross-principal task management.
+
+- Login performs the dummy password verification for accounts with a missing
+  or unusable hash, removing a timing oracle for anonymized accounts.
+
+- **Breaking change:** Reading group membership now requires an administrator
+  or a member of that group. Use an authorized identity for directory queries.
+
+- Trusted-proxy resolution falls back to the connection peer when every
+  forwarded hop is trusted, and the documentation warns against broad
+  `HUBUUM_TRUSTED_PROXIES` ranges.
+
+- **Breaking deployment change.** Template rendering requires working host
+  isolation. Enable seccomp in Linux deployments, allow the worker to install
+  its macOS sandbox, or provision AppContainer access to the Windows worker
+  executable and a writable local profile for the service account as described
+  in the template worker guide.
 
 - Users can log out all of their interactive sessions during an identity-provider
   outage using a valid unscoped human bearer. A profile HTTP 401 retires the

@@ -19371,6 +19371,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not an administrator or group member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Group not found",
             "content": {
@@ -19440,6 +19450,16 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an administrator or group member",
             "content": {
               "application/json": {
                 "schema": {
@@ -23264,6 +23284,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Credential import encryption key unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -25282,6 +25312,16 @@
           },
           "413": {
             "description": "Restore upload too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Restore staging capacity or rate limit reached",
             "content": {
               "application/json": {
                 "schema": {

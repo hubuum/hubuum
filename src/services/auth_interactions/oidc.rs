@@ -164,7 +164,7 @@ async fn protect(
     let encrypted = crate::runtime_settings_secrets::encrypt(
         reference,
         crate::runtime_settings_secrets::ALIAS_KEY_VERSION.into(),
-        key.value(),
+        &key,
         &format!("{}:{purpose}", associated_data(binding)),
         &secret,
     )
@@ -184,7 +184,7 @@ async fn unprotect(
         .map_err(|_| InteractionError::ProviderUnavailable)?;
     crate::runtime_settings_secrets::decrypt(
         &envelope,
-        key.value(),
+        &key,
         &format!("{}:{purpose}", associated_data(binding)),
     )
     .map_err(|_| InteractionError::Invalid.into())
