@@ -241,6 +241,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- Update `curve25519-dalek` to 5.1.0 to fix incorrect scalar multiplication
+  in its x86-64 AVX-512 backend.
+  [RustSec advisory RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620)
+
 - HTML export output is served with a sandboxed
   `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and
   `Cache-Control: private, no-store`, so template-authored markup cannot run
