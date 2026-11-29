@@ -397,6 +397,20 @@ fn audit_and_sink_views_preserve_the_same_committed_scoped_identity() {
 }
 
 #[test]
+fn membership_openapi_requires_the_nullable_page_fields() {
+    use hubuum::api::openapi::ApiDoc;
+    use utoipa::OpenApi;
+
+    let spec = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    let page = &spec["components"]["schemas"]["LifecycleMembershipPage"];
+    let required = page["required"].as_array().unwrap();
+    for key in schema("membership")["required"].as_array().unwrap() {
+        assert!(required.contains(key), "missing required field {key}");
+    }
+    assert_eq!(page["properties"]["members"]["maxItems"], 250);
+}
+
+#[test]
 fn exact_membership_example_is_bound_to_its_published_digest() {
     let page = example("membership_page");
     let mut encoded = format!(

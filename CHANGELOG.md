@@ -9,6 +9,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Unscoped administrators can read the exact resource and version for a protected
+  offline erasure event at `GET /api/v1/events/{event_uuid}/members`, including
+  after ordinary event retention. Apply the protected membership migration and
+  refresh runtime database grants before serving the route.
+- **Breaking storage SDK 0.20 change.** Implement
+  `AuditEventStorage::read_protected_erasure_membership` on each selectable
+  adapter using the retained erasure authority.
+
+- A filesystem archive transfer can release its producer, capture pin and
+  reservation while the server is running. The published file and primary
+  history remain available. **Breaking storage SDK 0.20 change.** Implement
+  `complete_history_archive_handoff`. Apply the consolidated migration
+  `2026-11-29-000001_filesystem_archive_handoffs` offline and refresh runtime
+  grants before deploying producers. Once a live completion is recorded,
+  schema recovery requires rolling forward.
+
 - Operators can include the recorded archive inventory for an exact resource
   version in `hubuum-admin --control-status` with `--archive-copy-target`.
   The report gives the catalog generation, distinct location count, pending
@@ -44,11 +60,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   replacement preserve the immutable location of each former copy, including
   copies never held by queries. Pass the resource catalog from the same snapshot
   to the copy-history constructors. Pass pending publication commitments to
-  `HistoryArchiveCopyHistory::from_sources` from the same snapshot. Operators receive the current generation and
-  location together with all distinct recorded locations. Stop API and worker processes, back up the
-  database, apply the archive migrations, reconcile grants and start matching
-  writers. Roll forward once displaced locations are recorded. The migrations
-  cannot reconstruct locations lost before installation.
+  `HistoryArchiveCopyHistory::from_sources` from the same snapshot. Operators
+  receive the current generation, current location and all distinct recorded
+  locations. Stop API and worker processes, back up the database, apply
+  `2026-11-29-000002_archive_copy_inventory`, reconcile grants and start matching
+  writers. Roll forward once displaced locations are recorded. Inventory coverage
+  begins when the migration is installed.
 - Offline control recovery can settle a filesystem archive handoff after the
   producer stops. It verifies the original published bytes, preserves primary
   history and records completion before releasing the producer reservation.
@@ -568,9 +585,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- New online history expiry audit records hash the documented v1 membership
+  bytes. Each copy-removal record identifies the exact version removed from
+  that collection. Older protected intents replay their original audit records.
+  **Breaking control-format change.** Upgrade server writers and recovery tools
+  together before admitting new expiry batches. Older binaries cannot read the
+  new intent encoding field.
 - A filesystem archive producer can retry a committed handoff after later catalog
-  updates if the catalog still contains its verified copy. Apply the handoff
-  replay migration and refresh the runtime role grants before upgrading producers.
+  updates if the catalog still contains its verified copy.
 
 - **Breaking request-admission change.** Template export submissions now share
   the deployment, principal, time and byte limits for direct export submissions.
@@ -584,6 +606,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Archive catalog publication rejects a batch that gives one history version
   conflicting formats or locations. Both adapters preserve the previous catalog
   and generation when they reject the batch.
+
+- PostgreSQL object aggregates with computed filters can group matching rows
+  when an earlier object has a large payload that the filter excludes.
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility

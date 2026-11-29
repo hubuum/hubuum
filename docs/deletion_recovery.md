@@ -26,7 +26,9 @@ The commands are trusted local administration rather than a Hubuum login. Their
 canonical events have system scope and a system actor, with a manual trigger and
 no fabricated principal. Lifecycle notifications remain disabled. The existing
 `--control-status` report returns retained exact membership and original audit
-facts independently of ordinary event, task, principal or resource rows. Older
+facts independently of ordinary event, task, principal or resource rows. Unscoped
+administrators can also look up the historical resource/version pair with
+`GET /api/v1/events/{event_uuid}/members` using one of the retained event UUIDs. Older
 control formats explicitly report `not_recorded` instead of fabricating history.
 
 Recovery preserves original event identities and times. The application's distinct

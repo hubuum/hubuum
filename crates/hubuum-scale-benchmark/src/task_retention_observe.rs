@@ -67,6 +67,8 @@ struct Lifetime {
     details_expires_at_ms: Option<i64>,
     receipt_retirement_observed_ms: Option<i64>,
     detail_removal_observed_ms: Option<i64>,
+    first_receipt_absence_ms: Option<i64>,
+    first_detail_absence_ms: Option<i64>,
     output_expires_at_ms: Option<i64>,
     output_removal_observed_ms: Option<i64>,
     // Query-start lower bounds, never the later time the result was received.
@@ -101,6 +103,10 @@ impl ObservationTimes {
     }
 }
 
+fn detail_rows_absent(row: &PostgresTaskRetentionObservation) -> bool {
+    row.task_id().is_none() && row.child_rows() == 0 && row.output_rows() == 0
+}
+
 impl Lifetime {
     fn observe(
         &mut self,
@@ -111,6 +117,12 @@ impl Lifetime {
         stable_anchor(&mut self.receipt_expires_at_ms, row.receipt_expires_at_ms())?;
         stable_anchor(&mut self.details_expires_at_ms, row.details_expires_at_ms())?;
         stable_anchor(&mut self.output_expires_at_ms, row.output_expires_at_ms())?;
+        if self.details_expires_at_ms.is_some() && detail_rows_absent(row) {
+            times.record_removal(&mut self.first_detail_absence_ms);
+        }
+        if self.receipt_expires_at_ms.is_some() && !row.receipt_present() {
+            times.record_removal(&mut self.first_receipt_absence_ms);
+        }
         self.record_observation_time(
             times,
             row.is_nonterminal()
@@ -237,16 +249,20 @@ fn eligible_lags(
     let mut nonterminal = 0;
     let mut unknown_deadlines = 0;
     let mut lower_bounds = Vec::new();
+    let mut physical_lags = Vec::new();
+    let mut verification_gaps = Vec::new();
     for sample in samples.values() {
-        let (due, removed) = if receipts {
+        let (due, removed, absent) = if receipts {
             (
                 sample.receipt_expires_at_ms,
                 sample.receipt_retirement_observed_ms,
+                sample.first_receipt_absence_ms,
             )
         } else {
             (
                 sample.details_expires_at_ms,
                 sample.detail_removal_observed_ms,
+                sample.first_detail_absence_ms,
             )
         };
         if due.is_none() {
@@ -258,6 +274,12 @@ fn eligible_lags(
         }
         if let Some(due) = due.filter(|due| *due >= from_ms && *due <= until_ms) {
             eligible += 1;
+            if let Some(absent) = absent {
+                physical_lags.push((absent - due).max(0));
+                if let Some(verified) = removed {
+                    verification_gaps.push(verified - absent);
+                }
+            }
             if let Some(removed) = removed {
                 lags.push((removed - due).max(0));
                 lower_bounds.push((removed - due).max(0));
@@ -269,6 +291,8 @@ fn eligible_lags(
         }
     }
     let lower_bound_distribution = distribution(&mut lower_bounds);
+    let physical = distribution(&mut physical_lags);
+    let verification_gap = distribution(&mut verification_gaps);
     let distribution = distribution(&mut lags);
     let complete = eligible > 0 && eligible == lags.len() && unknown_deadlines == 0;
     let p95_status = if unknown_deadlines > 0 {
@@ -286,6 +310,8 @@ fn eligible_lags(
         "incomplete"
     };
     json!({"eligible":eligible,"completed":lags.len(),"censored":eligible-lags.len(),
+        "physical_absence":{"distribution":physical,"unobserved":eligible-physical_lags.len(),
+            "time_to_verified_observation":verification_gap},
         "oldest_pending_ms":oldest_pending_ms,"distribution":distribution,
         "nonterminal_not_eligible":nonterminal,"unknown_deadlines":unknown_deadlines,
         "censored_lower_bound_distribution":lower_bound_distribution,"p95_status":p95_status,
@@ -517,9 +543,7 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
                     times.record_removal(&mut sample.output_removal_observed_ms);
                 }
                 if !options.output_only
-                    && observed.task_id().is_none()
-                    && observed.child_rows() == 0
-                    && observed.output_rows() == 0
+                    && detail_rows_absent(&observed)
                     && observed.details_removed() == Some(true)
                     && removed.contains(&observed.identity())
                 {
@@ -707,6 +731,57 @@ mod tests {
     fn empty_steady_evidence_cannot_pass_the_expiry_gate() {
         let report = eligible_lags(&BTreeMap::new(), false, 0, 2000, 70000);
         assert!(require_steady_expiry_targets(&report, &report).is_err());
+    }
+
+    #[rstest]
+    #[case::details(false, 3_000, 0, None, "incomplete")]
+    #[case::receipt(true, 1_000, 1, Some(61_000), "breach")]
+    fn physical_absence_cannot_satisfy_the_verified_expiry_gate(
+        #[case] receipts: bool,
+        #[case] physical_lag: i64,
+        #[case] paired: usize,
+        #[case] gap: Option<i64>,
+        #[case] status: &str,
+    ) {
+        let samples = BTreeMap::from([(
+            TaskIdentity::generate(),
+            Lifetime {
+                details_expires_at_ms: Some(10_000),
+                first_detail_absence_ms: Some(13_000),
+                receipt_expires_at_ms: Some(2_000),
+                first_receipt_absence_ms: Some(3_000),
+                receipt_retirement_observed_ms: Some(64_000),
+                ..Lifetime::default()
+            },
+        )]);
+        let report = eligible_lags(&samples, receipts, 2_000, 10_000, 65_000);
+        let physical = &report["physical_absence"];
+        assert_eq!(physical["distribution"]["p95_ms"], physical_lag);
+        assert_eq!(physical["unobserved"], 0);
+        assert_eq!(physical["time_to_verified_observation"]["count"], paired);
+        assert_eq!(
+            physical["time_to_verified_observation"]["p95_ms"],
+            json!(gap)
+        );
+        assert_eq!(report["p95_status"], status);
+        assert_eq!(report["p95_within_60_seconds"], false);
+    }
+
+    #[test]
+    fn physical_absence_denominator_uses_the_original_eligible_cohort() {
+        let samples = [Some(1_000), Some(2_001), None].map(|details_expires_at_ms| {
+            (
+                TaskIdentity::generate(),
+                Lifetime {
+                    details_expires_at_ms,
+                    ..Lifetime::default()
+                },
+            )
+        });
+        let report = eligible_lags(&BTreeMap::from(samples), false, 1_000, 2_000, 3_000);
+        assert_eq!(report["physical_absence"]["unobserved"], 1);
+        assert_eq!(report["physical_absence"]["distribution"]["count"], 0);
+        assert_eq!(report["unknown_deadlines"], 1);
     }
 
     #[rstest]

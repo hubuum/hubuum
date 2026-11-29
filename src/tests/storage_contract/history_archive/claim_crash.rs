@@ -99,6 +99,7 @@ struct ArchiveSource {
     storage: StorageHandle,
     lifetime: RuntimeRecoveryLifetime,
     permit: HistoryArchiveExecutionPermit,
+    owner: Option<HistoryArchiveExecutionOwner>,
     capture: HistoryArchiveCapture,
     store: FilesystemArtifactStore,
     location: ArtifactIdentity,
@@ -183,6 +184,7 @@ async fn archive_source(storage: StorageHandle, root: &Path) -> ArchiveSource {
         storage,
         lifetime: isolation,
         permit: permit.clone(),
+        owner: Some(owner),
         capture,
         store,
         location: ArtifactIdentity::new(destination.id()),
@@ -202,6 +204,7 @@ async fn stage_archive(
         capture,
         store,
         location,
+        ..
     } = source;
     let permit = &permit;
     let scope = permit.execution_scope();
@@ -409,8 +412,92 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
     for legacy in [false, true] {
         reconcile_committed_native_handoff(&fixture, &admin, &provider, legacy).await;
     }
-    let source = archive_source(runtime, &fixture.root.canonicalize().unwrap()).await;
+    let root = fixture.root.canonicalize().unwrap();
+    let live = archive_source(runtime.clone(), &root).await;
+    assert_live_completion_rolls_back_and_replays(live, &admin).await;
+    let source = archive_source(runtime, &root).await;
     assert_catalog_rollback_can_resume(&source, &admin).await;
+}
+
+async fn assert_live_completion_rolls_back_and_replays(
+    mut source: ArchiveSource,
+    admin: &PostgresPool,
+) {
+    let id = source.permit.producer().parent().id();
+    let capture = source.capture.id();
+    let drained = ClaimedFilesystemHistory::drain(
+        &source.storage,
+        &source.store,
+        source.owner.take().unwrap(),
+        source.capture.clone(),
+        source.location.clone(),
+    )
+    .await
+    .unwrap();
+    let catalog = source
+        .storage
+        .run_in_scope(
+            source.permit.execution_scope().clone(),
+            source
+                .storage
+                .history_archive_catalog(source.capture.selection().resource(), &source.permit),
+        )
+        .await
+        .unwrap();
+    let descriptor = serde_json::to_value(&catalog.versions()[0]).unwrap();
+    let runtime = source.permit.application().owner().unwrap();
+    #[derive(QueryableByName)]
+    struct Check {
+        #[diesel(sql_type=sql_types::Bool)]
+        valid: bool,
+    }
+    with_connection(admin, async |connection| {
+        let denied = sql_query("SELECT
+                public.hubuum_history_archive_handoff_receipt(a.publication_id,a.publication_ownership,
+                    a.producer_id,a.producer_ownership,$2,$3,a.request_commitment,a.intent_commitment,
+                    a.verified_manifest_digest)=a.catalog_generation
+                AND NOT public.hubuum_history_archive_complete(a.publication_id,a.publication_ownership,
+                    a.producer_id,a.producer_ownership,$2,$3,a.request_commitment,a.intent_commitment,
+                    a.verified_manifest_digest,a.catalog_generation,$4,$5) AS valid
+            FROM hubuum_control.history_archive_publication_claims a WHERE a.publication_id=$1")
+            .bind::<sql_types::Uuid,_>(id)
+            .bind::<sql_types::Uuid,_>(runtime.id())
+            .bind::<sql_types::Uuid,_>(runtime.ownership_token())
+            .bind::<sql_types::Jsonb,_>(descriptor)
+            .bind::<sql_types::Binary,_>([0;32].as_slice())
+            .get_result::<Check>(connection).await?;
+        assert!(denied.valid, "Only the original provider readback can complete the live claim");
+        sql_query("CREATE FUNCTION public.reject_live_archive_release() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''interrupted archive release''; END'")
+            .execute(connection).await?;
+        sql_query("CREATE TRIGGER reject_live_archive_release BEFORE DELETE ON hubuum_control.history_archive_publication_claims FOR EACH ROW EXECUTE FUNCTION public.reject_live_archive_release()")
+            .execute(connection).await?;
+        Ok::<_,PostgresStorageError>(())
+    }).await.unwrap();
+    assert!(drained.settle().await.is_err());
+    assert_eq!(retained_claim(admin, id).await.1, capture);
+    with_connection(admin, async |connection| {
+        let check = sql_query("SELECT NOT EXISTS(SELECT 1 FROM hubuum_control.history_archive_reconciled_handoffs WHERE publication_id=$1) AS valid")
+            .bind::<sql_types::Uuid,_>(id).get_result::<Check>(connection).await?;
+        assert!(check.valid);
+        sql_query("DROP FUNCTION public.reject_live_archive_release() CASCADE").execute(connection).await?;
+        Ok::<_,PostgresStorageError>(())
+    }).await.unwrap();
+    // The original failed settlement kept the pin. A later legacy generation may
+    // complete it only while the original member is still present.
+    install_legacy_catalog_generation(admin, &source, &catalog).await;
+    drained.settle().await.unwrap();
+    drained.settle().await.unwrap();
+    let check=with_connection(admin,async |connection| {
+        sql_query("SELECT EXISTS(SELECT 1 FROM hubuum_control.history_archive_reconciled_handoffs r
+                JOIN public.collections_history h ON h.logical_identity #>> '{subject,version}'=r.record #>> '{manifest,identity,version}'
+                WHERE r.publication_id=$1 AND octet_length(r.live_receipt)=32 AND r.record->>'live_producer'=r.record #>> '{manifest,execution,child}')
+            AND NOT EXISTS(SELECT 1 FROM hubuum_control.history_archive_publication_claims WHERE publication_id=$1)
+            AND NOT EXISTS(SELECT 1 FROM hubuum_control.history_publication_owners WHERE id=$1)
+            AND NOT EXISTS(SELECT 1 FROM hubuum_control.history_publication_producers WHERE publication_id=$1)
+            AND EXISTS(SELECT 1 FROM hubuum_control.history_archive_captures WHERE id=$2 AND NOT publication_claimed) AS valid")
+            .bind::<sql_types::Uuid,_>(id).bind::<sql_types::Uuid,_>(capture).get_result::<Check>(connection).await.map_err(PostgresStorageError::from)
+    }).await.unwrap();
+    assert!(check.valid);
 }
 
 async fn reconcile_committed_native_handoff(
@@ -1246,6 +1333,84 @@ async fn memory_source() -> (Fixture, ArchiveSource) {
         .unwrap();
     let source = archive_source(fixture.storage.clone(), &root).await;
     (fixture, source)
+}
+
+#[tokio::test]
+async fn live_filesystem_transfer_preserves_the_archive_and_recovery_confirms_its_receipt() {
+    let (fixture, mut source) = memory_source().await;
+    let id = source.permit.producer().parent().id();
+    let catalog = ClaimedFilesystemHistory::transfer(
+        &source.storage,
+        &source.store,
+        source.owner.take().unwrap(),
+        source.capture.clone(),
+        source.location.clone(),
+    )
+    .await
+    .unwrap();
+    let reference = catalog.versions()[0].location();
+    assert!(source.store.published_manifest(reference).await.is_ok());
+    source.lifetime.release();
+    let provider = fixture.root.join("provider").canonicalize().unwrap();
+    after_repository_release(|| {
+        recover_with_archive_cleanup(
+            &fixture.storage,
+            &fixture.directory,
+            &fixture.key,
+            Some((id, &provider)),
+        )
+    })
+    .await
+    .unwrap();
+    after_repository_release(|| reapply(&fixture.storage, &fixture.directory, &fixture.key))
+        .await
+        .unwrap();
+    fixture.storage.admit_application_work().await.unwrap();
+}
+
+#[rstest]
+#[case::retained(true)]
+#[case::relocated(false)]
+#[tokio::test]
+async fn live_settlement_rechecks_the_member_after_the_filesystem_driver_releases(
+    #[case] retained: bool,
+) {
+    let (_fixture, mut source) = memory_source().await;
+    let drained = ClaimedFilesystemHistory::drain(
+        &source.storage,
+        &source.store,
+        source.owner.take().unwrap(),
+        source.capture.clone(),
+        source.location.clone(),
+    )
+    .await
+    .unwrap();
+    let catalog = source
+        .storage
+        .run_in_scope(
+            source.permit.execution_scope().clone(),
+            source
+                .storage
+                .history_archive_catalog(source.capture.selection().resource(), &source.permit),
+        )
+        .await
+        .unwrap();
+    republish_member(&source, &catalog, retained).await;
+    if retained {
+        drained.settle().await.unwrap();
+        source
+            .storage
+            .run_in_scope(
+                source.permit.execution_scope().clone(),
+                source
+                    .storage
+                    .complete_history_archive_handoff(drained.completion()),
+            )
+            .await
+            .expect("the completed producer can confirm its original handoff");
+    } else {
+        assert!(matches!(drained.settle().await, Err(ApiError::Conflict(_))));
+    }
 }
 
 #[rstest]

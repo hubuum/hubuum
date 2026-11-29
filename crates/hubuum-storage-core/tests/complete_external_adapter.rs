@@ -15,7 +15,8 @@ use hubuum_storage_core::{
 
 use hubuum_storage_core::{
     DeletionAuditObservation, DeletionControlState, HotObjectHistoryCleanup,
-    HotObjectHistoryDeletion, RuntimeRegistration, StorageExternalSyncFailure,
+    HotObjectHistoryDeletion, ProtectedErasureMembership, RuntimeRegistration,
+    StorageExternalSyncFailure,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -1272,6 +1273,13 @@ impl RelationQueryStorage for CompleteExternalAdapter {
 
 #[async_trait]
 impl AuditEventStorage for CompleteExternalAdapter {
+    async fn read_protected_erasure_membership(
+        &self,
+        event: Uuid,
+    ) -> Result<Option<ProtectedErasureMembership>, StorageError> {
+        fixture_result()
+    }
+
     async fn list_audit_events(
         &self,
         query: StorageAuditEventListQuery,
@@ -2814,6 +2822,12 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         fixture_result()
     }
 
+    async fn complete_history_archive_handoff(
+        &self,
+        completion: &HistoryArchiveLiveHandoff,
+    ) -> Result<(), StorageError> {
+        fixture_result()
+    }
     async fn load_history_archive_handoff(
         &self,
         request: &HistoryArchiveCleanupRequest,

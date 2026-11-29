@@ -261,7 +261,14 @@ impl HistoryArchiveHandoffSettlement {
     }
 }
 
-/// Durable handoff evidence after recovery releases the transient producer and pin.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum HandoffOrigin {
+    Recovery(ApplicationFence),
+    LiveProducer(Uuid),
+}
+
+/// Durable handoff evidence after release of the original producer and capture pin.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryArchiveHandoffRecord {
@@ -269,7 +276,8 @@ pub struct HistoryArchiveHandoffRecord {
     intent_digest: [u8; 32],
     verified_digest: [u8; 32],
     generation: HistoryArchiveCatalogGeneration,
-    recovery: ApplicationFence,
+    #[serde(flatten)]
+    origin: HandoffOrigin,
     isolation: RuntimeIsolationDomain,
     reconciled_at: DateTime<Utc>,
 }
@@ -286,17 +294,55 @@ impl HistoryArchiveHandoffRecord {
             intent_digest: Sha256::digest(attempt.encoded_intent()).into(),
             verified_digest: *handoff.reference().manifest_digest(),
             generation: handoff.committed_generation(),
-            recovery: attempt.request().fence(),
+            origin: HandoffOrigin::Recovery(attempt.request().fence()),
             isolation: attempt.request().isolation().clone(),
             reconciled_at: now,
         }
     }
 
+    pub fn from_live(
+        completion: &HistoryArchiveLiveHandoff,
+        generation: HistoryArchiveCatalogGeneration,
+        isolation: RuntimeIsolationDomain,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let request = completion.request();
+        Self {
+            manifest: request.manifest().clone(),
+            intent_digest: *request.intent().digest(),
+            verified_digest: *completion.descriptor().location().manifest_digest(),
+            generation,
+            origin: HandoffOrigin::LiveProducer(completion.permit().producer().id()),
+            isolation,
+            reconciled_at: now,
+        }
+    }
+
+    pub fn confirm_live(&self, completion: &HistoryArchiveLiveHandoff) -> Result<(), StorageError> {
+        let request = completion.request();
+        if !matches!(self.origin, HandoffOrigin::LiveProducer(id) if id == completion.permit().producer().id())
+            || self.manifest != *request.manifest()
+            || self.intent_digest != *request.intent().digest()
+            || self.verified_digest != *completion.descriptor().location().manifest_digest()
+            || self.manifest.generation().value().checked_add(1) != Some(self.generation.value())
+        {
+            return Err(StorageError::conflict(
+                "Completed handoff differs from the original producer",
+            ));
+        }
+        Ok(())
+    }
+
     /// A retry under the same offline isolation may read the original completion
     /// after a recovery-fence rotation. It issues no new physical work.
     pub fn confirm(&self, request: &HistoryArchiveCleanupRequest) -> Result<(), StorageError> {
-        if self.manifest.publication_id() != request.publication()
-            || self.recovery.incarnation() == self.manifest.original_history().incarnation()
+        let original = self.manifest.original_history().incarnation();
+        let valid_origin = match self.origin {
+            HandoffOrigin::Recovery(fence) => fence.incarnation() != original,
+            HandoffOrigin::LiveProducer(id) => id == self.manifest.producer_id(),
+        };
+        if !valid_origin
+            || self.manifest.publication_id() != request.publication()
             || request.fence().incarnation() == self.manifest.original_history().incarnation()
             || self.manifest.generation().value().checked_add(1) != Some(self.generation.value())
             || self.intent_digest == [0; 32]

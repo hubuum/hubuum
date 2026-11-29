@@ -4,6 +4,12 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
+Implement `AuditEventStorage::read_protected_erasure_membership` using the
+offline erasure authority. A successful lookup binds an event UUID to its
+original operation, membership, historical collection and exact resource/version
+pair. Keep the lookup available after ordinary events expire and update its
+index atomically with control recovery and replacement.
+
 Recheck clock-dependent review protection while holding the policy commit lock
 after verifying the predecessor and fence. Use
 `HistoryLifecycleControlChange::validate_commit_at` or equivalent native checks;
@@ -1370,6 +1376,18 @@ same live owner, original capture and exact primary row on each call. After a
 lost response, the recorded generation and member must both match. Preserve
 the primary row, capture pin and producer reservation. Exclude committed
 handoffs from interrupted-publication cleanup.
+
+Implement `complete_history_archive_handoff` for a live producer. Its evidence
+binds the joined producer to the driver’s full readback of the original
+published file. The live claim includes the filesystem issuer’s commitment to a
+publication-specific response. Verify its SHA-256 digest against that commitment
+at the settlement boundary before releasing any owner. Existing claims without
+this field remain eligible for offline reconciliation. Under the original
+authority, verify the committed generation
+and its exact member in the locked current catalog. Atomically store the
+completion receipt, release parent and child, unpin the capture and release
+the reservation. A retry may confirm a completed receipt with the same
+ownership and intent after the transient owners have gone.
 
 Complete adapters must implement `load_history_archive_handoff` and
 `settle_history_archive_handoff`. Keep a durable handoff record after offline

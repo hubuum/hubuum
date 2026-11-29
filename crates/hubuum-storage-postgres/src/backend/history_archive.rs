@@ -291,38 +291,82 @@ async fn checkpoint_on(
     Ok(())
 }
 
-async fn replay_handoff_on(
+macro_rules! archive_claim_query {
+    ($query:expr, $permit:expr, $intent:expr, $digest:expr) => {{
+        let producer = $permit.producer();
+        let owner = $permit
+            .application()
+            .owner()
+            .expect("validated original runtime");
+        $query
+            .bind::<SqlUuid, _>(producer.parent().id())
+            .bind::<SqlUuid, _>(producer.parent().ownership_token())
+            .bind::<SqlUuid, _>(producer.id())
+            .bind::<SqlUuid, _>(producer.ownership_token())
+            .bind::<SqlUuid, _>(owner.id())
+            .bind::<SqlUuid, _>(owner.ownership_token())
+            .bind::<Binary, _>($intent.request_commitment().as_slice())
+            .bind::<Binary, _>($intent.digest().as_slice())
+            .bind::<Binary, _>($digest.as_slice())
+    }};
+}
+
+async fn recorded_generation_on(
     connection: &mut PostgresConnection,
-    handoff: &HistoryArchiveCatalogHandoff<'_>,
-    current: &HistoryArchiveCatalog,
-) -> Result<HistoryArchiveCatalog, PostgresStorageError> {
-    let checkpoint = handoff.checkpoint();
-    let claim = checkpoint.claim();
-    let producer = claim.permit().producer();
-    let owner = claim
-        .permit()
-        .application()
-        .owner()
-        .expect("validated original runtime");
-    let intent = claim.request().intent();
-    let receipt = sql_query(
-        "SELECT public.hubuum_history_archive_handoff_receipt($1,$2,$3,$4,$5,$6,$7,$8,$9) AS generation"
-    )
-    .bind::<SqlUuid, _>(producer.parent().id())
-    .bind::<SqlUuid, _>(producer.parent().ownership_token())
-    .bind::<SqlUuid, _>(producer.id())
-    .bind::<SqlUuid, _>(producer.ownership_token())
-    .bind::<SqlUuid, _>(owner.id())
-    .bind::<SqlUuid, _>(owner.ownership_token())
-    .bind::<Binary, _>(intent.request_commitment().as_slice())
-    .bind::<Binary, _>(intent.digest().as_slice())
-    .bind::<Binary, _>(checkpoint.manifest_digest().as_slice())
-    .get_result::<HandoffReceipt>(connection)
-    .await?;
+    permit: &HistoryArchiveExecutionPermit,
+    intent: &HistoryArchiveEncodedArtifactIntent,
+    digest: &[u8; 32],
+) -> Result<HistoryArchiveCatalogGeneration, PostgresStorageError> {
+    let receipt = archive_claim_query!(
+        sql_query("SELECT public.hubuum_history_archive_handoff_receipt($1,$2,$3,$4,$5,$6,$7,$8,$9) AS generation"),
+        permit, intent, digest
+    ).get_result::<HandoffReceipt>(connection).await?;
     let recorded = receipt.generation.ok_or_else(|| {
         PostgresStorageError::conflict("Original verified archive handoff is unavailable")
     })?;
-    Ok(handoff.catalog_after(current, Some(recorded.try_into()?))?)
+    Ok(recorded.try_into()?)
+}
+
+async fn handoff_catalog_on(
+    connection: &mut PostgresConnection,
+    permit: &HistoryArchiveExecutionPermit,
+    manifest: &HistoryArchivePublicationManifest,
+    descriptor: &HistoryArchiveDescriptor,
+) -> Result<HistoryArchiveCatalog, PostgresStorageError> {
+    let resource = manifest.identity().resource();
+    let catalog = catalog::load(connection, resource, true, permit.application()).await?;
+    let capture = capture_on(
+        connection,
+        manifest.capture(),
+        manifest.principal(),
+        false,
+        permit.application(),
+    )
+    .await?
+    .ok_or_else(|| PostgresStorageError::unavailable("Original archive capture is unavailable"))?;
+    let now = sql_query("SELECT clock_timestamp() AS recorded_at")
+        .get_result::<Clock>(connection)
+        .await?
+        .recorded_at;
+    manifest.validate_capture(&capture, permit, now)?;
+    let selection = HistoryArchiveSelection::new(
+        StorageBackupHistorySection::CollectionHistory,
+        resource,
+        HistoryArchivePoint::Exact {
+            version: manifest.identity().version(),
+        },
+    );
+    let HistoryArchiveInput::Available(row) = hot_on(connection, &selection, None).await? else {
+        return Err(PostgresStorageError::conflict(
+            "Archive handoff requires the exact retained primary version",
+        ));
+    };
+    if !descriptor.matches_row(&row)? {
+        return Err(PostgresStorageError::conflict(
+            "Archive handoff differs from the retained primary version",
+        ));
+    }
+    Ok(catalog)
 }
 
 impl PostgresStorage {
@@ -357,6 +401,49 @@ impl HistoryArchiveStorage for PostgresStorage {
             })
             .await
             .map_err(StorageError::from)
+    }
+
+    async fn complete_history_archive_handoff(
+        &self,
+        completion: &HistoryArchiveLiveHandoff,
+    ) -> Result<(), StorageError> {
+        let permit = completion.permit();
+        self.require_archive_owner(permit)?;
+        crate::runtime::ensure_no_storage_callback()?;
+        let request = completion.request();
+        let intent = request.intent();
+        let digest = completion.descriptor().location().manifest_digest();
+        let result = self.runtime().with_history_archive_transaction(permit, async |connection| {
+            let catalog = handoff_catalog_on(connection, permit, request.manifest(), completion.descriptor()).await?;
+            let recorded = recorded_generation_on(connection, permit, intent, digest).await?;
+            completion.verify_catalog(&catalog, recorded)?;
+            let saved = archive_claim_query!(
+                sql_query("SELECT public.hubuum_history_archive_complete($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) AS allowed"),
+                permit, intent, digest
+            )
+            .bind::<BigInt,_>(catalog.generation().value())
+            .bind::<Jsonb,_>(json(completion.descriptor(), HISTORY_ARCHIVE_BATCH_BYTES)?)
+            .bind::<Binary,_>(completion.provider_response().as_slice())
+            .get_result::<Allowed>(connection).await?;
+            if !saved.allowed {
+                return Err(PostgresStorageError::conflict("Original archive completion changed"));
+            }
+            Ok(())
+        }).await;
+        if let Err(error) = result {
+            // A lost acknowledgment can outlive both transient owners. This operation can
+            // only confirm a previously committed receipt for this exact set of coordinates.
+            let confirmed = self.runtime().with_control_transaction(async |connection| {
+                archive_claim_query!(
+                    sql_query("SELECT public.hubuum_history_archive_live_completed($1,$2,$3,$4,$5,$6,$7,$8,$9) AS allowed"),
+                    permit, intent, digest
+                ).get_result::<Allowed>(connection).await.map_err(PostgresStorageError::from)
+            }).await;
+            if !confirmed.is_ok_and(|saved| saved.allowed) {
+                return Err(error.into());
+            }
+        }
+        Ok(())
     }
 
     async fn load_history_archive_handoff(
@@ -432,22 +519,10 @@ impl HistoryArchiveStorage for PostgresStorage {
         self.require_archive_owner(permit)?;
         self.runtime().with_history_archive_transaction(permit, async |connection| {
             let manifest = claim.manifest();
-            let resource = manifest.identity().resource();
-            let catalog = catalog::load(connection, resource, true, permit.application()).await?;
-            let capture = capture_on(connection, manifest.capture(), manifest.principal(), false, permit.application()).await?
-                .ok_or_else(|| PostgresStorageError::unavailable("Original archive capture is unavailable"))?;
-            let now = sql_query("SELECT clock_timestamp() AS recorded_at").get_result::<Clock>(connection).await?.recorded_at;
-            manifest.validate_capture(&capture, permit, now)?;
-            let selection = HistoryArchiveSelection::new(StorageBackupHistorySection::CollectionHistory,
-                resource, HistoryArchivePoint::Exact { version: manifest.identity().version() });
-            let HistoryArchiveInput::Available(row) = hot_on(connection, &selection, None).await? else {
-                return Err(PostgresStorageError::conflict("Archive handoff requires the exact retained primary version"));
-            };
-            if !handoff.descriptor().matches_row(&row)? {
-                return Err(PostgresStorageError::conflict("Archive handoff differs from the retained primary version"));
-            }
+            let catalog = handoff_catalog_on(connection, permit, manifest, handoff.descriptor()).await?;
             if catalog.generation().value() - manifest.generation().value() > 1 {
-                return replay_handoff_on(connection, &handoff, &catalog).await;
+                let recorded = recorded_generation_on(connection, permit, claim.request().intent(), checkpoint.manifest_digest()).await?;
+                return Ok(handoff.catalog_after(&catalog, Some(recorded))?);
             }
             // A matching successor may be a replay. The protected function accepts it only
             // when the original claim recorded that generation with the original publication.

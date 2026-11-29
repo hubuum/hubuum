@@ -134,8 +134,8 @@ for policy_storage_input in crates/hubuum-storage-postgres/tests/history_lifecyc
 done
 
 for checkpoint_input in \
-  crates/hubuum-storage-postgres/migrations/2026-11-28-000004_verified_archive_checkpoint/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-28-000004_verified_archive_checkpoint/down.sql; do
+  crates/hubuum-storage-postgres/migrations/2026-11-29-000001_filesystem_archive_handoffs/up.sql \
+  crates/hubuum-storage-postgres/migrations/2026-11-29-000001_filesystem_archive_handoffs/down.sql; do
   checkpoint_output="$(bash "$classifier" "$checkpoint_input")"
   assert_flag "$checkpoint_output" rust true
   assert_flag "$checkpoint_output" container true

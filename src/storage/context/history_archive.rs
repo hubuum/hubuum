@@ -5,8 +5,9 @@ use hubuum_storage_core::{
     HistoryArchiveCatalogGeneration, HistoryArchiveCatalogHandoff, HistoryArchiveCleanupClaim,
     HistoryArchiveCleanupRequest, HistoryArchiveCleanupSettlement, HistoryArchiveCopyHistory,
     HistoryArchiveDescriptor, HistoryArchiveExecutionPermit, HistoryArchiveHandoffSettlement,
-    HistoryArchiveHandoffStatus, HistoryArchivePublicationClaim, HistoryArchivePublicationRequest,
-    HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint, StorageRecordIdentity,
+    HistoryArchiveHandoffStatus, HistoryArchiveLiveHandoff, HistoryArchivePublicationClaim,
+    HistoryArchivePublicationRequest, HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint,
+    StorageRecordIdentity,
 };
 use uuid::Uuid;
 
@@ -24,6 +25,23 @@ impl HistoryArchiveStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .history_archive_copy_history(target, fence)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn complete_history_archive_handoff(
+        &self,
+        completion: &HistoryArchiveLiveHandoff,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "complete_history_archive_handoff",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .complete_history_archive_handoff(completion)
                     .await)
             },
         )

@@ -1,6 +1,6 @@
 use super::*;
 use hubuum_events_core::EventSubscriptionScope;
-use hubuum_storage_core::StorageEventDeliveryDisposition;
+use hubuum_storage_core::{ProtectedErasureMembership, StorageEventDeliveryDisposition};
 use hubuum_storage_core::{StorageAuthorizedEventSink, StorageEventSinkGrantChange};
 use hubuum_storage_core::{StorageEventNotificationInput, StorageEventNotificationSelection};
 
@@ -25,6 +25,23 @@ impl EventHealthStorage for StorageHandle {
 
 #[async_trait]
 impl AuditEventStorage for StorageHandle {
+    async fn read_protected_erasure_membership(
+        &self,
+        event: uuid::Uuid,
+    ) -> Result<Option<ProtectedErasureMembership>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::AuditEvent,
+            "read_protected_erasure_membership",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .read_protected_erasure_membership(event)
+                    .await)
+            },
+        )
+        .await
+    }
+
     async fn list_audit_events(
         &self,
         query: StorageAuditEventListQuery,

@@ -121,8 +121,7 @@ still has to match the original full-payload SHA-256 digest before delivery.
 
 For a disposable test database provisioned from an earlier draft of #678,
 revert the description migration with that draft's migrator before upgrading,
-or recreate the test database. The earlier draft used the version now assigned
-to retained erasure pins.
+or recreate the test database.
 
 Apply `2026-11-28-000005_collection_history_description_observations` before
 starting the updated PostgreSQL reader. The migration scans collection history
@@ -294,9 +293,9 @@ physical copies to the batch, and carries the observed generations forward for
 the catalog handoff. Selected versions with no recorded archive copies still
 participate in dependency checks on surviving frames.
 
-Stop API and worker processes, back up PostgreSQL, apply the catalog-displacement
-migration with `hubuum-admin --migrate`, reconcile runtime grants, and start
-matching writers. PostgreSQL rejects an unaccounted replacement at commit.
+Stop API and worker processes and back up PostgreSQL. Apply
+`2026-11-29-000002_archive_copy_inventory` with `hubuum-admin --migrate`,
+reconcile runtime grants, and start matching writers. PostgreSQL rejects an unaccounted replacement at commit.
 After the first displaced location is recorded, use roll-forward recovery.
 Earlier catalog replacements cannot be recovered from this migration.
 
@@ -309,10 +308,21 @@ retain their original inputs. If the transaction rolls back after the file was
 published, the live producer can retry with the same file and claim. After a
 lost commit response, a retry checks the original receipt and returns the current
 catalog if it still contains the verified copy. Moving that version to a different
-file makes the original producer's retry fail. Apply
-`2026-11-28-000008_archive_handoff_replay` and refresh the runtime role grants
-before upgrading producers.
-The primary row and the producer's reservation stay in place through handoff.
+file makes the original producer's retry fail. The primary row and the producer's reservation stay in place through handoff.
+
+After handoff, a live transfer waits for its producer task to exit and the
+filesystem driver to verify the complete published copy. The original claim records
+a commitment to the driver’s publication response before I/O. Storage verifies
+that response before it releases the reservation. It also confirms the
+original catalog receipt and current location. One transaction records
+completion, releases the producer and parent, and unpins the capture. A lost
+commit response can be confirmed with the same producer evidence. If the
+transaction fails, the reservation stays available for retry or offline recovery.
+Both the primary version and the published bytes survive completion.
+
+Apply `2026-11-29-000001_filesystem_archive_handoffs` and refresh runtime function
+grants before starting the updated producer. After the first live completion,
+use roll-forward recovery.
 
 ## Synchronizing runtime migrations
 

@@ -605,7 +605,14 @@ location to the captured resource's catalog and records the successor generation
 on the original claim in one transaction. It rechecks the live producer, pinned
 capture, original deadline and primary row under the resource lock. A retry
 requires the receipt on the same claim and its exact catalog member at that
-generation. The primary row, capture pin and producer reservation remain live.
+generation or later. The primary row, capture pin and producer reservation remain live.
+
+`HistoryArchiveStorage::complete_history_archive_handoff` settles a live transfer
+after the issued producer has exited and the filesystem driver has verified its
+published copy. It rechecks the retained primary row and exact catalog member
+under the resource lock. The durable receipt and the release of the original
+parent, child, capture pin and reservation commit together. A retry can confirm
+that receipt using the original ownership and intent commitments.
 
 During isolated offline recovery, `HistoryArchiveStorage::load_history_archive_cleanup`
 reads the original claim, pinned capture and target version’s copy history under

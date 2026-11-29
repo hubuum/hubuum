@@ -4,6 +4,7 @@ use diesel_async::RunQueryDsl;
 use futures_util::TryStreamExt;
 use serde::Serialize;
 
+use super::ObjectAggregateExecution;
 use super::bounded_json::ObjectAggregateJsonBound;
 use hubuum_domain::CollectionId;
 use hubuum_query::{CursorValue, FilterField, QueryOptions, SortParam, encode_cursor_values};
@@ -115,6 +116,33 @@ impl ObjectAggregateCandidateBatch {
 pub(super) struct ObjectAggregateCandidatePage {
     pub(super) items: Vec<ObjectAggregateCandidate>,
     pub(super) next_cursor: Option<String>,
+}
+
+pub(super) async fn local_computed_filter_has_visible_candidates(
+    connection: &mut PostgresConnection,
+    execution: &ObjectAggregateExecution<'_>,
+) -> Result<bool, PostgresStorageError> {
+    use crate::schema::hubuumobject::{collection_id, hubuum_class_id, id};
+
+    let collections =
+        CollectionVisibility::for_collection(CollectionId::new(execution.target.collection_id)?);
+    // Computed predicates are resolved only after a visible source exists.
+    let candidate = apply_object_filters(
+        object_query(&collections, execution.visibility.resources()),
+        &execution.paging.query_options,
+        None,
+        None,
+    )?
+    .select((hubuum_class_id, collection_id))
+    .order(id.asc())
+    .first::<(i32, i32)>(connection)
+    .await
+    .optional()?;
+    let Some((class, collection)) = candidate else {
+        return Ok(false);
+    };
+    execution.target.check_candidate(class, collection)?;
+    Ok(true)
 }
 
 pub(super) async fn load_aggregate_candidate_batch(

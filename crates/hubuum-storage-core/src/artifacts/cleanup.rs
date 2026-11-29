@@ -24,6 +24,7 @@ impl ArtifactCleanupReceipt {
 pub struct ArtifactPublicationReceipt {
     encoded_intent: Vec<u8>,
     reference: ArtifactReference,
+    completion_response: Option<[u8; 32]>,
 }
 
 impl ArtifactPublicationReceipt {
@@ -50,7 +51,25 @@ impl ArtifactPublicationReceipt {
         Ok(Self {
             encoded_intent,
             reference: verified.reference(),
+            completion_response: None,
         })
+    }
+
+    /// A provider may also attest to the publication challenge committed before admission.
+    pub fn from_provider_with_completion(
+        encoded_intent: Vec<u8>,
+        issuer_response: [u8; 32],
+        verified: VerifiedArtifact,
+        completion_response: [u8; 32],
+    ) -> ArtifactResult<Self> {
+        let mut receipt = Self::from_provider(encoded_intent, issuer_response, verified)?;
+        receipt.completion_response = Some(completion_response);
+        Ok(receipt)
+    }
+
+    pub(crate) fn completion_response(&self, commitment: Option<[u8; 32]>) -> Option<[u8; 32]> {
+        self.completion_response
+            .filter(|response| commitment == Some(Sha256::digest(response).into()))
     }
 
     pub fn encoded_intent(&self) -> &[u8] {
