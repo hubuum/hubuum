@@ -9,6 +9,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Backup and export downloads include the exact `Content-Length` and an RFC 9530
+  SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
+  a file. Existing backup digest headers remain available.
+
+- The internal collection history service can read exact versions and as-of
+  snapshots from a registered Unix filesystem archive. Set
+  `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM` to its destination UUID and private
+  directory, joined by `=`. Only published copies are readable.
+
 - Offline recovery can reconcile an interrupted filesystem archive publication
   against its original private root and committed v2 intent, including a crash
   while reserving IDs before staging begins. Signed reapplication
@@ -281,6 +290,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Task submissions use less temporary memory when hashing large JSON requests.
+  Existing idempotency keys and stored request hashes continue to work.
+
 - PostgreSQL retains the digest and JSON-encoded length of 1–4 MiB collection
   history descriptions for archive verification. Apply the migration with
   history writers stopped to backfill existing rows before starting updated
@@ -480,6 +492,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Archive catalog publication rejects a batch that gives one history version
+  conflicting formats or locations. Both adapters preserve the previous catalog
+  and generation when they reject the batch.
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility

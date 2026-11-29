@@ -3041,11 +3041,25 @@
                 },
                 "description": "Always no-store for credential-bearing artifacts"
               },
+              "Content-Digest": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 9530 SHA-256 digest of the complete response content"
+              },
               "Content-Disposition": {
                 "schema": {
                   "type": "string"
                 },
                 "description": "Attachment filename for the backup document"
+              },
+              "Content-Length": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Exact byte count of the complete backup document"
               },
               "Digest": {
                 "schema": {
@@ -20141,6 +20155,28 @@
         "responses": {
           "200": {
             "description": "Stored export output",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Content-Digest": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 9530 SHA-256 digest of the complete response content"
+              },
+              "Content-Length": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Exact byte count of the complete output"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -43169,6 +43205,7 @@
         "required": [
           "artifacts",
           "control_recovery_required",
+          "history_archive_filesystem_configured",
           "schema_validation",
           "query_observations",
           "server",
@@ -43208,6 +43245,9 @@
           },
           "exports": {
             "$ref": "#/components/schemas/ExportConfig"
+          },
+          "history_archive_filesystem_configured": {
+            "type": "boolean"
           },
           "network": {
             "$ref": "#/components/schemas/NetworkConfig"
