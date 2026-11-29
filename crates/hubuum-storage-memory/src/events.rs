@@ -1,17 +1,29 @@
 use super::*;
 use crate::event_deliveries::{rebuild_event_delivery, with_deferred_reason};
 use hubuum_events_core::EventSubscriptionScope;
-use hubuum_storage_core::StorageEventDeliveryConfiguration;
 use hubuum_storage_core::StorageEventDeliveryDisposition;
 use hubuum_storage_core::{
     EventSinkGrantAction, StorageAuditSubject, StorageAuthorizedEventSink,
     StorageEventSinkGrantChange,
 };
+use hubuum_storage_core::{ProtectedErasureMembership, StorageEventDeliveryConfiguration};
 use hubuum_storage_core::{StorageEventNotificationInput, StorageEventNotificationSelection};
 use std::time::Instant;
 
 #[async_trait]
 impl AuditEventStorage for MemoryStorage {
+    async fn read_protected_erasure_membership(
+        &self,
+        event: uuid::Uuid,
+    ) -> Result<Option<ProtectedErasureMembership>, StorageError> {
+        self.state
+            .read_control()
+            .await
+            .deletion_control
+            .protected_erasure_membership(event)
+            .map_err(|_| StorageError::internal("Invalid retained erasure membership identity"))
+    }
+
     async fn list_audit_events(
         &self,
         query: StorageAuditEventListQuery,

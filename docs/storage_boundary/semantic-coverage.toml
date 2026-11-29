@@ -258,9 +258,10 @@ shared_scenarios = ["src/tests/storage_contract/relation_search.rs::every_availa
 
 [traits.AuditEventStorage]
 source = "crates/hubuum-storage-core/src/event_administration.rs"
-methods = ["list_audit_events"]
-effects = { page_read = ["list_audit_events"] }
+methods = ["list_audit_events", "read_protected_erasure_membership"]
+effects = { page_read = ["list_audit_events"], point_read = ["read_protected_erasure_membership"] }
 shared_scenarios = ["src/tests/storage_contract/operations.rs::every_available_storage_backend_supplies_complete_event_administration"]
+native_scenarios = ["crates/hubuum-storage-postgres/tests/deletion_control.rs::protected_member_survives_purge_and_tracks_control_replacement"]
 
 [traits.EventConfigurationStorage]
 source = "crates/hubuum-storage-core/src/event_administration.rs"

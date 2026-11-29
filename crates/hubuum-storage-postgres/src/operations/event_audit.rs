@@ -1,17 +1,20 @@
 use std::collections::HashSet;
 
-use diesel::SelectableHelper;
 use diesel::prelude::{
     BoolExpressionMethods, ExpressionMethods, PgJsonbExpressionMethods, QueryDsl,
 };
+use diesel::sql_types::Uuid as SqlUuid;
+use diesel::{OptionalExtension, QueryableByName, SelectableHelper, sql_query};
 use diesel_async::RunQueryDsl;
+use hubuum_domain::{ResourceIdentity, VersionIdentity};
 use hubuum_events_core::{Action, EntityType};
 use hubuum_query::{FilterField, QueryOptions};
 use hubuum_storage_core::{
-    StorageAuditEvent, StorageAuditEventFilters, StorageAuditEventListQuery, StorageAuditSubject,
-    StoragePage,
+    ProtectedErasureMembership, StorageAuditEvent, StorageAuditEventFilters,
+    StorageAuditEventListQuery, StorageAuditSubject, StoragePage, StorageRecordIdentity,
 };
 use serde_json::json;
+use uuid::Uuid;
 
 use crate::cursor::{CursorSqlField, CursorSqlType};
 use crate::operations::dynamic_sql::BoundSqlPredicate;
@@ -19,6 +22,54 @@ use crate::operations::structured_search::{StructuredResourceKind, structured_fi
 use crate::{PostgresRuntime, PostgresStorageError};
 
 use super::event_rows::{StoredEventProjection, enrich_stored_events};
+
+#[derive(QueryableByName)]
+struct ErasureMemberRow {
+    #[diesel(sql_type = SqlUuid)]
+    operation: Uuid,
+    #[diesel(sql_type = SqlUuid)]
+    membership: Uuid,
+    #[diesel(sql_type = SqlUuid)]
+    collection: Uuid,
+    #[diesel(sql_type = SqlUuid)]
+    resource: Uuid,
+    #[diesel(sql_type = SqlUuid)]
+    version: Uuid,
+}
+
+impl ErasureMemberRow {
+    fn into_membership(self) -> Result<ProtectedErasureMembership, PostgresStorageError> {
+        let invalid =
+            |_| PostgresStorageError::database("Invalid retained erasure member identity");
+        let collection =
+            ResourceIdentity::from_bytes(*self.collection.as_bytes()).map_err(invalid)?;
+        let resource = ResourceIdentity::from_bytes(*self.resource.as_bytes()).map_err(invalid)?;
+        let version = VersionIdentity::from_bytes(*self.version.as_bytes()).map_err(invalid)?;
+        ProtectedErasureMembership::new(
+            self.operation,
+            self.membership,
+            collection,
+            StorageRecordIdentity::new(resource, version),
+        )
+        .map_err(|_| PostgresStorageError::database("Invalid retained erasure membership identity"))
+    }
+}
+
+pub async fn read_protected_erasure_membership(
+    runtime: &PostgresRuntime,
+    event: Uuid,
+) -> Result<Option<ProtectedErasureMembership>, PostgresStorageError> {
+    runtime
+        .with_control_connection(async |connection| {
+            let row = sql_query("SELECT * FROM public.hubuum_read_erasure_audit_member($1)")
+                .bind::<SqlUuid, _>(event)
+                .get_result::<ErasureMemberRow>(connection)
+                .await
+                .optional()?;
+            row.map(ErasureMemberRow::into_membership).transpose()
+        })
+        .await
+}
 
 /// List visibility-scoped audit events from one consistent PostgreSQL snapshot.
 pub async fn list_audit_events(

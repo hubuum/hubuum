@@ -35,6 +35,25 @@ migration history to activate expiry. Rollback conservatively refuses any of the
 lifecycle control, expiry-membership or publication tables, even when empty, as
 well as retained catalog records or query pins.
 
+## Reading a warm filesystem destination
+
+On Unix, set `--history-archive-filesystem UUID=ABSOLUTE_DIRECTORY` or
+`HUBUUM_HISTORY_ARCHIVE_FILESYSTEM` to read published collection history from
+one private filesystem destination. Supply the UUID registered by the writer
+and the absolute path to its existing owner-only artifact directory. Use a path
+without symbolic links. Every server or worker configured with this setting
+needs access to the same root.
+Startup checks the directory layout and registration. The administrator
+configuration reports `history_archive_filesystem_configured` and keeps the
+directory and UUID private.
+
+An exact-version or as-of query keeps its selected reader for the life of its
+capture. Reads verify the published manifest and segment against the captured
+reference. A sealed copy returns unavailable coverage even if another store
+holds the same bytes. References to other destination IDs continue to use the
+primary artifact store. The current service still requires the captured primary
+history row for verification.
+
 ## Catalog and captured inputs
 
 A per-resource catalog persists its generation and explicit
@@ -44,6 +63,10 @@ format version and immutable artifact reference. Locations contain destination,
 object version, attempt and trusted manifest digest. Catalog descriptors contain
 no payload. Publication checks the exact retained primary version and uses a
 short generation-checked transaction. A stale generation requires replanning.
+Within one publication, repeated entries for a version must agree on every
+descriptor field, including its format and immutable location. Conflicting
+entries reject the entire batch and preserve the previous catalog generation.
+A later generation can still relocate a version whose logical content matches.
 
 Admission takes a short snapshot of at most one matching hot collection version
 and pins the selected catalog descriptor in the same transaction. PostgreSQL uses
@@ -55,8 +78,10 @@ and generation. Publication does not delete or move any artifact or primary row.
 Segment work happens after that transaction ends. Readers resolve durable artifact
 publication and verify the trusted manifest, index blocks, selected record and
 captured content commitment. The pinned catalog format must match the header and
-footer. Readers accept both the original JSON index (v1) and the compact index
-(v2). Upgrade readers and recovery tools before publishing v2 segments.
+footer. Readers accept JSON indexes (v1), fixed-width indexes (v2), and bounded
+compressed indexes with segment-local version keys (v3). A v3 lookup verifies
+the selected record's complete UUID before returning an exact match. Upgrade
+readers and recovery tools before publishing v3 segments.
 As-of execution reads the exact version selected at
 admission; it does not run a newer as-of search. A corrupt or missing archive
 cannot fall back to a hot row and claim complete coverage.

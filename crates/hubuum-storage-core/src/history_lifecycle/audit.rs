@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::*;
+use crate::lifecycle_membership::{canonical_membership, protected_evidence};
 
 fn event_identity(operation: Uuid, name: &str) -> EventId {
     let mut digest = Sha256::new();
@@ -364,36 +365,9 @@ fn expiry_event(
         ),
     };
     let manifest = intent.manifest();
-    let mut members = manifest
-        .members()
-        .iter()
-        .filter(|member| {
-            member
-                .attributions()
-                .iter()
-                .any(|attribution| attribution.collection() == collection)
-        })
-        .collect::<Vec<_>>();
-    members.sort_by_key(|member| {
-        (
-            *member.target().resource().as_bytes(),
-            *member.target().version().as_bytes(),
-        )
-    });
-    let pairs = members
-        .iter()
-        .map(|member| json!({"resource_uuid": member.target().resource(), "version_uuid": member.target().version()}))
-        .collect::<Vec<_>>();
-    let bytes = serde_json::to_vec(&pairs)
-        .map_err(|_| invalid("Cannot encode scoped expiry membership"))?;
     let scope_operation = event_identity(
         intent.identity(),
         &format!("operation:{}", Uuid::from_bytes(*collection.as_bytes())),
-    )
-    .as_uuid();
-    let membership_id = event_identity(
-        intent.identity(),
-        &format!("membership:{}", Uuid::from_bytes(*collection.as_bytes())),
     )
     .as_uuid();
     let operation = removal.map_or(scope_operation, |receipt| {
@@ -407,18 +381,64 @@ fn expiry_event(
         )
         .as_uuid()
     });
+    let batch_membership = event_identity(
+        intent.identity(),
+        &format!("membership:{}", Uuid::from_bytes(*collection.as_bytes())),
+    )
+    .as_uuid();
+    let scoped_targets = || {
+        manifest
+            .members()
+            .iter()
+            .filter(|member| {
+                member
+                    .attributions()
+                    .iter()
+                    .any(|attribution| attribution.collection() == collection)
+            })
+            .map(HistoryExpiryMember::target)
+            .collect::<Vec<_>>()
+    };
+    let (evidence, versions) = if intent.canonical_membership() {
+        let (membership, targets) = match removal {
+            Some(receipt) => (
+                event_identity(operation, "membership").as_uuid(),
+                vec![receipt.target()],
+            ),
+            None => (batch_membership, scoped_targets()),
+        };
+        let versions = targets.len();
+        (
+            canonical_membership(membership, collection, operation, targets),
+            versions,
+        )
+    } else {
+        // Earlier intents hashed the scoped batch JSON even for a single removal.
+        // Rebuild those exact events when restoring their independent receipts.
+        let mut targets = scoped_targets();
+        targets.sort_unstable_by_key(|target| {
+            (*target.resource().as_bytes(), *target.version().as_bytes())
+        });
+        let pairs = targets.iter().map(|target| json!({"resource_uuid": target.resource(), "version_uuid": target.version()})).collect::<Vec<_>>();
+        let bytes = serde_json::to_vec(&pairs)
+            .map_err(|_| invalid("Cannot encode scoped expiry membership"))?;
+        let versions = if removal.is_some() { 1 } else { pairs.len() };
+        (
+            protected_evidence(batch_membership, pairs.len(), &bytes),
+            versions,
+        )
+    };
     let (initiator, trigger) = match manifest.origin() {
         HistoryExpiryOrigin::Manual { principal } => (Some(*principal), "manual"),
         HistoryExpiryOrigin::Scheduled { initiator, .. } => (*initiator, "scheduled"),
     };
-    let versions = if removal.is_some() { 1 } else { pairs.len() };
     HistoryAuditRecord {
         operation, name, action,
         attribution: HistoryAuditAttribution { kind: if actor.is_some() { ActorKind::User } else { ActorKind::Worker }, actor, initiator, trigger },
         at, caused_by: caused_by_name.map(|name| event_identity(scope_operation, name)), observed_at: None,
     }.into_scoped_event(json!({"policy_id":null,"policy_revision":null,"review_id":null,"hold_generation":null,"deletion_generation":null}), Some(HistoryAuditMembership {
         collection, run: manifest.run(), batch: manifest.identity(), receipt: intent.identity(),
-        evidence: json!({"membership_id":membership_id,"format_version":1,"sha256":Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),"count":pairs.len(),"encoded_bytes":bytes.len(),"expires_at":null,"retention":"control_lineage"}),
+        evidence,
         versions, logical_bytes: None, reasons: if actor.is_some() { vec!["cancel_requested"] } else { Vec::new() },
     }))
 }

@@ -19,8 +19,12 @@ use hubuum_events_core::{
 };
 use hubuum_query::QueryOptions;
 use serde_json::Value;
+use uuid::Uuid;
 
-use crate::{StorageError, StorageMutationOutcome, StoragePage, StorageValidationError};
+use crate::{
+    ProtectedErasureMembership, StorageError, StorageMutationOutcome, StoragePage,
+    StorageValidationError,
+};
 
 fn validate_non_empty(field: &str, value: &str) -> Result<(), StorageValidationError> {
     if value.trim().is_empty() {
@@ -363,6 +367,13 @@ pub type StorageAuditEvent = crate::events::StorageRecordedEvent;
 /// Read-only audit stream behavior required from every selectable backend.
 #[async_trait]
 pub trait AuditEventStorage: Send + Sync {
+    /// Resolve a system-only erasure event in protected authority. Callers must
+    /// establish unscoped administrator access before invoking this operation.
+    async fn read_protected_erasure_membership(
+        &self,
+        event: Uuid,
+    ) -> Result<Option<ProtectedErasureMembership>, StorageError>;
+
     /// Apply visibility before filtering, counting, and paging; enrich durable
     /// provenance; redact indirectly visible payloads; and return an optional
     /// exact total from the same predicate as the page.

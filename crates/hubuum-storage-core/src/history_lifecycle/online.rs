@@ -2097,6 +2097,104 @@ mod tests {
         let overlapping: HistoryExpiryManifest = serde_json::from_value(encoded).unwrap();
         assert!(journal.admit(overlapping).is_err());
     }
+    // Two versions of one resource deliberately arrive in reverse lexical order.
+    // A third member belongs to another collection and must never enter this digest.
+    fn scoped_audit_intent() -> HistoryExpiryIntent {
+        let mut manifest = manifest(&snapshot());
+        manifest.identity = "11000000-0000-4000-8000-000000000001".parse().unwrap();
+        let collection = "11000000-0000-4000-8000-000000000002".parse().unwrap();
+        let resource = "11000000-0000-4000-8000-000000000003".parse().unwrap();
+        let other = manifest.members[0].clone();
+        for (member, version) in manifest.members.iter_mut().zip([
+            "11000000-0000-4000-8000-000000000005",
+            "11000000-0000-4000-8000-000000000004",
+        ]) {
+            member.target = StorageRecordIdentity::new(resource, version.parse().unwrap());
+            member.attributions = vec![HistoryScopeAttribution::new(collection, None)];
+        }
+        manifest.input_bytes += other.input_bytes.value();
+        manifest.members.push(other);
+        HistoryExpiryIntent::new(
+            HistoryExpiryManifest::decode(&serde_json::to_vec(&manifest).unwrap()).unwrap(),
+        )
+    }
+
+    #[rstest]
+    #[case::selected_batch(
+        false,
+        "lifecycle.erasure.requested",
+        "816edef0c24bcaf699b6a728084014ecdb25dd2784effb32a748a9aa52cf8fdc",
+        290,
+        2
+    )]
+    #[case::removed_version(
+        false,
+        "lifecycle.erasure.copy_removed",
+        "d8245ce503248deb75172e32c317e5cb23e8fb7d0cda337d9ba947e2788be6f6",
+        216,
+        1
+    )]
+    #[case::historical_batch(
+        true,
+        "lifecycle.erasure.requested",
+        "b87b0da7c5500d499cede4bf16ade9cba3d4db303a68b2dd8972a5b2fab46933",
+        223,
+        2
+    )]
+    #[case::historical_removal(
+        true,
+        "lifecycle.erasure.copy_removed",
+        "b87b0da7c5500d499cede4bf16ade9cba3d4db303a68b2dd8972a5b2fab46933",
+        223,
+        2
+    )]
+    fn expiry_audit_replays_exact_scoped_membership(
+        #[case] historical: bool,
+        #[case] name: &str,
+        #[case] sha256: &str,
+        #[case] bytes: usize,
+        #[case] count: usize,
+    ) {
+        let mut encoded = serde_json::to_value(scoped_audit_intent()).unwrap();
+        if historical {
+            encoded
+                .as_object_mut()
+                .unwrap()
+                .remove("membership_encoding");
+        }
+        let intent: HistoryExpiryIntent = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&intent).unwrap(), encoded);
+        let retained = remove_fixture_member(&intent, 0, 'a');
+        let journal = HistoryExpiryJournal::new(vec![retained]).unwrap();
+        let events = journal
+            .audit_events_since(&HistoryExpiryJournal::default())
+            .unwrap();
+        let fact = events
+            .iter()
+            .map(|event| &event.metadata()["lifecycle"])
+            .find(|fact| {
+                fact["name"] == name
+                    && fact["scope"]["collection_uuid"] == "11000000-0000-4000-8000-000000000002"
+            })
+            .unwrap();
+        let membership = &fact["evidence"]["membership"];
+        assert_eq!(membership["sha256"], sha256);
+        assert_eq!(membership["encoded_bytes"], bytes);
+        assert_eq!(membership["count"], count);
+    }
+
+    #[test]
+    fn recovery_refuses_to_change_a_retained_membership_encoding() {
+        let current = scoped_audit_intent();
+        let mut wire = serde_json::to_value(&current).unwrap();
+        wire.as_object_mut().unwrap().remove("membership_encoding");
+        let previous: HistoryExpiryIntent = serde_json::from_value(wire).unwrap();
+        assert!(!current.covers(&previous));
+        assert!(!previous.covers(&current));
+        assert!(current.merge(&previous).is_err());
+        assert!(previous.merge(&current).is_err());
+    }
+
     #[test]
     fn online_audit_replay_preserves_scoped_counts_identity_and_original_clocks() {
         let original = intent();

@@ -18693,6 +18693,97 @@
         ]
       }
     },
+    "/api/v1/events/{event_uuid}/members": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Get Api V1 Events By Event Uuid Members",
+        "description": "Auto-generated documentation for GET /api/v1/events/{event_uuid}/members.",
+        "operationId": "getApiV1EventsByEventUuidMembers",
+        "parameters": [
+          {
+            "name": "event_uuid",
+            "in": "path",
+            "description": "Event UUID from protected offline erasure",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page limit, default 100. An offline erasure has one member.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 250,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Complete protected membership for an unscoped administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LifecycleMembershipPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page parameters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No visible protected erasure membership",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/export-templates": {
       "get": {
         "tags": [
@@ -38969,6 +39060,80 @@
         ],
         "description": "Per-item collision and optimistic-concurrency behavior for import v2."
       },
+      "LifecycleAuditMember": {
+        "type": "object",
+        "required": [
+          "resource_uuid",
+          "version_uuid"
+        ],
+        "properties": {
+          "resource_uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version_uuid": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "LifecycleMembershipPage": {
+        "type": "object",
+        "required": [
+          "kind",
+          "membership_id",
+          "operation_id",
+          "collection_uuid",
+          "coverage",
+          "expires_at",
+          "retention",
+          "members",
+          "next_cursor"
+        ],
+        "properties": {
+          "collection_uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/MembershipCoverage"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MembershipPageKind"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LifecycleAuditMember"
+            },
+            "maxItems": 250
+          },
+          "membership_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/MembershipRetention"
+          }
+        }
+      },
       "LoginRateLimitConfig": {
         "type": "object",
         "required": [
@@ -39280,6 +39445,18 @@
           }
         }
       },
+      "MembershipCoverage": {
+        "type": "string",
+        "enum": [
+          "complete"
+        ]
+      },
+      "MembershipPageKind": {
+        "type": "string",
+        "enum": [
+          "lifecycle_membership"
+        ]
+      },
       "MembershipPrincipalResponse": {
         "type": "object",
         "description": "Public principal details nested in a membership entity. Its revision is the\nprincipal revision, independent of the enclosing membership revision.",
@@ -39318,6 +39495,12 @@
             "format": "date-time"
           }
         }
+      },
+      "MembershipRetention": {
+        "type": "string",
+        "enum": [
+          "control_lineage"
+        ]
       },
       "MessageResponse": {
         "type": "object",
@@ -43217,6 +43400,7 @@
         "required": [
           "artifacts",
           "control_recovery_required",
+          "history_archive_filesystem_configured",
           "schema_validation",
           "query_observations",
           "server",
@@ -43256,6 +43440,9 @@
           },
           "exports": {
             "$ref": "#/components/schemas/ExportConfig"
+          },
+          "history_archive_filesystem_configured": {
+            "type": "boolean"
           },
           "network": {
             "$ref": "#/components/schemas/NetworkConfig"

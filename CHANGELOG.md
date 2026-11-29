@@ -9,6 +9,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Unscoped administrators can read the exact resource and version for a protected
+  offline erasure event at `GET /api/v1/events/{event_uuid}/members`, including
+  after ordinary event retention. Apply the protected membership migration and
+  refresh runtime database grants before serving the route.
+- **Breaking storage SDK 0.20 change.** Implement
+  `AuditEventStorage::read_protected_erasure_membership` on each selectable
+  adapter using the retained erasure authority.
+
 - Backup and export downloads include the exact `Content-Length` and an RFC 9530
   SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
   a file. Existing backup digest headers remain available.
@@ -16,6 +24,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Administrator configuration reports `artifacts.cold_retrieval` as `disabled`.
   Startup rejects attempts to select an AWS cold retrieval profile through
   `HUBUUM_ARCHIVE_COLD_RETRIEVAL` or `--archive-cold-retrieval`.
+
+- Offline recovery can release a filesystem archive claim when the producer
+  stopped before its first provider create. The original registered destination
+  records a durable cancellation that also fences late retries.
+  **Breaking recovery compatibility during an interrupted cancellation.**
+  Finish the cancellation with the upgraded recovery binary before restarting
+  older writers.
+
+- The internal collection history service can read exact versions and as-of
+  snapshots from a registered Unix filesystem archive. Set
+  `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM` to its destination UUID and private
+  directory, joined by `=`. Only published copies are readable.
 
 - Offline recovery can reconcile an interrupted filesystem archive publication
   against its original private root and committed v2 intent, including a crash
@@ -289,10 +309,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Task submissions use less temporary memory when hashing large JSON requests.
+  Existing idempotency keys and stored request hashes continue to work.
+
 - **Breaking for older experimental archive readers.** New history segments use
-  a compact v2 index and 64 KiB blocks to reduce cold exact and as-of reads.
-  Upgrade all archive readers and recovery tools before publishing v2 segments.
-  Existing v1 segments remain readable without conversion.
+  64 KiB blocks and a v3 index. Only the fixed-width index is compressed.
+  Upgrade every archive reader and recovery tool before publishing v3 segments.
+  Readers continue to open the JSON v1 and fixed-width v2 formats.
 
 - Opening a retained history segment now reuses verified header and footer
   blocks while loading the index. Each new open and each subsequent record
@@ -460,6 +483,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Archive catalog publication rejects a batch that gives one history version
+  conflicting formats or locations. Both adapters preserve the previous catalog
+  and generation when they reject the batch.
+
+- New online history expiry audit records hash the documented v1 membership
+  bytes. Each copy-removal record identifies the exact version removed from
+  that collection. Older protected intents replay their original audit records.
+  **Breaking control-format change.** Upgrade server writers and recovery tools
+  together before admitting new expiry batches. Older binaries cannot read the
+  new intent encoding field.
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility
