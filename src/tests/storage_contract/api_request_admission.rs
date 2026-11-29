@@ -370,6 +370,11 @@ async fn expired_owner_fails_before_storage_work() {
     "/api/v1/classes/42/%6Fbject-aggregates"
 )]
 #[case::import("POST", "/api/v1/imports", "/api/v1/%69mports")]
+#[case::template_export(
+    "POST",
+    "/api/v1/export-templates/{template_id}/exports",
+    "/api/v1/export-templates/42/exports"
+)]
 #[actix_web::test]
 async fn request_admission_uses_the_router_path(
     #[case] method: &str,

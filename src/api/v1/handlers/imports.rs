@@ -46,6 +46,7 @@ pub async fn create_import(
     import_request: web::Json<ImportRequest>,
 ) -> Result<impl Responder, ApiError> {
     let import_request = import_request.into_inner();
+    let items = import_request.admit_items()?;
     let actor = requestor.principal.id();
     let (payload, hash) = import_payload::prepare(&import_request, actor).await?;
     let attempt = TaskSubmissionAttempt::prepare(
@@ -62,7 +63,7 @@ pub async fn create_import(
         task
     } else {
         import_request.validate().await?;
-        let (import_request, approval) = if import_request.contains_credentials() {
+        let approval = if import_request.contains_credentials() {
             let approved = super::credential_approvals::approve_request(
                 &context,
                 &requestor,
@@ -72,14 +73,12 @@ pub async fn create_import(
                 },
             )
             .await?;
-            let (import_request, approval) =
-                crate::services::credential_approvals::approved_import(
-                    approved,
-                    &requestor.event_context(&req),
-                )?;
-            (import_request, Some(approval))
+            Some(crate::services::credential_approvals::approved_import(
+                approved,
+                &requestor.event_context(&req),
+            )?)
         } else {
-            (import_request, None)
+            None
         };
 
         let snapshot = task_scope_snapshot(
@@ -91,7 +90,7 @@ pub async fn create_import(
             .submit(
                 &context,
                 &requestor.principal,
-                TaskSubmission::new(TaskKind::Import, actor, payload, import_request.total_items())
+                TaskSubmission::new(TaskKind::Import, actor, payload, items.task_items())
                     .request_hash(Some(hash))
                     .scope_snapshot(snapshot)
                     .approval(approval),

@@ -17,6 +17,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
   a file. Existing backup digest headers remain available.
 
+- The internal collection history service can read exact versions and as-of
+  snapshots from a registered Unix filesystem archive. Set
+  `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM` to its destination UUID and private
+  directory, joined by `=`. Only published copies are readable.
+
+- Task responses include a timestamped progress observation. Clients can
+  distinguish waiting for a worker from waiting for a durable continuation and
+  see when an active task has a pending cancellation.
+
 - Offline recovery can reconcile an interrupted filesystem archive publication
   against its original private root and committed v2 intent, including a crash
   while reserving IDs before staging begins. Signed reapplication
@@ -306,10 +315,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   per-subnet login scopes that would otherwise turn a shared proxy address
   into a deployment-wide lockout.
 
+- Task submissions use less temporary memory when hashing large JSON requests.
+  Existing idempotency keys and stored request hashes continue to work.
+
+- **Breaking for large imports and exhaustive storage SDK clients.**
+  An import submission or its credential approval accepts up to 10,000 graph
+  rows and nested preparation candidates combined. Larger requests return HTTP
+  413 with `api_capacity_candidates`. Split large imports at dependency
+  boundaries and use a distinct idempotency key for each new import.
+  Use task discovery to inspect an older ambiguous submission. Update exhaustive
+  matches on `ApiRequestRejection` to handle `Candidates`.
+  [Counting rules and upgrade guidance](docs/api_request_admission.md#import-preparation)
+
 - **Breaking for older experimental archive readers.** New history segments use
-  a compact v2 index and 64 KiB blocks to reduce cold exact and as-of reads.
-  Upgrade all archive readers and recovery tools before publishing v2 segments.
-  Existing v1 segments remain readable without conversion.
+  64 KiB blocks and a v3 index. Only the fixed-width index is compressed.
+  Upgrade every archive reader and recovery tool before publishing v3 segments.
+  Readers continue to open the JSON v1 and fixed-width v2 formats.
 
 - Opening a retained history segment now reuses verified header and footer
   blocks while loading the index. Each new open and each subsequent record
@@ -486,6 +507,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - PostgreSQL object aggregates with computed filters can group matching rows
   when an earlier object has a large payload that the filter excludes.
+- **Breaking request-admission change.** Template export submissions now share
+  the deployment, principal, time and byte limits for direct export submissions.
+  Handle the documented capacity responses when posting to
+  `/api/v1/export-templates/{template_id}/exports`. The worker loads the
+  collection's rendering templates once the task starts.
+
+- PostgreSQL now decodes each retained expiry decision once when reconciling
+  history exclusions. Admission and restore check the original version, intent
+  and interval before adding missing exclusions.
+
+- Archive catalog publication rejects a batch that gives one history version
+  conflicting formats or locations. Both adapters preserve the previous catalog
+  and generation when they reject the batch.
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility
