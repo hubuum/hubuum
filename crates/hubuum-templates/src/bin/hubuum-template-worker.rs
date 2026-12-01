@@ -86,7 +86,17 @@ fn main() {
     }
     // The child also expires if its supervising process exits.
     #[cfg(unix)]
+    extern "C" fn deadline(_: libc::c_int) {
+        // SAFETY: _exit is async-signal-safe and never runs destructors.
+        unsafe { libc::_exit(71) }
+    }
+    #[cfg(unix)]
+    // SAFETY: the handler has the POSIX signal ABI and lives for the process lifetime.
     unsafe {
+        if libc::signal(libc::SIGALRM, deadline as *const () as libc::sighandler_t) == libc::SIG_ERR
+        {
+            std::process::exit(71);
+        }
         libc::alarm(MAX_WORKER_EXECUTION_TIME.as_secs() as libc::c_uint);
     }
     #[cfg(not(unix))]

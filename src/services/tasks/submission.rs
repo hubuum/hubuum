@@ -76,6 +76,21 @@ impl TaskSubmissionAttempt {
         })
     }
 
+    pub(crate) fn include_import_fingerprint(
+        &mut self,
+        context: &AppContext,
+        digest: &str,
+    ) -> Result<(), ApiError> {
+        if let Some(binding) = &mut self.binding {
+            binding.include_legacy_fingerprint(
+                context
+                    .task_receipts()
+                    .legacy_fingerprint(TaskSubmissionOperation::Import.kind(), digest)?,
+            );
+        }
+        Ok(())
+    }
+
     /// A miss is advisory. Storage rechecks receipt generation and policy while
     /// reserving fresh work; a concurrent winner cannot consume capacity twice.
     pub(crate) async fn lookup<S: AuthzSubject + ?Sized>(

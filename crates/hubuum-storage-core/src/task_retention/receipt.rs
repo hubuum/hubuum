@@ -47,6 +47,7 @@ pub struct TaskSubmissionLookup {
     kind: StorageTaskKind,
     canonical: TaskRequestFingerprint,
     legacy_v1: Option<TaskRequestFingerprint>,
+    alternate_legacy_v1: Option<TaskRequestFingerprint>,
 }
 
 impl TaskSubmissionLookup {
@@ -60,6 +61,7 @@ impl TaskSubmissionLookup {
             kind,
             canonical,
             legacy_v1: None,
+            alternate_legacy_v1: None,
         }
     }
     pub fn with_legacy_v1(mut self, legacy_v1: Option<TaskRequestFingerprint>) -> Self {
@@ -82,7 +84,10 @@ impl TaskSubmissionLookup {
         self.kind == kind
             && match fingerprint {
                 TaskFingerprint::CanonicalV1(digest) => digest == &self.canonical,
-                TaskFingerprint::LegacyV1(digest) => self.legacy_v1.as_ref() == Some(digest),
+                TaskFingerprint::LegacyV1(digest) => {
+                    self.legacy_v1.as_ref() == Some(digest)
+                        || self.alternate_legacy_v1.as_ref() == Some(digest)
+                }
                 TaskFingerprint::LegacyUnverifiable => false,
             }
     }
@@ -111,6 +116,15 @@ impl TaskReceiptBinding {
     }
     pub const fn lookup(&self) -> &TaskSubmissionLookup {
         &self.lookup
+    }
+    /// Accept the keyed import digest as well as the pre-encryption digest
+    /// when comparing an existing legacy receipt.
+    pub fn include_legacy_fingerprint(&mut self, fingerprint: TaskRequestFingerprint) {
+        if self.lookup.legacy_v1.is_none() {
+            self.lookup.legacy_v1 = Some(fingerprint);
+        } else {
+            self.lookup.alternate_legacy_v1 = Some(fingerprint);
+        }
     }
     pub const fn key_fingerprint(&self) -> &ControlKeyFingerprint {
         &self.key_fingerprint

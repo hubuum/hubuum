@@ -197,6 +197,33 @@ fn legacy_fingerprint_is_bound_to_task_kind() {
     assert!(!lookup.matches(StorageTaskKind::Import, &TaskFingerprint::LegacyV1(digest)));
 }
 
+#[rstest]
+#[case::before_encryption("a", true)]
+#[case::after_encryption("b", true)]
+#[case::different_request("e", false)]
+fn import_receipt_matches_both_legacy_hash_formats(#[case] stored: &str, #[case] matches: bool) {
+    let digest = |value: &str| TaskRequestFingerprint::new(value.repeat(64)).unwrap();
+    let lookup = TaskSubmissionLookup::new(
+        receipt(StorageTaskKind::Import)
+            .reference()
+            .submission()
+            .clone(),
+        StorageTaskKind::Import,
+        digest("c"),
+    )
+    .with_legacy_v1(Some(digest("a")));
+    let mut binding =
+        TaskReceiptBinding::new(lookup, ControlKeyFingerprint::new("d".repeat(64)).unwrap());
+    binding.include_legacy_fingerprint(digest("b"));
+    assert_eq!(
+        binding.lookup().matches(
+            StorageTaskKind::Import,
+            &TaskFingerprint::LegacyV1(digest(stored))
+        ),
+        matches
+    );
+}
+
 #[test]
 fn purge_manifest_cannot_relabel_distinct_tasks_as_reused_batch() {
     let initial = state();

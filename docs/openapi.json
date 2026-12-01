@@ -25287,17 +25287,7 @@
             }
           },
           "503": {
-            "description": "Task identity or control reconciliation unavailable Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Credential import encryption key unavailable",
+            "description": "Task identity, control reconciliation or credential import encryption unavailable Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
             "content": {
               "application/json": {
                 "schema": {

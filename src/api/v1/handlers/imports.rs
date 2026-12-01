@@ -48,17 +48,26 @@ pub async fn create_import(
     let import_request = import_request.into_inner();
     let items = import_request.admit_items()?;
     let actor = requestor.principal.id();
-    let (payload, hash) = import_payload::prepare(&import_request, actor).await?;
-    let attempt = TaskSubmissionAttempt::prepare(
+    let original = serde_json::to_value(&import_request)?;
+    let legacy_hash = crate::tasks::request_hash(&original)?;
+    let prepared = import_payload::prepare(&import_request, actor, original, &legacy_hash).await;
+    let mut attempt = TaskSubmissionAttempt::prepare(
         &context,
         &requestor.principal,
         idempotency_key_from_headers(req.headers())?,
         TaskSubmissionOperation::Import,
         &import_request,
-        Some(&hash),
+        Some(&legacy_hash),
         requestor.scopes().is_some(),
     )
     .await?;
+    // Backfilled imports can carry the original digest or the keyed digest of
+    // an encrypted submission. Only keyed fingerprints reach protected storage.
+    if let Ok((_, hash)) = &prepared
+        && hash != &legacy_hash
+    {
+        attempt.include_import_fingerprint(&context, hash)?;
+    }
     let task = if let Some(task) = attempt.lookup(&context, &requestor.principal).await? {
         task
     } else {
@@ -81,6 +90,7 @@ pub async fn create_import(
             None
         };
 
+        let (payload, hash) = prepared?;
         let snapshot = task_scope_snapshot(
             Some(TokenID::new(requestor.token_meta.id().id())?),
             requestor.scopes(),

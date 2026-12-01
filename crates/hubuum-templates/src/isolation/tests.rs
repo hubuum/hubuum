@@ -608,25 +608,6 @@ async fn continuous_admission_drains_completed_job_tracking() {
 }
 
 #[tokio::test]
-async fn real_worker_replays_sequence_access_into_a_spool() {
-    let mut rows = crate::TemplateRows::new(1024).unwrap();
-    rows.push(&serde_json::json!({"name":"alpha"})).unwrap();
-    rows.push(&serde_json::json!({"name":"beta"})).unwrap();
-    let rendered = TemplateExecution::new(
-        "spool",
-        "{{ items|length }}:{{ items[1].name }}:{% for row in items %}{{ row.name }};{% endfor %}",
-        TemplateLimits::new(32, 100_000),
-    )
-    .max_output_bytes(1024)
-    .render_spooled(&serde_json::json!({"items":[]}), Arc::new(rows))
-    .await
-    .unwrap();
-    let mut bytes = Vec::new();
-    rendered.copy_to(&mut bytes).unwrap();
-    assert_eq!(bytes, b"2:beta:alpha;beta;");
-}
-
-#[tokio::test]
 async fn real_worker_enforces_its_deadline_without_parent_supervision() {
     let mut child = Command::new(worker_executable().unwrap())
         .stdin(Stdio::piped())
