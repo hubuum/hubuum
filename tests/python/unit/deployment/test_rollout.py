@@ -48,15 +48,24 @@ elif command == "inspect":
     service = args[-1].removeprefix("container-")
     if "Config.Labels" in args[2]:
         print(service)
+    elif ".State.Running" in args[2]:
+        print("true" if containers[service] == "running" else "false")
+    elif "NetworkSettings" in args[2]:
+        print("Caddy IP: 172.30.42.50")
     elif ".Dependencies" not in args[2]:
         print("unhealthy" if service == state.get("unhealthy") else
               "healthy" if containers[service] == "running" else "exited")
 elif command == "run" and args[-1] == "--migration-mode":
     print(state.get("mode", "rolling"))
     sys.exit(state.get("preflight_status", 0))
+elif command == "run" and args[-1] == "--migrate":
+    state["migrated"] = True
+    path.write_text(json.dumps(state))
+elif command == "port":
+    print("443/tcp -> 0.0.0.0:443")
 elif command in ("up", "stop"):
     services = [arg for arg in args[1:] if arg in (
-        "caddy", "postgres", "valkey", "hubuum-api", "hubuum-api-standby",
+        "caddy", "postgres", "valkey", "hubuum-api", "hubuum-api-standby", "hubuum-web", "hubuum-web-standby",
         "hubuum-restore-executor", "prometheus", "grafana")]
     if command == "up" and "prometheus" in services and state.get("monitoring_start_failure"):
         sys.exit(1)
@@ -64,8 +73,35 @@ elif command in ("up", "stop"):
         containers[service] = "running" if command == "up" else "exited"
     path.write_text(json.dumps(state))
 elif command == "exec" and "wget" in args:
-    print(json.dumps([{"address": service + ":8080", "fails": 0}
-                      for service in ("hubuum-api", "hubuum-api-standby")]))
+    print(json.dumps([{"address": address, "fails": 0} for address in (
+        "hubuum-api:8080", "hubuum-api-standby:8080", "hubuum-web:3000", "hubuum-web-standby:3000")]))
+'''
+
+
+PROBE_CURL = r'''
+import json
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+if "--resolve" not in args:
+    os.execv(Path(__file__).with_name("download"), sys.argv)
+with open(os.environ["COMMAND_LOG"], "a") as log:
+    log.write(json.dumps(["curl", *args]) + "\n")
+state = json.loads(Path(os.environ["ROLLOUT_STATE"]).read_text())
+url = args[-1]
+phase = "after" if state.get("migrated") else "before"
+scheme = url.split(":")[0]
+reply = state.get(phase, {}).get(scheme)
+if reply is None:
+    if scheme == "http":
+        reply = "308 " + url.replace("http:", "https:", 1)
+    else:
+        reply = "200 " if url.endswith("/healthz") else "307 /login"
+if isinstance(reply, int):
+    sys.exit(reply)
+print(reply)
 '''
 
 
@@ -78,11 +114,16 @@ class RolloutTests(InstallerFixture):
         self.environment.update({
             "INSTALL_MODE": "backend", "DATABASE_MANAGED": "false",
             "MONITORING_ENABLED": "false", "HUBUUM_ROLLOUT_HEALTH_TIMEOUT_SECONDS": "1",
+            "HUBUUM_ROLLOUT_CADDY_TIMEOUT_SECONDS": "1",
         })
         self.engine = self.root / "bin/docker"
         self.engine.write_text(f"#!{sys.executable}\n" + ENGINE)
         shutil.copy(self.engine, self.root / "bin/podman")
         shutil.copy(ROOT / "scripts/single-host-rollout.sh", self.scripts)
+        curl = self.root / "bin/curl"
+        curl.rename(curl.with_name("download"))
+        curl.write_text(f"#!{sys.executable}\n" + PROBE_CURL)
+        curl.chmod(0o755)
 
     def configure(self, provider="docker", status="exited", monitoring=False, **settings):
         containers = {} if status == "missing" else {
@@ -109,6 +150,62 @@ hubuum_rollout
 
     def recorded_commands(self):
         return [json.loads(line) for line in self.commands.read_text().splitlines()]
+
+    def test_updater_probes_published_ports_around_rollout(self):
+        for mode, host, path in (("all", "web.example.invalid", "/"),
+                                 ("backend", "api.example.invalid", "/healthz")):
+            with self.subTest(mode=mode):
+                self.seed_legacy_installation()
+                env = self.installation / ".env"
+                env.write_text(env.read_text().replace("INSTALL_MODE=all", f"INSTALL_MODE={mode}"))
+                self.configure(status="running")
+                self.update()
+                commands = self.recorded_commands()
+                probes = [c for c in commands if c[0] == "curl"]
+                self.assertEqual([c[-1] for c in probes], [f"http://{host}{path}", f"https://{host}{path}"] * 2)
+                for c in probes:
+                    port = 443 if c[-1].startswith("https:") else 80
+                    self.assertEqual(c[c.index("--resolve") + 1], f"{host}:{port}:127.0.0.1")
+                    self.assertEqual(c[c.index("--noproxy") + 1], "*")
+                    self.assertEqual(c[1], "--disable")
+                    self.assertNotIn("--insecure", c)
+                    self.assertNotIn("-k", c)
+                milestones = [c[-1] for c in commands if c[0] == "curl" or c[-1] in ("--migrate", "--migration-mode")]
+                self.assertEqual(milestones[2:4], ["--migration-mode", "--migrate"])
+
+    def test_broken_publication_blocks_update_before_migration(self):
+        for fault in ({"http": 7}, {"http": "308 https://another.invalid/"},
+                      {"https": 60}, {"https": "503 "}):
+            with self.subTest(fault=fault):
+                self.seed_legacy_installation()
+                self.configure(status="running", before=fault)
+                # The active frontend makes a 503 an error even before rollout.
+                state = json.loads(self.state.read_text())
+                state["containers"]["hubuum-web"] = "running"
+                self.state.write_text(json.dumps(state))
+                result = self.run_script("update-single-host.sh", success=False)
+                self.assertIn("failed before rollout", result.stderr)
+                self.assertIn("172.30.42.50", result.stderr)
+                self.assertIn("0.0.0.0:443", result.stderr)
+                self.assertFalse(any(c[-1] == "--migration-mode" for c in self.recorded_commands()))
+
+    def test_stopped_stack_must_pass_post_update_probe(self):
+        self.seed_legacy_installation()
+        self.configure(provider="podman", status="exited", mode="offline", after={"https": "502 "})
+        result = self.run_script("update-single-host.sh", "--engine", "podman", success=False)
+        self.assertNotIn("before rollout", result.stdout)
+        self.assertIn("failed after rollout", result.stderr)
+        self.assertNotIn("Hubuum rolled via", result.stdout)
+
+    def test_gateway_error_allows_recovery_when_replicas_are_stopped(self):
+        self.seed_legacy_installation()
+        self.configure(status="exited", mode="offline", before={"https": "503 "})
+        state = json.loads(self.state.read_text())
+        state["containers"]["caddy"] = "running"
+        self.state.write_text(json.dumps(state))
+        result = self.run_script("update-single-host.sh")
+        self.assertIn("continuing recovery of hubuum-web", result.stdout)
+        self.assertIn("after rollout", result.stdout)
 
     def assert_preflight_only(self):
         commands = self.recorded_commands()
