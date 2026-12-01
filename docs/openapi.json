@@ -31882,6 +31882,7 @@
           "receipt_uuid",
           "generation",
           "scope",
+          "unmanaged_exports_covered",
           "application_access_restricted",
           "recovery_protection",
           "pending_copies",
@@ -31939,12 +31940,26 @@
           "recovery_protection": {
             "$ref": "#/components/schemas/RecoveryProtection"
           },
+          "reviewed_archive_inventory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Original inventory confirmed at admission, when the operator requested a review.",
+            "maxLength": 43,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
           "scope": {
             "$ref": "#/components/schemas/ErasureReceiptScope"
           },
           "unbound_copies": {
             "type": "integer",
             "minimum": 0
+          },
+          "unmanaged_exports_covered": {
+            "type": "boolean",
+            "description": "Independently downloaded or exported copies are outside the server's authority."
           }
         }
       },

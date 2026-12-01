@@ -1,7 +1,45 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
-use crate::HistoryPublicationRegistry;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::str::FromStr;
+
+use crate::{HistoryPublicationRegistry, StorageValidationError};
+
+/// Canonical unpadded base64url SHA-256 commitment to one version's observed inventory.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "String")]
+pub struct ArchiveInventoryFingerprint(String);
+
+impl FromStr for ArchiveInventoryFingerprint {
+    type Err = StorageValidationError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let mut bytes = [0; 32];
+        if value.len() != 43 || URL_SAFE_NO_PAD.decode_slice(value, &mut bytes) != Ok(32) {
+            return Err(StorageValidationError::invalid(
+                "Expected a canonical archive inventory fingerprint",
+            ));
+        }
+        Ok(Self(value.to_owned()))
+    }
+}
+
+impl TryFrom<String> for ArchiveInventoryFingerprint {
+    type Error = StorageValidationError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl ArchiveInventoryFingerprint {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 use super::{
     ApplicationFence, ArtifactReference, HISTORY_ARCHIVE_MAX_CAPTURES, HistoryArchiveCatalog,
@@ -106,6 +144,39 @@ impl HistoryArchiveCopyHistory {
             locations: distinct.into_values().collect(),
             pending_publications,
         })
+    }
+
+    pub fn inventory_fingerprint(&self) -> ArchiveInventoryFingerprint {
+        let target = self.target();
+        let mut digest = Sha256::new();
+        let pending = self.pending_publications();
+        // Preserve earlier fingerprints when there is no claim. With claims,
+        // frame both sets explicitly before hashing their fixed-width members.
+        if pending.is_empty() {
+            digest.update(b"hubuum/archive-copy-inventory/v1\0");
+        } else {
+            digest.update(b"hubuum/archive-copy-inventory/v2\0");
+            digest.update((self.locations().len() as u64).to_be_bytes());
+            digest.update((pending.len() as u64).to_be_bytes());
+        }
+        digest.update(target.resource().as_bytes());
+        digest.update(target.version().as_bytes());
+        digest.update(self.fence().incarnation().as_bytes());
+        digest.update(self.fence().revision().to_be_bytes());
+        digest.update(self.catalog_generation().value().to_be_bytes());
+        for location in self.locations() {
+            let id = location.identity();
+            digest.update([u8::from(Some(location) == self.current_location())]);
+            digest.update(id.artifact().as_bytes());
+            digest.update(id.attempt().as_bytes());
+            digest.update(id.destination().as_bytes());
+            digest.update(id.version().as_bytes());
+            digest.update(location.manifest_digest());
+        }
+        for commitment in pending {
+            digest.update(commitment);
+        }
+        ArchiveInventoryFingerprint(URL_SAFE_NO_PAD.encode(digest.finalize()))
     }
 
     pub const fn target(&self) -> StorageRecordIdentity {

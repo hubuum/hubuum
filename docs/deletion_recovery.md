@@ -345,6 +345,21 @@ hubuum-admin \
   --control-checkpoint-key /independent-secrets/control.key
 ```
 
+For reviewed cleanup, run the archive inventory command before submitting the
+decision. Check the resource, version, recorded locations and pending
+publications. Supply its `inventory_fingerprint` on the deletion command
+as `--reviewed-archive-inventory FINGERPRINT`. Admission checks the original
+application incarnation, deletion revision, catalog generation, immutable
+locations and unsettled publications in the transaction that records the intent.
+A changed inventory requires a fresh review. A matching inventory with a
+recorded archive copy or unsettled publication blocks this hot-copy operation.
+Backups, replicas and unmanaged exports fall outside this review.
+
+Retry a committed reviewed intent with the original fingerprint and intent UUID.
+The independent checkpoint retains the review across recovery. After the first
+reviewed decision, all binaries reading that authority or its checkpoints must
+support reviewed inventories. Roll forward if restoring an older application.
+
 The command uses the privileged migration connection. It authenticates the latest
 independent checkpoint and requires the primary to cover it. Prepare then locks
 authority, validates the exact closed history copy and commits a minimal bound
@@ -464,7 +479,9 @@ Older decisions can have a null membership. The
 [shared receipt example](https://github.com/hubuum/hubuum/blob/project/workload-lifecycle/tests/fixtures/lifecycle/erasure_receipt.json)
 shows a protected legacy intent with one pending and one blocked copy.
 
-The receipt covers the managed copies declared by that intent. The enabled
+The receipt covers the managed copies declared by that intent.
+`unmanaged_exports_covered` is always false. For reviewed decisions,
+`reviewed_archive_inventory` identifies the observation confirmed at admission. The enabled
 cleanup command declares one closed object-history row. Additional archives,
 backups, replicas and exports are outside that acknowledgement. A restored
 application requires fresh protected reapplication before the receipt can

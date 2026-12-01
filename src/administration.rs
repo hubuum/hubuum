@@ -5,8 +5,8 @@ use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use hubuum_domain::ClassId;
 use hubuum_domain::{JsonSchemaLimits, ResourceIdentity, VersionIdentity};
 use hubuum_storage_core::{
-    DeletionControlStorage, ExecutionStorage, StorageBackupBudget, StorageRecordIdentity,
-    StorageRestoreArtifact, StorageRestoreIdentityContext,
+    ArchiveInventoryFingerprint, DeletionControlStorage, ExecutionStorage, StorageBackupBudget,
+    StorageRecordIdentity, StorageRestoreArtifact, StorageRestoreIdentityContext,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -145,6 +145,14 @@ struct AdminCli {
     #[arg(long, value_name = "VERSION_UUID", requires_all = ["history_resource", "deletion_intent", "control_repository", "control_checkpoint_key"], conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "recover_control", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
     #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
     delete_object_history_version: Option<VersionIdentity>,
+
+    /// Confirm the reviewed archive inventory before admitting a new hot-copy erasure intent
+    #[arg(
+        long,
+        value_name = "FINGERPRINT",
+        requires = "delete_object_history_version"
+    )]
+    reviewed_archive_inventory: Option<ArchiveInventoryFingerprint>,
 
     /// Stable resource identity that owns the selected object-history version
     #[arg(
@@ -738,6 +746,7 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
                 admin_cli.history_resource.expect("required by clap"),
                 version,
             ),
+            admin_cli.reviewed_archive_inventory,
         )
         .await?;
         println!(

@@ -1,13 +1,11 @@
 use std::path::Path;
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hubuum_storage_core::{
-    ApplicationControlState, ControlCheckpointCapture, DeletionAudit, DeletionControlStorage,
-    DeletionCopyState, HistoryArchiveCatalogGeneration, HistoryArchiveCopyHistory,
-    HistoryArchiveStorage, StorageRecordIdentity, TaskRetentionStorage,
+    ApplicationControlState, ArchiveInventoryFingerprint, ControlCheckpointCapture, DeletionAudit,
+    DeletionControlStorage, DeletionCopyState, HistoryArchiveCatalogGeneration,
+    HistoryArchiveCopyHistory, HistoryArchiveStorage, StorageRecordIdentity, TaskRetentionStorage,
 };
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{RecoveryEvidence, evidence};
@@ -51,47 +49,19 @@ struct ArchiveCopyInventory {
     currently_catalogued: bool,
     recorded_locations: usize,
     pending_publications: usize,
-    inventory_fingerprint: String,
+    inventory_fingerprint: ArchiveInventoryFingerprint,
 }
 
 impl From<HistoryArchiveCopyHistory> for ArchiveCopyInventory {
     fn from(history: HistoryArchiveCopyHistory) -> Self {
         let target = history.target();
-        let mut digest = Sha256::new();
-        let pending = history.pending_publications();
-        // Preserve earlier fingerprints when there is no claim. With claims,
-        // frame both sets explicitly before hashing their fixed-width members.
-        if pending.is_empty() {
-            digest.update(b"hubuum/archive-copy-inventory/v1\0");
-        } else {
-            digest.update(b"hubuum/archive-copy-inventory/v2\0");
-            digest.update((history.locations().len() as u64).to_be_bytes());
-            digest.update((pending.len() as u64).to_be_bytes());
-        }
-        digest.update(target.resource().as_bytes());
-        digest.update(target.version().as_bytes());
-        digest.update(history.fence().incarnation().as_bytes());
-        digest.update(history.fence().revision().to_be_bytes());
-        digest.update(history.catalog_generation().value().to_be_bytes());
-        for location in history.locations() {
-            let id = location.identity();
-            digest.update([u8::from(Some(location) == history.current_location())]);
-            digest.update(id.artifact().as_bytes());
-            digest.update(id.attempt().as_bytes());
-            digest.update(id.destination().as_bytes());
-            digest.update(id.version().as_bytes());
-            digest.update(location.manifest_digest());
-        }
-        for commitment in pending {
-            digest.update(commitment);
-        }
         Self {
             target,
             catalog_generation: history.catalog_generation(),
             currently_catalogued: history.current_location().is_some(),
             recorded_locations: history.locations().len(),
-            pending_publications: pending.len(),
-            inventory_fingerprint: URL_SAFE_NO_PAD.encode(digest.finalize()),
+            pending_publications: history.pending_publications().len(),
+            inventory_fingerprint: history.inventory_fingerprint(),
         }
     }
 }
@@ -107,6 +77,8 @@ struct IntentStatus {
     unbound_copies: usize,
     confirmed_managed_scope_completion: bool,
     next_action: NextAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reviewed_archive_inventory: Option<ArchiveInventoryFingerprint>,
     audit_evidence: IntentAuditEvidence,
 }
 
@@ -182,6 +154,10 @@ pub(crate) async fn erasure_receipt(
         receipt_uuid: intent.intent,
         generation: intent.generation.to_string(),
         scope: ErasureReceiptScope::DeclaredManagedCopies,
+        unmanaged_exports_covered: false,
+        reviewed_archive_inventory: intent
+            .reviewed_archive_inventory
+            .map(|fingerprint| fingerprint.as_str().to_owned()),
         application_access_restricted: report.access_restricted,
         recovery_protection: intent.recovery_protection,
         pending_copies: intent.pending_copies,
@@ -308,6 +284,7 @@ fn observe(
                 unbound_copies: unbound,
                 confirmed_managed_scope_completion: complete,
                 next_action: action,
+                reviewed_archive_inventory: intent.reviewed_inventory().cloned(),
                 audit_evidence: match (intent.audit(), intent.bindings().values().next()) {
                     (Some(audit), Some(binding)) => IntentAuditEvidence::Retained {
                         target: binding.target(),

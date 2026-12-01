@@ -651,8 +651,22 @@ impl DeletionControlStorage for PostgresStorage {
         self.runtime()
             .with_control_transaction(async move |connection| {
                 lock_authority(connection, &expected).await?;
+                let inventory = if request.requires_inventory(&expected) {
+                    // Recovery settlement can retire records even under quarantine.
+                    // Serialize all four inventory sources through the decision commit.
+                    // Fail fast if a writer already holds a conflicting relation lock.
+                    sql_query("LOCK TABLE hubuum_control.history_archive_catalogs,
+                        hubuum_control.history_archive_captures,
+                        hubuum_control.history_archive_reclaimed_pins,
+                        hubuum_control.history_archive_publication_claims IN SHARE MODE NOWAIT")
+                        .execute(connection).await?;
+                    let fence = read_application_on(connection).await?.fence();
+                    Some(super::history_archive::read_copy_history_on(connection, request.target(), fence).await?)
+                } else {
+                    None
+                };
                 let mut change = expected
-                    .record_hot_object_history_intent(&request)
+                    .record_hot_object_history_intent_with_inventory(&request, inventory.as_ref())
                     .map_err(|error| PostgresStorageError::conflict(error.to_string()))?;
                 let row = exact_closed_history_copy(connection, &request).await?;
                 if row.is_none() && !expected.intents().contains_key(&request.intent()) {

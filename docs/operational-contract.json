@@ -12442,6 +12442,25 @@
           ]
         },
         {
+          "id": "reviewed_archive_inventory",
+          "long": "reviewed-archive-inventory",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "delete_object_history_version"
+          ]
+        },
+        {
           "id": "history_resource",
           "long": "history-resource",
           "short": null,

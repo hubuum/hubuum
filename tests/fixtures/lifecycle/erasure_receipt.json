@@ -2,6 +2,7 @@
   "receipt_uuid": "bcdf80ed-4ba2-435a-ab11-db89ead89a33",
   "generation": "1",
   "scope": "declared_managed_copies",
+  "unmanaged_exports_covered": false,
   "application_access_restricted": true,
   "recovery_protection": "protected",
   "pending_copies": 1,

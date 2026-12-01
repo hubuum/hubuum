@@ -3,7 +3,7 @@ use std::fmt;
 use uuid::Variant;
 
 use super::*;
-use crate::{HistoryRuntimeProtocol, StorageRecordIdentity};
+use crate::{HistoryArchiveCopyHistory, HistoryRuntimeProtocol, StorageRecordIdentity};
 
 /// Registrations are retained until their owner proves a clean shutdown.
 pub const DELETION_CONTROL_MAX_RUNTIMES: usize = 1024;
@@ -128,6 +128,7 @@ pub struct HotObjectHistoryDeletion {
     intent: Uuid,
     copy: Uuid,
     target: StorageRecordIdentity,
+    review: Option<ArchiveInventoryFingerprint>,
 }
 
 impl HotObjectHistoryDeletion {
@@ -147,8 +148,18 @@ impl HotObjectHistoryDeletion {
             intent,
             copy,
             target,
+            review: None,
         })
     }
+    pub fn with_review(mut self, fingerprint: ArchiveInventoryFingerprint) -> Self {
+        self.review = Some(fingerprint);
+        self
+    }
+
+    pub fn requires_inventory(&self, state: &DeletionControlState) -> bool {
+        self.review.is_some() && !state.intents().contains_key(&self.intent)
+    }
+
     pub const fn intent(&self) -> Uuid {
         self.intent
     }
@@ -222,8 +233,17 @@ impl DeletionControlState {
         &self,
         request: &HotObjectHistoryDeletion,
     ) -> Result<DeletionControlChange, StorageValidationError> {
+        self.record_hot_object_history_intent_with_inventory(request, None)
+    }
+
+    /// The adapter holds the same authority and inventory locks until the decision commits.
+    pub fn record_hot_object_history_intent_with_inventory(
+        &self,
+        request: &HotObjectHistoryDeletion,
+        inventory: Option<&HistoryArchiveCopyHistory>,
+    ) -> Result<DeletionControlChange, StorageValidationError> {
         if let Some(existing) = self.intents.get(&request.intent) {
-            if !request.matches(existing) {
+            if !request.matches(existing) || existing.reviewed_inventory != request.review {
                 return Err(invalid(
                     "Deletion intent already has different or unbound scope",
                 ));
@@ -233,6 +253,23 @@ impl DeletionControlState {
                 next: self.clone(),
             });
         }
+        if let Some(review) = &request.review {
+            let inventory = inventory
+                .ok_or_else(|| invalid("Reviewed deletion requires a current archive inventory"))?;
+            if inventory.target() != request.target
+                || inventory.fence().revision() != self.revision
+                || &inventory.inventory_fingerprint() != review
+            {
+                return Err(invalid(
+                    "Archive inventory changed; review the exact version again",
+                ));
+            }
+            if !inventory.locations().is_empty() || !inventory.pending_publications().is_empty() {
+                return Err(invalid(
+                    "Recorded archive copies or unsettled publications block reviewed hot-copy cleanup",
+                ));
+            }
+        }
         let mut change = self.record_intent(
             request.intent,
             DeletionSubject::Version {
@@ -240,14 +277,14 @@ impl DeletionControlState {
             },
             vec![request.copy],
         )?;
-        change.next.format = 2;
-        change
+        change.next.format = change.next.format.max(2);
+        let intent = change
             .next
             .intents
             .get_mut(&request.intent)
-            .expect("new intent")
-            .bindings
-            .insert(request.copy, request.binding());
+            .expect("new intent");
+        intent.reviewed_inventory = request.review.clone();
+        intent.bindings.insert(request.copy, request.binding());
         Ok(change)
     }
 

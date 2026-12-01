@@ -20,7 +20,7 @@ struct Pins {
     pending: Vec<Vec<u8>>,
 }
 
-pub(super) async fn read_on(
+pub(in crate::backend) async fn read_on(
     connection: &mut PostgresConnection,
     target: StorageRecordIdentity,
     fence: ApplicationFence,

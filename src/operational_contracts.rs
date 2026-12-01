@@ -1299,9 +1299,13 @@ fn cli_requirements(command: &str, argument: &str) -> &'static [&'static str] {
             "control_repository",
             "control_checkpoint_key",
         ],
-        ("hubuum-admin", "history_resource" | "deletion_intent" | "control_repository") => {
-            &["delete_object_history_version"]
-        }
+        (
+            "hubuum-admin",
+            "history_resource"
+            | "deletion_intent"
+            | "control_repository"
+            | "reviewed_archive_inventory",
+        ) => &["delete_object_history_version"],
         ("hubuum-server" | "hubuum-admin", "control_recovery_directory") => {
             &["control_recovery_key"]
         }

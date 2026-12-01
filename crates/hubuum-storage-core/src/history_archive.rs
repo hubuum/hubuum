@@ -1301,7 +1301,7 @@ impl HistoryArchiveCapture {
 }
 
 mod pins;
-pub use pins::HistoryArchiveCopyHistory;
+pub use pins::{ArchiveInventoryFingerprint, HistoryArchiveCopyHistory};
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {

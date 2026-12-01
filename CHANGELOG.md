@@ -13,6 +13,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   intent UUID at `GET /api/v1/lifecycle-receipts/{receipt_uuid}`. The response
   reports independent recovery protection, declared copy obligations and
   completion after reapplication, including after ordinary event retention.
+- Operators can pass the archive copy fingerprint from `hubuum-admin --control-status`
+  to `--delete-object-history-version` using `--reviewed-archive-inventory`.
+  A stale review, known archive copy, or unsettled publication blocks admission.
+  Receipts retain the accepted fingerprint across recovery. **Breaking downgrade
+  boundary after first use.** Upgrade all server, worker and recovery binaries
+  before recording a reviewed intent. Older binaries cannot load that checkpoint.
+  Storage SDK adapters must serialize reviewed inventory reads with archive
+  writes through the intent commit. The original transition rejects new
+  reviewed requests until the adapter implements this check.
 
 - `hubuum-server --validate` checks the selected role, required secrets,
   listener configuration and storage readiness, then exits before starting

@@ -191,8 +191,24 @@ impl Fixture {
             &self.key,
             self.intent,
             self.target,
+            None,
         )
         .await
+    }
+
+    async fn review(&self) -> ArchiveInventoryFingerprint {
+        use hubuum_storage_core::HistoryArchiveStorage;
+        let fence = self
+            .storage
+            .read_application_control()
+            .await
+            .unwrap()
+            .fence();
+        self.storage
+            .history_archive_copy_history(self.target, fence)
+            .await
+            .unwrap()
+            .inventory_fingerprint()
     }
 
     async fn prepare(&self) -> (HotObjectHistoryDeletion, DeletionControlState) {
@@ -598,6 +614,55 @@ enum ReceiptPhase {
     Recovered,
 }
 
+#[actix_web::test]
+async fn reviewed_receipt_retains_original_confirmation_across_retries() {
+    let fixture = Fixture::new(true).await;
+    let review = fixture.review().await;
+    let run = |review| {
+        cleanup_object_history(
+            &fixture.storage,
+            &fixture.directory,
+            &fixture.key,
+            fixture.intent,
+            fixture.target,
+            review,
+        )
+    };
+    let original = run(Some(review.clone())).await.unwrap();
+    let retry = run(Some(review.clone())).await.unwrap();
+    assert_eq!(retry.copy, original.copy);
+    assert!(run(None).await.is_err());
+    assert!(run(Some(fixture.review().await)).await.is_err());
+    let state = fixture.storage.read_deletion_control().await.unwrap();
+    let intent = &state.intents()[&fixture.intent];
+    assert_eq!(intent.reviewed_inventory(), Some(&review));
+}
+
+#[actix_web::test]
+async fn stale_archive_review_preserves_hot_copy_and_authority() {
+    let fixture = Fixture::new(true).await;
+    let stale = fixture.review().await;
+    super::super::recover(&fixture.storage, &fixture.directory, &fixture.key)
+        .await
+        .unwrap();
+    let before = fixture.storage.read_deletion_control().await.unwrap();
+    let result = cleanup_object_history(
+        &fixture.storage,
+        &fixture.directory,
+        &fixture.key,
+        fixture.intent,
+        fixture.target,
+        Some(stale),
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(
+        fixture.storage.read_deletion_control().await.unwrap(),
+        before
+    );
+    assert!(fixture.contains_copy().await);
+}
+
 #[rstest]
 #[case::unprotected_intent(ReceiptPhase::Prepared, "pending", "publish_checkpoint", false)]
 #[case::removed_but_quarantined(ReceiptPhase::Removed, "protected", "reapply_control", false)]
@@ -651,7 +716,7 @@ async fn receipt_http_reports_observed_copy_scope(
     assert_eq!(
         body,
         serde_json::json!({
-            "receipt_uuid": fixture.intent, "generation": intent.generation().to_string(), "scope": "declared_managed_copies",
+            "receipt_uuid": fixture.intent, "generation": intent.generation().to_string(), "scope": "declared_managed_copies", "unmanaged_exports_covered": false,
             "application_access_restricted": !complete, "recovery_protection": protection,
             "pending_copies": usize::from(pending), "blocked_copies": 0, "unbound_copies": 0,
             "recorded_removed_copies": usize::from(!pending), "confirmed_managed_scope_completion": complete,

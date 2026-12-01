@@ -39,6 +39,12 @@ pub(crate) struct ErasureReceipt {
     #[schema(pattern = "^[1-9][0-9]*$", max_length = 19)]
     pub(crate) generation: String,
     pub(crate) scope: ErasureReceiptScope,
+    /// Independently downloaded or exported copies are outside the server's authority.
+    pub(crate) unmanaged_exports_covered: bool,
+    /// Original inventory confirmed at admission, when the operator requested a review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(pattern = "^[A-Za-z0-9_-]{43}$", min_length = 43, max_length = 43)]
+    pub(crate) reviewed_archive_inventory: Option<String>,
     /// Whole-application quarantine as observed at lookup time.
     pub(crate) application_access_restricted: bool,
     pub(crate) recovery_protection: RecoveryProtection,
