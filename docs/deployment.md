@@ -447,6 +447,24 @@ then queries the candidate's `hubuum-admin --migration-mode`. A failed or
 unrecognized preflight stops the update before application processes are stopped.
 The candidate must support this command (0.0.17 or newer).
 
+Before migrating a running deployment and before reporting success, the updater
+uses host `curl` to reach Caddy through `127.0.0.1` on ports 80 and 443. It
+uses the configured hostname for HTTP and TLS, bypasses proxies, and verifies
+the certificate with the host's trust settings. Port 80 must redirect to the
+same HTTPS URL. In all mode the web root must serve a page or redirect (such as
+a 307 to login). In backend mode the API's `/healthz` must return 200. When
+recovering stopped containers, the final check still runs. A failed final
+check exits with an error after the rollout has taken place.
+
+If the check fails, compare the reported Caddy IP and published ports with the
+host's forwarding rules. On rootful Podman with nftables, inspect
+`nft -n -a list table inet netavark` for an earlier rule sending port 80 or
+443 to a previous container IP. The updater leaves firewall changes to the
+operator. When changing networking packages that use a different rule format,
+stop Caddy in a maintenance window and verify its old port mappings have been
+removed before installing the new packages. A separate client-side HTTPS
+monitor can also check public DNS and external firewall reachability.
+
 ### Upgrade to v0.0.20
 
 Wait until both server v0.0.20 and the compatible frontend v0.0.22 are published.

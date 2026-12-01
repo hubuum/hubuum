@@ -606,6 +606,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- The single-host updater checks Caddy's published HTTP and HTTPS ports from
+  the host before rolling a running deployment and before reporting success.
+  Failed checks report the phase, Caddy container address and port mappings.
+
 - Restore uploads reject oversized declarations before reading the body and return
   HTTP 429 when staging capacity is exhausted. Backup validation now runs on a
   blocking worker.
