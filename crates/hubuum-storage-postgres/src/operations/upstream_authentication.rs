@@ -1,7 +1,9 @@
 //! Lock order: authentication revision, identity (renewal), principal, session,
 //! encrypted credential. No database transaction remains open during OIDC I/O.
+use crate::schema::principals;
 use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
+use diesel::QueryDsl;
 use diesel::sql_types::{BigInt, Integer, Jsonb, Nullable, Text, Timestamptz, Uuid as SqlUuid};
 use diesel::{OptionalExtension, QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
@@ -44,12 +46,16 @@ async fn revision(connection: &mut PostgresConnection) -> Result<i64, PostgresSt
 async fn lock_principal(
     connection: &mut PostgresConnection,
     principal: PrincipalId,
-) -> Result<(), PostgresStorageError> {
-    sql_query("SELECT id FROM principals WHERE id=$1 FOR UPDATE")
-        .bind::<Integer, _>(principal.id())
-        .execute(connection)
-        .await?;
-    Ok(())
+) -> Result<Option<DateTime<Utc>>, PostgresStorageError> {
+    Ok(principals::table
+        .find(principal.id())
+        .select(principals::last_sync_success_at)
+        .for_update()
+        .first::<Option<NaiveDateTime>>(connection)
+        .await
+        .optional()?
+        .flatten()
+        .map(|at| at.and_utc()))
 }
 pub(super) async fn insert(
     connection: &mut PostgresConnection,
@@ -123,6 +129,7 @@ pub async fn claim(
     runtime: &PostgresRuntime,
     expected: ResourceRevision,
     principal: PrincipalId,
+    observed_verification: Option<DateTime<Utc>>,
 ) -> Result<StorageUpstreamClaimOutcome, PostgresStorageError> {
     runtime
         .with_transaction(async move |connection| -> Result<_, PostgresStorageError> {
@@ -130,7 +137,9 @@ pub async fn claim(
             if revision != expected.get() {
                 return Err(invalid());
             }
-            lock_principal(connection, principal).await?;
+            if lock_principal(connection, principal).await? != observed_verification {
+                return Ok(StorageUpstreamClaimOutcome::VerificationChanged);
+            }
             let now = Utc::now();
             let Some(mut record) = eligible(
                 connection,
@@ -324,7 +333,7 @@ pub async fn fail(
         .with_transaction(async move |connection| {
             let revision = revision(connection).await?;
             let original = claim.session();
-            lock_principal(connection, original.principal()).await?;
+            let verified = lock_principal(connection, original.principal()).await?;
             let Some(mut record) = eligible(
                 connection,
                 original.principal(),
@@ -339,19 +348,16 @@ pub async fn fail(
             if !record.accepts(&claim, now) {
                 return Err(invalid());
             }
-            let latest = super::external_identity::sync_success_on_connection(
-                connection,
-                original.principal(),
-            )
-            .await?;
-            if latest.is_some_and(|at| at > claim.started_at()) {
-                return Err(invalid());
-            }
             let provider =
                 super::security_candidates::binding_on_connection(connection, original.scope())
                     .await?
                     .ok_or_else(invalid)?;
-            if record.defer_credential_retry(&claim, &provider, failure, now) {
+            let restored = record.defer_credential_retry(&claim, &provider, failure, now);
+            let superseded = verified.is_some_and(|at| at > claim.started_at());
+            if superseded && !restored {
+                return Err(invalid());
+            }
+            if restored {
                 save(connection, &record).await?;
             } else {
                 sql_query("DELETE FROM auth_upstream_credentials WHERE session_id=$1")
@@ -359,7 +365,7 @@ pub async fn fail(
                     .execute(connection)
                     .await?;
             }
-            if let Some(failure) = failure.sync_failure() {
+            if !superseded && let Some(failure) = failure.sync_failure() {
                 super::external_identity::failure_on_connection(
                     connection,
                     original.principal().id(),

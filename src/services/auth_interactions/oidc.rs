@@ -1,4 +1,5 @@
 //! Shared server-owned OIDC/OAuth redirects and single-use, cookie-bound callbacks.
+use chrono::{DateTime, Utc};
 use hubuum_auth_core::ExternalAuthenticationContext;
 use hubuum_auth_oidc::{OidcAdapter, OidcError};
 
@@ -213,6 +214,9 @@ pub async fn start(
 ) -> Result<String, ApiError> {
     let view = super::browser::inspect(context, id, session).await?;
     let provider = provider(context, view.binding()).await?;
+    if let Some(redirect) = view.encrypted_redirect() {
+        return recover_redirect(view.binding(), redirect).await;
+    }
     let (url, pending) = adapter(context, &provider)
         .await?
         .begin(
@@ -221,6 +225,12 @@ pub async fn start(
         )
         .await
         .map_err(error)?;
+    let redirect = protect(
+        view.binding(),
+        "redirect",
+        SecretValue::new(url.into_bytes()).map_err(|_| InteractionError::Invalid)?,
+    )
+    .await?;
     let protocol = StorageProtectedAuthenticationState::new(
         state_digest(pending.state()),
         protect(
@@ -230,17 +240,37 @@ pub async fn start(
         )
         .await?,
     )
+    .and_then(|state| state.with_encrypted_redirect(redirect))
     .map_err(|_| InteractionError::Invalid)?;
-    super::advance(
-        context,
-        StorageInteractionAuthorization::Browser {
-            id,
-            binding: session.binding(),
-        },
-        StorageInteractionAction::PrepareProtocol(protocol),
+    let prepared = super::view(
+        super::advance(
+            context,
+            StorageInteractionAuthorization::Browser {
+                id,
+                binding: session.binding(),
+            },
+            StorageInteractionAction::PrepareProtocol(protocol),
+        )
+        .await?,
+    )?;
+    recover_redirect(
+        prepared.binding(),
+        prepared
+            .encrypted_redirect()
+            .ok_or(InteractionError::Invalid)?,
     )
-    .await?;
-    Ok(url)
+    .await
+}
+
+async fn recover_redirect(
+    binding: &InteractionBinding,
+    ciphertext: &str,
+) -> Result<String, ApiError> {
+    unprotect(binding, "redirect", ciphertext)
+        .await?
+        .expose_utf8()
+        .map(str::to_owned)
+        .map_err(|_| InteractionError::Invalid.into())
 }
 
 pub fn callback_id(state: &str) -> Result<InteractionId, ApiError> {
@@ -430,6 +460,7 @@ pub(crate) async fn renew(
     storage: &crate::storage::StorageHandle,
     principal: PrincipalId,
     revision: ResourceRevision,
+    observed_verification: Option<DateTime<Utc>>,
     provider: &StorageAuthenticationProvider,
 ) -> Result<bool, ApiError> {
     if !retain_credentials(provider) {
@@ -449,7 +480,16 @@ pub(crate) async fn renew(
         task: control::execution_context(),
     };
     let worker = MaintenanceActivityGuard::begin().spawn(storage.clone(), async move {
-        let attempt = || claim_and_renew(&storage, principal, revision, &provider, &limits);
+        let attempt = || {
+            claim_and_renew(
+                &storage,
+                principal,
+                revision,
+                observed_verification,
+                &provider,
+                &limits,
+            )
+        };
         if let Some(deadline) = oauth_deadline {
             return renew_oauth_grants(deadline, attempt).await;
         }
@@ -620,6 +660,7 @@ async fn claim_and_renew(
     storage: &crate::storage::StorageHandle,
     principal: PrincipalId,
     revision: ResourceRevision,
+    observed_verification: Option<DateTime<Utc>>,
     provider: &StorageAuthenticationProvider,
     limits: &RenewalLimits,
 ) -> Result<RenewalAttempt, ApiError> {
@@ -630,7 +671,7 @@ async fn claim_and_renew(
     let outcome = with_storage_execution_scope_send(
         storage,
         limits.claim_scope(),
-        storage.claim_upstream_credential(revision, principal),
+        storage.claim_upstream_credential(revision, principal, observed_verification),
     )
     .await?;
     let claim = match outcome {
@@ -644,7 +685,9 @@ async fn claim_and_renew(
                 "External identity requires a new upstream sign-in".into(),
             ));
         }
-        StorageUpstreamClaimOutcome::Unavailable | StorageUpstreamClaimOutcome::RetryLater => {
+        StorageUpstreamClaimOutcome::VerificationChanged
+        | StorageUpstreamClaimOutcome::Unavailable
+        | StorageUpstreamClaimOutcome::RetryLater => {
             return Ok(RenewalAttempt::Unavailable);
         }
         StorageUpstreamClaimOutcome::Busy => {

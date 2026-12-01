@@ -216,7 +216,8 @@ mod tests {
                 }
                 stop.request_stop(TaskStopReason::Cancelled);
             };
-            let renewal = EXECUTION.scope(task, renew(&storage, principal, revision, &provider));
+            let renewal =
+                EXECUTION.scope(task, renew(&storage, principal, revision, None, &provider));
             let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(renewal, cancel)
             })

@@ -7,6 +7,8 @@ use super::*;
 pub struct StorageProtectedAuthenticationState {
     state: InteractionDigest,
     ciphertext: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encrypted_redirect: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -14,12 +16,17 @@ pub struct StorageProtectedAuthenticationState {
 struct ProtectedStateInput {
     state: InteractionDigest,
     ciphertext: String,
+    encrypted_redirect: Option<String>,
 }
 
 impl TryFrom<ProtectedStateInput> for StorageProtectedAuthenticationState {
     type Error = StorageValidationError;
     fn try_from(value: ProtectedStateInput) -> Result<Self, Self::Error> {
-        Self::new(value.state, value.ciphertext)
+        let state = Self::new(value.state, value.ciphertext)?;
+        match value.encrypted_redirect {
+            Some(redirect) => state.with_encrypted_redirect(redirect),
+            None => Ok(state),
+        }
     }
 }
 
@@ -31,7 +38,26 @@ impl StorageProtectedAuthenticationState {
         if ciphertext.is_empty() || ciphertext.len() > 16 * 1024 {
             return Err(invalid());
         }
-        Ok(Self { state, ciphertext })
+        Ok(Self {
+            state,
+            ciphertext,
+            encrypted_redirect: None,
+        })
+    }
+
+    pub fn with_encrypted_redirect(
+        mut self,
+        redirect: String,
+    ) -> Result<Self, StorageValidationError> {
+        if redirect.is_empty() || redirect.len() > 64 * 1024 {
+            return Err(invalid());
+        }
+        self.encrypted_redirect = Some(redirect);
+        Ok(self)
+    }
+
+    pub(super) fn encrypted_redirect(&self) -> Option<&str> {
+        self.encrypted_redirect.as_deref()
     }
     pub fn ciphertext(&self) -> &str {
         &self.ciphertext

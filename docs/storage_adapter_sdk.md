@@ -549,6 +549,15 @@ Handle `LoginWithCredential`, `PrepareProtocol`, `ClaimProtocol`, `Fail` and the
 new protocol-claim outcome. Browser protocol state must be single-use and subject
 to the existing cookie, revision, expiry and authentication-lease fences.
 
+A bound browser can retry a pending provider start. Preserve the first encrypted
+redirect with its callback state and return it to that browser on inspect or
+prepare. Consume both together when the callback is claimed.
+
+Pass the last successful verification observed by the caller to
+`claim_upstream_credential`. Compare it with the stored timestamp under the
+principal lock. Return `VerificationChanged` without leasing a credential when
+they differ so the caller can reload the principal's authority.
+
 Claiming an upstream credential grants one 30-second lease. Remove an OIDC
 refresh token before network I/O. Keep the OAuth bearer recoverable during
 read-only profile checks. Commit a `StorageUpstreamRenewal` only against that lease, the
@@ -578,6 +587,8 @@ new revision. Return `AuthenticationRequired` when a session or claim fence
 rejects renewal. Failed renewal finalizes local state. Dropping the uninstalled
 credential preserves shared upstream sessions across scopes and later logins.
 On `UnavailableBeforeSubmission`, restore the claimed grant with bounded backoff.
+If a newer login verified the same principal while the original session still
+owns its lease, restore an unsubmitted grant and preserve the newer sync timestamps.
 Handle `StorageUpstreamFailure::Interrupted` for a locally interrupted OAuth read
 or an OIDC exchange stopped before submission. Fence the claim as usual, release
 its lease, make the same grant immediately eligible, and preserve both principal

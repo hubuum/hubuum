@@ -116,6 +116,17 @@ class Browser:
         return self.follow(target, values, form=True,
                            headers={"Origin": f"{origin.scheme}://{origin.netloc}"})
 
+    def provider_link(self, bound_url, page):
+        _, status, response = self.submit(bound_url, page)
+        links = Forms(response).links
+        assert status == 200 and len(links) == 1, "Provider redirect unavailable"
+        # Resume from the last page the browser had before a lost POST response.
+        url, status, page = self.follow(bound_url)
+        assert status == 200, "Pending sign-in could not be reloaded"
+        _, status, response = self.submit(url, page)
+        assert status == 200 and Forms(response).links == links, "Provider redirect changed on retry"
+        return links[0]
+
 
 def totp(secret, at=None):
     counter = int(time.time() if at is None else at) // 30
@@ -327,16 +338,14 @@ class Fixture:
         assert status == 200, "Hosted entry unavailable"
         url, status, page = browser.submit(url, page, {"user_code": interaction["next"]["user_code"]})
         assert status == 200, "Browser attachment failed"
-        url, status, page = browser.submit(url, page)
-        assert status == 200, "Provider redirect unavailable"
-        links = [link for link in Forms(page).links if link.startswith(self.provider_origin)]
-        assert len(links) == 1, "Expected one trusted provider link"
-        authorization = urllib.parse.parse_qs(urllib.parse.urlsplit(links[0]).query)
+        link = browser.provider_link(url, page)
+        assert link.startswith(self.provider_origin), "Expected the registered provider"
+        authorization = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)
         assert authorization["code_challenge_method"] == ["S256"]
         assert authorization["response_type"] == ["code"]
         if "_operation" in interaction:
             assert authorization["max_age"] == ["0"]
-        url, status, page = browser.follow(links[0], stop_origin=self.origin)
+        url, status, page = browser.follow(link, stop_origin=self.origin)
         prompted = False
         while not url.startswith(self.origin):
             assert status == 200, "Provider sign-in unavailable"

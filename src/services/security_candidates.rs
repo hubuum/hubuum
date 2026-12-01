@@ -156,18 +156,36 @@ async fn binding(
             );
         }
     }
-    let trust = config
+    Ok(StorageSecurityCandidateBinding::new(
+        fingerprint(
+            b"definition",
+            &json!({"selection": assignment.to_document(), "release_ownership": release_ownership}),
+        )?,
+        fingerprint(b"secrets", &secret_versions)?,
+        deployment_fingerprint(config, browser_enabled, assignment.value())?,
+    ))
+}
+
+fn deployment_fingerprint(
+    config: impl Borrow<crate::config::AppConfig>,
+    browser_enabled: bool,
+    selection: Option<&StorageRuntimeSettingsValue>,
+) -> Result<StorageCredentialFingerprint, ApiError> {
+    let config = config.borrow();
+    let uses_deployment_ca = match selection {
+        Some(StorageRuntimeSettingsValue::Authorization(StorageAuthorizationBackend::Treetop)) => {
+            true
+        }
+        Some(StorageRuntimeSettingsValue::RemoteAuthorization(connection)) => {
+            connection.trust_profile_id() == "deployment"
+        }
+        _ => false,
+    };
+    let ca_path = config
         .treetop_ca_cert
-        .as_ref()
-        .filter(|_| {
-            matches!(
-                assignment.value(),
-                Some(StorageRuntimeSettingsValue::RemoteAuthorization(_))
-                    | Some(StorageRuntimeSettingsValue::Authorization(
-                        StorageAuthorizationBackend::Treetop
-                    ))
-            )
-        })
+        .as_deref()
+        .filter(|_| uses_deployment_ca);
+    let trust = ca_path
         .map(|path| {
             crate::utilities::bounded_file::read_bounded_regular_file(
                 std::path::Path::new(path),
@@ -177,22 +195,6 @@ async fn binding(
             .map_err(|_| ApiError::ServiceUnavailable("Deployment trust bundle unavailable".into()))
         })
         .transpose()?;
-    Ok(StorageSecurityCandidateBinding::new(
-        fingerprint(
-            b"definition",
-            &json!({"selection": assignment.to_document(), "release_ownership": release_ownership}),
-        )?,
-        fingerprint(b"secrets", &secret_versions)?,
-        deployment_fingerprint(config, browser_enabled, trust.as_deref())?,
-    ))
-}
-
-fn deployment_fingerprint(
-    config: impl Borrow<crate::config::AppConfig>,
-    browser_enabled: bool,
-    trust: Option<&[u8]>,
-) -> Result<StorageCredentialFingerprint, ApiError> {
-    let config = config.borrow();
     let callback_origin = browser_enabled
         .then(|| config.auth_browser.origin())
         .transpose()?;
@@ -207,7 +209,7 @@ fn deployment_fingerprint(
             "locked_providers": config.auth_runtime_locked_providers,
             "encryption_key_ref": config.runtime_settings_encryption_key_ref,
             "treetop_url": config.treetop_url,
-            "treetop_ca": config.treetop_ca_cert,
+            "treetop_ca": ca_path,
             "treetop_trust": trust,
             "treetop_connect_timeout_ms": config.treetop_connect_timeout_ms,
             "treetop_request_timeout_ms": config.treetop_request_timeout_ms,
@@ -940,6 +942,34 @@ pub(crate) async fn activate(
 mod receipt_tests {
     use super::*;
     use rstest::rstest;
+
+    #[rstest]
+    #[case::system("system", true)]
+    #[case::deployment("deployment", false)]
+    fn only_deployment_trust_requires_the_configured_ca(
+        #[case] profile: &str,
+        #[case] independent: bool,
+    ) {
+        let mut config = crate::config::get_config().unwrap();
+        let selection = StorageRuntimeSettingsValue::RemoteAuthorization(
+            serde_json::from_value(json!({
+                "url":"https://policy.example", "trust_profile_id":profile,
+                "connect_timeout_ms":500, "request_timeout_ms":1000
+            }))
+            .unwrap(),
+        );
+        let path = std::env::temp_dir().join(format!("hubuum-ca-{}", Uuid::new_v4()));
+        std::fs::write(&path, b"original bundle").unwrap();
+        config.treetop_ca_cert = Some(path.to_str().unwrap().to_owned());
+        let original = deployment_fingerprint(&config, false, Some(&selection)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        config.treetop_ca_cert = Some(path.with_extension("missing").to_str().unwrap().to_owned());
+        let fingerprint = deployment_fingerprint(&config, false, Some(&selection));
+        assert_eq!(
+            fingerprint.is_ok_and(|value| value == original),
+            independent
+        );
+    }
 
     #[rstest]
     #[case::enabled(true)]

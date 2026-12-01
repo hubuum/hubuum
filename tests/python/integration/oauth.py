@@ -21,7 +21,7 @@ import time
 import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from integration.keycloak import Browser, Fixture as BaseFixture, Forms, POSTGRES, command
+from integration.keycloak import Browser, Fixture as BaseFixture, POSTGRES, command
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -183,10 +183,8 @@ class Fixture(BaseFixture):
         url, status, page = browser.follow(interaction["next"]["verification_uri"])
         assert status == 200
         url, status, page = browser.submit(url, page, {"user_code": interaction["next"]["user_code"]})
-        url, status, page = browser.submit(url, page)
-        links = Forms(page).links
-        assert len(links) == 1, "Provider redirect missing"
-        url, status, page = browser.follow(links[0])
+        link = browser.provider_link(url, page)
+        url, status, page = browser.follow(link)
         assert status == 200 and "Approve this request?" in page, f"OAuth callback failed (status {status})"
         browser.submit(url, page, {"decision": "approve"})
 

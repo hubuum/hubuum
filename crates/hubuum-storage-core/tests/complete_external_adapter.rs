@@ -591,6 +591,7 @@ impl ExternalIdentityStorage for CompleteExternalAdapter {
         &self,
         revision: ResourceRevision,
         principal: PrincipalId,
+        observed_verification: Option<DateTime<Utc>>,
     ) -> Result<StorageUpstreamClaimOutcome, StorageError> {
         fixture_result()
     }

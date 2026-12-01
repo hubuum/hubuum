@@ -51,6 +51,8 @@ fn fixture() -> (StorageInteractionRecord, StorageInteractionAuthorization) {
     };
     let protocol =
         StorageProtectedAuthenticationState::new(digest('e'), "encrypted-callback-secrets".into())
+            .unwrap()
+            .with_encrypted_redirect("original-redirect".into())
             .unwrap();
     assert!(matches!(
         record.apply(
@@ -75,6 +77,65 @@ fn claim(
             state,
         },
     )
+}
+
+#[rstest]
+#[case::reload(false)]
+#[case::concurrent_start(true)]
+fn bound_browser_recovers_the_saved_redirect(#[case] prepare_again: bool) {
+    let (record, authorization) = fixture();
+    let mut record =
+        StorageInteractionRecord::from_document(record.to_document().unwrap()).unwrap();
+    let action = if prepare_again {
+        StorageInteractionAction::PrepareProtocol(
+            StorageProtectedAuthenticationState::new(digest('f'), "another-callback".into())
+                .unwrap()
+                .with_encrypted_redirect("another-redirect".into())
+                .unwrap(),
+        )
+    } else {
+        StorageInteractionAction::Inspect
+    };
+    let StorageInteractionOutcome::View(view) = record.apply(
+        StorageInteractionCommand::new(authorization.clone(), action),
+        Utc::now(),
+    ) else {
+        panic!("pending browser view");
+    };
+    assert_eq!(view.encrypted_redirect(), Some("original-redirect"));
+    assert!(matches!(
+        record.apply(claim(authorization, digest('e')), Utc::now()),
+        StorageInteractionOutcome::ProtocolClaim(_)
+    ));
+}
+
+#[test]
+fn retry_replaces_legacy_protocol_without_a_saved_redirect() {
+    let (record, authorization) = fixture();
+    let mut document = record.to_document().unwrap();
+    document["protocol"]
+        .as_object_mut()
+        .unwrap()
+        .remove("encrypted_redirect");
+    let mut record = StorageInteractionRecord::from_document(document).unwrap();
+    let protocol = StorageProtectedAuthenticationState::new(digest('f'), "new-callback".into())
+        .unwrap()
+        .with_encrypted_redirect("new-redirect".into())
+        .unwrap();
+    let StorageInteractionOutcome::View(view) = record.apply(
+        StorageInteractionCommand::new(
+            authorization.clone(),
+            StorageInteractionAction::PrepareProtocol(protocol),
+        ),
+        Utc::now(),
+    ) else {
+        panic!("retried browser view");
+    };
+    assert_eq!(view.encrypted_redirect(), Some("new-redirect"));
+    assert!(matches!(
+        record.apply(claim(authorization, digest('e')), Utc::now()),
+        StorageInteractionOutcome::Rejected(_)
+    ));
 }
 
 #[test]
