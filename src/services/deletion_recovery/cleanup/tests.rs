@@ -114,6 +114,49 @@ impl Fixture {
         }
     }
 
+    async fn http_context(&self, scoped: bool) -> (crate::permissions::AppContext, String) {
+        use crate::permissions::{AppContext, LocalPermissionBackend};
+        use hubuum_domain::PrincipalId;
+        use hubuum_storage_core::{
+            StorageAuthenticationTokenScope, StorageTokenCreate, StorageTokenDigest,
+            StorageTokenIssuancePolicy, TokenStorage,
+        };
+        use std::sync::Arc;
+
+        let context = AppContext::new(
+            self.storage.clone(),
+            Arc::new(LocalPermissionBackend::new(
+                self.storage.clone(),
+                "admin".into(),
+            )),
+        );
+        let options = serde_json::from_value(serde_json::json!({
+            "directory": self.directory, "key": self.key
+        }))
+        .unwrap();
+        let context = context.with_history_retention(options);
+        let raw = Uuid::new_v4().to_string();
+        let digest = crate::models::Token::storage_hash_from_raw(&raw);
+        let token = self
+            .storage
+            .create_token(
+                StorageTokenCreate::new(
+                    PrincipalId::new(1).unwrap(),
+                    StorageTokenDigest::legacy_unidentified(&digest),
+                    StorageTokenIssuancePolicy::try_new(24, 24).unwrap(),
+                    EventContext::system(),
+                )
+                .scope(
+                    scoped.then(|| StorageAuthenticationTokenScope::new(Some(Vec::new()), None)),
+                ),
+            )
+            .await
+            .unwrap()
+            .into_value();
+        assert_eq!(token.principal_id(), PrincipalId::new(1).unwrap());
+        (context, raw)
+    }
+
     fn repository(&self) -> CheckpointRepository {
         CheckpointRepository::open(&self.directory, &self.key).unwrap()
     }
@@ -501,40 +544,9 @@ async fn protected_erasure_members_http(
     #[case] query: &str,
     #[case] status: u16,
 ) {
-    use crate::permissions::{AppContext, LocalPermissionBackend};
     use actix_web::{App, test, web};
-    use hubuum_domain::PrincipalId;
-    use hubuum_storage_core::{
-        StorageAuthenticationTokenScope, StorageTokenCreate, StorageTokenDigest,
-        StorageTokenIssuancePolicy, TokenStorage,
-    };
-    use std::sync::Arc;
-
     let fixture = Fixture::new(true).await;
-    let context = AppContext::new(
-        fixture.storage.clone(),
-        Arc::new(LocalPermissionBackend::new(
-            fixture.storage.clone(),
-            "admin".into(),
-        )),
-    );
-    let raw = Uuid::new_v4().to_string();
-    let digest = crate::models::Token::storage_hash_from_raw(&raw);
-    let token = fixture
-        .storage
-        .create_token(
-            StorageTokenCreate::new(
-                PrincipalId::new(1).unwrap(),
-                StorageTokenDigest::legacy_unidentified(&digest),
-                StorageTokenIssuancePolicy::try_new(24, 24).unwrap(),
-                EventContext::system(),
-            )
-            .scope(scoped.then(|| StorageAuthenticationTokenScope::new(Some(Vec::new()), None))),
-        )
-        .await
-        .unwrap()
-        .into_value();
-    assert_eq!(token.principal_id(), PrincipalId::new(1).unwrap());
+    let (context, raw) = fixture.http_context(scoped).await;
     fixture.run().await.unwrap();
     let control = fixture.storage.read_deletion_control().await.unwrap();
     let audit = control.intents()[&fixture.intent].audit().unwrap();
@@ -576,6 +588,184 @@ async fn protected_erasure_members_http(
             serde_json::json!({"error":"Not Found","message":"Event membership was not found"})
         );
     }
+}
+
+#[derive(Clone, Copy)]
+enum ReceiptPhase {
+    Prepared,
+    Removed,
+    Reapplied,
+    Recovered,
+}
+
+#[rstest]
+#[case::unprotected_intent(ReceiptPhase::Prepared, "pending", "publish_checkpoint", false)]
+#[case::removed_but_quarantined(ReceiptPhase::Removed, "protected", "reapply_control", false)]
+#[case::reapplied(ReceiptPhase::Reapplied, "protected", "none", true)]
+#[case::restored(ReceiptPhase::Recovered, "protected", "reapply_control", false)]
+#[actix_web::test]
+async fn receipt_http_reports_observed_copy_scope(
+    #[case] phase: ReceiptPhase,
+    #[case] protection: &str,
+    #[case] action: &str,
+    #[case] complete: bool,
+) {
+    use actix_web::{App, test, web};
+    let fixture = Fixture::new(true).await;
+    let (context, raw) = fixture.http_context(false).await;
+    if matches!(phase, ReceiptPhase::Prepared) {
+        fixture.prepare().await;
+    } else {
+        fixture.run().await.unwrap();
+    }
+    if matches!(phase, ReceiptPhase::Reapplied | ReceiptPhase::Recovered) {
+        super::super::reapply(&fixture.storage, &fixture.directory, &fixture.key)
+            .await
+            .unwrap();
+    }
+    if matches!(phase, ReceiptPhase::Recovered) {
+        super::super::recover(&fixture.storage, &fixture.directory, &fixture.key)
+            .await
+            .unwrap();
+    }
+    let state = fixture.storage.read_deletion_control().await.unwrap();
+    let intent = &state.intents()[&fixture.intent];
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(context))
+            .configure(crate::api::config),
+    )
+    .await;
+    let response = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!("/api/v1/lifecycle-receipts/{}", fixture.intent))
+            .insert_header(("Authorization", format!("Bearer {raw}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(response.headers().get("Cache-Control").unwrap(), "no-store");
+    let body: serde_json::Value = test::read_body_json(response).await;
+    let pending = matches!(phase, ReceiptPhase::Prepared);
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "receipt_uuid": fixture.intent, "generation": intent.generation().to_string(), "scope": "declared_managed_copies",
+            "application_access_restricted": !complete, "recovery_protection": protection,
+            "pending_copies": usize::from(pending), "blocked_copies": 0, "unbound_copies": 0,
+            "recorded_removed_copies": usize::from(!pending), "confirmed_managed_scope_completion": complete,
+            "next_action": action, "membership": {"membership_uuid":intent.audit().unwrap().membership(),"target":fixture.target}
+        })
+    );
+}
+
+#[rstest]
+#[case::unseen(false, false, false, 404)]
+#[case::scoped_for_existing(true, true, false, 404)]
+#[case::scoped_for_unseen(true, false, false, 404)]
+#[case::untrusted_existing(false, true, true, 503)]
+#[case::untrusted_unseen(false, false, true, 503)]
+#[case::scoped_with_untrusted_evidence(true, true, true, 404)]
+#[actix_web::test]
+async fn receipt_http_protects_identity_and_recovery_state(
+    #[case] scoped: bool,
+    #[case] exists: bool,
+    #[case] unavailable: bool,
+    #[case] status: u16,
+) {
+    use actix_web::{App, test, web};
+    let fixture = Fixture::new(true).await;
+    let (context, raw) = fixture.http_context(scoped).await;
+    fixture.prepare().await;
+    if unavailable {
+        fs::write(&fixture.key, [19; 32]).unwrap();
+    }
+    let receipt = if exists {
+        fixture.intent
+    } else {
+        Uuid::new_v4()
+    };
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(context))
+            .configure(crate::api::config),
+    )
+    .await;
+    let response = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!("/api/v1/lifecycle-receipts/{receipt}"))
+            .insert_header(("Authorization", format!("Bearer {raw}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status().as_u16(), status);
+    assert_eq!(response.headers().get("Cache-Control").unwrap(), "no-store");
+    if status == 404 {
+        let body: serde_json::Value = test::read_body_json(response).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"error":"Not Found","message":"Erasure receipt was not found"})
+        );
+    }
+}
+
+#[actix_web::test]
+async fn receipt_http_matches_shared_blocked_legacy_fixture() {
+    use actix_web::{App, test, web};
+    let fixture = Fixture::new(true).await;
+    let (context, raw) = fixture.http_context(false).await;
+    let expected: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/lifecycle/erasure_receipt.json"
+    ))
+    .unwrap();
+    let id: Uuid = serde_json::from_value(expected["receipt_uuid"].clone()).unwrap();
+    let copy = Uuid::new_v4();
+    let before = fixture.storage.read_deletion_control().await.unwrap();
+    let change = before
+        .record_intent(
+            id,
+            DeletionSubject::Version {
+                identity: fixture.target.version(),
+            },
+            vec![copy, Uuid::new_v4()],
+        )
+        .unwrap();
+    let block = change
+        .next()
+        .record_copy(id, copy, DeletionCopyState::Blocked)
+        .unwrap();
+    fixture
+        .storage
+        .commit_deletion_control(change)
+        .await
+        .unwrap();
+    fixture
+        .storage
+        .commit_deletion_control(block)
+        .await
+        .unwrap();
+    super::super::checkpoint(&fixture.storage, &fixture.directory, &fixture.key, false)
+        .await
+        .unwrap();
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(context))
+            .configure(crate::api::config),
+    )
+    .await;
+    let response = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!("/api/v1/lifecycle-receipts/{id}"))
+            .insert_header(("Authorization", format!("Bearer {raw}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status().as_u16(), 200);
+    let actual: serde_json::Value = test::read_body_json(response).await;
+    assert_eq!(actual, expected);
 }
 
 enum StatusPhase {

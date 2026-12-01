@@ -453,6 +453,31 @@ Intent identifiers remain inspectable for the deployment's indefinite control
 retention horizon. An unavailable primary produces an error, never an empty list
 claiming there are no retained decisions.
 
+When the API is serving, an unscoped runtime administrator can use
+`GET /api/v1/lifecycle-receipts/{receipt_uuid}` with the original offline
+erasure intent UUID. The receipt survives ordinary event and task retention.
+Its original deletion generation is a positive decimal string.
+It reports the protection state, pending, blocked and unbound copy counts,
+recorded removals, application quarantine and the next operator action. Audited
+decisions also include the original membership UUID and exact resource/version.
+Older decisions can have a null membership. The
+[shared receipt example](https://github.com/hubuum/hubuum/blob/project/workload-lifecycle/tests/fixtures/lifecycle/erasure_receipt.json)
+shows a protected legacy intent with one pending and one blocked copy.
+
+The receipt covers the managed copies declared by that intent. The enabled
+cleanup command declares one closed object-history row. Additional archives,
+backups, replicas and exports are outside that acknowledgement. A restored
+application requires fresh protected reapplication before the receipt can
+confirm completion again.
+
+Authenticated callers without unscoped administrator access receive the same
+404 as an administrator looking up an unknown receipt.
+If the independent evidence cannot be authenticated or primary control needs
+recovery, the server returns 503. Responses use `Cache-Control: no-store`.
+Receipt lookups use the shared audit-read admission limits while verifying
+control evidence. A saturated limit returns 429. Use the offline command
+while the application is quarantined.
+
 To review the recorded archive copies of one version, add
 `--archive-copy-target RESOURCE_UUID/VERSION_UUID` to the same command. This
 requires authenticated recovery evidence and the privileged database role. The

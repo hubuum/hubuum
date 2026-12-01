@@ -170,6 +170,7 @@ fn openapi_paths_match_mounted_routes() {
         "/api/v1/admin/history-lifecycle/holds",
         "/api/v1/admin/history-lifecycle/holds/{hold_id}/release",
         "/api/v1/admin/history-lifecycle/operations/{operation_id}",
+        "/api/v1/lifecycle-receipts/{receipt_uuid}",
         "/api/v1/admin/api-request-capacity",
         "/api/v1/admin/runtime-settings",
         "/api/v1/admin/runtime-settings/schema",

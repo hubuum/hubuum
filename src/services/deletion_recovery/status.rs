@@ -12,28 +12,12 @@ use uuid::Uuid;
 
 use super::{RecoveryEvidence, evidence};
 use crate::errors::ApiError;
+use crate::extractors::UnscopedRuntimeAdmin;
+use crate::models::lifecycle_receipt::{
+    ErasureReceipt, ErasureReceiptMembership, ErasureReceiptScope, NextAction, RecoveryProtection,
+};
+use crate::permissions::AppContext;
 use crate::storage::{StorageContext, storage_handle};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum RecoveryProtection {
-    Pending,
-    Protected,
-    Blocked,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum NextAction {
-    RestoreIndependentEvidence,
-    ResolveControlLineage,
-    RecoverControl,
-    PublishCheckpoint,
-    ResolveCopyObligations,
-    RetryManagedCleanup,
-    ReapplyControl,
-    None,
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,7 +132,7 @@ pub(crate) async fn status(
     let storage = storage_handle(context);
     let current = storage.capture_control_checkpoint().await?;
     let application = storage.read_application_control().await?;
-    let mut report = observe(&current, &application, required.as_ref());
+    let mut report = observe(&current, &application, required.as_ref(), None);
     if let Some(target) = target {
         if report.recovery_protection == RecoveryProtection::Blocked {
             return Err(super::unavailable(
@@ -172,10 +156,55 @@ pub(crate) async fn status(
     Ok(report)
 }
 
+/// Read one offline decision using the same independent protection and
+/// application-release checks as the operator status command.
+pub(crate) async fn erasure_receipt(
+    context: &AppContext,
+    _administrator: &UnscopedRuntimeAdmin,
+    receipt_uuid: Uuid,
+) -> Result<Option<ErasureReceipt>, ApiError> {
+    let (directory, key) = context.history_retention().paths()?.ok_or_else(|| {
+        super::unavailable("Erasure receipt lookup requires independent recovery evidence")
+    })?;
+    let required = evidence(directory, key)
+        .await
+        .map_err(|_| super::unavailable("Independent erasure evidence is busy or unavailable"))?;
+    let storage = storage_handle(context);
+    let current = storage.capture_control_checkpoint().await?;
+    let application = storage.read_application_control().await?;
+    let mut report = observe(&current, &application, Some(&required), Some(receipt_uuid));
+    if report.recovery_protection == RecoveryProtection::Blocked {
+        return Err(super::unavailable(
+            "Recover deletion control before reading erasure receipts",
+        ));
+    }
+    Ok(report.intents.pop().map(|intent| ErasureReceipt {
+        receipt_uuid: intent.intent,
+        generation: intent.generation.to_string(),
+        scope: ErasureReceiptScope::DeclaredManagedCopies,
+        application_access_restricted: report.access_restricted,
+        recovery_protection: intent.recovery_protection,
+        pending_copies: intent.pending_copies,
+        blocked_copies: intent.blocked_copies,
+        unbound_copies: intent.unbound_copies,
+        recorded_removed_copies: intent.recorded_removed_copies,
+        confirmed_managed_scope_completion: intent.confirmed_managed_scope_completion,
+        next_action: intent.next_action,
+        membership: match intent.audit_evidence {
+            IntentAuditEvidence::Retained { target, audit } => Some(ErasureReceiptMembership {
+                membership_uuid: audit.membership(),
+                target,
+            }),
+            IntentAuditEvidence::NotRecorded => None,
+        },
+    }))
+}
+
 fn observe(
     capture: &ControlCheckpointCapture,
     application: &ApplicationControlState,
     required: Option<&RecoveryEvidence>,
+    receipt: Option<Uuid>,
 ) -> DeletionStatusReport {
     let current = capture.deletion().state();
     let authority_covered =
@@ -231,6 +260,7 @@ fn observe(
     let intents: Vec<_> = current
         .intents()
         .iter()
+        .filter(|(identity, _)| receipt.is_none_or(|id| id == **identity))
         .map(|(identity, intent)| {
             let protection = if !authority_covered {
                 RecoveryProtection::Blocked

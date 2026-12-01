@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Unscoped runtime administrators can look up offline erasure receipts by
+  intent UUID at `GET /api/v1/lifecycle-receipts/{receipt_uuid}`. The response
+  reports independent recovery protection, declared copy obligations and
+  completion after reapplication, including after ordinary event retention.
+
 - `hubuum-server --validate` checks the selected role, required secrets,
   listener configuration and storage readiness, then exits before starting
   workers or serving traffic.

@@ -9,9 +9,9 @@ use crate::api::v1::handlers::history::HistoryResponse;
 use crate::api::v1::handlers::{
     backups, classes, client_config, collections, computed_fields, credential_approvals,
     event_deliveries, event_sinks, event_subscriptions, events, export_templates, exports, groups,
-    history_lifecycle, imports, me, principals, query_usage, relations, remote_targets, restores,
-    runtime_config, schema_evolution, search, service_accounts, system_event_subscriptions, tasks,
-    users,
+    history_lifecycle, imports, lifecycle_receipts, me, principals, query_usage, relations,
+    remote_targets, restores, runtime_config, schema_evolution, search, service_accounts,
+    system_event_subscriptions, tasks, users,
 };
 use crate::config::running::{
     AuthenticationConfig, BackupConfig, ClientAllowlistStatus, ClientConfig,
@@ -119,6 +119,7 @@ use utoipa::{Modify, OpenApi};
         history_lifecycle::create_hold,
         history_lifecycle::release_hold,
         history_lifecycle::operation,
+        lifecycle_receipts::get_receipt,
         runtime_config::get_running_config,
         runtime_config::get_task_capacity,
         runtime_config::set_task_capacity,

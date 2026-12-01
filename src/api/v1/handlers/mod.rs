@@ -39,3 +39,4 @@ pub mod auth;
 pub(crate) mod schema_profiling;
 
 pub mod history_lifecycle;
+pub mod lifecycle_receipts;
