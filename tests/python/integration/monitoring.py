@@ -91,9 +91,11 @@ class Installation:
         self.context = None
         self.report = {'mode': mode, 'image': image, 'project': self.project}
         self.owned_volumes = set()
-        with socket.socket() as listener:
-            listener.bind(('127.0.0.1', 0))
-            self.port = listener.getsockname()[1]
+        with socket.socket() as https, socket.socket() as http:
+            https.bind(('127.0.0.1', 0))
+            http.bind(('127.0.0.1', 0))
+            self.port = https.getsockname()[1]
+            self.http_port = http.getsockname()[1]
         self.base = f'https://localhost:{self.port}'
         self.environment = fixture_environment(self.project)
         self.engine = shutil.which('docker')
@@ -138,21 +140,27 @@ if Path(sys.argv[0]).name == 'curl':
         source.resolve().relative_to(Path(ASSETS).resolve())
         shutil.copyfile(source, args[args.index('-o') + 1])
         sys.exit(0)
+    if '--resolve' in args:
+        host, port, address = args[args.index('--resolve') + 1].split(':')
+        if host == 'localhost' and address == '127.0.0.1':
+            published = {'80': HTTP_PORT, '443': HTTPS_PORT}[port]
+            args += ['--connect-to', f'{host}:{port}:{address}:{published}',
+                     '--cacert', os.environ['TEST_CADDY_CA']]
     os.execv(CURL, [CURL, *args])
 if args and args[0] == 'compose' and Path('compose.yml').exists():
     path = Path('compose.yml')
     text = re.sub(r'^    container_name:.*\\n', '', path.read_text(), flags=re.M)
-    text = text.replace('      - "80:80"\\n', '')
-    text = text.replace('      - "443:443"', '      - "127.0.0.1:PORT:443"')
+    text = text.replace('      - "80:80"', '      - "127.0.0.1:HTTP_PORT:80"')
+    text = text.replace('      - "443:443"', '      - "127.0.0.1:HTTPS_PORT:443"')
     path.write_text(text)
     env = Path('.env')
-    env.write_text(re.sub(r'^MONITORING_HOST=.*$', 'MONITORING_HOST=localhost:PORT', env.read_text(), flags=re.M))
+    env.write_text(re.sub(r'^MONITORING_HOST=.*$', 'MONITORING_HOST=localhost:HTTPS_PORT', env.read_text(), flags=re.M))
     # Keep the supplied local CI image. Dependencies are pulled by Compose up
     # when absent; update tests must not replace the image under test.
     if 'pull' in args:
         sys.exit(0)
 os.execv(ENGINE, [ENGINE, *args])
-'''.replace('PORT', str(self.port))
+'''.replace('HTTPS_PORT', str(self.port)).replace('HTTP_PORT', str(self.http_port))
         settings = f'ASSETS = {str(ROOT / "observability")!r}\nCURL = {shutil.which("curl")!r}\nENGINE = {self.engine!r}\n'
         adapter = adapter.replace('import os, re, shutil, sys\n', 'import os, re, shutil, sys\n' + settings)
         for name in ('docker', 'curl'):
@@ -226,6 +234,9 @@ os.execv(ENGINE, [ENGINE, *args])
             options += ['--web', 'localhost', '--shared-host-routing', 'direct']
         self.script('install-single-host.sh', *options)
         certificate = self.compose('exec', '-T', 'caddy', 'cat', '/data/caddy/pki/authorities/local/root.crt')
+        ca_file = self.root / 'caddy-ca.crt'
+        ca_file.write_text(certificate)
+        self.environment['TEST_CADDY_CA'] = str(ca_file)
         self.context = ssl.create_default_context(cadata=certificate)
         self.healthy()
         # This catches the inherited HTTP-healthcheck regression independently
