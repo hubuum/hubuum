@@ -1659,3 +1659,186 @@ async fn registered_archive_reader_does_not_recreate_a_lost_lock() {
     assert!(store.manifest(&fixture.identity()).await.is_err());
     assert!(!lock.exists());
 }
+
+#[tokio::test]
+async fn cancel_unstarted_fences_delayed_create_after_reopen() {
+    let fixture = Fixture::new().await;
+    let intent = fixture
+        .store
+        .bind_intent(owned_intent(fixture.identity(), 1))
+        .await
+        .unwrap();
+    assert!(matches!(
+        fixture.store.resolve_owned(&intent).await.unwrap(),
+        OwnedArtifactResolution::Pending
+    ));
+    let receipt = fixture
+        .store
+        .cancel_owned_step(&intent)
+        .await
+        .unwrap()
+        .unwrap();
+    let reopened = fixture.reopen().await;
+    let OwnedArtifactAdmission::ResumedSameOwner {
+        artifact,
+        phase: OwnedArtifactPhase::Fenced,
+    } = reopened.create_owned(&intent).await.unwrap()
+    else {
+        panic!("delayed create must encounter the committed fence");
+    };
+    assert!(reopened.append_owned(&artifact, 0, b"abcd").await.is_err());
+    let recovered = reopened.discard_owned_step(&intent).await.unwrap().unwrap();
+    assert_eq!(receipt.encoded_intent(), recovered.encoded_intent());
+    assert_eq!(recovered.encoded_intent(), intent.encode().unwrap());
+}
+
+#[rstest]
+#[tokio::test]
+async fn cancel_unstarted_resumes_after_each_interrupted_sync(
+    #[values(0, 1, 2, 3, 4, 5, 6, 7, 8, 9)] fail_after: isize,
+) {
+    let fixture = Fixture::new().await;
+    let intent = fixture
+        .store
+        .bind_intent(owned_intent(fixture.identity(), 1))
+        .await
+        .unwrap();
+    fixture.store.fail_sync.store(fail_after, Ordering::SeqCst);
+    assert!(fixture.store.cancel_owned_step(&intent).await.is_err());
+    let reopened = fixture.reopen().await;
+    let proof = reopened.cancel_owned_step(&intent).await.unwrap().unwrap();
+    assert_eq!(proof.encoded_intent(), intent.encode().unwrap());
+    assert!(matches!(
+        reopened.resolve_owned(&intent).await.unwrap(),
+        OwnedArtifactResolution::Established {
+            phase: OwnedArtifactPhase::Fenced,
+            ..
+        }
+    ));
+}
+
+#[rstest]
+#[case::state_write("pending")]
+#[case::payload("00000000.block")]
+#[case::foreign_cancellation("cancel-foreign")]
+#[case::attempt_index("attempts")]
+#[case::version_index("versions")]
+#[tokio::test]
+async fn cancel_unstarted_preserves_unexplained_evidence(#[case] evidence: &str) {
+    let fixture = Fixture::new().await;
+    let intent = fixture
+        .store
+        .bind_intent(owned_intent(fixture.identity(), 1))
+        .await
+        .unwrap();
+    let identity = intent.identity();
+    let path = if matches!(evidence, "attempts" | "versions") {
+        let bytes = if evidence == "attempts" {
+            identity.attempt().as_bytes().to_owned()
+        } else {
+            identity.version().as_bytes().to_owned()
+        };
+        fixture.root.path().join(evidence).join(key(&bytes))
+    } else {
+        let directory = fixture.directory(identity);
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        directory.join(evidence)
+    };
+    let bytes = encode(identity).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(fixture.store.cancel_owned_step(&intent).await.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert!(!fixture.directory(identity).join("state").exists());
+}
+
+#[tokio::test]
+async fn cancel_unstarted_partial_marker_excludes_create_and_reaping() {
+    let fixture = Fixture::new().await;
+    let intent = fixture
+        .store
+        .bind_intent(owned_intent(fixture.identity(), 1))
+        .await
+        .unwrap();
+    fixture.store.fail_sync.store(2, Ordering::SeqCst);
+    assert!(fixture.store.cancel_owned_step(&intent).await.is_err());
+    let (binding, _) = fixture.store.filesystem_binding(&intent, false).unwrap();
+    let scratch = fixture
+        .directory(intent.identity())
+        .join(format!("cancel-{}", key(&binding.cleanup_commitment)));
+    let mut partial = std::fs::read(&scratch).unwrap();
+    partial.truncate(partial.len() / 2);
+    std::fs::write(&scratch, &partial).unwrap();
+    let reopened = fixture.reopen().await;
+    assert!(reopened.create_owned(&intent).await.is_err());
+    assert!(
+        reopened
+            .stage(intent.identity(), intent.limits())
+            .await
+            .is_err()
+    );
+    reopened.cleanup().await.unwrap();
+    assert_eq!(std::fs::read(&scratch).unwrap(), partial);
+    assert!(reopened.cancel_owned_step(&intent).await.unwrap().is_some());
+}
+
+#[rstest]
+#[case::original("original", true)]
+#[case::sealed("sealed", false)]
+#[case::corrupt("corrupt", false)]
+#[case::unexpected_block("extra", false)]
+#[case::different_digest("digest", false)]
+#[tokio::test]
+async fn published_readback_requires_the_original_complete_stream(
+    #[case] scenario: &str,
+    #[case] valid: bool,
+) {
+    let fixture = Fixture::new().await;
+    let intent = fixture
+        .store
+        .bind_intent(owned_intent(fixture.identity(), 1))
+        .await
+        .unwrap();
+    let owner = owned_receipt(fixture.store.create_owned(&intent).await.unwrap());
+    let mut builder = ManifestBuilder::new(intent.identity().clone(), limits());
+    for (ordinal, block) in [b"abcd", b"efgh"].into_iter().enumerate() {
+        builder.push(block).unwrap();
+        fixture
+            .store
+            .append_owned(&owner, ordinal as u32, block)
+            .await
+            .unwrap();
+    }
+    let manifest = builder.finish().unwrap();
+    fixture.store.seal_owned(&owner, &manifest).await.unwrap();
+    let verified = verify(&owner.session(&fixture.store), &manifest)
+        .await
+        .unwrap();
+    let mut reference = verified.reference();
+    if scenario != "sealed" {
+        fixture
+            .store
+            .publish_owned(&owner, &verified)
+            .await
+            .unwrap();
+    }
+    let directory = fixture.directory(intent.identity());
+    match scenario {
+        "corrupt" => std::fs::write(directory.join(block_key(1)), b"oops").unwrap(),
+        "extra" => std::fs::write(directory.join(block_key(9)), b"extra").unwrap(),
+        "digest" => reference = ArtifactReference::from_catalog(intent.identity().clone(), [9; 32]),
+        _ => {}
+    }
+    let proof = fixture
+        .reopen()
+        .await
+        .verify_owned_publication(&intent, &reference)
+        .await;
+    assert_eq!(proof.is_ok(), valid);
+    if let Ok(proof) = proof {
+        assert_eq!(proof.reference(), &reference);
+        assert_eq!(proof.encoded_intent(), intent.encode().unwrap());
+        assert_eq!(drain(&fixture.store, &reference).await, b"abcdefgh");
+    }
+}

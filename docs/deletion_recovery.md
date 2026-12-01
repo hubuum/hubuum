@@ -26,7 +26,9 @@ The commands are trusted local administration rather than a Hubuum login. Their
 canonical events have system scope and a system actor, with a manual trigger and
 no fabricated principal. Lifecycle notifications remain disabled. The existing
 `--control-status` report returns retained exact membership and original audit
-facts independently of ordinary event, task, principal or resource rows. Older
+facts independently of ordinary event, task, principal or resource rows. Unscoped
+administrators can also look up the historical resource/version pair with
+`GET /api/v1/events/{event_uuid}/members` using one of the retained event UUIDs. Older
 control formats explicitly report `not_recorded` instead of fabricating history.
 
 Recovery preserves original event identities and times. The application's distinct
@@ -223,6 +225,17 @@ it, even when the recovered authority already matched the checkpoint. It does
 not import the checkpoint's old exposure permission. Maintenance/readiness reports
 `recovery_quarantine`, ordinary application requests return 503, and new productive
 work is denied. Health and metrics remain available.
+
+The same offline archive reconciliation also accepts a handoff whose catalog
+transaction committed before the producer stopped. It reopens the original
+registered filesystem, verifies every published block, and checks the exact
+version in the current catalog. A corrupt file, different root or relocated
+member keeps the producer reservation and the quarantine in place. A successful
+reconciliation keeps both the primary row and the archive. Repeating the
+command reads the completion recorded by the first transaction.
+
+Apply the reconciled-archive-handoffs migration offline with matching recovery
+tools. The first completion record requires roll-forward recovery.
 
 After recovery, reapply every retained decision and protect the resulting receipt:
 
@@ -439,6 +452,31 @@ fencing. Its JSON status is independent of task rows and task/result expiry.
 Intent identifiers remain inspectable for the deployment's indefinite control
 retention horizon. An unavailable primary produces an error, never an empty list
 claiming there are no retained decisions.
+
+To review the recorded archive copies of one version, add
+`--archive-copy-target RESOURCE_UUID/VERSION_UUID` to the same command. This
+requires authenticated recovery evidence and the privileged database role. The
+optional `archive_copy_inventory` object identifies the exact target and catalog
+generation. `currently_catalogued` reports whether the current catalog names
+that version. `recorded_locations` counts distinct immutable locations in the
+current catalog, retained query captures and recorded prior locations.
+`pending_publications` counts producer claims for that same resource and
+version awaiting settlement. It includes attempts whose bytes have yet to
+reach a catalog and can overlap a recorded location after handoff. Keep the
+two counts separate when reviewing the scope. An interrupted or abandoned
+producer can still own a physical copy. Archive rewrite planning stops before
+reading segment indexes if a selected version has an unsettled publication.
+Retry after settlement. Cutover still requires current deletion authority and
+revalidation of the observed catalogs.
+
+Compare `inventory_fingerprint` across reviews of the same target. It changes
+when a pending claim changes or settles, or when the recorded locations,
+their manifests, current catalog membership,
+catalog generation, application incarnation or deletion revision change. Run
+the command again after such a change. The review is an observation at the
+time of the query. A zero count covers only these archive records. Backups,
+replicas, live rows and unmanaged exports require separate accounting. The
+command reads metadata and leaves copy bytes, authority and reservations intact.
 
 The format-1 response contains these fields:
 

@@ -35,13 +35,14 @@ impl HistoryArchiveCleanupRequest {
 }
 
 #[derive(Clone, Eq, PartialEq)]
-pub struct HistoryArchiveCleanupClaim {
+pub struct HistoryArchiveRecoveryAttempt {
     request: HistoryArchiveCleanupRequest,
     manifest: HistoryArchivePublicationManifest,
     encoded_intent: Vec<u8>,
     ownership: [Uuid; 2],
+    verified_manifest_digest: Option<[u8; 32]>,
 }
-impl HistoryArchiveCleanupClaim {
+impl HistoryArchiveRecoveryAttempt {
     /// Complete adapter boundary. The transaction must check process isolation,
     /// quarantined application, native parent/child ownership and capture pin.
     pub fn from_retained(
@@ -50,6 +51,7 @@ impl HistoryArchiveCleanupClaim {
         capture: &HistoryArchiveCapture,
         encoded_intent: Vec<u8>,
         ownership: [Uuid; 2],
+        verified_manifest_digest: Option<[u8; 32]>,
     ) -> Result<Self, StorageError> {
         if request.publication != manifest.publication_id()
             || request.fence.incarnation() == manifest.original_history().incarnation()
@@ -69,6 +71,7 @@ impl HistoryArchiveCleanupClaim {
             manifest,
             encoded_intent,
             ownership,
+            verified_manifest_digest,
         })
     }
     pub(crate) fn matches_ownership(&self, tokens: [Uuid; 2]) -> bool {
@@ -80,14 +83,71 @@ impl HistoryArchiveCleanupClaim {
     pub fn manifest(&self) -> &HistoryArchivePublicationManifest {
         &self.manifest
     }
+    /// Expected output retained before physical promotion. The provider phase
+    /// and the catalog must be checked independently during reconciliation.
+    pub fn verified_reference(&self) -> Option<ArtifactReference> {
+        self.verified_manifest_digest
+            .map(|digest| ArtifactReference::from_catalog(self.manifest.location().clone(), digest))
+    }
     pub fn encoded_intent(&self) -> &[u8] {
         &self.encoded_intent
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub struct HistoryArchiveCleanupClaim(HistoryArchiveRecoveryAttempt);
+
+impl HistoryArchiveCleanupClaim {
+    pub fn from_retained(
+        request: &HistoryArchiveCleanupRequest,
+        manifest: HistoryArchivePublicationManifest,
+        capture: &HistoryArchiveCapture,
+        encoded_intent: Vec<u8>,
+        ownership: [Uuid; 2],
+        verified_manifest_digest: Option<[u8; 32]>,
+        copies: &HistoryArchiveCopyHistory,
+    ) -> Result<Self, StorageError> {
+        if copies.target() != manifest.identity() || copies.fence() != request.fence() {
+            return Err(StorageError::conflict(
+                "Archive copy observation differs from the original target or recovery fence",
+            ));
+        }
+        if copies
+            .locations()
+            .iter()
+            .any(|copy| copy.identity() == manifest.location())
+        {
+            return Err(StorageError::conflict(
+                "A retained archive location still names the claimed filesystem attempt",
+            ));
+        }
+        Ok(Self(HistoryArchiveRecoveryAttempt::from_retained(
+            request,
+            manifest,
+            capture,
+            encoded_intent,
+            ownership,
+            verified_manifest_digest,
+        )?))
+    }
+
+    pub fn request(&self) -> &HistoryArchiveCleanupRequest {
+        self.0.request()
+    }
+    pub fn manifest(&self) -> &HistoryArchivePublicationManifest {
+        self.0.manifest()
+    }
+    pub fn verified_reference(&self) -> Option<ArtifactReference> {
+        self.0.verified_reference()
+    }
+    pub fn encoded_intent(&self) -> &[u8] {
+        self.0.encoded_intent()
     }
     pub fn after_cleanup(
         self,
         evidence: &crate::artifacts::ArtifactCleanupReceipt,
     ) -> Result<HistoryArchiveCleanupSettlement, StorageError> {
-        if evidence.encoded_intent() != self.encoded_intent {
+        if evidence.encoded_intent() != self.encoded_intent() {
             return Err(StorageError::conflict(
                 "Physical cleanup receipt differs from the retained intent",
             ));
@@ -99,7 +159,200 @@ impl HistoryArchiveCleanupClaim {
 /// The exact obligation and recovery fence covered by physical cleanup.
 pub struct HistoryArchiveCleanupSettlement(HistoryArchiveCleanupClaim);
 impl HistoryArchiveCleanupSettlement {
+    pub(crate) fn attempt(&self) -> &HistoryArchiveRecoveryAttempt {
+        &self.0.0
+    }
+
     pub fn claim(&self) -> &HistoryArchiveCleanupClaim {
         &self.0
+    }
+}
+
+/// Offline observation of the handoff for this publication ID. Only the original
+/// isolated deployment may confirm a previously reconciled ID.
+pub enum HistoryArchiveHandoffStatus {
+    Unrecorded,
+    Published(Box<HistoryArchiveRetainedHandoff>),
+    Reconciled,
+}
+
+/// The original transaction's receipt and the matching member of the current catalog.
+#[derive(Clone, Eq, PartialEq)]
+pub struct HistoryArchiveRetainedHandoff {
+    attempt: HistoryArchiveRecoveryAttempt,
+    committed_generation: HistoryArchiveCatalogGeneration,
+    observed_generation: HistoryArchiveCatalogGeneration,
+    reference: ArtifactReference,
+    format_version: u16,
+}
+
+impl HistoryArchiveRetainedHandoff {
+    pub fn from_catalog(
+        attempt: HistoryArchiveRecoveryAttempt,
+        capture: &HistoryArchiveCapture,
+        committed_generation: HistoryArchiveCatalogGeneration,
+        catalog: &HistoryArchiveCatalog,
+    ) -> Result<Self, StorageError> {
+        let conflict = || {
+            StorageError::conflict("Committed archive handoff differs from the retained catalog")
+        };
+        let manifest = attempt.manifest();
+        manifest.validate_retained_capture(capture)?;
+        let reference = attempt.verified_reference().ok_or_else(conflict)?;
+        if manifest.generation().value().checked_add(1) != Some(committed_generation.value())
+            || catalog.generation().value() < committed_generation.value()
+            || catalog.resource() != manifest.identity().resource()
+        {
+            return Err(conflict());
+        }
+        let descriptor = catalog
+            .versions()
+            .iter()
+            .find(|v| v.identity() == manifest.identity())
+            .ok_or_else(conflict)?;
+        let expected = HistoryArchiveDescriptor::new(
+            capture.hot().ok_or_else(conflict)?,
+            Vec::new(),
+            descriptor.format_version(),
+            reference.clone(),
+        )?;
+        if descriptor != &expected {
+            return Err(conflict());
+        }
+        Ok(Self {
+            attempt,
+            committed_generation,
+            observed_generation: catalog.generation(),
+            reference,
+            format_version: descriptor.format_version(),
+        })
+    }
+
+    pub fn attempt(&self) -> &HistoryArchiveRecoveryAttempt {
+        &self.attempt
+    }
+    pub fn reference(&self) -> &ArtifactReference {
+        &self.reference
+    }
+    pub const fn committed_generation(&self) -> HistoryArchiveCatalogGeneration {
+        self.committed_generation
+    }
+    pub fn after_readback(
+        self,
+        evidence: &crate::artifacts::ArtifactPublicationReceipt,
+        format_version: u16,
+    ) -> Result<HistoryArchiveHandoffSettlement, StorageError> {
+        if self.attempt.encoded_intent() != evidence.encoded_intent()
+            || self.reference != *evidence.reference()
+            || self.format_version != format_version
+        {
+            return Err(StorageError::conflict(
+                "Published filesystem evidence differs from the recorded handoff",
+            ));
+        }
+        Ok(HistoryArchiveHandoffSettlement(self))
+    }
+}
+
+pub struct HistoryArchiveHandoffSettlement(HistoryArchiveRetainedHandoff);
+impl HistoryArchiveHandoffSettlement {
+    pub fn handoff(&self) -> &HistoryArchiveRetainedHandoff {
+        &self.0
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum HandoffOrigin {
+    Recovery(ApplicationFence),
+    LiveProducer(Uuid),
+}
+
+/// Durable handoff evidence after release of the original producer and capture pin.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryArchiveHandoffRecord {
+    manifest: HistoryArchivePublicationManifest,
+    intent_digest: [u8; 32],
+    verified_digest: [u8; 32],
+    generation: HistoryArchiveCatalogGeneration,
+    #[serde(flatten)]
+    origin: HandoffOrigin,
+    isolation: RuntimeIsolationDomain,
+    reconciled_at: DateTime<Utc>,
+}
+
+impl HistoryArchiveHandoffRecord {
+    pub fn from_settlement(
+        settlement: &HistoryArchiveHandoffSettlement,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let handoff = settlement.handoff();
+        let attempt = handoff.attempt();
+        Self {
+            manifest: attempt.manifest().clone(),
+            intent_digest: Sha256::digest(attempt.encoded_intent()).into(),
+            verified_digest: *handoff.reference().manifest_digest(),
+            generation: handoff.committed_generation(),
+            origin: HandoffOrigin::Recovery(attempt.request().fence()),
+            isolation: attempt.request().isolation().clone(),
+            reconciled_at: now,
+        }
+    }
+
+    pub fn from_live(
+        completion: &HistoryArchiveLiveHandoff,
+        generation: HistoryArchiveCatalogGeneration,
+        isolation: RuntimeIsolationDomain,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let request = completion.request();
+        Self {
+            manifest: request.manifest().clone(),
+            intent_digest: *request.intent().digest(),
+            verified_digest: *completion.descriptor().location().manifest_digest(),
+            generation,
+            origin: HandoffOrigin::LiveProducer(completion.permit().producer().id()),
+            isolation,
+            reconciled_at: now,
+        }
+    }
+
+    pub fn confirm_live(&self, completion: &HistoryArchiveLiveHandoff) -> Result<(), StorageError> {
+        let request = completion.request();
+        if !matches!(self.origin, HandoffOrigin::LiveProducer(id) if id == completion.permit().producer().id())
+            || self.manifest != *request.manifest()
+            || self.intent_digest != *request.intent().digest()
+            || self.verified_digest != *completion.descriptor().location().manifest_digest()
+            || self.manifest.generation().value().checked_add(1) != Some(self.generation.value())
+        {
+            return Err(StorageError::conflict(
+                "Completed handoff differs from the original producer",
+            ));
+        }
+        Ok(())
+    }
+
+    /// A retry under the same offline isolation may read the original completion
+    /// after a recovery-fence rotation. It issues no new physical work.
+    pub fn confirm(&self, request: &HistoryArchiveCleanupRequest) -> Result<(), StorageError> {
+        let original = self.manifest.original_history().incarnation();
+        let valid_origin = match self.origin {
+            HandoffOrigin::Recovery(fence) => fence.incarnation() != original,
+            HandoffOrigin::LiveProducer(id) => id == self.manifest.producer_id(),
+        };
+        if !valid_origin
+            || self.manifest.publication_id() != request.publication()
+            || request.fence().incarnation() == self.manifest.original_history().incarnation()
+            || self.manifest.generation().value().checked_add(1) != Some(self.generation.value())
+            || self.intent_digest == [0; 32]
+            || self.verified_digest == [0; 32]
+            || !self.isolation.same_lock(request.isolation())
+        {
+            return Err(StorageError::conflict(
+                "Reconciled archive handoff belongs to a different publication or isolation domain",
+            ));
+        }
+        Ok(())
     }
 }

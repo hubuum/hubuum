@@ -6,7 +6,8 @@ use crate::services::archive::{
     HistoryArchiveAdmission, HistoryArchiveQuery, HistoryArchiveRequest,
 };
 use crate::services::history::segments::{
-    HistorySegment, RetainedHistorySegment, SegmentRecord, SegmentScope, VersionInterval,
+    HistorySegment, RetainedHistorySegment, SEGMENT_BYTES, SegmentRecord, SegmentRewriteSelection,
+    SegmentScope, VersionInterval,
 };
 use crate::storage::storage_handle;
 use chrono::{Duration as TimeDelta, Utc};
@@ -31,52 +32,65 @@ static ARCHIVE_METRICS: LazyLock<()> =
 // rather than the database later used for destructive restore certification.
 #[cfg(feature = "integration-test-support")]
 async fn with_overflow_backend(test: impl for<'a> AsyncFn(&'a mut TestContext)) {
-    let _guard = crate::test_support::RESTORE_TEST_LOCK.lock().await;
+    let runtime_url = crate::test_support::archive_test_runtime_database_url();
     for kind in [StorageBackendKind::Memory, StorageBackendKind::Postgres] {
-        let owner_url = crate::test_support::archive_test_migration_database_url();
-        let target = hubuum_storage_postgres::test_support::IsolatedRestoreTarget::new(
-            &owner_url,
-            &hubuum_storage_postgres::test_support::integration_test_database_url(),
-        )
+        with_isolated_archive_backend(kind, &runtime_url, &test).await;
+    }
+}
+
+#[cfg(feature = "integration-test-support")]
+async fn with_isolated_archive_backend(
+    kind: StorageBackendKind,
+    runtime_url: &str,
+    test: impl for<'a> AsyncFnOnce(&'a mut TestContext),
+) {
+    let _guard = crate::test_support::RESTORE_TEST_LOCK.lock().await;
+    let owner_url = crate::test_support::archive_test_migration_database_url();
+    let target = hubuum_storage_postgres::test_support::IsolatedRestoreTarget::new(
+        &owner_url,
+        &hubuum_storage_postgres::test_support::integration_test_database_url(),
+    )
+    .unwrap();
+    let owner_pool = crate::test_support::postgres_test_pool_with_timeout(
+        &owner_url,
+        8,
+        crate::config::DEFAULT_DB_STATEMENT_TIMEOUT_MS,
+    );
+    let fixture = crate::test_support::RestoreContractFixture::new(kind, owner_pool.clone())
+        .await
         .unwrap();
-        let owner_pool = crate::test_support::postgres_test_pool_with_timeout(
-            &owner_url,
-            8,
-            crate::config::DEFAULT_DB_STATEMENT_TIMEOUT_MS,
-        );
-        let fixture = crate::test_support::RestoreContractFixture::new(kind, owner_pool.clone())
+    let backend = match kind {
+        StorageBackendKind::Memory => fixture.storage().clone(),
+        StorageBackendKind::Postgres => {
+            let pool = crate::test_support::postgres_test_pool_with_timeout(
+                runtime_url,
+                8,
+                crate::config::DEFAULT_DB_STATEMENT_TIMEOUT_MS,
+            );
+            crate::storage::StorageHandle::postgres(pool)
+        }
+    };
+    let result = AssertUnwindSafe(TestContext::run(backend, async |ctx| {
+        let outcome = AssertUnwindSafe(test(ctx)).catch_unwind().await;
+        if kind == StorageBackendKind::Postgres {
+            hubuum_storage_postgres::test_support::delete_isolated_history_archive_captures(
+                &owner_pool,
+                &target,
+                ctx.permit.owner().unwrap().id(),
+                ctx.resource,
+            )
             .await
             .unwrap();
-        let backend = match kind {
-            StorageBackendKind::Memory => fixture.storage().clone(),
-            StorageBackendKind::Postgres => {
-                let runtime_url = crate::test_support::archive_test_runtime_database_url();
-                let pool = crate::test_support::postgres_test_pool_with_timeout(
-                    &runtime_url,
-                    8,
-                    crate::config::DEFAULT_DB_STATEMENT_TIMEOUT_MS,
-                );
-                crate::storage::StorageHandle::postgres(pool)
-            }
-        };
-        let result =
-            AssertUnwindSafe(TestContext::run(backend, async |ctx| {
-                let outcome = AssertUnwindSafe(test(ctx)).catch_unwind().await;
-                if kind == StorageBackendKind::Postgres {
-                    hubuum_storage_postgres::test_support::delete_isolated_history_archive_captures(
-                    &owner_pool, &target, ctx.permit.owner().unwrap().id(), ctx.resource,
-                ).await.unwrap();
-                }
-                if let Err(panic) = outcome {
-                    resume_unwind(panic);
-                }
-            }))
-            .catch_unwind()
-            .await;
-        fixture.restore_original().await.unwrap();
-        if let Err(panic) = result {
+        }
+        if let Err(panic) = outcome {
             resume_unwind(panic);
         }
+    }))
+    .catch_unwind()
+    .await;
+    fixture.restore_original().await.unwrap();
+    if let Err(panic) = result {
+        resume_unwind(panic);
     }
 }
 
@@ -526,6 +540,58 @@ async fn catalog_persists_and_service_reads_retained_segment(#[case] as_of: bool
     }
 }
 
+#[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::with_primary_commitment(true)]
+#[case::legacy_full_primary(false)]
+#[actix_web::test]
+async fn retained_read_reconstructs_the_original_large_escaped_description(
+    #[case] has_commitment: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        let description = "δ\n\"\\x".repeat(200_000);
+        ctx.storage
+            .collection_store()
+            .update_collection(
+                ctx.fixture.collection.id(),
+                StorageCollectionUpdate::new(None, Some(description)),
+                &EventContext::system(),
+            )
+            .await
+            .unwrap()
+            .into_value();
+        let row = ctx.closed().await;
+        let descriptor = ctx.descriptor(&row, false, Vec::new()).await;
+        let descriptor = if has_commitment {
+            descriptor
+        } else {
+            let mut legacy = serde_json::to_value(descriptor).unwrap();
+            legacy
+                .as_object_mut()
+                .unwrap()
+                .remove("primary_commitment_v1")
+                .unwrap();
+            serde_json::from_value(legacy).unwrap()
+        };
+        ctx.publish(descriptor).await;
+        let query = ctx
+            .query(HistoryArchivePoint::Exact {
+                version: row.identity().version(),
+            })
+            .await;
+        let result = query
+            .execute(&ctx.context, &ctx.subject, None)
+            .await
+            .unwrap();
+        let view = result
+            .access(&ctx.context, &ctx.subject, None)
+            .await
+            .unwrap();
+        assert_eq!(view.row(), Some(&row));
+    })
+    .await;
+}
+
 #[actix_web::test]
 async fn captured_open_version_is_unchanged_by_later_closure() {
     let _permit = postgres_permit().await;
@@ -586,6 +652,597 @@ async fn catalog_replacement_keeps_admitted_location_and_generation() {
         })
         .await;
     }
+}
+
+#[cfg(feature = "integration-test-support")]
+fn pin_operator(ctx: &TestContext) -> StorageHandle {
+    match ctx.storage.descriptor().kind() {
+        StorageBackendKind::Memory => ctx.storage.clone(),
+        StorageBackendKind::Postgres => {
+            StorageHandle::postgres(crate::test_support::postgres_test_pool(
+                &crate::test_support::archive_test_migration_database_url(),
+                2,
+            ))
+        }
+    }
+}
+
+#[cfg(all(unix, feature = "integration-test-support"))]
+#[rstest]
+#[case::no_catalog_member(0)]
+#[case::current_member(1)]
+#[case::displaced_member(2)]
+#[actix_web::test]
+async fn operator_archive_copy_review_exposes_only_the_selected_version_inventory(
+    #[case] publications: usize,
+) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+
+    use crate::services::deletion_recovery::{status, tests::Fixture};
+
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let target = row.identity();
+        let repository = Fixture::with_storage(pin_operator(ctx)).await;
+        let review = async || {
+            let report = status(
+                &repository.storage,
+                &repository.directory,
+                &repository.key,
+                Some(target),
+            )
+            .await
+            .unwrap();
+            serde_json::to_value(report).unwrap()["archive_copy_inventory"].clone()
+        };
+        let mut prior = review().await;
+        for _ in 0..publications {
+            let descriptor = ctx.descriptor(&row, false, vec![]).await;
+            ctx.publish(descriptor).await;
+            let next = review().await;
+            assert_ne!(
+                prior["inventory_fingerprint"],
+                next["inventory_fingerprint"]
+            );
+            prior = next;
+        }
+        let fingerprint = prior["inventory_fingerprint"].as_str().unwrap();
+        assert_eq!(URL_SAFE_NO_PAD.decode(fingerprint).unwrap().len(), 32);
+        assert_eq!(
+            review().await,
+            json!({
+                "target": target,
+                "catalog_generation": publications,
+                "currently_catalogued": publications > 0,
+                "recorded_locations": publications,
+                "pending_publications": 0,
+                "inventory_fingerprint": fingerprint,
+            })
+        );
+    })
+    .await;
+}
+
+#[cfg(feature = "integration-test-support")]
+#[actix_web::test]
+async fn pin_observation_finds_prior_locations_across_principals() {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let point = HistoryArchivePoint::Exact {
+            version: row.identity().version(),
+        };
+        let first = ctx.descriptor(&row, false, vec![]).await;
+        ctx.publish(first.clone()).await;
+        ctx.capture(point.clone()).await;
+        let second = ctx.descriptor(&row, false, vec![]).await;
+        let catalog = ctx.publish(second.clone()).await;
+        for _ in 0..2 {
+            ctx.with_archive(ctx.storage.capture_history_archive(
+                HistoryArchiveCaptureRequest::new(
+                    PrincipalIdentity::generate(),
+                    HistoryArchiveSelection::new(
+                        StorageBackupHistorySection::CollectionHistory,
+                        ctx.resource,
+                        point.clone(),
+                    ),
+                    catalog.generation(),
+                    Utc::now() + TimeDelta::hours(1),
+                ),
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        }
+        let current = ctx.descriptor(&row, false, vec![]).await;
+        let catalog = ctx.publish(current.clone()).await;
+        let pins = pin_operator(ctx)
+            .history_archive_copy_history(row.identity(), ctx.permit.fence())
+            .await
+            .unwrap();
+        assert_eq!(pins.target(), row.identity());
+        assert_eq!(pins.fence(), ctx.permit.fence());
+        assert_eq!(pins.catalog_generation(), catalog.generation());
+        assert_eq!(pins.current_location(), Some(current.location()));
+        assert_eq!(pins.locations().len(), 3);
+        assert!(pins.locations().contains(current.location()));
+        assert!(pins.locations().contains(first.location()));
+        assert!(pins.locations().contains(second.location()));
+    })
+    .await;
+}
+
+#[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::different_physical_copy(true)]
+#[case::same_physical_copy(false)]
+#[actix_web::test]
+async fn copy_history_accounts_for_an_uncaptured_catalog_replacement(#[case] relocate: bool) {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let original = ctx.descriptor(&row, false, vec![]).await;
+        ctx.publish(original.clone()).await;
+        let replacement = if relocate {
+            ctx.descriptor(&row, false, vec![]).await
+        } else {
+            original.clone()
+        };
+        let catalog = ctx.publish(replacement.clone()).await;
+        let history = pin_operator(ctx)
+            .history_archive_copy_history(row.identity(), ctx.permit.fence())
+            .await
+            .unwrap();
+        assert_eq!(history.catalog_generation(), catalog.generation());
+        assert_eq!(history.current_location(), Some(replacement.location()));
+        assert!(history.locations().contains(original.location()));
+        assert!(history.locations().contains(replacement.location()));
+        assert_eq!(history.locations().len(), if relocate { 2 } else { 1 });
+    })
+    .await;
+}
+
+#[cfg(feature = "integration-test-support")]
+#[actix_web::test]
+async fn observed_archive_copy_set_matches_its_catalog_generation_during_publication() {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let mut descriptors = Vec::new();
+        for _ in 0..4 {
+            descriptors.push(ctx.descriptor(&row, false, vec![]).await);
+        }
+        let operator = pin_operator(ctx);
+        let observe = async || {
+            let observed = operator
+                .history_archive_copy_history(row.identity(), ctx.permit.fence())
+                .await
+                .unwrap();
+            let generation = usize::try_from(observed.catalog_generation().value()).unwrap();
+            let committed = &descriptors[..generation];
+            assert_eq!(
+                observed.current_location(),
+                committed.last().map(HistoryArchiveDescriptor::location)
+            );
+            assert_eq!(observed.locations().len(), committed.len());
+            for descriptor in committed {
+                assert!(observed.locations().contains(descriptor.location()));
+            }
+            generation
+        };
+        assert_eq!(observe().await, 0);
+        let publish = async {
+            for descriptor in &descriptors {
+                ctx.publish(descriptor.clone()).await;
+            }
+        };
+        let read = async {
+            for _ in 0..descriptors.len() * 2 {
+                observe().await;
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::join!(publish, read);
+        assert_eq!(observe().await, descriptors.len());
+    })
+    .await;
+}
+
+#[cfg(feature = "integration-test-support")]
+#[actix_web::test]
+async fn expired_archive_pin_remains_visible_until_capture_storage_reclaims_it() {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let descriptor = ctx.descriptor(&row, false, vec![]).await;
+        let catalog = ctx.publish(descriptor.clone()).await;
+        let expiry = Utc::now() + TimeDelta::seconds(2);
+        let capture = ctx
+            .with_archive(ctx.storage.capture_history_archive(
+                HistoryArchiveCaptureRequest::new(
+                    ctx.principal,
+                    HistoryArchiveSelection::new(
+                        StorageBackupHistorySection::CollectionHistory,
+                        ctx.resource,
+                        HistoryArchivePoint::Exact {
+                            version: row.identity().version(),
+                        },
+                    ),
+                    catalog.generation(),
+                    expiry,
+                ),
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        if let Ok(remaining) = (expiry - Utc::now()).to_std() {
+            tokio::time::sleep(remaining).await;
+        }
+        assert_eq!(
+            capture.coverage(Utc::now()),
+            HistoryArchiveCoverageState::Expired
+        );
+        let pins = pin_operator(ctx)
+            .history_archive_copy_history(row.identity(), ctx.permit.fence())
+            .await
+            .unwrap();
+        assert_eq!(
+            pins.locations(),
+            std::slice::from_ref(descriptor.location())
+        );
+    })
+    .await;
+}
+
+#[cfg(feature = "integration-test-support")]
+#[actix_web::test]
+async fn erasure_lookup_retains_relocated_copy_after_last_query_capture_is_reclaimed() {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let point = HistoryArchivePoint::Exact {
+            version: row.identity().version(),
+        };
+        let old = ctx.descriptor(&row, false, vec![]).await;
+        let original = ctx.publish(old.clone()).await;
+        let expiry = Utc::now() + TimeDelta::seconds(2);
+        let query = ctx
+            .with_archive(ctx.storage.capture_history_archive(
+                HistoryArchiveCaptureRequest::new(
+                    ctx.principal,
+                    HistoryArchiveSelection::new(
+                        StorageBackupHistorySection::CollectionHistory,
+                        ctx.resource,
+                        point.clone(),
+                    ),
+                    original.generation(),
+                    expiry,
+                ),
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        let replacement = ctx.descriptor(&row, false, vec![]).await;
+        ctx.publish(replacement.clone()).await;
+        if let Ok(remaining) = (expiry - Utc::now()).to_std() {
+            tokio::time::sleep(remaining).await;
+        }
+        ctx.capture(point).await;
+        let reclaimed = ctx
+            .with_archive(ctx.storage.history_archive_capture(
+                query.id(),
+                ctx.principal,
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        assert!(
+            reclaimed.is_none(),
+            "the original query capture was not reclaimed"
+        );
+        let observation = pin_operator(ctx)
+            .history_archive_copy_history(row.identity(), ctx.permit.fence())
+            .await
+            .unwrap();
+        assert_eq!(observation.locations().len(), 2);
+        assert!(observation.locations().contains(old.location()));
+        assert!(observation.locations().contains(replacement.location()));
+    })
+    .await;
+}
+
+#[cfg(feature = "integration-test-support")]
+#[actix_web::test]
+async fn application_role_cannot_read_private_archive_pin_locations() {
+    if !hubuum_storage_postgres::test_support::database_role_tests_enabled() {
+        return;
+    }
+    let _guard = crate::test_support::RESTORE_TEST_LOCK.lock().await;
+    let pool = crate::test_support::postgres_test_pool(
+        &crate::test_support::archive_test_runtime_database_url(),
+        2,
+    );
+    let runtime = StorageHandle::postgres(pool);
+    let fence = runtime.read_application_control().await.unwrap().fence();
+    let target =
+        StorageRecordIdentity::new(ResourceIdentity::generate(), VersionIdentity::generate());
+    assert!(
+        runtime
+            .history_archive_copy_history(target, fence)
+            .await
+            .is_err()
+    );
+}
+
+#[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::another_resource(true)]
+#[case::another_version(false)]
+#[actix_web::test]
+async fn archive_pin_observation_matches_both_identities(#[case] another_resource: bool) {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let catalog = ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
+        ctx.capture(HistoryArchivePoint::Exact {
+            version: row.identity().version(),
+        })
+        .await;
+        let target = if another_resource {
+            StorageRecordIdentity::new(ResourceIdentity::generate(), row.identity().version())
+        } else {
+            row.identity().next_version()
+        };
+        let pins = pin_operator(ctx)
+            .history_archive_copy_history(target, ctx.permit.fence())
+            .await
+            .unwrap();
+        let generation = if another_resource {
+            HistoryArchiveCatalogGeneration::default()
+        } else {
+            catalog.generation()
+        };
+        assert_eq!(pins.catalog_generation(), generation);
+        assert!(pins.current_location().is_none());
+        assert!(pins.locations().is_empty());
+    })
+    .await;
+}
+
+#[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::incarnation(true)]
+#[case::revision(false)]
+#[actix_web::test]
+async fn stale_archive_pin_observation_fails_even_for_an_empty_result(#[case] changed_image: bool) {
+    with_overflow_backend(async |ctx| {
+        let current = ctx.permit.fence();
+        let stale = if changed_image {
+            ApplicationFence::new(uuid::Uuid::new_v4(), current.revision())
+        } else {
+            ApplicationFence::new(current.incarnation(), current.revision() + 1)
+        }
+        .unwrap();
+        let target = StorageRecordIdentity::new(ctx.resource, VersionIdentity::generate());
+        let error = pin_operator(ctx)
+            .history_archive_copy_history(target, stale)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::Conflict);
+    })
+    .await;
+}
+
+#[actix_web::test]
+async fn rewrite_verifies_the_pinned_copy_and_the_relocated_catalog_copy() {
+    let _permit = postgres_permit().await;
+    for backend in available_backends() {
+        TestContext::run(backend, async |ctx| {
+            let row = ctx.closed().await;
+            ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
+            let pin = ctx
+                .capture(HistoryArchivePoint::Exact {
+                    version: row.identity().version(),
+                })
+                .await;
+            let current = ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
+            ctx.with_archive(async {
+                let pin = ctx
+                    .storage
+                    .history_archive_capture(pin.id(), ctx.principal, &ctx.archive_permit)
+                    .await
+                    .unwrap()
+                    .expect("original query pin");
+                let prior = pin.archive().unwrap().location();
+                let active = current.versions()[0].location();
+                assert_ne!(prior, active);
+                let store = ctx.storage.artifact_store();
+                let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
+                let old = RetainedHistorySegment::open(store.as_ref(), prior, &mut budget)
+                    .await
+                    .unwrap();
+                let new = RetainedHistorySegment::open(store.as_ref(), active, &mut budget)
+                    .await
+                    .unwrap();
+                let selected = [row.identity()];
+                let batch = SegmentRewriteSelection::new(selected).unwrap();
+                let admitted = batch
+                    .start_admission()
+                    .include(&old, selected)
+                    .unwrap()
+                    .include(&new, selected)
+                    .unwrap()
+                    .finish()
+                    .unwrap();
+                for (segment, expected) in [(&old, prior), (&new, active)] {
+                    let evidence = segment
+                        .verify_fully_selected(
+                            store.as_ref(),
+                            admitted.for_source(segment).unwrap(),
+                            &mut budget,
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(evidence.source(), expected);
+                }
+            })
+            .await;
+        })
+        .await;
+    }
+}
+
+#[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::uncaptured(false)]
+#[case::previously_captured(true)]
+#[actix_web::test]
+async fn rewrite_verifies_displaced_and_current_copies_without_a_query_id(
+    #[case] capture_before_relocation: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let selected = [row.identity()];
+        let original = ctx.descriptor(&row, false, vec![]).await;
+        ctx.publish(original.clone()).await;
+        if capture_before_relocation {
+            ctx.capture(HistoryArchivePoint::Exact {
+                version: row.identity().version(),
+            })
+            .await;
+        }
+        let replacement = ctx.descriptor(&row, false, vec![]).await;
+        let published = ctx.publish(replacement.clone()).await;
+
+        let store = ctx.storage.artifact_store();
+        let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
+        let batch = SegmentRewriteSelection::new(selected).unwrap();
+        let plan = batch
+            .admit_observed_archive_copies(
+                &pin_operator(ctx),
+                ctx.context.history_archive_readers(),
+                ctx.permit.fence(),
+                &mut budget,
+            )
+            .await
+            .unwrap();
+        assert_eq!(plan.fence(), ctx.permit.fence());
+        assert_eq!(
+            plan.catalogs().get(&ctx.resource),
+            Some(&published.generation())
+        );
+        assert_eq!(plan.locations().len(), 2);
+        assert!(
+            plan.locations().contains(original.location())
+                && plan.locations().contains(replacement.location())
+        );
+        for location in plan.locations() {
+            let segment = RetainedHistorySegment::open(store.as_ref(), location, &mut budget)
+                .await
+                .unwrap();
+            let evidence = segment
+                .verify_fully_selected(
+                    store.as_ref(),
+                    plan.for_source(&segment).unwrap(),
+                    &mut budget,
+                )
+                .await
+                .unwrap();
+            assert_eq!(evidence.source(), location);
+        }
+    })
+    .await;
+}
+
+#[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::shared_segment(false)]
+#[case::shared_segment_and_hot_only_version(true)]
+#[actix_web::test]
+async fn observed_rewrite_admits_shared_segments_once(#[case] include_hot_only: bool) {
+    with_overflow_backend(async |ctx| {
+        let rows = [ctx.closed().await, ctx.closed().await];
+        let mut selected: Vec<_> = rows.iter().map(HistoryArchiveRow::identity).collect();
+        if include_hot_only {
+            selected.push(ctx.closed().await.identity());
+        }
+        let store = ctx.storage.artifact_store();
+        let scope = SegmentScope::new(StorageBackupHistorySection::CollectionHistory, ctx.resource);
+        let records: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                SegmentRecord::new(
+                    scope.clone(),
+                    VersionInterval::new(
+                        ctx.resource,
+                        row.identity().version(),
+                        row.valid_from(),
+                        row.valid_to().unwrap(),
+                    )
+                    .unwrap(),
+                    row.payload().clone(),
+                )
+            })
+            .collect();
+        let destination =
+            Destination::new(DestinationId::generate(), prefix("shared_rewrite")).unwrap();
+        let (reference, generation) = ctx
+            .with_archive(async {
+                store.register_destination(&destination).await.unwrap();
+                let segment = HistorySegment::stage(
+                    store.as_ref(),
+                    ArtifactIdentity::new(destination.id()),
+                    scope,
+                    records,
+                )
+                .await
+                .unwrap();
+                let reference = store.publish(segment.proof()).await.unwrap();
+                let descriptors = rows
+                    .iter()
+                    .map(|row| {
+                        HistoryArchiveDescriptor::new(
+                            row,
+                            vec![],
+                            segment.format_version(),
+                            reference.clone(),
+                        )
+                        .unwrap()
+                    })
+                    .collect();
+                let catalog = ctx
+                    .storage
+                    .publish_history_archive(
+                        HistoryArchiveCatalogGeneration::default(),
+                        descriptors,
+                        &ctx.archive_permit,
+                    )
+                    .await
+                    .unwrap();
+                (reference, catalog.generation())
+            })
+            .await;
+        let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
+        let plan = SegmentRewriteSelection::new(selected)
+            .unwrap()
+            .admit_observed_archive_copies(
+                &pin_operator(ctx),
+                ctx.context.history_archive_readers(),
+                ctx.permit.fence(),
+                &mut budget,
+            )
+            .await
+            .unwrap();
+        assert_eq!(plan.locations(), std::slice::from_ref(&reference));
+        assert_eq!(plan.catalogs().get(&ctx.resource), Some(&generation));
+        let segment = RetainedHistorySegment::open(store.as_ref(), &reference, &mut budget)
+            .await
+            .unwrap();
+        let verified = segment
+            .verify_fully_selected(
+                store.as_ref(),
+                plan.for_source(&segment).unwrap(),
+                &mut budget,
+            )
+            .await
+            .unwrap();
+        assert_eq!(verified.source(), &reference);
+    })
+    .await;
 }
 
 #[rstest]
@@ -1350,6 +2007,9 @@ mod allocation;
 
 #[cfg(all(unix, feature = "integration-test-support"))]
 mod claim_crash;
+
+#[cfg(feature = "integration-test-support")]
+mod read_traffic;
 
 #[cfg(unix)]
 mod filesystem;

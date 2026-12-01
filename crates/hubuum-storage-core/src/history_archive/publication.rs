@@ -1,11 +1,11 @@
 //! Fixed recovery metadata for one captured closed version. This is not an
 //! admission, ownership, authorization, or physical completion capability.
 use super::*;
-use crate::artifacts::ArtifactIdentity;
+use crate::artifacts::{ArtifactIdentity, ArtifactPublicationReceipt, VerifiedArtifact};
 use std::fmt;
 
 /// Reserve this upper bound before issuing segment work. One captured row is
-/// at most 4 MiB; the version-1 segment also bounds its header and index. The
+/// at most 4 MiB; the claimed segment also bounds its header and index. The
 /// application producer must enforce this physical ceiling, not just record it.
 pub const HISTORY_ARCHIVE_PUBLICATION_BYTES: u64 = 16 * 1024 * 1024;
 pub const HISTORY_ARCHIVE_PUBLICATION_MANIFEST_BYTES: usize = 256 * 1024;
@@ -30,6 +30,8 @@ pub struct HistoryArchivePublicationManifest {
     source_digest: [u8; 32],
     authorization_digest: [u8; 32],
     location: ArtifactIdentity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_publication_commitment: Option<[u8; 32]>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,6 +50,7 @@ struct PublicationInput {
     source_digest: [u8; 32],
     authorization_digest: [u8; 32],
     location: ArtifactIdentity,
+    live_publication_commitment: Option<[u8; 32]>,
 }
 impl TryFrom<PublicationInput> for HistoryArchivePublicationManifest {
     type Error = StorageError;
@@ -67,6 +70,7 @@ impl TryFrom<PublicationInput> for HistoryArchivePublicationManifest {
             source_digest: raw.source_digest,
             authorization_digest: raw.authorization_digest,
             location: raw.location,
+            live_publication_commitment: raw.live_publication_commitment,
         };
         value.validate()?;
         Ok(value)
@@ -137,10 +141,20 @@ impl HistoryArchivePublicationManifest {
             )?)
             .into(),
             location,
+            live_publication_commitment: None,
         };
         value.validate()?;
         Ok(value)
     }
+    pub fn with_live_publication_commitment(
+        mut self,
+        commitment: [u8; 32],
+    ) -> Result<Self, StorageError> {
+        self.live_publication_commitment = Some(commitment);
+        self.validate()?;
+        Ok(self)
+    }
+
     fn validate(&self) -> Result<(), StorageError> {
         if self.capture.is_nil()
             || self.selection.family() != StorageBackupHistorySection::CollectionHistory
@@ -152,6 +166,7 @@ impl HistoryArchivePublicationManifest {
                 .execution
                 .deadline
                 .is_some_and(|deadline| deadline <= self.captured_at)
+            || self.live_publication_commitment == Some([0; 32])
             || self.source_bytes == 0
             || self.source_bytes > HISTORY_ARCHIVE_ROW_BYTES as u64
             || self.source_digest == [0; 32]
@@ -180,7 +195,8 @@ impl HistoryArchivePublicationManifest {
         permit: &HistoryArchiveExecutionPermit,
         now: DateTime<Utc>,
     ) -> Result<(), StorageError> {
-        let expected = Self::from_capture(capture, permit, self.location.clone(), now)?;
+        let mut expected = Self::from_capture(capture, permit, self.location.clone(), now)?;
+        expected.live_publication_commitment = self.live_publication_commitment;
         if self != &expected {
             return Err(StorageError::unavailable(
                 "Archive publication differs from original capture",
@@ -208,7 +224,9 @@ impl HistoryArchivePublicationManifest {
             .execution
             .clone()
             .ok_or_else(|| StorageError::unavailable("Original capture execution is missing"))?;
-        if self != &Self::from_bound_capture(capture, execution, self.location.clone())? {
+        let mut expected = Self::from_bound_capture(capture, execution, self.location.clone())?;
+        expected.live_publication_commitment = self.live_publication_commitment;
+        if self != &expected {
             return Err(StorageError::unavailable(
                 "Retained capture differs from the claimed publication",
             ));
@@ -311,10 +329,205 @@ impl HistoryArchivePublicationClaim {
     pub const fn manifest(&self) -> &HistoryArchivePublicationManifest {
         self.request.manifest()
     }
+    /// Bind independently checked output to this exact attempted object and its
+    /// original reservation. The producer must verify through its owned session.
+    pub fn verified_checkpoint(
+        &self,
+        verified: &VerifiedArtifact,
+    ) -> Result<HistoryArchiveVerifiedCheckpoint<'_>, StorageError> {
+        let artifact = verified.manifest();
+        let limits = self.request.intent().limits();
+        if artifact.identity() != self.manifest().location()
+            || artifact.block_bytes() != limits.block_bytes()
+            || artifact.byte_size() == 0
+            || artifact.byte_size() > limits.artifact_bytes()
+            || artifact.block_count() > limits.blocks()
+            || artifact.encoded_len() > limits.manifest_bytes() as usize
+        {
+            return Err(StorageError::conflict(
+                "Verified archive differs from its claimed location or limits",
+            ));
+        }
+        Ok(HistoryArchiveVerifiedCheckpoint {
+            claim: self,
+            manifest_digest: artifact.manifest_digest(),
+        })
+    }
     pub const fn request(&self) -> &super::HistoryArchivePublicationRequest {
         &self.request
     }
     pub const fn permit(&self) -> &HistoryArchiveExecutionPermit {
         &self.permit
+    }
+}
+
+/// Intended output of the original claimed producer. Recording this value
+/// preserves evidence for recovery and grants no authority to expose bytes.
+pub struct HistoryArchiveVerifiedCheckpoint<'a> {
+    claim: &'a HistoryArchivePublicationClaim,
+    manifest_digest: [u8; 32],
+}
+
+impl HistoryArchiveVerifiedCheckpoint<'_> {
+    pub const fn claim(&self) -> &HistoryArchivePublicationClaim {
+        self.claim
+    }
+
+    pub const fn manifest_digest(&self) -> &[u8; 32] {
+        &self.manifest_digest
+    }
+}
+
+/// A published provider reference verified against the fixed output and original capture.
+/// Construct this after the provider has published the owned attempt and its reader has
+/// reopened the same reference. Only the storage transaction can install the descriptor.
+pub struct HistoryArchiveCatalogHandoff<'a> {
+    checkpoint: HistoryArchiveVerifiedCheckpoint<'a>,
+    descriptor: HistoryArchiveDescriptor,
+}
+
+impl<'a> HistoryArchiveCatalogHandoff<'a> {
+    pub fn from_published(
+        claim: &'a HistoryArchivePublicationClaim,
+        capture: &HistoryArchiveCapture,
+        verified: &VerifiedArtifact,
+        reference: &ArtifactReference,
+        format_version: u16,
+        now: DateTime<Utc>,
+    ) -> Result<Self, StorageError> {
+        claim
+            .manifest()
+            .validate_capture(capture, claim.permit(), now)?;
+        let checkpoint = claim.verified_checkpoint(verified)?;
+        if capture.archive().is_some() || reference != &verified.reference() {
+            return Err(StorageError::conflict(
+                "Archive handoff differs from the original attempt",
+            ));
+        }
+        let row = capture
+            .hot()
+            .ok_or_else(|| StorageError::unavailable("Original archive row is missing"))?;
+        let descriptor =
+            HistoryArchiveDescriptor::new(row, Vec::new(), format_version, reference.clone())?;
+        Ok(Self {
+            checkpoint,
+            descriptor,
+        })
+    }
+
+    pub const fn checkpoint(&self) -> &HistoryArchiveVerifiedCheckpoint<'a> {
+        &self.checkpoint
+    }
+
+    pub const fn descriptor(&self) -> &HistoryArchiveDescriptor {
+        &self.descriptor
+    }
+
+    /// Bind the joined producer and the provider's positive release evidence to this handoff.
+    pub fn after_drained(
+        self,
+        drained: HistoryArchiveExecutionSettlement,
+        publication: &ArtifactPublicationReceipt,
+    ) -> Result<HistoryArchiveLiveHandoff, StorageError> {
+        let claim = self.checkpoint.claim();
+        if drained.producer().context() != claim.permit().producer()
+            || publication.encoded_intent() != claim.request().intent().encoded()
+            || publication.reference() != self.descriptor.location()
+        {
+            return Err(StorageError::conflict(
+                "Archive completion differs from the original producer or published copy",
+            ));
+        }
+        let provider_response = publication
+            .completion_response(claim.manifest().live_publication_commitment)
+            .ok_or_else(|| {
+                StorageError::conflict(
+                    "Filesystem publication response differs from the original claim",
+                )
+            })?;
+        Ok(HistoryArchiveLiveHandoff {
+            provider_response,
+            request: claim.request().clone(),
+            permit: claim.permit().clone(),
+            descriptor: self.descriptor,
+        })
+    }
+
+    /// A retry returns the current catalog while it retains the exact member from the recorded handoff.
+    pub fn catalog_after(
+        &self,
+        current: &HistoryArchiveCatalog,
+        recorded: Option<HistoryArchiveCatalogGeneration>,
+    ) -> Result<HistoryArchiveCatalog, StorageError> {
+        let manifest = self.checkpoint.claim().manifest();
+        if let Some(generation) = recorded {
+            verify_committed_member(manifest, &self.descriptor, current, generation)?;
+            return Ok(current.clone());
+        }
+        if current.resource() != manifest.identity().resource()
+            || current
+                .versions()
+                .iter()
+                .any(|item| item.identity() == manifest.identity())
+        {
+            return Err(StorageError::conflict(
+                "Claimed archive version already has a location or belongs to another resource",
+            ));
+        }
+        current.publish(manifest.generation(), vec![self.descriptor.clone()])
+    }
+}
+
+/// The original producer has joined and its filesystem driver verified the terminal publication.
+pub struct HistoryArchiveLiveHandoff {
+    provider_response: [u8; 32],
+    request: HistoryArchivePublicationRequest,
+    permit: HistoryArchiveExecutionPermit,
+    descriptor: HistoryArchiveDescriptor,
+}
+
+impl HistoryArchiveLiveHandoff {
+    /// Supply only to the original live settlement transaction.
+    pub const fn provider_response(&self) -> &[u8; 32] {
+        &self.provider_response
+    }
+
+    pub const fn request(&self) -> &HistoryArchivePublicationRequest {
+        &self.request
+    }
+
+    pub const fn permit(&self) -> &HistoryArchiveExecutionPermit {
+        &self.permit
+    }
+
+    pub const fn descriptor(&self) -> &HistoryArchiveDescriptor {
+        &self.descriptor
+    }
+
+    pub fn verify_catalog(
+        &self,
+        catalog: &HistoryArchiveCatalog,
+        recorded: HistoryArchiveCatalogGeneration,
+    ) -> Result<(), StorageError> {
+        verify_committed_member(self.request.manifest(), &self.descriptor, catalog, recorded)
+    }
+}
+
+fn verify_committed_member(
+    manifest: &HistoryArchivePublicationManifest,
+    descriptor: &HistoryArchiveDescriptor,
+    catalog: &HistoryArchiveCatalog,
+    recorded: HistoryArchiveCatalogGeneration,
+) -> Result<(), StorageError> {
+    if catalog.resource() == manifest.identity().resource()
+        && catalog.generation().value() >= recorded.value()
+        && manifest.generation().value().checked_add(1) == Some(recorded.value())
+        && catalog.versions().iter().any(|member| member == descriptor)
+    {
+        Ok(())
+    } else {
+        Err(StorageError::conflict(
+            "Archive handoff receipt differs from the current catalog",
+        ))
     }
 }

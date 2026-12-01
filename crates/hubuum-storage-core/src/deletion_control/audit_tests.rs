@@ -184,6 +184,25 @@ fn malformed_protected_audit_fails_at_decode(
     assert!(serde_json::from_value::<DeletionControlState>(encoded).is_err());
 }
 
+#[rstest]
+#[case::operation(Uuid::from_u128(1), Uuid::new_v4())]
+#[case::membership(Uuid::new_v4(), Uuid::from_u128(1))]
+fn retained_membership_rejects_non_rfc_identifiers(
+    #[case] operation: Uuid,
+    #[case] membership: Uuid,
+) {
+    let (_, request) = prepared();
+    assert!(
+        ProtectedErasureMembership::new(
+            operation,
+            membership,
+            ResourceIdentity::generate(),
+            request.target()
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn protected_membership_identity_cannot_be_reused_for_another_operation() {
     let (state, request) = complete();

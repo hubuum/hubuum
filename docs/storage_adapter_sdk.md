@@ -4,6 +4,12 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
+Implement `AuditEventStorage::read_protected_erasure_membership` using the
+offline erasure authority. A successful lookup binds an event UUID to its
+original operation, membership, historical collection and exact resource/version
+pair. Keep the lookup available after ordinary events expire and update its
+index atomically with control recovery and replacement.
+
 Recheck clock-dependent review protection while holding the policy commit lock
 after verifying the predecessor and fence. Use
 `HistoryLifecycleControlChange::validate_commit_at` or equivalent native checks;
@@ -24,6 +30,33 @@ Preserve configured current and historical authorization, original UUIDs, names,
 intervals and read epochs through typed error evidence and restore remapping.
 Preserve both archive-budget and lifecycle-gap evidence through adapter errors;
 API request rejection reasons keep their existing priority.
+
+**Breaking archive copy history lookup.** Implement `history_archive_copy_history`
+under operator database authority. This replaces the unreleased
+`history_archive_pinned_copies` method and returns `HistoryArchiveCopyHistory`.
+Update any dashboards using the draft operation label to `history_archive_copy_history`.
+Observe the exact resource, version and application fence together. Include
+retained query captures across principals, and keep their immutable references
+when reclaiming them. Record each former catalog location in the same transaction
+as the replacement, including copies never captured by a query. Complete adapters
+can use `HistoryArchiveCatalog::publication` to derive the next generation and
+its displaced locations from the same validated input. A failed publication must
+roll back its evidence. A repeat of the same location adds no obligation.
+
+Return each immutable location once and reject conflicting manifests. Lookups
+allow up to 1,024 capture references, 1,024 historical references and 1,024
+distinct physical locations in total, including the current location. Pass the
+resource catalog from the same read snapshot to the observation constructor.
+Return its generation even when the selected version has no catalog entry.
+For an absent resource catalog, pass an empty catalog for that resource. Read
+backup copies from their own inventory. Pass the exact target’s pending
+publication commitments to `HistoryArchiveCopyHistory::from_sources` from
+the same snapshot. Each commitment is SHA-256 of the original 32-byte request
+commitment followed by the 32-byte encoded-intent digest. Include every
+unsettled claim regardless of producer liveness or catalog membership. The
+owner registry bounds this set to 256. A live claim can overlap a recorded
+location after catalog handoff. Recorded history
+begins when the relevant migration is installed.
 
 Clients matching `ApiRequestRejection` exhaustively must add `Candidates`.
 It maps to `StorageErrorKind::InputTooLarge` and a terminal HTTP 413 with the
@@ -371,6 +404,25 @@ checks at every catalog, capture, execution and result-access entry. Preserve
 captured identities, intervals, generation, owner and deadline. Never refresh an
 old permit after external work. Catalog replacement must not rebind existing
 pins. Keep capture/catalog allocations and cumulative physical work bounded.
+
+The shared capture constructor defaults to a full-row snapshot. The collection
+read service opts into `HistoryArchiveCaptureRequest::for_retained_read`. An
+adapter must supply its actual observed primary and preserve the resulting
+capture across reload and read reservation. Use `resolve_retained_row` with the
+verified segment frame to return a pinned archive row. A verified pin has
+historical authorization facts and a SHA-256 commitment, so `hot()` returns
+`None` for that representation. Upgrade readers of persisted query pins before
+admitting compact pins. Publication continues to use full-row snapshots.
+
+For large collection descriptions, `retained_primary_descriptor` identifies
+the one supported entry for which a native projection is valid. The adapter
+can return a normal full row or pass a single snapshot's description digest,
+escaped UTF-8 byte count and projected row to `observe_primary_description`.
+The projected row has an empty description. The returned input preserves the
+bounded historical authorization facts for incomplete coverage, and only an
+observed match can create a verified read pin. Full captures and publication
+must still read the original row. Upgrade exhaustive matches on
+`HistoryArchiveInput` for `ObservedPrimary` and `CorruptPrimary`.
 
 Deploy migrations through `2026-11-19-000001_idle_task_scheduling` and refresh
 runtime function grants before running this server. The archive migrations
@@ -1303,6 +1355,48 @@ publication and producer scopes. Registration alone does not qualify all
 production I/O and transport publication. The 256 global/64 per-runtime publication limits and one
 child per publication bound metadata cardinality; H4, aggregate bytes, task/FD
 limits, retained-orphan accounting and liveness remain separate evidence gates.
+
+Complete adapters implement `checkpoint_verified_history_archive` after the
+producer has read back its sealed output. Atomically check original ownership,
+pinned capture, deadline, and current catalog generation. Persist the first
+manifest digest and accept an identical retry under the same checks. Load
+this optional digest alongside the immutable destination in isolated recovery.
+Pass the target version’s `HistoryArchiveCopyHistory` to
+`HistoryArchiveCleanupClaim::from_retained` while holding the original recovery
+gate. Read it again at settlement. Any observed reference to the claimed physical
+identity blocks discard, including a reference with a different manifest digest.
+PostgreSQL uses a fresh statement snapshot after the resource lock. A runtime
+configured for repeatable read or serializable isolation rejects this write.
+Apply the migration and reconcile runtime function grants before deployment.
+Reconcile all checkpointed claims before rolling back the migration.
+
+Implement `handoff_history_archive` to append a single verified descriptor and
+stamp the original claim with the resulting generation atomically. Require the
+same live owner, original capture and exact primary row on each call. After a
+lost response, the recorded generation and member must both match. Preserve
+the primary row, capture pin and producer reservation. Exclude committed
+handoffs from interrupted-publication cleanup.
+
+Implement `complete_history_archive_handoff` for a live producer. Its evidence
+binds the joined producer to the driver’s full readback of the original
+published file. The live claim includes the filesystem issuer’s commitment to a
+publication-specific response. Verify its SHA-256 digest against that commitment
+at the settlement boundary before releasing any owner. Existing claims without
+this field remain eligible for offline reconciliation. Under the original
+authority, verify the committed generation
+and its exact member in the locked current catalog. Atomically store the
+completion receipt, release parent and child, unpin the capture and release
+the reservation. A retry may confirm a completed receipt with the same
+ownership and intent after the transient owners have gone.
+
+Complete adapters must implement `load_history_archive_handoff` and
+`settle_history_archive_handoff`. Keep a durable handoff record after offline
+reconciliation. Read and settle under the original process isolation and the
+current quarantined application fence. Accept the issuer's published readback
+for the exact intended identity, verified digest and current catalog member.
+Store the original publication and capture attribution, commitments and catalog
+generation when releasing the transient reservation. A lost response replays
+the original record. Preserve the primary version and the published archive.
 
 The archive execution admission returns a coupled affine parent/producer owner
 and private, non-serializable execution permit only after both slots commit.

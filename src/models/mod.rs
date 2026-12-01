@@ -12,6 +12,7 @@ pub mod class_fields;
 pub mod collection;
 pub mod computed_field;
 pub mod event_delivery;
+pub mod event_membership;
 pub mod event_subscription;
 pub mod export;
 pub mod export_template;

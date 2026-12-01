@@ -183,6 +183,19 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
+async fn archive_copy_review_requires_authenticated_control_evidence() {
+    let fixture = Fixture::new(false).await;
+    let result = super::super::status(
+        &fixture.storage,
+        &fixture.directory,
+        &fixture.key,
+        Some(fixture.target),
+    )
+    .await;
+    assert!(matches!(result, Err(ApiError::ServiceUnavailable(_))));
+}
+
+#[tokio::test]
 async fn completion_report_requires_independent_removal_evidence() {
     let fixture = Fixture::new(true).await;
     let report = fixture.run().await.unwrap();
@@ -459,7 +472,7 @@ async fn protected_reapplication_reopens_only_the_verified_application_image() {
 async fn audited_status_preserves_exact_membership_and_original_facts() {
     let fixture = Fixture::new(true).await;
     let (_, prepared) = fixture.prepare().await;
-    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key)
+    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key, None)
         .await
         .unwrap();
     let value = serde_json::to_value(report).unwrap();
@@ -471,6 +484,98 @@ async fn audited_status_preserves_exact_membership_and_original_facts() {
             "audit": prepared.intents()[&fixture.intent].audit().unwrap(),
         })
     );
+}
+
+#[rstest]
+#[case::retained_member(false, true, "", 200)]
+#[case::first_page_limit(false, true, "?limit=1", 200)]
+#[case::limit_over_budget(false, true, "?limit=251", 400)]
+#[case::cursor_from_another_read(false, true, "?cursor=wrong", 400)]
+#[case::scoped_admin(true, true, "", 404)]
+#[case::missing_event(false, false, "", 404)]
+#[case::scoped_missing_event(true, false, "", 404)]
+#[actix_web::test]
+async fn protected_erasure_members_http(
+    #[case] scoped: bool,
+    #[case] exists: bool,
+    #[case] query: &str,
+    #[case] status: u16,
+) {
+    use crate::permissions::{AppContext, LocalPermissionBackend};
+    use actix_web::{App, test, web};
+    use hubuum_domain::PrincipalId;
+    use hubuum_storage_core::{
+        StorageAuthenticationTokenScope, StorageTokenCreate, StorageTokenDigest,
+        StorageTokenIssuancePolicy, TokenStorage,
+    };
+    use std::sync::Arc;
+
+    let fixture = Fixture::new(true).await;
+    let context = AppContext::new(
+        fixture.storage.clone(),
+        Arc::new(LocalPermissionBackend::new(
+            fixture.storage.clone(),
+            "admin".into(),
+        )),
+    );
+    let raw = Uuid::new_v4().to_string();
+    let digest = crate::models::Token::storage_hash_from_raw(&raw);
+    let token = fixture
+        .storage
+        .create_token(
+            StorageTokenCreate::new(
+                PrincipalId::new(1).unwrap(),
+                StorageTokenDigest::legacy_unidentified(&digest),
+                StorageTokenIssuancePolicy::try_new(24, 24).unwrap(),
+                EventContext::system(),
+            )
+            .scope(scoped.then(|| StorageAuthenticationTokenScope::new(Some(Vec::new()), None))),
+        )
+        .await
+        .unwrap()
+        .into_value();
+    assert_eq!(token.principal_id(), PrincipalId::new(1).unwrap());
+    fixture.run().await.unwrap();
+    let control = fixture.storage.read_deletion_control().await.unwrap();
+    let audit = control.intents()[&fixture.intent].audit().unwrap();
+    let event = if exists {
+        audit.events().last().unwrap().identity()
+    } else {
+        Uuid::new_v4()
+    };
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(context))
+            .configure(crate::api::config),
+    )
+    .await;
+    let response = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!("/api/v1/events/{event}/members{query}"))
+            .insert_header(("Authorization", format!("Bearer {raw}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status().as_u16(), status);
+    if status == 200 {
+        assert_eq!(response.headers().get("Cache-Control").unwrap(), "no-store");
+        let body: serde_json::Value = test::read_body_json(response).await;
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "kind":"lifecycle_membership","membership_id":audit.membership(),"operation_id":fixture.intent,
+                "collection_uuid":audit.collection(),"coverage":"complete","expires_at":null,"retention":"control_lineage",
+                "members":[{"resource_uuid":fixture.target.resource(),"version_uuid":fixture.target.version()}],"next_cursor":null
+            })
+        );
+    } else if status == 404 {
+        let body: serde_json::Value = test::read_body_json(response).await;
+        assert_eq!(
+            body,
+            serde_json::json!({"error":"Not Found","message":"Event membership was not found"})
+        );
+    }
 }
 
 enum StatusPhase {
@@ -491,7 +596,7 @@ async fn legacy_pending_deletion_status_matches_shared_consumer_fixture() {
         .commit_deletion_control(before.record_hot_object_history_intent(&request).unwrap())
         .await
         .unwrap();
-    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key)
+    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key, None)
         .await
         .unwrap();
     let mut actual = serde_json::to_value(report).unwrap();
@@ -525,7 +630,7 @@ async fn completion_status_requires_independently_protected_current_application(
             .await
             .unwrap();
     }
-    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key)
+    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key, None)
         .await
         .unwrap();
     let value = serde_json::to_value(report).unwrap();
@@ -539,7 +644,7 @@ async fn completion_status_requires_independently_protected_current_application(
 async fn deletion_status_excludes_copy_locations_and_erased_payloads() {
     let fixture = Fixture::new(true).await;
     fixture.run().await.unwrap();
-    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key)
+    let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key, None)
         .await
         .unwrap();
     let encoded = serde_json::to_string(&report).unwrap();
@@ -596,7 +701,7 @@ async fn task_only_publication_preserves_the_verified_application_release(
     )
     .unwrap();
     if inspect_status {
-        let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key)
+        let report = super::super::status(&fixture.storage, &fixture.directory, &fixture.key, None)
             .await
             .unwrap();
         assert_eq!(

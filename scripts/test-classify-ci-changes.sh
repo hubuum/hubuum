@@ -133,6 +133,14 @@ for policy_storage_input in crates/hubuum-storage-postgres/tests/history_lifecyc
   assert_flag "$policy_storage_output" rust true
 done
 
+for checkpoint_input in \
+  crates/hubuum-storage-postgres/migrations/2026-12-01-000001_archive_history_and_erasure/up.sql \
+  crates/hubuum-storage-postgres/migrations/2026-12-01-000001_archive_history_and_erasure/down.sql; do
+  checkpoint_output="$(bash "$classifier" "$checkpoint_input")"
+  assert_flag "$checkpoint_output" rust true
+  assert_flag "$checkpoint_output" container true
+done
+
 history_projection_output="$(bash "$classifier" src/models/history_lifecycle/operation_response_tests.rs)"
 assert_flag "$history_projection_output" code true
 assert_flag "$history_projection_output" rust true
@@ -179,10 +187,17 @@ for artifact_input in crates/hubuum-artifacts/Cargo.toml \
   crates/hubuum-artifacts/src/s3/tests.rs \
   src/benchmark_support/history_segments.rs src/benchmark_support/history_segments/tests.rs \
   src/services/history/segments.rs src/services/history/segments/tests.rs \
+  src/services/history/segments/rewrite.rs src/services/history/segments/rewrite/observed.rs \
+  src/services/history/segments/tests/rewrite.rs \
+  src/services/history/segments/tests/rewrite/admission.rs src/services/history/segments/tests/rewrite/owned.rs \
+  src/services/history/segments/tests/rewrite/whole.rs \
   src/services/history/segments/index.rs src/services/history/archive.rs \
   crates/hubuum-storage-core/src/history_archive.rs \
+  crates/hubuum-storage-core/src/history_archive/primary_observation.rs \
+  crates/hubuum-storage-core/src/history_archive/primary_observation/tests.rs \
   crates/hubuum-storage-core/src/history_archive/tests.rs \
   crates/hubuum-storage-postgres/src/backend/history_archive.rs \
+  crates/hubuum-storage-postgres/src/backend/history_archive/hot.sql \
   crates/hubuum-storage-postgres/migrations/2026-11-03-000004_history_archive_reads/up.sql \
   crates/hubuum-storage-postgres/migrations/2026-11-03-000004_history_archive_reads/down.sql \
   examples/history_segments.rs \

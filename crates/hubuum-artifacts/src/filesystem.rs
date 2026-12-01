@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use hmac::{Hmac, KeyInit, Mac};
-use hubuum_storage_core::artifacts::ArtifactCleanupReceipt;
+use hubuum_storage_core::artifacts::{ArtifactCleanupReceipt, ArtifactPublicationReceipt};
 use rustix::fs::{self, AtFlags, Dir, FlockOperation, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -86,7 +86,7 @@ fn now() -> Result<u64> {
         .map(|time| time.as_secs())
         .map_err(|_| invalid())
 }
-fn key(bytes: &[u8; 16]) -> String {
+fn key(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 fn block_key(ordinal: u32) -> String {
@@ -156,6 +156,20 @@ impl Limits {
     }
 }
 impl State {
+    fn preparing(intent: &ArtifactCreationIntent, expires: u64) -> Self {
+        Self {
+            format: 2,
+            owner: Some(intent.clone()),
+            identity: intent.identity().clone(),
+            limits: intent.limits().into(),
+            expires,
+            phase: Phase::Preparing,
+            blocks: 0,
+            bytes: 0,
+            cleanup_next: 0,
+        }
+    }
+
     fn decode(bytes: &[u8]) -> Result<Self> {
         let state: Self = decode(bytes)?;
         state.limits.validated()?;
@@ -355,7 +369,11 @@ impl FilesystemArtifactStore {
         }
         self.atomic(&self.root, "format", ROOT_FORMAT)
     }
-    fn check_identities(&self, identity: &ArtifactIdentity, require_existing: bool) -> Result<()> {
+    fn check_identities(
+        &self,
+        identity: &ArtifactIdentity,
+        require_existing: bool,
+    ) -> Result<usize> {
         let claims = [
             ("attempts", key(identity.attempt().as_bytes())),
             ("versions", key(identity.version().as_bytes())),
@@ -363,12 +381,14 @@ impl FilesystemArtifactStore {
         // Preflight both keys before writing either. A crash between claims
         // may leave only the attempt key. A version key alone cannot result
         // from this write order.
+        let mut existing = 0;
         let mut missing = false;
         for (directory, name) in &claims {
             let directory = open_dir(&self.root, *directory)?;
             private(&directory, true)?;
             match read(&directory, name, STATE_LIMIT) {
                 Ok(bytes) => {
+                    existing += 1;
                     let owner: ArtifactIdentity = decode(&bytes)?;
                     if &owner != identity || missing {
                         return Err(conflict());
@@ -382,7 +402,7 @@ impl FilesystemArtifactStore {
                 Err(error) => return Err(error),
             }
         }
-        Ok(())
+        Ok(existing)
     }
     fn claim_identities(&self, identity: &ArtifactIdentity) -> Result<()> {
         self.check_identities(identity, false)?;
@@ -445,6 +465,34 @@ impl FilesystemArtifactStore {
             Err(error) => Err(error),
         }
     }
+}
+
+// Before the original state is installed, a productive writer can leave
+// only its own atomic pending write. Preserve any cancellation or other data.
+fn initial_stage_directory(directory: &File) -> Result<bool> {
+    let mut producer = false;
+    let mut cancelling = false;
+    for entry in Dir::read_from(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        match name {
+            b"." | b".." => {}
+            b"pending" if !cancelling => producer = true,
+            _ if !producer
+                && !cancelling
+                && name.strip_prefix(b"cancel-").is_some_and(|digest| {
+                    digest.len() == 64
+                        && digest
+                            .iter()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+                }) =>
+            {
+                cancelling = true
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(!cancelling)
 }
 
 fn open_dir(directory: &File, name: impl rustix::path::Arg) -> Result<File> {
@@ -574,6 +622,9 @@ impl ArtifactStore for FilesystemArtifactStore {
                     store.sync(&directory)
                 }
                 Err(FilesystemError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    if !initial_stage_directory(&directory)? {
+                        return Err(conflict());
+                    }
                     store.claim_identities(&identity)?;
                     store.save(
                         &directory,
@@ -689,6 +740,9 @@ impl ArtifactStore for FilesystemArtifactStore {
                     Ok(bytes) => State::decode(&bytes)?,
                     // Interrupted initial stage has no acknowledged attempt or blocks.
                     Err(FilesystemError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                        if !initial_stage_directory(&directory)? {
+                            continue;
+                        }
                         remove(&directory, "pending")?;
                         store.sync(&directory)?;
                         fs::unlinkat(&artifacts, entry.file_name(), AtFlags::REMOVEDIR)?;
@@ -749,11 +803,7 @@ impl FilesystemArtifactStore {
         Ok(removed)
     }
 
-    fn filesystem_binding(
-        &self,
-        intent: &ArtifactCreationIntent,
-        initialize: bool,
-    ) -> Result<(FilesystemBinding, [u8; 32])> {
+    fn issuer_secret(&self, initialize: bool) -> Result<[u8; 32]> {
         let secret: [u8; 32] = match read(&self.root, "issuer", 32) {
             Ok(bytes) => bytes.try_into().map_err(|_| invalid())?,
             Err(FilesystemError::Io(error))
@@ -772,8 +822,17 @@ impl FilesystemArtifactStore {
         if secret == [0; 32] {
             return Err(invalid());
         }
-        let metadata = self.root.metadata()?;
         self.sync(&self.root)?;
+        Ok(secret)
+    }
+
+    fn filesystem_binding(
+        &self,
+        intent: &ArtifactCreationIntent,
+        initialize: bool,
+    ) -> Result<(FilesystemBinding, [u8; 32])> {
+        let secret = self.issuer_secret(initialize)?;
+        let metadata = self.root.metadata()?;
         let mut mac = Hmac::<Sha256>::new_from_slice(&secret).expect("HMAC accepts a 32 byte key");
         mac.update(b"hubuum-filesystem-cleanup-v2");
         mac.update(&metadata.dev().to_be_bytes());
@@ -790,16 +849,72 @@ impl FilesystemArtifactStore {
         ))
     }
 
+    fn publication_response(
+        &self,
+        identity: &ArtifactIdentity,
+        operation: &[u8; 16],
+        incarnation: &[u8; 16],
+        initialize: bool,
+    ) -> Result<[u8; 32]> {
+        let secret = self.issuer_secret(initialize)?;
+        let metadata = self.root.metadata()?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(&secret).expect("HMAC accepts a 32 byte key");
+        mac.update(b"hubuum-filesystem-live-publication-v1");
+        mac.update(&metadata.dev().to_be_bytes());
+        mac.update(&metadata.ino().to_be_bytes());
+        mac.update(identity.artifact().as_bytes());
+        mac.update(identity.attempt().as_bytes());
+        mac.update(identity.destination().as_bytes());
+        mac.update(identity.version().as_bytes());
+        mac.update(operation);
+        mac.update(incarnation);
+        Ok(mac.finalize().into_bytes().into())
+    }
+
+    /// Commit before admission to the response issued after durable published readback.
+    pub async fn live_publication_commitment(
+        &self,
+        identity: &ArtifactIdentity,
+        operation: [u8; 16],
+        incarnation: [u8; 16],
+    ) -> ArtifactResult<[u8; 32]> {
+        let identity = identity.clone();
+        self.run(move |store| {
+            let response = store.publication_response(&identity, &operation, &incarnation, true)?;
+            Ok(Sha256::digest(response).into())
+        })
+        .await
+    }
+
     /// Persist the returned canonical intent in the claim before provider admission.
     pub async fn bind_intent(
         &self,
         intent: ArtifactCreationIntent,
     ) -> ArtifactResult<ArtifactCreationIntent> {
+        self.run(move |store| store.bind_local_intent(intent)).await
+    }
+
+    /// Bind a producer claim only after its immutable destination is registered.
+    pub async fn bind_registered_intent(
+        &self,
+        intent: ArtifactCreationIntent,
+    ) -> ArtifactResult<ArtifactCreationIntent> {
         self.run(move |store| {
-            let (scope, _) = store.filesystem_binding(&intent, true)?;
-            Ok(intent.bind_filesystem(scope)?)
+            if !store
+                .destinations()?
+                .iter()
+                .any(|(id, _)| *id == intent.identity().destination())
+            {
+                return Err(ArtifactError::NotFound.into());
+            }
+            store.bind_local_intent(intent)
         })
         .await
+    }
+
+    fn bind_local_intent(&self, intent: ArtifactCreationIntent) -> Result<ArtifactCreationIntent> {
+        let (scope, _) = self.filesystem_binding(&intent, true)?;
+        Ok(intent.bind_filesystem(scope)?)
     }
 
     fn check_binding(&self, intent: &ArtifactCreationIntent) -> Result<()> {
@@ -811,6 +926,83 @@ impl FilesystemArtifactStore {
         Ok(())
     }
 
+    /// Reopen a committed publication under its original issuer and check every block.
+    /// Hold the filesystem lock through the readback and final directory sync.
+    pub async fn verify_owned_publication(
+        &self,
+        intent: &ArtifactCreationIntent,
+        expected: &ArtifactReference,
+    ) -> ArtifactResult<ArtifactPublicationReceipt> {
+        let intent = intent.clone();
+        let expected = expected.clone();
+        self.run(move |store| {
+            let (binding, response) = store.filesystem_binding(&intent, false)?;
+            if intent.filesystem() != Some(&binding)
+                || expected.identity() != intent.identity()
+                || !store
+                    .destinations()?
+                    .iter()
+                    .any(|(id, _)| *id == intent.identity().destination())
+            {
+                return Err(conflict());
+            }
+            let (directory, state) = store.state(intent.identity())?;
+            if state.owner.as_ref() != Some(&intent) || state.phase != Phase::Published {
+                return Err(conflict());
+            }
+            store.check_identities(intent.identity(), true)?;
+            let manifest = ArtifactManifest::decode(
+                &store.manifest_on(&directory, &state)?,
+                intent.identity(),
+                intent.limits(),
+            )?;
+            if manifest.manifest_digest() != *expected.manifest_digest()
+                || manifest.block_count() != state.blocks
+                || manifest.byte_size() != state.bytes
+            {
+                return Err(conflict());
+            }
+            // All expected files are opened and verified below. An extra directory
+            // entry, including a non-consecutive block, leaves the obligation open.
+            let mut entries = 0u64;
+            for entry in Dir::read_from(&directory)? {
+                if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+                    entries += 1;
+                    if entries > u64::from(state.blocks) + 2 {
+                        return Err(conflict());
+                    }
+                }
+            }
+            if entries != u64::from(state.blocks) + 2 {
+                return Err(conflict());
+            }
+            let mut verifier = manifest.verifier();
+            for ordinal in 0..state.blocks {
+                let bytes = read(
+                    &directory,
+                    &block_key(ordinal),
+                    intent.limits().block_bytes() as usize,
+                )?;
+                verifier.push(&bytes)?;
+            }
+            let verified = verifier.finish()?;
+            store.sync(&directory)?;
+            let publication_response = store.publication_response(
+                intent.identity(),
+                intent.operation(),
+                intent.incarnation(),
+                false,
+            )?;
+            Ok(ArtifactPublicationReceipt::from_provider_with_completion(
+                intent.encode()?,
+                response,
+                verified,
+                publication_response,
+            )?)
+        })
+        .await
+    }
+
     /// Discard one bounded batch of a bound, owned, unpublished attempt.
     /// Keep the durable tombstone to exclude delayed retries. A subsequent
     /// process may reissue the same evidence after an ambiguous database commit.
@@ -818,13 +1010,38 @@ impl FilesystemArtifactStore {
         &self,
         intent: &ArtifactCreationIntent,
     ) -> ArtifactResult<Option<ArtifactCleanupReceipt>> {
+        self.cleanup_owned_step(intent, false).await
+    }
+
+    /// Cancel a committed request even when the producer has not reached create.
+    /// Success requires a durable issuer-bound tombstone and both identity indexes.
+    pub async fn cancel_owned_step(
+        &self,
+        intent: &ArtifactCreationIntent,
+    ) -> ArtifactResult<Option<ArtifactCleanupReceipt>> {
+        self.cleanup_owned_step(intent, true).await
+    }
+
+    async fn cleanup_owned_step(
+        &self,
+        intent: &ArtifactCreationIntent,
+        fence_unstarted: bool,
+    ) -> ArtifactResult<Option<ArtifactCleanupReceipt>> {
         let intent = intent.clone();
         self.run(move |store| {
             let (scope, response) = store.filesystem_binding(&intent, false)?;
             if intent.filesystem() != Some(&scope) {
                 return Err(conflict());
             }
-            let (directory, mut state) = store.state(intent.identity())?;
+            let (directory, mut state) = match store.state(intent.identity()) {
+                Ok(found) => found,
+                Err(FilesystemError::Io(error))
+                    if fence_unstarted && error.kind() == io::ErrorKind::NotFound =>
+                {
+                    store.prepare_unstarted_cancellation(&intent, &scope.cleanup_commitment)?
+                }
+                Err(error) => return Err(error),
+            };
             if state.owner.as_ref() != Some(&intent) || state.phase == Phase::Published {
                 return Err(conflict());
             }
@@ -856,6 +1073,73 @@ impl FilesystemArtifactStore {
             )?))
         })
         .await
+    }
+
+    // The caller holds the root lock and has verified the original issuer.
+    // A missing state next to payload, metadata or either ID reservation is
+    // ambiguous. Preserve all of it for recovery.
+    fn prepare_unstarted_cancellation(
+        &self,
+        intent: &ArtifactCreationIntent,
+        commitment: &[u8; 32],
+    ) -> Result<(File, State)> {
+        let identity = intent.identity();
+        let reservations = self.check_identities(identity, false)?;
+        if !self
+            .destinations()?
+            .iter()
+            .any(|(id, _)| *id == identity.destination())
+        {
+            return Err(conflict());
+        }
+        let artifacts = open_dir(&self.root, "artifacts")?;
+        private(&artifacts, true)?;
+        let name = key(identity.artifact().as_bytes());
+        if reservations == 0 {
+            match fs::mkdirat(&artifacts, &name, Mode::RWXU) {
+                Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+            self.sync(&artifacts)?;
+        }
+        let directory = open_dir(&artifacts, &name)?;
+        private(&directory, true)?;
+        // Keep a positive owner across interruption of the index writes. The
+        // scratch name comes from the original issuer's full intent binding.
+        let scratch = format!("cancel-{}", key(commitment));
+        let mut state = State::preparing(intent, 0);
+        state.phase = Phase::Discarded;
+        let expected = encode(&state)?;
+        let mut complete = false;
+        for entry in Dir::read_from(&directory)? {
+            match entry?.file_name().to_bytes() {
+                b"." | b".." => {}
+                name if name == scratch.as_bytes() => {
+                    let retained = read(&directory, &scratch, STATE_LIMIT)?;
+                    if !expected.starts_with(&retained) {
+                        return Err(conflict());
+                    }
+                    complete = retained == expected;
+                }
+                _ => return Err(conflict()),
+            }
+        }
+        // Existing reservations can be completed only if the original durable
+        // cancellation authorized them before the producer could acquire ownership.
+        if reservations != 0 && !complete {
+            return Err(conflict());
+        }
+        let mut pending = open_file(&directory, &scratch, OFlags::WRONLY | OFlags::CREATE)?;
+        if !complete {
+            pending.set_len(0)?;
+            pending.write_all(&expected)?;
+        }
+        self.sync(&pending)?;
+        self.sync(&directory)?;
+        self.claim_identities(identity)?;
+        fs::renameat(&directory, &scratch, &directory, "state")?;
+        self.sync(&directory)?;
+        Ok((directory, state))
     }
 
     fn check_cleanup_directory(&self, directory: &File, state: &State) -> Result<()> {
@@ -1099,17 +1383,12 @@ impl OwnedArtifactStore for FilesystemArtifactStore {
                     (state, false)
                 }
                 Err(FilesystemError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                    let state = State {
-                        format: 2,
-                        owner: Some(intent.clone()),
-                        identity: identity.clone(),
-                        limits: intent.limits().into(),
-                        expires: now()?,
-                        phase: Phase::Preparing,
-                        blocks: 0,
-                        bytes: 0,
-                        cleanup_next: 0,
-                    };
+                    // A cancellation interrupted before its first rename owns this
+                    // directory. Only its original issuer may finish the fence.
+                    if !initial_stage_directory(&directory)? {
+                        return Err(conflict());
+                    }
+                    let state = State::preparing(&intent, now()?);
                     // Commit ownership before further identity claims or data I/O.
                     store.save(&directory, &state)?;
                     (state, true)

@@ -2,13 +2,12 @@
 #[cfg(feature = "integration-test-support")]
 pub(crate) mod allocation;
 mod cleanup;
-#[cfg(feature = "integration-test-support")]
 mod packed;
 use super::*;
 use crate::PostgresConnection;
 use chrono::{DateTime, Utc};
 use diesel::sql_types::{
-    BigInt, Binary, Bool, Jsonb, Nullable, Text, Timestamptz, Uuid as SqlUuid,
+    BigInt, Binary, Bool, Integer, Jsonb, Nullable, Text, Timestamptz, Uuid as SqlUuid,
 };
 use diesel::{QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
@@ -25,14 +24,14 @@ struct ObservedMaterial {
     observed_at: DateTime<Utc>,
 }
 #[derive(QueryableByName)]
-struct Material {
-    #[diesel(sql_type=Nullable<Text>)]
-    material: Option<String>,
-}
-#[derive(QueryableByName)]
 struct Allowed {
     #[diesel(sql_type=Bool)]
     allowed: bool,
+}
+#[derive(QueryableByName)]
+struct HandoffReceipt {
+    #[diesel(sql_type=Nullable<BigInt>)]
+    generation: Option<i64>,
 }
 #[derive(QueryableByName)]
 struct Clock {
@@ -41,6 +40,10 @@ struct Clock {
 }
 #[derive(QueryableByName)]
 struct Hot {
+    #[diesel(sql_type=Nullable<Binary>)]
+    description_digest: Option<Vec<u8>>,
+    #[diesel(sql_type=Nullable<Integer>)]
+    encoded_description_bytes: Option<i32>,
     #[diesel(sql_type=Jsonb)]
     authorization: Value,
     #[diesel(sql_type=Jsonb)]
@@ -69,6 +72,8 @@ macro_rules! fenced {
             .bind::<BigInt, _>($permit.fence().revision())
     };
 }
+mod pins;
+
 fn decode<T: DeserializeOwned>(encoded: &str) -> Result<T, PostgresStorageError> {
     serde_json::from_str(encoded)
         .map_err(|e| PostgresStorageError::invalid_persisted_value("history archive", e))
@@ -79,37 +84,11 @@ fn json(value: &impl serde::Serialize, max: usize) -> Result<Value, PostgresStor
         PostgresStorageError::invalid_persisted_value("history archive serialization", e)
     })
 }
-async fn catalog_on(
-    connection: &mut PostgresConnection,
-    resource: ResourceIdentity,
-    locked: bool,
-    permit: &StorageExecutionPermit,
-) -> Result<HistoryArchiveCatalog, PostgresStorageError> {
-    let row = fenced!(
-        sql_query(
-            "SELECT public.hubuum_history_archive_catalog_read($1,$2,$3,$4,$5,$6)::text AS material"
-        )
-        .bind::<SqlUuid, _>(Uuid::from_bytes(*resource.as_bytes()))
-        .bind::<Bool, _>(locked),
-        permit
-    )
-    .get_result::<Material>(connection)
-    .await?;
-    let catalog = row
-        .material
-        .as_deref()
-        .map(decode)
-        .transpose()?
-        .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
-    catalog.validate()?;
-    if catalog.resource() != resource {
-        return Err(PostgresStorageError::database("Catalog resource mismatch"));
-    }
-    Ok(catalog)
-}
+mod catalog;
 async fn hot_on(
     connection: &mut PostgresConnection,
     selection: &HistoryArchiveSelection,
+    descriptor: Option<&HistoryArchiveDescriptor>,
 ) -> Result<HistoryArchiveInput, PostgresStorageError> {
     if selection.family() != StorageBackupHistorySection::CollectionHistory {
         return Ok(HistoryArchiveInput::Unavailable);
@@ -132,9 +111,15 @@ async fn hot_on(
     };
     // One statement snapshot. Limit both candidate count and returned text before
     // allocation in Rust; do not materialize an unbounded history page.
-    let rows = sql_query("WITH candidates AS (SELECT h.* FROM public.collections_history h WHERE logical_identity #>> '{subject,identity,identity}'=$1 AND (($2::text IS NOT NULL AND logical_identity #>> '{subject,version}'=$2) OR ($2::text IS NULL AND valid_from<=$3 AND (valid_to IS NULL OR $3<valid_to))) ORDER BY valid_from DESC,history_id DESC LIMIT 2), encoded AS (SELECT CASE WHEN octet_length(name)+octet_length(description)>4194304 THEN NULL ELSE jsonb_build_object('identity',jsonb_build_object('resource',logical_identity #> '{subject,identity,identity}','version',logical_identity #> '{subject,version}'),'valid_from',valid_from,'valid_to',valid_to,'payload',jsonb_build_object('id',id,'name',name,'description',description,'created_at',created_at AT TIME ZONE 'UTC','updated_at',updated_at AT TIME ZONE 'UTC','parent_collection_id',parent_collection_id,'revision',revision,'logical_identity',logical_identity)) END AS row,id,name,logical_identity FROM candidates) SELECT COALESCE((SELECT jsonb_agg(CASE WHEN row IS NULL OR octet_length(row::text)>4194304 THEN '__oversized__' ELSE row::text END) FROM encoded),'[]'::jsonb) AS material,COALESCE((SELECT jsonb_agg(jsonb_build_object('collection',id,'name',name,'identity',jsonb_build_object('resource',logical_identity #> '{subject,identity,identity}','version',logical_identity #> '{subject,version}'))) FROM encoded),'[]'::jsonb) AS authorization,EXISTS(SELECT 1 FROM public.collections WHERE logical_identity #>> '{subject,identity,identity}'=$1 AND $3 < created_at AT TIME ZONE 'UTC') AS known_empty,EXISTS(SELECT 1 FROM public.collections WHERE logical_identity #>> '{subject,identity,identity}'=$1) AS live")
-        .bind::<Text,_>(Uuid::from_bytes(*selection.resource().as_bytes()).to_string())
-        .bind::<Nullable<Text>,_>(version).bind::<Nullable<Timestamptz>,_>(at).get_result::<Hot>(connection).await?;
+    let projected_version = descriptor
+        .map(|entry| Uuid::from_bytes(*entry.identity().version().as_bytes()).to_string());
+    let rows = sql_query(include_str!("history_archive/hot.sql"))
+        .bind::<Text, _>(Uuid::from_bytes(*selection.resource().as_bytes()).to_string())
+        .bind::<Nullable<Text>, _>(version)
+        .bind::<Nullable<Timestamptz>, _>(at)
+        .bind::<Nullable<Text>, _>(projected_version)
+        .get_result::<Hot>(connection)
+        .await?;
     let encoded: Vec<String> = serde_json::from_value(rows.material)
         .map_err(|e| PostgresStorageError::invalid_persisted_value("history capture", e))?;
     if encoded.len() > 1 {
@@ -161,9 +146,25 @@ async fn hot_on(
             || PostgresStorageError::database("Overflow authorization missing"),
         )?));
     }
-    Ok(HistoryArchiveInput::Available(decode::<HistoryArchiveRow>(
-        bytes,
-    )?))
+    let row: HistoryArchiveRow = decode(bytes)?;
+    match (rows.description_digest, rows.encoded_description_bytes) {
+        (None, None) if !descriptor.is_some_and(|entry| entry.identity() == row.identity()) => {
+            Ok(HistoryArchiveInput::Available(row))
+        }
+        (Some(digest), Some(encoded_bytes)) => {
+            let entry = descriptor
+                .ok_or_else(|| PostgresStorageError::database("Unexpected primary projection"))?;
+            let digest = digest
+                .try_into()
+                .map_err(|_| PostgresStorageError::database("Invalid description digest"))?;
+            let encoded_bytes = usize::try_from(encoded_bytes)
+                .map_err(|_| PostgresStorageError::database("Invalid description byte count"))?;
+            Ok(entry.observe_primary_description(row, digest, encoded_bytes)?)
+        }
+        _ => Err(PostgresStorageError::database(
+            "Incomplete archive primary projection",
+        )),
+    }
 }
 async fn capture_on(
     connection: &mut PostgresConnection,
@@ -241,6 +242,133 @@ async fn publication_claim_on(
     Ok::<_, PostgresStorageError>(request)
 }
 
+async fn checkpoint_on(
+    connection: &mut PostgresConnection,
+    checkpoint: &HistoryArchiveVerifiedCheckpoint<'_>,
+) -> Result<(), PostgresStorageError> {
+    let claim = checkpoint.claim();
+    let permit = claim.permit();
+    let manifest = claim.manifest();
+    let capture = capture_on(
+        connection,
+        manifest.capture(),
+        manifest.principal(),
+        false,
+        permit.application(),
+    )
+    .await?
+    .ok_or_else(|| PostgresStorageError::unavailable("Original archive capture is unavailable"))?;
+    let now = sql_query("SELECT clock_timestamp() AS recorded_at")
+        .get_result::<Clock>(connection)
+        .await?
+        .recorded_at;
+    manifest.validate_capture(&capture, permit, now)?;
+    let producer = permit.producer();
+    let owner = permit
+        .application()
+        .owner()
+        .expect("validated original runtime");
+    let intent = claim.request().intent();
+    let saved = sql_query(
+        "SELECT public.hubuum_history_archive_checkpoint($1,$2,$3,$4,$5,$6,$7,$8,$9) AS allowed",
+    )
+    .bind::<SqlUuid, _>(producer.parent().id())
+    .bind::<SqlUuid, _>(producer.parent().ownership_token())
+    .bind::<SqlUuid, _>(producer.id())
+    .bind::<SqlUuid, _>(producer.ownership_token())
+    .bind::<SqlUuid, _>(owner.id())
+    .bind::<SqlUuid, _>(owner.ownership_token())
+    .bind::<Binary, _>(intent.request_commitment().as_slice())
+    .bind::<Binary, _>(intent.digest().as_slice())
+    .bind::<Binary, _>(checkpoint.manifest_digest().as_slice())
+    .get_result::<Allowed>(connection)
+    .await?;
+    if !saved.allowed {
+        return Err(PostgresStorageError::conflict(
+            "Verified archive checkpoint differs or is no longer current",
+        ));
+    }
+    Ok(())
+}
+
+macro_rules! archive_claim_query {
+    ($query:expr, $permit:expr, $intent:expr, $digest:expr) => {{
+        let producer = $permit.producer();
+        let owner = $permit
+            .application()
+            .owner()
+            .expect("validated original runtime");
+        $query
+            .bind::<SqlUuid, _>(producer.parent().id())
+            .bind::<SqlUuid, _>(producer.parent().ownership_token())
+            .bind::<SqlUuid, _>(producer.id())
+            .bind::<SqlUuid, _>(producer.ownership_token())
+            .bind::<SqlUuid, _>(owner.id())
+            .bind::<SqlUuid, _>(owner.ownership_token())
+            .bind::<Binary, _>($intent.request_commitment().as_slice())
+            .bind::<Binary, _>($intent.digest().as_slice())
+            .bind::<Binary, _>($digest.as_slice())
+    }};
+}
+
+async fn recorded_generation_on(
+    connection: &mut PostgresConnection,
+    permit: &HistoryArchiveExecutionPermit,
+    intent: &HistoryArchiveEncodedArtifactIntent,
+    digest: &[u8; 32],
+) -> Result<HistoryArchiveCatalogGeneration, PostgresStorageError> {
+    let receipt = archive_claim_query!(
+        sql_query("SELECT public.hubuum_history_archive_handoff_receipt($1,$2,$3,$4,$5,$6,$7,$8,$9) AS generation"),
+        permit, intent, digest
+    ).get_result::<HandoffReceipt>(connection).await?;
+    let recorded = receipt.generation.ok_or_else(|| {
+        PostgresStorageError::conflict("Original verified archive handoff is unavailable")
+    })?;
+    Ok(recorded.try_into()?)
+}
+
+async fn handoff_catalog_on(
+    connection: &mut PostgresConnection,
+    permit: &HistoryArchiveExecutionPermit,
+    manifest: &HistoryArchivePublicationManifest,
+    descriptor: &HistoryArchiveDescriptor,
+) -> Result<HistoryArchiveCatalog, PostgresStorageError> {
+    let resource = manifest.identity().resource();
+    let catalog = catalog::load(connection, resource, true, permit.application()).await?;
+    let capture = capture_on(
+        connection,
+        manifest.capture(),
+        manifest.principal(),
+        false,
+        permit.application(),
+    )
+    .await?
+    .ok_or_else(|| PostgresStorageError::unavailable("Original archive capture is unavailable"))?;
+    let now = sql_query("SELECT clock_timestamp() AS recorded_at")
+        .get_result::<Clock>(connection)
+        .await?
+        .recorded_at;
+    manifest.validate_capture(&capture, permit, now)?;
+    let selection = HistoryArchiveSelection::new(
+        StorageBackupHistorySection::CollectionHistory,
+        resource,
+        HistoryArchivePoint::Exact {
+            version: manifest.identity().version(),
+        },
+    );
+    let HistoryArchiveInput::Available(row) = hot_on(connection, &selection, None).await? else {
+        return Err(PostgresStorageError::conflict(
+            "Archive handoff requires the exact retained primary version",
+        ));
+    };
+    if !descriptor.matches_row(&row)? {
+        return Err(PostgresStorageError::conflict(
+            "Archive handoff differs from the retained primary version",
+        ));
+    }
+    Ok(catalog)
+}
+
 impl PostgresStorage {
     fn require_archive_owner(
         &self,
@@ -262,6 +390,86 @@ impl PostgresStorage {
 }
 #[async_trait]
 impl HistoryArchiveStorage for PostgresStorage {
+    async fn history_archive_copy_history(
+        &self,
+        target: StorageRecordIdentity,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveCopyHistory, StorageError> {
+        self.runtime()
+            .with_control_connection(async |connection| {
+                pins::read_on(connection, target, fence).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn complete_history_archive_handoff(
+        &self,
+        completion: &HistoryArchiveLiveHandoff,
+    ) -> Result<(), StorageError> {
+        let permit = completion.permit();
+        self.require_archive_owner(permit)?;
+        crate::runtime::ensure_no_storage_callback()?;
+        let request = completion.request();
+        let intent = request.intent();
+        let digest = completion.descriptor().location().manifest_digest();
+        let result = self.runtime().with_history_archive_transaction(permit, async |connection| {
+            let catalog = handoff_catalog_on(connection, permit, request.manifest(), completion.descriptor()).await?;
+            let recorded = recorded_generation_on(connection, permit, intent, digest).await?;
+            completion.verify_catalog(&catalog, recorded)?;
+            let saved = archive_claim_query!(
+                sql_query("SELECT public.hubuum_history_archive_complete($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) AS allowed"),
+                permit, intent, digest
+            )
+            .bind::<BigInt,_>(catalog.generation().value())
+            .bind::<Jsonb,_>(json(completion.descriptor(), HISTORY_ARCHIVE_BATCH_BYTES)?)
+            .bind::<Binary,_>(completion.provider_response().as_slice())
+            .get_result::<Allowed>(connection).await?;
+            if !saved.allowed {
+                return Err(PostgresStorageError::conflict("Original archive completion changed"));
+            }
+            Ok(())
+        }).await;
+        if let Err(error) = result {
+            // A lost acknowledgment can outlive both transient owners. This operation can
+            // only confirm a previously committed receipt for this exact set of coordinates.
+            let confirmed = self.runtime().with_control_transaction(async |connection| {
+                archive_claim_query!(
+                    sql_query("SELECT public.hubuum_history_archive_live_completed($1,$2,$3,$4,$5,$6,$7,$8,$9) AS allowed"),
+                    permit, intent, digest
+                ).get_result::<Allowed>(connection).await.map_err(PostgresStorageError::from)
+            }).await;
+            if !confirmed.is_ok_and(|saved| saved.allowed) {
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+
+    async fn load_history_archive_handoff(
+        &self,
+        request: &HistoryArchiveCleanupRequest,
+    ) -> Result<HistoryArchiveHandoffStatus, StorageError> {
+        self.runtime()
+            .with_control_transaction(async |connection| {
+                cleanup::handoff_on(connection, request).await
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn settle_history_archive_handoff(
+        &self,
+        settlement: HistoryArchiveHandoffSettlement,
+    ) -> Result<(), StorageError> {
+        self.runtime()
+            .with_control_transaction(async move |connection| {
+                cleanup::settle_handoff_on(connection, settlement).await
+            })
+            .await
+            .map_err(Into::into)
+    }
+
     async fn load_history_archive_cleanup(
         &self,
         request: &HistoryArchiveCleanupRequest,
@@ -284,6 +492,70 @@ impl HistoryArchiveStorage for PostgresStorage {
             })
             .await
             .map_err(Into::into)
+    }
+
+    async fn checkpoint_verified_history_archive(
+        &self,
+        checkpoint: HistoryArchiveVerifiedCheckpoint<'_>,
+    ) -> Result<(), StorageError> {
+        let claim = checkpoint.claim();
+        let permit = claim.permit();
+        self.require_archive_owner(permit)?;
+        self.runtime()
+            .with_history_archive_transaction(permit, async |connection| {
+                checkpoint_on(connection, &checkpoint).await
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn handoff_history_archive(
+        &self,
+        handoff: HistoryArchiveCatalogHandoff<'_>,
+    ) -> Result<HistoryArchiveCatalog, StorageError> {
+        let checkpoint = handoff.checkpoint();
+        let claim = checkpoint.claim();
+        let permit = claim.permit();
+        self.require_archive_owner(permit)?;
+        self.runtime().with_history_archive_transaction(permit, async |connection| {
+            let manifest = claim.manifest();
+            let catalog = handoff_catalog_on(connection, permit, manifest, handoff.descriptor()).await?;
+            if catalog.generation().value() - manifest.generation().value() > 1 {
+                let recorded = recorded_generation_on(connection, permit, claim.request().intent(), checkpoint.manifest_digest()).await?;
+                return Ok(handoff.catalog_after(&catalog, Some(recorded))?);
+            }
+            // A matching successor may be a replay. The protected function accepts it only
+            // when the original claim recorded that generation with the original publication.
+            let successor = (catalog.generation() != manifest.generation()).then_some(catalog.generation());
+            let next = handoff.catalog_after(&catalog, successor)?;
+            if successor.is_none() {
+                catalog::store(connection, &next, manifest.generation(), permit.application()).await?;
+                if manifest.generation().value() > 0 {
+                    // The handoff proof permits appending only an absent version.
+                    pins::record_displacements(connection, &next, &[], permit.application()).await?;
+                }
+            }
+            let producer = permit.producer();
+            let owner = permit.application().owner().expect("validated original runtime");
+            let intent = claim.request().intent();
+            let result = sql_query("SELECT public.hubuum_history_archive_handoff($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS allowed")
+                .bind::<SqlUuid,_>(producer.parent().id())
+                .bind::<SqlUuid,_>(producer.parent().ownership_token())
+                .bind::<SqlUuid,_>(producer.id())
+                .bind::<SqlUuid,_>(producer.ownership_token())
+                .bind::<SqlUuid,_>(owner.id())
+                .bind::<SqlUuid,_>(owner.ownership_token())
+                .bind::<Binary,_>(intent.request_commitment().as_slice())
+                .bind::<Binary,_>(intent.digest().as_slice())
+                .bind::<Binary,_>(checkpoint.manifest_digest().as_slice())
+                .bind::<Jsonb,_>(json(handoff.descriptor(), HISTORY_ARCHIVE_BATCH_BYTES)?)
+                .bind::<Jsonb,_>(json(&next, HISTORY_ARCHIVE_CATALOG_BYTES)?)
+                .get_result::<Allowed>(connection).await?;
+            if !result.allowed {
+                return Err(PostgresStorageError::conflict("Original verified archive handoff is unavailable"));
+            }
+            Ok(next)
+        }).await.map_err(Into::into)
     }
 
     async fn claim_history_archive_publication(
@@ -311,7 +583,7 @@ impl HistoryArchiveStorage for PostgresStorage {
         self.require_archive_owner(permit)?;
         self.runtime()
             .with_history_archive_connection(permit, async |connection| {
-                catalog_on(connection, resource, false, permit.application()).await
+                catalog::load(connection, resource, false, permit.application()).await
             })
             .await
             .map_err(StorageError::from)
@@ -323,29 +595,67 @@ impl HistoryArchiveStorage for PostgresStorage {
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<HistoryArchiveCatalog, StorageError> {
         self.require_archive_owner(permit)?;
-        self.runtime().with_history_archive_transaction(permit, async move |connection| {
-        let resource = descriptors
-            .as_slice()
-            .first()
-            .ok_or_else(|| StorageError::invalid_input("Empty archive publication"))?
-            .identity()
-            .resource();
-            let current=catalog_on(connection,resource,true,permit.application()).await?;
-            let next=current.publish(expected,descriptors.clone())?;
-            let mut scanned=history_archive_encoded_bytes(&descriptors,HISTORY_ARCHIVE_BATCH_BYTES)?.len();
-            for descriptor in &descriptors {
-                let selection=HistoryArchiveSelection::new(StorageBackupHistorySection::CollectionHistory,resource,HistoryArchivePoint::Exact{version:descriptor.identity().version()});
-                let input=hot_on(connection,&selection).await?;
-                let HistoryArchiveInput::Available(hot)=input else { return Err(PostgresStorageError::conflict("Publication requires the exact retained primary version")); };
-                scanned+=history_archive_encoded_bytes(&hot,HISTORY_ARCHIVE_ROW_BYTES)?.len();
-                if scanned>HISTORY_ARCHIVE_BATCH_BYTES { return Err(StorageError::input_too_large("Publication input exceeds batch budget").into()); }
-                if !descriptor.matches_row(&hot)? { return Err(PostgresStorageError::conflict("Catalog content differs from retained primary version")); }
-            }
-            let saved=fenced!(sql_query("SELECT public.hubuum_history_archive_catalog_publish($1,$2,$3,$4,$5,$6,$7) AS allowed")
-                .bind::<SqlUuid,_>(Uuid::from_bytes(*resource.as_bytes())).bind::<BigInt,_>(expected.value()).bind::<Jsonb,_>(json(&next,HISTORY_ARCHIVE_CATALOG_BYTES)?),permit.application()).get_result::<Allowed>(connection).await?;
-            if !saved.allowed { return Err(PostgresStorageError::conflict("Catalog generation changed")); }
-            Ok::<_,PostgresStorageError>(next)
-        }).await.map_err(StorageError::from)
+        self.runtime()
+            .with_history_archive_transaction(permit, async move |connection| {
+                let resource = descriptors
+                    .as_slice()
+                    .first()
+                    .ok_or_else(|| StorageError::invalid_input("Empty archive publication"))?
+                    .identity()
+                    .resource();
+                let current =
+                    catalog::load(connection, resource, true, permit.application()).await?;
+                let publication = current.publication(expected, descriptors.clone())?;
+                let mut scanned =
+                    history_archive_encoded_bytes(&descriptors, HISTORY_ARCHIVE_BATCH_BYTES)?.len();
+                for descriptor in &descriptors {
+                    let selection = HistoryArchiveSelection::new(
+                        StorageBackupHistorySection::CollectionHistory,
+                        resource,
+                        HistoryArchivePoint::Exact {
+                            version: descriptor.identity().version(),
+                        },
+                    );
+                    let input = hot_on(connection, &selection, None).await?;
+                    let HistoryArchiveInput::Available(hot) = input else {
+                        return Err(PostgresStorageError::conflict(
+                            "Publication requires the exact retained primary version",
+                        ));
+                    };
+                    scanned +=
+                        history_archive_encoded_bytes(&hot, HISTORY_ARCHIVE_ROW_BYTES)?.len();
+                    if scanned > HISTORY_ARCHIVE_BATCH_BYTES {
+                        return Err(StorageError::input_too_large(
+                            "Publication input exceeds batch budget",
+                        )
+                        .into());
+                    }
+                    if !descriptor.matches_row(&hot)? {
+                        return Err(PostgresStorageError::conflict(
+                            "Catalog content differs from retained primary version",
+                        ));
+                    }
+                }
+                catalog::store(
+                    connection,
+                    publication.catalog(),
+                    expected,
+                    permit.application(),
+                )
+                .await?;
+                if expected.value() != 0 {
+                    pins::record_displacements(
+                        connection,
+                        publication.catalog(),
+                        publication.displaced(),
+                        permit.application(),
+                    )
+                    .await?;
+                }
+                Ok::<_, PostgresStorageError>(publication.into_catalog())
+            })
+            .await
+            .map_err(StorageError::from)
     }
     async fn capture_history_archive(
         &self,
@@ -356,14 +666,15 @@ impl HistoryArchiveStorage for PostgresStorage {
         let (capture, saved) = self
             .runtime()
             .with_history_archive_transaction(permit, async move |connection| {
-                let catalog = catalog_on(
+                let catalog = catalog::load(
                     connection,
                     request.selection().resource(),
                     true,
                     permit.application(),
                 )
                 .await?;
-                let input = hot_on(connection, request.selection()).await?;
+                let projection = request.retained_primary_descriptor(&catalog);
+                let input = hot_on(connection, request.selection(), projection).await?;
                 let now = sql_query("SELECT clock_timestamp() AS recorded_at")
                     .get_result::<Clock>(connection)
                     .await?

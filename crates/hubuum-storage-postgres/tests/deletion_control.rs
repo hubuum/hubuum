@@ -712,6 +712,52 @@ mod managed_cleanup {
     }
 
     #[tokio::test]
+    async fn protected_member_survives_purge_and_tracks_control_replacement() {
+        use hubuum_storage_core::AuditEventStorage;
+        let _guard = CONTROL_TEST_LOCK.lock().await;
+        let fixture = Fixture::new(true).await;
+        let completed = fixture.completed_audit().await;
+        let audit = completed.intents()[&fixture.request.intent()]
+            .audit()
+            .unwrap();
+        let event = audit.events().last().unwrap().identity();
+        with_transaction(&fixture.pool, async |connection| {
+            assume_owner(connection).await?;
+            connection
+                .batch_execute("SET LOCAL events.allow_purge='on'")
+                .await?;
+            sql_query("DELETE FROM public.events WHERE event_id=$1")
+                .bind::<SqlUuid, _>(event)
+                .execute(connection)
+                .await?;
+            Ok::<_, PostgresStorageError>(())
+        })
+        .await
+        .unwrap();
+        let storage = PostgresStorage::unobserved(integration_test_pool(2));
+        let result = storage.read_protected_erasure_membership(event).await;
+        let target = fixture.request.target();
+        let collection = fixture.collection;
+        let operation = fixture.request.intent();
+        fixture.finish().await;
+        let stale = storage
+            .read_protected_erasure_membership(event)
+            .await
+            .unwrap();
+        assert!(stale.is_none());
+        let evidence = result.unwrap().unwrap();
+        assert_eq!(
+            (
+                evidence.membership(),
+                evidence.operation(),
+                evidence.collection(),
+                evidence.target()
+            ),
+            (audit.membership(), operation, collection, target)
+        );
+    }
+
+    #[tokio::test]
     async fn conflicting_canonical_audit_rolls_back_recovery() {
         let _guard = CONTROL_TEST_LOCK.lock().await;
         let fixture = Fixture::new(true).await;

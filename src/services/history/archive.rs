@@ -1,9 +1,14 @@
 //! Inactive public-path, collection-only query service. A caller must already
 //! own a registered Legacy runtime; this module never advertises online expiry.
+#[cfg(unix)]
+mod publication;
+#[cfg(unix)]
+pub use publication::{ClaimedFilesystemHistory, SealedFilesystemHistory};
+
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 
-use hubuum_artifacts::{ArtifactError, ArtifactStore};
+use hubuum_artifacts::{ArtifactError, ArtifactReference, ArtifactStore, DestinationId};
 use hubuum_budget::ByteLimit;
 use hubuum_domain::{CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity};
 use hubuum_storage_core::{
@@ -14,12 +19,14 @@ use hubuum_storage_core::{
     LogicalIdentityStorage, StorageAuthorizationResource, StorageAuthorizationResourceKey,
     StorageAuthorizationResourcesQuery, StorageBackupHistorySection, StorageErrorKind,
     StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
+    StorageRecordIdentity,
 };
 use tracing::{Instrument, instrument::WithSubscriber};
 use uuid::Uuid;
 
 use super::access::authorize_history_snapshot;
 use super::segments::{RetainedHistorySegment, SegmentScope};
+use crate::config::artifacts::HistoryArchiveFilesystem;
 use crate::errors::ApiError;
 use crate::models::{HistoryAuthorizationSnapshot, Permissions, TokenScope};
 use crate::permissions::AppContext;
@@ -27,6 +34,42 @@ use crate::storage::{StorageHandle, storage_handle};
 use crate::traits::AuthzSubject;
 
 const ATTEMPT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Reader selection for immutable archive references captured by this process.
+#[derive(Clone)]
+pub struct HistoryArchiveReaders {
+    primary: Arc<dyn ArtifactStore>,
+    filesystem: Option<(DestinationId, Arc<dyn ArtifactStore>)>,
+}
+
+impl HistoryArchiveReaders {
+    pub(crate) fn new(primary: Arc<dyn ArtifactStore>) -> Self {
+        Self {
+            primary,
+            filesystem: None,
+        }
+    }
+
+    pub(crate) async fn configure_filesystem(
+        &mut self,
+        config: Option<&HistoryArchiveFilesystem>,
+    ) -> Result<(), ApiError> {
+        self.filesystem = match config {
+            Some(config) => Some(config.open().await?),
+            None => None,
+        };
+        Ok(())
+    }
+
+    pub fn for_reference(&self, reference: &ArtifactReference) -> Arc<dyn ArtifactStore> {
+        if let Some((id, store)) = &self.filesystem
+            && *id == reference.identity().destination()
+        {
+            return store.clone();
+        }
+        self.primary.clone()
+    }
+}
 
 pub struct HistoryArchiveRequest {
     collection: CollectionId,
@@ -204,7 +247,8 @@ impl HistoryArchiveQuery {
                     selection,
                     catalog.generation(),
                     request.available_until,
-                );
+                )
+                .for_retained_read();
                 let capture = match storage
                     .capture_history_archive(capture_request.clone(), &permit)
                     .await
@@ -276,7 +320,8 @@ impl HistoryArchiveQuery {
                     storage: storage.clone(),
                     archive_reader: capture.archive().map(|descriptor| {
                         context
-                            .history_archive_store(descriptor.location().identity().destination())
+                            .history_archive_readers()
+                            .for_reference(descriptor.location())
                     }),
                 };
                 // Configured authorization may outlive the original runtime or
@@ -430,22 +475,19 @@ impl HistoryArchiveQuery {
                         .ok_or_else(|| {
                             ArtifactError::Corrupt("Pinned archive version missing".into())
                         })?;
-                    let expected = capture.hot().ok_or_else(|| {
-                        ArtifactError::Corrupt("Pinned primary capture missing".into())
-                    })?;
-                    if record.payload() != expected.payload()
-                        || record.dependencies() != descriptor.dependencies()
-                        || record.interval().valid_from() != expected.valid_from()
-                        || Some(record.interval().valid_to()) != expected.valid_to()
-                        || !descriptor.matches_row(expected).map_err(|_| {
-                            ArtifactError::Corrupt("Pinned version commitment invalid".into())
-                        })?
-                    {
-                        return Err(ArtifactError::Corrupt(
-                            "Pinned archive differs from captured version".into(),
-                        ));
-                    }
-                    Ok(expected.clone())
+                    let (interval, dependencies, payload) = record.into_parts();
+                    capture
+                        .resolve_retained_row(
+                            StorageRecordIdentity::new(interval.resource(), interval.version()),
+                            interval.valid_from()..interval.valid_to(),
+                            &dependencies,
+                            payload,
+                        )
+                        .map_err(|_| {
+                            ArtifactError::Corrupt(
+                                "Pinned archive differs from captured version".into(),
+                            )
+                        })
                 }
                 .await;
                 charged = budget.used();

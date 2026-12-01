@@ -238,6 +238,12 @@ The original v2 measurements above count encoded manifests and exclude other
 provider allocations. The current diagnostic also copies the migrated
 PostgreSQL destination, attempt and chunk tables into the temporary schema.
 It inserts the published manifests and the verified bytes of each block.
+The current diagnostic includes the table, TOAST and index allocation for
+the primary description observations in both online metadata totals. It
+populates the same physical layout from the fixture's source descriptions.
+The 256-byte and 64 KiB descriptions in this workload keep that table empty,
+so its fixed allocation still contributes to P1.
+
 It counts the physical destination and attempt relations, including manifests
 and indexes. For the chunk relation it subtracts the physical content column
 sizes from the full table, TOAST and index allocation. The difference includes
@@ -286,13 +292,319 @@ online state or a different resource distribution can consume this margin.
 All five JSONB totals exceeded the allowance at both sizes. Packed catalog
 storage in this diagnostic is experimental.
 
+## PostgreSQL traffic for a complete collection lookup
+
+The collection archive service exceeded P2 for a 3 MiB description on PostgreSQL
+18.7. Exact lookup received 31,729,712 bytes at p95 against a 5,243,437-byte
+allowance. As-of lookup received 31,729,608 bytes against its 7,340,589-byte
+allowance. Both modes returned the original row with complete coverage.
+
+The fixture published 100 closed revisions of one collection into one v3 segment
+and one packed catalog. It used 98 descriptions of 256 bytes, one of 64 KiB and
+one of 3 MiB. The primary rows stayed present. A collection reader with a native
+group grant requested each selected revision by version and by its original
+interval start. Each lookup created a fresh capture, executed the retained read
+and accessed the result under current authorization. Fixture setup and cleanup
+ran outside the measurement.
+
+A loopback relay counted bytes between the application's runtime-role connection
+pool and PostgreSQL. Reply traffic includes catalog selection, capture,
+permission and fence checks, artifact verification and final access. The
+provider read counter measures the artifact I/O included in this path. The
+diagnostic also emits
+client-to-database bytes separately. PostgreSQL page reads, process RSS and
+public HTTP serialization require separate measurements.
+
+Five fresh databases after one warm-up produced the following results. P95 is the
+largest of the five observations. The allowance uses the encoded result payload
+and the smaller of P2's two limits.
+
+| Description size | Lookup | Payload bytes | Median reply bytes | P95 reply bytes | P2 allowance |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 256 B | Exact | 811 | 263,221 | 263,335 | 1,055,064 |
+| 256 B | As-of | 811 | 261,483 | 261,577 | 2,110,128 |
+| 64 KiB | Exact | 66,093 | 915,256 | 915,346 | 1,577,320 |
+| 64 KiB | As-of | 66,093 | 915,129 | 915,218 | 3,154,640 |
+| 3 MiB | Exact | 3,146,285 | 31,729,536 | 31,729,712 | 5,243,437 |
+| 3 MiB | As-of | 3,146,285 | 31,729,451 | 31,729,608 | 7,340,589 |
+
+For the 3 MiB exact case, median replies were 6,322,406 bytes during capture,
+19,102,244 during execution and 6,304,882 during access. The artifact reader
+charged 3,309,631 bytes. The service loads the persisted capture, including its
+hot payload, on both sides of authorization and again for the read reservation.
+Current permission, original runtime ownership, deletion and expiry checks must
+continue to hold as this repeated payload transfer is reduced. P2 qualification
+remains open for large results and the named deployment workload.
+
+Run the diagnostic with the normal split-role test fixture and a local
+PostgreSQL endpoint. Each of the six observations checks the returned row
+against its original captured value.
+
+```bash
+source .env
+./run_tests.sh --lib postgres_archive_service_wire_traffic -- --ignored --nocapture
+```
+
+### Rechecking a retained primary through a compact pin
+
+Commit `4fee7bb3` ran the same six lookups with a verified primary pin. One
+warm-up and five measurements each used a fresh PostgreSQL database. All 36
+lookups returned the original closed row with complete coverage.
+
+| Description size | Lookup | Median reply bytes | P95 reply bytes | P2 allowance |
+| --- | --- | --- | --- | --- |
+| 256 B | Exact | 258,623 | 259,009 | 1,055,064 |
+| 256 B | As-of | 256,902 | 257,218 | 2,110,128 |
+| 64 KiB | Exact | 388,466 | 388,780 | 1,577,320 |
+| 64 KiB | As-of | 388,378 | 388,683 | 3,154,640 |
+| 3 MiB | Exact | 6,561,083 | 6,561,667 | 5,243,437 |
+| 3 MiB | As-of | 6,561,036 | 6,561,515 | 7,340,589 |
+
+Median replies for the 3 MiB exact lookup were 3,176,318 bytes during capture,
+3,371,986 during execution and 12,792 during authorized result access. The
+artifact read accounted for 3,309,615 bytes. The as-of lookup now fits its
+wire allowance. The exact lookup still exceeds its allowance because admission
+retrieves the closed primary's description and execution reads it again from
+the verified artifact. These measurements exclude PostgreSQL storage I/O.
+
+### Verifying a large primary inside PostgreSQL
+
+With commit `a8b59892`, the database returned the digest and encoded length
+of the 3 MiB primary description during admission. The service verified the
+archived payload during execution. One warm-up and five measured runs used a
+fresh database each. All 36 exact and as-of lookups returned the original
+closed revision with complete coverage. The table gives PostgreSQL reply bytes
+for the complete lookup. With five measurements, nearest-rank p95 is the maximum.
+
+| Description size | Lookup | Median reply bytes | P95 reply bytes | P2 allowance |
+| --- | --- | --- | --- | --- |
+| 256 B | Exact | 258,960 | 259,009 | 1,055,064 |
+| 256 B | As-of | 257,210 | 257,259 | 2,110,128 |
+| 64 KiB | Exact | 388,774 | 388,835 | 1,577,320 |
+| 64 KiB | As-of | 388,680 | 388,700 | 3,154,640 |
+| 3 MiB | Exact | 3,417,182 | 3,417,261 | 5,243,437 |
+| 3 MiB | As-of | 3,417,055 | 3,417,167 | 7,340,589 |
+
+Median replies for the 3 MiB exact lookup were 31,115 bytes during admission,
+3,372,945 during execution and 13,154 during final authorized access. The
+verified artifact reader charged 3,309,629 bytes within that traffic. Both
+lookups now fit their wire allowances. PostgreSQL still reads the retained
+description to compute its digest.
+
+### Database pages used to check the 3 MiB primary
+
+The production admission statement ran separately on PostgreSQL 18.7 with
+2 vCPUs and 2 GiB of memory. Each collection had 98 small updates followed by
+a 3 MiB description and a closing update. One description repeated `x`. The
+other concatenated the hexadecimal MD5 strings of integers 1 through 98,304.
+PostgreSQL stored those descriptions in 36,015 and 3,145,728 bytes respectively.
+
+Before each of five executions per shape and lookup, the fixture evicted only
+the disposable collections' live and history tables, their indexes and their
+TOAST relations from PostgreSQL shared buffers. All reported evictions
+completed. Each execution used the original version, resource and start time
+with the SQL in `crates/hubuum-storage-postgres/src/backend/history_archive/hot.sql`.
+The top-level execution counters from `EXPLAIN (ANALYZE, BUFFERS)` include
+index and TOAST access. Read counts were identical across the five runs.
+[PostgreSQL buffer counters](https://www.postgresql.org/docs/18/sql-explain.html)
+and [relation eviction](https://www.postgresql.org/docs/18/pgbuffercache.html).
+
+| Description | Lookup | 8 KiB shared blocks read | Median shared-buffer hits | Median execution time |
+| --- | --- | --- | --- | --- |
+| Repeated | Exact | 11 | 38 | 13.78 ms |
+| Repeated | As-of | 29 | 38 | 12.92 ms |
+| Low compression | Exact | 406 | 432 | 13.35 ms |
+| Low compression | As-of | 443 | 432 | 13.41 ms |
+
+Exact admission of the low-compression description read 3,325,952 bytes into
+shared buffers. The operating system could serve those reads from its own cache.
+Temporary block reads and writes were zero. The next measurement includes the
+rest of the authorized lookup.
+
+### Measuring the complete service lookup
+
+The ignored `postgres_archive_service_cold_page_traffic` diagnostic runs the
+same six authorized service lookups as the wire diagnostic. Two additional
+lookups read a 3 MiB description made from the MD5 sequence used in the
+single-statement measurement above. All four shapes belong to the same
+100-revision collection. Before each lookup the diagnostic evicts the
+disposable archive database's application and control tables, their indexes,
+and their TOAST data and indexes. It then measures
+PostgreSQL shared-buffer hits and reads, temporary block traffic and wire bytes
+from admission through final authorized access.
+
+Use a dedicated PostgreSQL 18 instance with `pg_stat_statements` in
+`shared_preload_libraries`. Enable `pg_stat_statements.track_planning` to
+include planning work and make the PostgreSQL contrib extensions available.
+After the split-role migrations finish, the diagnostic installs
+`pg_stat_statements` and `pg_buffercache` in the isolated archive database using
+the test runner's administrative login.
+
+Point the repository test environment at that instance and run the split-role
+fixture.
+
+```bash
+source .env
+./run_tests.sh --lib postgres_archive_service_cold_page_traffic -- --ignored --nocapture
+```
+
+`ARCHIVE_SERVICE_PAGES` reports top-level statement counter deltas for the
+runtime login in the archive fixture database. The observer uses the runner's
+administrative login. A skipped eviction, statement-counter reset or eviction
+of a statement entry invalidates the sample. Each PostgreSQL shared-buffer
+read may be served from the operating system's file cache. The accompanying
+`ARCHIVE_SERVICE_WIRE` output records protocol traffic and the charged
+artifact bytes. [PostgreSQL statement counters](https://www.postgresql.org/docs/18/pgstatstatements.html)
+
+On PostgreSQL 18.7 with two CPUs and 2 GiB of memory, one warm-up and five
+fresh split-role fixtures each returned the expected revision for all eight lookups. The table
+gives the nearest-rank p95 across the five measured fixtures. Each allowance
+uses the serialized result size. The last column counts fixtures in which
+PostgreSQL shared-buffer read bytes exceeded that allowance.
+
+| Description | Lookup | Shared read bytes p95 | PostgreSQL reply bytes p95 | P2 allowance (bytes) | Reads over allowance |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 256 B | Exact | 794,624 | 260,835 | 1,055,064 | 0/5 |
+| 256 B | As-of | 753,664 | 259,053 | 2,110,128 | 0/5 |
+| 64 KiB | Exact | 819,200 | 390,600 | 1,577,320 | 0/5 |
+| 64 KiB | As-of | 966,656 | 390,465 | 3,154,640 | 0/5 |
+| 3 MiB repeated | Exact | 851,968 | 3,418,797 | 5,243,437 | 0/5 |
+| 3 MiB repeated | As-of | 999,424 | 3,418,685 | 7,340,589 | 0/5 |
+| 3 MiB low compression | Exact | 7,323,648 | 3,436,304 | 5,243,436 | 5/5 |
+| 3 MiB low compression | As-of | 7,495,680 | 3,436,168 | 7,340,588 | 5/5 |
+
+For the low-compression description, p95 exact reads exceeded the P2 allowance
+by 2,080,212 bytes and as-of reads exceeded it by 155,092 bytes. PostgreSQL
+reply traffic stayed within both allowances. The runtime executed 421 to 757
+top-level statements per lookup. All 40 measured lookups recorded zero
+temporary blocks read or written.
+
+### Large description observations in PostgreSQL
+
+At `974928f9`, PostgreSQL served the stored digest and JSON-encoded length
+for eligible primary descriptions. The reader still verified the archived
+payload before delivery. On the same two-CPU, 2 GiB PostgreSQL 18.7 profile,
+one warm-up and five fresh split-role databases each returned the expected
+revision in all eight complete lookups. All 40 measured lookups met their
+shared-buffer read and PostgreSQL reply allowances.
+
+| Low-compression 3 MiB lookup | Earlier read p95 (bytes) | Read p95 with observations (bytes) | Reply p95 (bytes) | P2 allowance (bytes) |
+| --- | ---: | ---: | ---: | ---: |
+| Exact | 7,323,648 | 4,071,424 | 3,436,400 | 5,243,436 |
+| As-of | 7,495,680 | 4,227,072 | 3,436,282 | 7,340,588 |
+
+The separate allocation diagnostic measured the packed catalog, the embedded
+segment index, the PostgreSQL artifact metadata and the new description table
+and indexes. The five measured fixtures follow one warm-up. P1 uses the framed
+record size as its denominator.
+
+| Versions | Packed online metadata median | Packed online metadata p95 | P1 allowance (bytes) | Description table and indexes | Runs over allowance |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 1,143,544 | 1,143,845 | 1,834,346 | 16,384 | 0/5 |
+| 100,000 | 8,809,208 | 8,818,669 | 8,916,091 | 16,384 | 0/5 |
+
+The 100,000-version workload left 97,422 bytes of headroom at p95. Its sparse
+description table occupied 16,384 bytes including indexes. To measure how that
+cost changes when more descriptions qualify, a separate PostgreSQL 18.7 fixture
+inserted one digest and encoded length under distinct history IDs into a
+temporary copy of the table and indexes. After `ANALYZE`,
+`pg_total_relation_size` returned 1,048,576 bytes for 10,000 observations and
+9,953,280 bytes for 100,000. These figures cover the description table and its
+indexes alone.
+
 ## Remaining acceptance
 
 Project #3 tracks the remaining #514 work on `project/workload-lifecycle`.
-Production qualification still needs worker RSS on constrained deployments,
-complete online catalog/index allocation at 10,000 and 100,000 versions,
-end-to-end cold reads within P2, and subset-rewrite measurements. See the
-[lifecycle budgets](lifecycle_budgets.md) for the profiles and pass rules.
-The fixture holds artifact bytes in memory. Durable storage and reader
-compatibility across future format versions require separate evidence before
-production deployment or primary-copy retirement.
+The collection fixtures above cover packed metadata allocation and complete
+exact and as-of reads. The deployment qualification still needs worker RSS
+under concurrent load, catalog and read costs for other supported history
+families and their dependencies, and subset rewrites on durable storage.
+Primary-copy retirement also requires fenced publication and recovery evidence.
+See the [lifecycle budgets](lifecycle_budgets.md) for the workload and pass rules.
+
+## Local mixed-segment rewrite
+
+Run the full 10,000- and 100,000-version diagnostic with the command below.
+
+```bash
+cargo test --lib one_percent_subset_rewrite_traffic --locked -- --ignored --nocapture --test-threads=1
+```
+
+The fixture distributes 10,000 objects over 128 classes and 32 collections.
+Eight classes own 60% of objects. Each object has one version in the smaller
+run and ten in the larger run. Ordinary payloads contain 256 bytes of filler
+and every hundredth object contains 64 KiB. Each collection is segmented at
+the 10,000-frame limit. The selected offset rotates in each group of 100
+versions. Every touched segment produces a separate traffic record.
+
+After a warm-up, five fresh runs generated new UUIDs and independently
+verified the same logical workload. All traffic quantities are bytes.
+
+| Versions | Touched segments | Selected | Source open, median | Source scan, median | Destination written, median | Destination verification, median | Largest segment, p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 32 of 32 | 100 | 2,861,033 | 12,712,710 | 12,694,361 | 15,481,230 | 4,623,784 |
+| 100,000 | 36 of 36 | 1,000 | 4,342,760 | 126,435,512 | 125,691,484 | 129,739,600 | 45,516,363 |
+
+| Run | 10k source plus destination | 10k maximum segment | 100k source plus destination | 100k maximum segment |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 28,271,256 | 4,622,985 | 256,469,747 | 45,516,363 |
+| 2 | 28,266,506 | 4,623,784 | 256,469,750 | 45,516,362 |
+| 3 | 28,268,086 | 4,622,985 | 256,469,774 | 45,516,363 |
+| 4 | 28,268,634 | 4,623,513 | 256,469,750 | 45,516,363 |
+| 5 | 28,268,098 | 4,622,985 | 256,469,781 | 45,516,363 |
+| Median | 28,268,098 | 4,622,985 | 256,469,750 | 45,516,363 |
+| p95 | 28,271,256 | 4,623,784 | 256,469,781 | 45,516,363 |
+
+With five runs, nearest-rank p95 is the largest observation. Source open
+includes the published manifest and verified framing/index blocks. Source scan
+charges each intersecting record block at its actual physical length.
+Destination writes include the sealed manifest. Verification reads back the
+manifest and every destination block and reopens its index. Each segment stayed
+below the P8 ceiling of 134,217,728 bytes for source open, source scan and
+destination writes combined. Subsequent independent lookups compared every
+complete surviving record and checked that each selected UUID was absent.
+
+The fixture uses the memory artifact adapter and excludes database/WAL,
+provider retries, process RSS, publication, superseded-copy cleanup and restore.
+The named deployment still needs those measurements. A staged replacement alone
+supplies no authority to switch catalogs or erase a source.
+
+The rewrite entry point takes an admitted output receipt. Its intent binds the
+exact source manifest digest and sorted resource/version pairs to the new
+attempt. A caller can retain that intent before writing and reconcile the same
+attempt after a restart. The provider checks its owner when staging, sealing
+and fencing the replacement. A different selection cannot use the receipt.
+If the worker loses a seal or publication reply, it can reopen the provider and
+resolve the retained intent. Recovery reads back the sealed manifest and blocks,
+checks each surviving interval against the replacement index and reconstructs
+the expected stream digest from the source frames and the retained header and
+index. This also checks payloads and dependencies when the logical identities
+match. The worker rereads the provider phase under the same owner before
+returning the verified output and any existing publication reference. A fenced
+attempt yields a conflict. Recovery reports the extra destination reads in its
+verification byte count. The five measurements above cover fresh writes.
+Only the owner responsible for settlement can fence an abandoned attempt,
+so a failed writer cannot invalidate a concurrent successful write.
+Fencing prevents subsequent publication. Physical cleanup requires separate evidence.
+
+For a batch spanning several segments, the coordinator supplies the exact batch
+of up to 1,000 resource/version pairs and identifies the members expected in
+each source. Before staging any replacement, the coordinator totals the selected
+frame lengths from the published indexes. All touched sources share a limit of
+1,000 physical frames and 16 MiB. Each copy of a selected resource version in
+a distinct published segment counts against both limits. A missing member,
+a repeated source, or a repeated assignment within one source rejects the
+batch. Each admitted projection binds its source manifest digest. The
+subsequent frame scan checks the full resource and version identities.
+
+A rewrite scans the surviving frames for dependencies on any
+selected version, including versions in another segment. A selected frame
+encountered outside its expected membership also blocks the rewrite. The same
+bounded scan can check a retained segment that the coordinator expects to leave
+intact. The caller must cover the complete inventory and fence its generation
+before catalog handoff or deletion.
+
+Multi-segment output intents bind the full sorted membership, the source
+projection and the source manifest. Reordering an equivalent batch permits
+recovery. Changing another target or its assignment to this source requires a
+new intent. Existing single-segment attempts keep their original commitment.
