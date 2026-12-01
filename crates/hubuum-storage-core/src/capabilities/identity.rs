@@ -1,5 +1,6 @@
 use crate::{StorageError, StorageMutationOutcome, StoragePage};
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use hubuum_domain::ResourceRevision;
 use hubuum_domain::{GroupId, IdentityScopeId, PrincipalId, ServiceAccountId, TokenId, UserId};
 use hubuum_events_core::EventContext;
@@ -392,12 +393,14 @@ pub trait ExternalIdentityStorage: Send + Sync {
         &self,
         proof: hubuum_domain::FreshExternalAuthentication,
     ) -> Result<Option<crate::StorageUpstreamApproval>, StorageError>;
-    /// Atomically lease one renewal attempt. Take a rotating OIDC grant before
+    /// Return `VerificationChanged` when the principal's verification differs from the caller's observation.
+    /// Otherwise atomically lease one renewal attempt. Take a rotating OIDC grant before
     /// submission. Keep a read-only OAuth bearer recoverable for logout or a later claim.
     async fn claim_upstream_credential(
         &self,
         revision: ResourceRevision,
         principal: PrincipalId,
+        observed_verification: Option<DateTime<Utc>>,
     ) -> Result<crate::StorageUpstreamClaimOutcome, StorageError>;
     /// Reconcile current identity/memberships and replace the rotated encrypted token atomically.
     /// Return AuthenticationRequired when the session or claim fence refused the write.

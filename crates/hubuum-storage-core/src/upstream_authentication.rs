@@ -484,6 +484,8 @@ impl StorageUpstreamClaim {
 }
 #[derive(Clone, Debug)]
 pub enum StorageUpstreamClaimOutcome {
+    /// Another operation changed the principal's verification. Reload its authority.
+    VerificationChanged,
     Unavailable,
     RetryLater,
     Busy,

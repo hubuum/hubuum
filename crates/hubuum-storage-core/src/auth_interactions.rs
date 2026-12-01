@@ -423,6 +423,7 @@ impl StorageInteractionCommand {
 
 #[derive(Clone, Debug)]
 pub struct StorageInteractionView {
+    browser_protocol: Option<StorageProtectedAuthenticationState>,
     binding: InteractionBinding,
     state: InteractionState,
     expires_at: DateTime<Utc>,
@@ -433,6 +434,10 @@ pub struct StorageInteractionView {
     verification: Option<Box<VerifiedInteractionSubject>>,
 }
 impl StorageInteractionView {
+    /// Available only when the bound browser inspects or prepares its pending redirect.
+    pub fn encrypted_redirect(&self) -> Option<&str> {
+        self.browser_protocol.as_ref()?.encrypted_redirect()
+    }
     pub fn authenticated_subject(&self) -> Option<&EventSubject> {
         self.authenticated_subject.as_ref()
     }
@@ -573,6 +578,7 @@ impl StorageInteractionRecord {
     }
     pub fn view(&self, now: DateTime<Utc>) -> StorageInteractionView {
         StorageInteractionView {
+            browser_protocol: None,
             binding: self.lifecycle.binding().clone(),
             state: self.lifecycle.state(now),
             expires_at: self.lifecycle.expires_at(),

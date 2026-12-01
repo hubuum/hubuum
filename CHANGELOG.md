@@ -70,7 +70,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Breaking (storage SDK and deployment):** when upgrading from Hubuum
   v0.0.23 (storage SDK `0.7.0`), pin all ten SDK crates to exactly `0.11.0`.
   Adapters must implement the complete encrypted upstream credential lifecycle
-  and the cumulative contract changes listed below.
+  and the cumulative contract changes listed below. Pass the observed verification
+  timestamp when claiming a credential and handle `VerificationChanged`.
   Stop all API and worker replicas, take a verified backup, and apply all
   pending migrations and role grants in order. Restart matching binaries and
   begin fresh interactions. Restore the pre-upgrade snapshot before downgrading.
@@ -114,6 +115,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
 
 ### Fixed
+
+- A browser can recover its pending OIDC or OAuth provider link after a lost
+  response. Concurrent requests skip a redundant credential refresh, and an
+  interrupted OIDC refresh preserves its unsubmitted token across a newer login.
+- Treetop candidates using system trust can be verified and activated when
+  the deployment CA bundle changes or is unavailable.
 
 - Restore uploads reject oversized declarations before reading the body and return
   HTTP 429 when staging capacity is exhausted. Backup validation now runs on a

@@ -230,6 +230,7 @@ pub(crate) async fn check_existing_authority(
             current
                 .record(StorageRuntimeSettingsGroup::Authentication)
                 .revision(),
+            state.last_sync_success_at(),
             provider,
         )
         .await?

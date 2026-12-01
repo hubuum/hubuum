@@ -8,6 +8,22 @@ fn encrypted(value: &str) -> StorageEncryptedUpstreamCredential {
 }
 
 impl ExternalFixture {
+    async fn claim_current(&self, principal: PrincipalId) -> StorageUpstreamClaimOutcome {
+        let observed = self.verified_at(principal).await;
+        self.backend
+            .claim_upstream_credential(ResourceRevision::INITIAL, principal, observed)
+            .await
+            .unwrap()
+    }
+
+    async fn verified_at(&self, principal: PrincipalId) -> Option<DateTime<Utc>> {
+        self.backend
+            .get_external_principal_state(principal)
+            .await
+            .unwrap()
+            .and_then(|state| state.last_sync_success_at())
+    }
+
     async fn fresh_retention_command(&self, principal: PrincipalId) -> StorageInteractionCommand {
         let actor = self
             .backend
@@ -198,12 +214,7 @@ impl ExternalFixture {
     }
 
     async fn upstream_claim(&self, principal: PrincipalId) -> StorageUpstreamClaim {
-        let StorageUpstreamClaimOutcome::Claim(claim) = self
-            .backend
-            .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-            .await
-            .unwrap()
-        else {
+        let StorageUpstreamClaimOutcome::Claim(claim) = self.claim_current(principal).await else {
             panic!("upstream claim")
         };
         *claim
@@ -327,10 +338,11 @@ async fn concurrent_replicas_claim_one_refresh_token() {
     let f = ExternalFixture::new(json!({"mode":"provision_without_grants"})).await;
     let principal = f.retained_login().await;
     let other = f.database.replica();
+    let observed = f.verified_at(principal).await;
     let (a, b) = tokio::join!(
         f.backend
-            .claim_upstream_credential(ResourceRevision::INITIAL, principal),
-        other.claim_upstream_credential(ResourceRevision::INITIAL, principal)
+            .claim_upstream_credential(ResourceRevision::INITIAL, principal, observed),
+        other.claim_upstream_credential(ResourceRevision::INITIAL, principal, observed)
     );
     let outcomes = [a.unwrap(), b.unwrap()];
     assert_eq!(
@@ -453,11 +465,7 @@ async fn oidc_outage_consumes_only_the_claimed_credential(#[case] sibling: bool)
         .fail_upstream_renewal(claim, StorageUpstreamFailure::Unavailable)
         .await
         .unwrap();
-    let remaining = f
-        .backend
-        .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-        .await
-        .unwrap();
+    let remaining = f.claim_current(principal).await;
     match remaining {
         StorageUpstreamClaimOutcome::Claim(other) if sibling => {
             assert_ne!(other.session().session(), claimed_session)
@@ -605,10 +613,7 @@ async fn rejected_refresh_invalidates_external_authority() {
             .is_none()
     );
     assert!(matches!(
-        f.backend
-            .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-            .await
-            .unwrap(),
+        f.claim_current(principal).await,
         StorageUpstreamClaimOutcome::Unavailable
     ));
     f.database.cleanup().await;
@@ -642,10 +647,7 @@ async fn uncertain_refresh_destroys_token_but_preserves_bounded_snapshot() {
         before
     );
     assert!(matches!(
-        f.backend
-            .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-            .await
-            .unwrap(),
+        f.claim_current(principal).await,
         StorageUpstreamClaimOutcome::Unavailable
     ));
     f.database.cleanup().await;
@@ -667,6 +669,86 @@ async fn failed_refresh_commit_rolls_back_membership_changes() {
             .is_err()
     );
     f.database.owner(&format!("DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM group_membership_sources WHERE principal_id={} AND source='external') THEN RAISE EXCEPTION 'partial renewal'; END IF; END $$", principal.id())).await.unwrap();
+    f.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn delayed_claim_preserves_a_concurrently_rotated_grant() {
+    let f = ExternalFixture::new(json!({"mode":"provision_without_grants"})).await;
+    let principal = f.retained_login().await;
+    let observed = f.verified_at(principal).await;
+    let claim = f.upstream_claim(principal).await;
+    let proof = f.renewal_proof(&claim, "alice");
+    f.backend
+        .finish_upstream_renewal(
+            StorageUpstreamRenewal::new(claim, proof, Some(encrypted("rotated-token"))).unwrap(),
+        )
+        .await
+        .unwrap();
+    let delayed = f
+        .database
+        .replica()
+        .claim_upstream_credential(ResourceRevision::INITIAL, principal, observed)
+        .await
+        .unwrap();
+    assert!(matches!(
+        delayed,
+        StorageUpstreamClaimOutcome::VerificationChanged
+    ));
+    assert_eq!(
+        f.upstream_claim(principal).await.credential().ciphertext(),
+        "rotated-token"
+    );
+    f.database.cleanup().await;
+}
+
+#[rstest::rstest]
+#[case::interrupted(StorageUpstreamFailure::Interrupted)]
+#[case::outage(StorageUpstreamFailure::UnavailableBeforeSubmission)]
+#[tokio::test]
+async fn newer_login_preserves_an_unsubmitted_grant(#[case] failure: StorageUpstreamFailure) {
+    let f = ExternalFixture::new(json!({"mode":"provision_without_grants"})).await;
+    let principal = f.retained_login().await;
+    let claim = f.upstream_claim(principal).await;
+    // A different browser authenticates but leaves before collecting its session.
+    let (_, login) = f.start(&f.backend).await;
+    f.backend
+        .advance_auth_interaction(f.command(&login, "alice", "alice", json!([])))
+        .await
+        .unwrap();
+    let verified = f
+        .backend
+        .get_external_principal_state(principal)
+        .await
+        .unwrap()
+        .unwrap();
+    f.backend
+        .fail_upstream_renewal(claim, failure)
+        .await
+        .unwrap();
+    let after = f
+        .backend
+        .get_external_principal_state(principal)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after.last_sync_attempted_at(),
+        verified.last_sync_attempted_at()
+    );
+    assert_eq!(
+        after.last_sync_success_at(),
+        verified.last_sync_success_at()
+    );
+    let grants = f
+        .backend
+        .upstream_logout_credentials(SessionRevocation::All(principal).into())
+        .await
+        .unwrap();
+    assert_eq!(
+        grants[0].credential().unwrap().ciphertext(),
+        "first-encrypted-token"
+    );
     f.database.cleanup().await;
 }
 
@@ -842,10 +924,7 @@ async fn a_deferred_grant_does_not_hide_another_sessions_ready_grant() {
     let next = f.upstream_claim(principal).await;
     assert_ne!(next.session().session(), deferred);
     assert!(matches!(
-        f.backend
-            .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-            .await
-            .unwrap(),
+        f.claim_current(principal).await,
         StorageUpstreamClaimOutcome::Busy
     ));
     f.database.cleanup().await;
@@ -1127,7 +1206,7 @@ async fn activating_an_unrelated_provider_retains_the_grant_and_fences_old_claim
     );
     let StorageUpstreamClaimOutcome::Claim(retained) = f
         .backend
-        .claim_upstream_credential(current, principal)
+        .claim_upstream_credential(current, principal, f.verified_at(principal).await)
         .await
         .unwrap()
     else {
@@ -1215,7 +1294,7 @@ async fn unrelated_activation_preserves_the_only_oauth_grant_during_a_profile_re
     let StorageUpstreamClaimOutcome::Claim(next) = f
         .database
         .replica()
-        .claim_upstream_credential(current, principal)
+        .claim_upstream_credential(current, principal, f.verified_at(principal).await)
         .await
         .unwrap()
     else {
@@ -1235,10 +1314,7 @@ async fn outage_before_token_submission_retries_the_original_grant_after_backoff
         .await
         .unwrap();
     assert!(matches!(
-        f.backend
-            .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-            .await
-            .unwrap(),
+        f.claim_current(principal).await,
         StorageUpstreamClaimOutcome::RetryLater
     ));
     f.database

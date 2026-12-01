@@ -1,4 +1,5 @@
 use super::*;
+use hubuum_storage_core::StorageUpstreamClaimOutcome;
 use hubuum_storage_core::{
     SessionCredentials, SessionPolicy, StorageExternalInteractionAuthentication,
     StorageInteractionAccess, StorageInteractionAction, StorageInteractionAuthorization,
@@ -611,6 +612,22 @@ async fn fresh_approval_completion_requires_live_actor_and_exact_operation(
 }
 
 impl Fixture {
+    async fn claim_current(&self, principal: PrincipalId) -> StorageUpstreamClaimOutcome {
+        let observed = self.verified_at(principal).await;
+        self.backend
+            .claim_upstream_credential(ResourceRevision::INITIAL, principal, observed)
+            .await
+            .unwrap()
+    }
+
+    async fn verified_at(&self, principal: PrincipalId) -> Option<DateTime<Utc>> {
+        self.backend
+            .get_external_principal_state(principal)
+            .await
+            .unwrap()
+            .and_then(|state| state.last_sync_success_at())
+    }
+
     async fn fresh_retention_command(&self, principal: PrincipalId) -> StorageInteractionCommand {
         let actor = self
             .backend
@@ -721,18 +738,12 @@ impl Fixture {
 #[case::shared_upstream_session(true)]
 #[tokio::test]
 async fn oidc_outage_consumes_only_the_claimed_credential(#[case] sibling: bool) {
-    use hubuum_storage_core::StorageUpstreamClaimOutcome;
     let f = Fixture::new(json!({"mode":"provision_without_grants"}), false).await;
     let (_, principal) = f.retained_session().await;
     if sibling {
         assert_eq!(f.retained_session().await.1, principal);
     }
-    let StorageUpstreamClaimOutcome::Claim(claim) = f
-        .backend
-        .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-        .await
-        .unwrap()
-    else {
+    let StorageUpstreamClaimOutcome::Claim(claim) = f.claim_current(principal).await else {
         panic!("retained claim");
     };
     let claimed_session = claim.session().session();
@@ -740,11 +751,7 @@ async fn oidc_outage_consumes_only_the_claimed_credential(#[case] sibling: bool)
         .fail_upstream_renewal(*claim, StorageUpstreamFailure::Unavailable)
         .await
         .unwrap();
-    let remaining = f
-        .backend
-        .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-        .await
-        .unwrap();
+    let remaining = f.claim_current(principal).await;
     match remaining {
         StorageUpstreamClaimOutcome::Claim(other) if sibling => {
             assert_ne!(other.session().session(), claimed_session)
@@ -764,17 +771,10 @@ async fn oidc_outage_consumes_only_the_claimed_credential(#[case] sibling: bool)
 async fn fresh_authentication_fences_old_memory_refresh(
     #[case] failure: Option<StorageUpstreamFailure>,
 ) {
-    use hubuum_storage_core::{
-        StorageEncryptedUpstreamCredential, StorageUpstreamClaimOutcome, StorageUpstreamRenewal,
-    };
+    use hubuum_storage_core::{StorageEncryptedUpstreamCredential, StorageUpstreamRenewal};
     let f = Fixture::new(json!({"mode":"provision_without_grants"}), false).await;
     let (attempt, principal) = f.retained_session().await;
-    let StorageUpstreamClaimOutcome::Claim(old) = f
-        .backend
-        .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-        .await
-        .unwrap()
-    else {
+    let StorageUpstreamClaimOutcome::Claim(old) = f.claim_current(principal).await else {
         panic!("claim")
     };
     let StorageExternalInteractionAuthentication::Login(proof) =
@@ -802,27 +802,58 @@ async fn fresh_authentication_fences_old_memory_refresh(
         stale.unwrap_err().kind(),
         StorageErrorKind::AuthenticationRequired
     );
-    let StorageUpstreamClaimOutcome::Claim(new) = f
-        .backend
-        .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-        .await
-        .unwrap()
-    else {
+    let StorageUpstreamClaimOutcome::Claim(new) = f.claim_current(principal).await else {
         panic!("fresh claim")
     };
     assert_eq!(new.credential().ciphertext(), "fresh-encrypted-token");
 }
 
 #[tokio::test]
+async fn newer_login_fences_a_delayed_memory_claim() {
+    let f = Fixture::new(json!({"mode":"provision_without_grants"}), false).await;
+    let (_, principal) = f.retained_session().await;
+    let observed = f.verified_at(principal).await;
+    f.sync("alice", "alice", json!([])).await.unwrap();
+    let delayed = f
+        .backend
+        .claim_upstream_credential(ResourceRevision::INITIAL, principal, observed)
+        .await
+        .unwrap();
+    assert!(matches!(
+        delayed,
+        StorageUpstreamClaimOutcome::VerificationChanged
+    ));
+}
+
+#[tokio::test]
+async fn newer_login_preserves_an_interrupted_memory_grant() {
+    let f = Fixture::new(json!({"mode":"provision_without_grants"}), false).await;
+    let (_, principal) = f.retained_session().await;
+    let StorageUpstreamClaimOutcome::Claim(claim) = f.claim_current(principal).await else {
+        panic!("first claim")
+    };
+    let original = claim.credential().clone();
+    f.sync("alice", "alice", json!([])).await.unwrap();
+    f.backend
+        .fail_upstream_renewal(*claim, StorageUpstreamFailure::Interrupted)
+        .await
+        .unwrap();
+    let StorageUpstreamClaimOutcome::Claim(retry) = f.claim_current(principal).await else {
+        panic!("restored claim")
+    };
+    assert_eq!(retry.credential().ciphertext(), original.ciphertext());
+}
+
+#[tokio::test]
 async fn retained_token_is_consumed_once_across_memory_handles() {
-    use hubuum_storage_core::StorageUpstreamClaimOutcome;
     let f = Fixture::new(json!({"mode":"provision_without_grants"}), false).await;
     let (_, principal) = f.retained_session().await;
     let other = f.backend.clone();
+    let observed = f.verified_at(principal).await;
     let (a, b) = tokio::join!(
         f.backend
-            .claim_upstream_credential(ResourceRevision::INITIAL, principal),
-        other.claim_upstream_credential(ResourceRevision::INITIAL, principal)
+            .claim_upstream_credential(ResourceRevision::INITIAL, principal, observed),
+        other.claim_upstream_credential(ResourceRevision::INITIAL, principal, observed)
     );
     let outcomes = [a.unwrap(), b.unwrap()];
     assert_eq!(
@@ -843,17 +874,10 @@ async fn retained_token_is_consumed_once_across_memory_handles() {
 
 #[tokio::test]
 async fn retained_renewal_updates_membership_and_rotates_atomically() {
-    use hubuum_storage_core::{
-        StorageEncryptedUpstreamCredential, StorageUpstreamClaimOutcome, StorageUpstreamRenewal,
-    };
+    use hubuum_storage_core::{StorageEncryptedUpstreamCredential, StorageUpstreamRenewal};
     let f = Fixture::new(json!({"mode":"provision_without_grants"}), false).await;
     let (attempt, principal) = f.retained_session().await;
-    let StorageUpstreamClaimOutcome::Claim(claim) = f
-        .backend
-        .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-        .await
-        .unwrap()
-    else {
+    let StorageUpstreamClaimOutcome::Claim(claim) = f.claim_current(principal).await else {
         panic!("claim");
     };
     let StorageExternalInteractionAuthentication::Login(proof) =
@@ -872,12 +896,7 @@ async fn retained_renewal_updates_membership_and_rotates_atomically() {
         )
         .await
         .unwrap();
-    let StorageUpstreamClaimOutcome::Claim(claim) = f
-        .backend
-        .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-        .await
-        .unwrap()
-    else {
+    let StorageUpstreamClaimOutcome::Claim(claim) = f.claim_current(principal).await else {
         panic!("rotated claim");
     };
     assert_eq!(claim.credential().ciphertext(), "rotated");
@@ -901,15 +920,9 @@ async fn failed_memory_renewal_never_reuses_consumed_credentials(
     #[case] failure: hubuum_storage_core::StorageUpstreamFailure,
     #[case] preserves_snapshot: bool,
 ) {
-    use hubuum_storage_core::StorageUpstreamClaimOutcome;
     let f = Fixture::new(json!({"mode":"provision_without_grants"}), false).await;
     let (_, principal) = f.retained_session().await;
-    let StorageUpstreamClaimOutcome::Claim(claim) = f
-        .backend
-        .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-        .await
-        .unwrap()
-    else {
+    let StorageUpstreamClaimOutcome::Claim(claim) = f.claim_current(principal).await else {
         panic!("claim");
     };
     f.backend
@@ -927,10 +940,7 @@ async fn failed_memory_renewal_never_reuses_consumed_credentials(
         preserves_snapshot
     );
     assert!(matches!(
-        f.backend
-            .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-            .await
-            .unwrap(),
+        f.claim_current(principal).await,
         StorageUpstreamClaimOutcome::Unavailable
     ));
 }
@@ -1122,16 +1132,12 @@ async fn stale_policy_cannot_consume_current_session_credential() {
     assert!(
         fixture
             .backend
-            .claim_upstream_credential(other, principal)
+            .claim_upstream_credential(other, principal, fixture.verified_at(principal).await)
             .await
             .is_err()
     );
     assert!(matches!(
-        fixture
-            .backend
-            .claim_upstream_credential(ResourceRevision::INITIAL, principal)
-            .await
-            .unwrap(),
+        fixture.claim_current(principal).await,
         hubuum_storage_core::StorageUpstreamClaimOutcome::Claim(_)
     ));
 }

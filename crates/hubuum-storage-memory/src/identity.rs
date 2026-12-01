@@ -639,20 +639,16 @@ impl ExternalIdentityStorage for MemoryStorage {
             .get(&original.session().value())
             .ok_or_else(|| StorageError::authentication_required("Upstream session changed"))?;
         let now = Utc::now();
-        if !state.upstream_eligible(record, now)
-            || !record.accepts(&claim, now)
-            || state
-                .users
-                .get(&original.principal().id())
-                .is_some_and(|user| {
-                    user.last_sync_success_at
-                        .is_some_and(|at| at > claim.started_at())
-                })
-        {
+        if !state.upstream_eligible(record, now) || !record.accepts(&claim, now) {
             return Err(StorageError::authentication_required(
                 "Upstream session changed",
             ));
         }
+        let superseded = state
+            .users
+            .get(&original.principal().id())
+            .and_then(|user| user.last_sync_success_at)
+            .is_some_and(|at| at > claim.started_at());
         let provider = state
             .runtime_settings
             .provider_binding(original.scope())
@@ -661,10 +657,16 @@ impl ExternalIdentityStorage for MemoryStorage {
             .upstream_sessions
             .get_mut(&original.session().value())
             .expect("checked session");
-        if !record.defer_credential_retry(&claim, provider, failure, now) {
+        let restored = record.defer_credential_retry(&claim, provider, failure, now);
+        if superseded && !restored {
+            return Err(StorageError::authentication_required(
+                "Upstream verification changed",
+            ));
+        }
+        if !restored {
             state.upstream_sessions.remove(&original.session().value());
         }
-        if let Some(failure) = failure.sync_failure() {
+        if !superseded && let Some(failure) = failure.sync_failure() {
             state.external_sync_failure(original.principal(), failure)?;
         }
         *live = state;
@@ -674,12 +676,21 @@ impl ExternalIdentityStorage for MemoryStorage {
         &self,
         revision: ResourceRevision,
         principal: PrincipalId,
+        observed_verification: Option<DateTime<Utc>>,
     ) -> Result<StorageUpstreamClaimOutcome, StorageError> {
         let mut state = self.state.write().await;
         state
             .runtime_settings
             .fence_authentication_revision(revision)?;
         let now = Utc::now();
+        if state
+            .users
+            .get(&principal.id())
+            .and_then(|user| user.last_sync_success_at)
+            != observed_verification
+        {
+            return Ok(StorageUpstreamClaimOutcome::VerificationChanged);
+        }
         let selected = state
             .upstream_sessions
             .iter()

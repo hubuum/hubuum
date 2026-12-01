@@ -70,6 +70,12 @@ impl StorageInteractionRecord {
         result.unwrap_or_else(StorageInteractionOutcome::Rejected)
     }
 
+    fn browser_view(&self, now: DateTime<Utc>) -> StorageInteractionOutcome {
+        let mut view = self.view(now);
+        view.browser_protocol = self.protocol.clone();
+        StorageInteractionOutcome::View(view)
+    }
+
     fn apply_transition(
         &mut self,
         command: StorageInteractionCommand,
@@ -83,13 +89,24 @@ impl StorageInteractionRecord {
                 StorageInteractionAuthorization::Browser { binding, .. },
                 StorageInteractionAction::PrepareProtocol(protocol),
             ) => {
-                if self.protocol.is_some()
-                    || self.lifecycle.binding().provider().external_id().is_none()
-                {
+                if self.lifecycle.binding().provider().external_id().is_none() {
                     return Err(InteractionTransitionError::Invalid);
                 }
                 self.lifecycle.bind_browser(binding, now)?;
-                self.protocol = Some(protocol);
+                if self.protocol.is_some() && protocol.encrypted_redirect().is_none() {
+                    return Err(InteractionTransitionError::Invalid);
+                }
+                // Before redirect recovery was supported, only the callback was saved.
+                // A retry can replace that legacy state while the browser is still pending.
+                if self
+                    .protocol
+                    .as_ref()
+                    .and_then(StorageProtectedAuthenticationState::encrypted_redirect)
+                    .is_none()
+                {
+                    self.protocol = Some(protocol);
+                }
+                return Ok(self.browser_view(now));
             }
             (
                 StorageInteractionAuthorization::Browser { binding, .. },
@@ -116,6 +133,13 @@ impl StorageInteractionRecord {
             }
             (StorageInteractionAuthorization::Claim(_), StorageInteractionAction::Fail) => {
                 self.invalidate();
+            }
+            (
+                StorageInteractionAuthorization::Browser { .. },
+                StorageInteractionAction::Inspect,
+            ) => {
+                self.lifecycle.inspect_browser(now)?;
+                return Ok(self.browser_view(now));
             }
             (_, StorageInteractionAction::Inspect) => {
                 self.lifecycle.inspect_browser(now)?;

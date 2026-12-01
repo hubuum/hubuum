@@ -1,4 +1,5 @@
 use super::super::*;
+use chrono::{DateTime, Utc};
 use hubuum_domain::ResourceRevision;
 use hubuum_domain::{InteractionBrowserBinding, InteractionDigest};
 use hubuum_storage_core::StorageExternalSyncFailure;
@@ -452,10 +453,16 @@ impl ExternalIdentityStorage for PostgresStorage {
         &self,
         revision: ResourceRevision,
         principal: PrincipalId,
+        observed_verification: Option<DateTime<Utc>>,
     ) -> Result<hubuum_storage_core::StorageUpstreamClaimOutcome, StorageError> {
-        crate::operations::upstream_authentication::claim(self.runtime(), revision, principal)
-            .await
-            .map_err(StorageError::from)
+        crate::operations::upstream_authentication::claim(
+            self.runtime(),
+            revision,
+            principal,
+            observed_verification,
+        )
+        .await
+        .map_err(StorageError::from)
     }
     async fn finish_upstream_renewal(
         &self,

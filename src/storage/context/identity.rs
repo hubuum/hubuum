@@ -723,6 +723,7 @@ impl ExternalIdentityStorage for StorageHandle {
         &self,
         revision: ResourceRevision,
         principal: PrincipalId,
+        observed_verification: Option<DateTime<Utc>>,
     ) -> Result<StorageUpstreamClaimOutcome, StorageError> {
         self.observe_storage_call(
             self.backend_name(),
@@ -730,7 +731,9 @@ impl ExternalIdentityStorage for StorageHandle {
             "claim_upstream_credential",
             async {
                 dispatch_backend!(self, |backend| {
-                    backend.claim_upstream_credential(revision, principal).await
+                    backend
+                        .claim_upstream_credential(revision, principal, observed_verification)
+                        .await
                 })
             },
         )
