@@ -16,6 +16,16 @@ The normative semantics of that Rust surface are documented in the
 [storage contract](../storage_boundary/contract.md). The Rust declarations,
 semantic coverage inventory, and contract documentation must change together.
 
+SDK 0.20 requires `HistoryArchiveStorage::load_history_archive_handoff` and
+`HistoryArchiveStorage::settle_history_archive_handoff` for offline recovery.
+Complete adapters retain the handoff record when they release transient
+ownership after verified readback of the catalogued physical copy.
+
+SDK 0.20 adds `HistoryArchiveStorage::handoff_history_archive`. Implement the
+catalog append and claim receipt as one transaction. Retry requires the
+original verified file and the receipt for that generation. See the
+[storage adapter guide](../storage_adapter_sdk.md#unreleased-producer-slot-contract).
+
 SDK 0.19 adds required `HistoryArchiveStorage` to `QueryStorage`. Implement
 persisted collection-history catalogs, bounded captures and immutable pins under
 original registered Legacy owners. See the
@@ -287,10 +297,20 @@ Complete adapters must implement `register_history_runtime`, `capture_history_li
 `scan_history_lifecycle`, `observe_history_size`, `admit_history_expiry`,
 `commit_history_lifecycle` and `recover_history_lifecycle`. Capture returns the
 adapter clock with application incarnation and history/deletion revision fences.
+The unreleased 0.20 archive contract requires `history_archive_copy_history`.
+Upgrade complete adapters to return the fenced set of immutable locations from
+current and reclaimed captures and prior catalog generations for one resource/version
+pair under operator database authority. Pass the resource catalog from the same
+snapshot to both copy-history constructors. The observation exposes its generation,
+the active location and the bounded union of physical references. Publish catalog replacements using
+`HistoryArchiveCatalogUpdate` and retain its displaced references atomically.
+
 The unreleased 0.20 archive contract also requires `load_history_archive_cleanup`
 and `settle_history_archive_cleanup`. Upgrade every complete adapter to compare
 the provider receipt with the original claim and atomically retire its ownership
-under the same quarantined application fence. Preserve the capture after unpinning.
+under the same quarantined application fence. Pass the copy history for the exact
+version and recovery fence to `HistoryArchiveCleanupClaim::from_retained` when
+loading and rechecking the claim. Preserve the capture after unpinning.
 
 The unreleased 0.20 contract also requires `reapply_history_expiry`, a trusted
 quarantined exact-copy recovery operation taking `HistoryExpiryReapplication`.

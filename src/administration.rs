@@ -72,6 +72,19 @@ fn parse_non_nil_uuid(value: &str) -> Result<Uuid, String> {
     Ok(identity)
 }
 
+fn parse_archive_copy_target(value: &str) -> Result<StorageRecordIdentity, String> {
+    let (resource, version) = value
+        .split_once('/')
+        .ok_or("Expected RESOURCE_UUID/VERSION_UUID")?;
+    let resource = resource
+        .parse::<ResourceIdentity>()
+        .map_err(|e| format!("Invalid resource identity: {e}"))?;
+    let version = version
+        .parse::<VersionIdentity>()
+        .map_err(|e| format!("Invalid version identity: {e}"))?;
+    Ok(StorageRecordIdentity::new(resource, version))
+}
+
 #[derive(Parser)]
 #[command(
     author = "Terje Kvernes <terje@kvernes.no>",
@@ -105,6 +118,10 @@ struct AdminCli {
     #[arg(long, value_name = "DIRECTORY", requires = "control_checkpoint_key", conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "recover_control", "reapply_control", "delete_object_history_version", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
     #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
     control_status: Option<PathBuf>,
+
+    /// Include the catalog and recorded archive copies for one exact version in control status
+    #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "control_status", value_parser = parse_archive_copy_target)]
+    archive_copy_target: Option<StorageRecordIdentity>,
 
     /// Recover the latest authenticated control checkpoint; all runtime replicas must be stopped
     #[arg(long, value_name = "DIRECTORY", requires = "control_checkpoint_key", conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
@@ -737,7 +754,13 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
             .control_checkpoint_key
             .as_deref()
             .expect("Clap requires the status authentication key");
-        let report = crate::services::deletion_recovery::status(&storage, directory, key).await?;
+        let report = crate::services::deletion_recovery::status(
+            &storage,
+            directory,
+            key,
+            admin_cli.archive_copy_target,
+        )
+        .await?;
         println!(
             "{}",
             serde_json::to_string_pretty(&report).map_err(|_| {
@@ -1880,6 +1903,37 @@ mod tests {
         DEFAULT_DATABASE_RUNTIME_ROLE, DatabaseRoleMode, StorageBackendKind,
         StorageDatabaseRoleNames, resolve_database_roles,
     };
+
+    #[rstest]
+    #[case::exact_version(
+        "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+        true,
+        true
+    )]
+    #[case::outside_status(
+        "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+        false,
+        false
+    )]
+    #[case::missing_version("f92b92b2-db30-4501-9678-a14b9780a12f", true, false)]
+    #[case::invalid_resource("0/a1db7312-acb1-4a4e-8797-bf5bc55d47ec", true, false)]
+    #[case::invalid_version("f92b92b2-db30-4501-9678-a14b9780a12f/0", true, false)]
+    fn archive_copy_target_requires_status_and_two_logical_identities(
+        #[case] target: &str,
+        #[case] with_status: bool,
+        #[case] valid: bool,
+    ) {
+        let mut args = vec!["hubuum-admin", "--archive-copy-target", target];
+        if with_status {
+            args.extend([
+                "--control-status",
+                "/control",
+                "--control-checkpoint-key",
+                "/key",
+            ]);
+        }
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
 
     fn history_cleanup_arguments() -> Vec<String> {
         vec![

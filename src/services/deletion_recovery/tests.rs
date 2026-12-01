@@ -170,7 +170,7 @@ async fn deletion_status_reports_bounded_recovery_guidance(
         }
         StatusScenario::WrongLineage => StorageHandle::memory(),
     };
-    let report = status(&storage, &fixture.directory, &fixture.key)
+    let report = status(&storage, &fixture.directory, &fixture.key, None)
         .await
         .unwrap();
     let value = serde_json::to_value(report).unwrap();

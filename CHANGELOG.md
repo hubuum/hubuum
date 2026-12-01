@@ -13,18 +13,108 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   listener configuration and storage readiness, then exits before starting
   workers or serving traffic.
 
+- Unscoped administrators can read the exact resource and version for a protected
+  offline erasure event at `GET /api/v1/events/{event_uuid}/members`, including
+  after ordinary event retention. Apply the protected membership migration and
+  refresh runtime database grants before serving the route.
+- **Breaking storage SDK 0.20 change.** Implement
+  `AuditEventStorage::read_protected_erasure_membership` on each selectable
+  adapter using the retained erasure authority.
+
+- A filesystem archive transfer can release its producer, capture pin and
+  reservation while the server is running. The published file and primary
+  history remain available. **Breaking storage SDK 0.20 change.** Implement
+  `complete_history_archive_handoff`. Apply the consolidated migration
+  `2026-12-01-000001_archive_history_and_erasure` offline and refresh runtime
+  grants before deploying producers. Once a live completion is recorded,
+  schema recovery requires rolling forward.
+
+- Operators can include the recorded archive inventory for an exact resource
+  version in `hubuum-admin --control-status` with `--archive-copy-target`.
+  The report gives the catalog generation, distinct location count, pending
+  publication count and a fingerprint for detecting changes while reviewing
+  erasure scope. A reserved or interrupted write remains visible until its
+  claim settles, including writes without a catalog entry. An unsettled write
+  blocks archive rewrite planning for its exact version.
+
+- **Breaking storage SDK 0.20 change.** Pass the target version’s fenced copy
+  history to `HistoryArchiveCleanupClaim::from_retained`. Upgrade recovery tools
+  and adapters together. Offline filesystem cleanup preserves a claimed attempt
+  when the version’s catalog, a query pin, or displacement history names it.
+  The claim stays charged for reconciliation.
+
+- **Breaking archive catalog reader change.** Newly published collection
+  descriptors with descriptions of at least 1 MiB include
+  `primary_commitment_v1`. PostgreSQL can then verify the observed primary
+  without transferring the description to the server process. Upgrade archive
+  catalog, query-pin and recovery readers before publishing such versions.
+  Existing descriptors continue to use full-primary verification. Storage
+  adapters with exhaustive matches on `HistoryArchiveInput` must handle the
+  observed-primary and corrupt-primary outcomes.
+- Retained collection history reads now verify the closed primary once and
+  reuse its identity, interval, historical authorization and content digest for
+  later checks. **Breaking persisted archive pin format.** Upgrade processes
+  that reopen query pins before admitting reads that write `verified_primary_v1`.
+  Updated readers also accept existing full-row pins.
+
+- **Breaking storage SDK 0.20 change.** Complete adapters must implement
+  `history_archive_copy_history` for privileged erasure review. This replaces
+  the unreleased `history_archive_pinned_copies` method and metric label.
+  Update draft-branch dashboards to the new label. Query reclamation and catalog
+  replacement preserve the immutable location of each former copy, including
+  copies never held by queries. Pass the resource catalog from the same snapshot
+  to the copy-history constructors. Pass pending publication commitments to
+  `HistoryArchiveCopyHistory::from_sources` from the same snapshot. Operators
+  receive the current generation, current location and all distinct recorded
+  locations. Stop API and worker processes, back up the database, apply
+  `2026-12-01-000001_archive_history_and_erasure`, reconcile grants and start matching
+  writers. Roll forward once displaced locations are recorded. Inventory coverage
+  begins when the migration is installed.
+- Offline control recovery can settle a filesystem archive handoff after the
+  producer stops. It verifies the original published bytes, preserves primary
+  history and records completion before releasing the producer reservation.
+  **Breaking storage adapter change.** Implement `load_history_archive_handoff`
+  and `settle_history_archive_handoff`. Apply the new migration offline and
+  upgrade recovery tools together. A recorded completion requires roll-forward
+  recovery.
+
 - Backup and export downloads include the exact `Content-Length` and an RFC 9530
   SHA-256 `Content-Digest`. Clients can verify the downloaded bytes before using
   a file. Existing backup digest headers remain available.
 
-- The internal collection history service can read exact versions and as-of
-  snapshots from a registered Unix filesystem archive. Set
-  `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM` to its destination UUID and private
-  directory, joined by `=`. Only published copies are readable.
-
 - Task responses include a timestamped progress observation. Clients can
   distinguish waiting for a worker from waiting for a durable continuation and
   see when an active task has a pending cancellation.
+
+- Administrator configuration reports `artifacts.cold_retrieval` as `disabled`.
+  Startup rejects attempts to select an AWS cold retrieval profile through
+  `HUBUUM_ARCHIVE_COLD_RETRIEVAL` or `--archive-cold-retrieval`.
+
+- Offline recovery can release a filesystem archive claim when the producer
+  stopped before its first provider create. The original registered destination
+  records a durable cancellation that also fences late retries.
+  **Breaking recovery compatibility during an interrupted cancellation.**
+  Finish the cancellation with the upgraded recovery binary before restarting
+  older writers.
+
+- The internal collection history service can read exact versions and as-of
+  snapshots from a registered Unix filesystem archive. Set
+  `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM` to its destination UUID and private
+  directory, joined by `=`. Only published copies are readable. Erasure planning
+  verifies each observed copy in its recorded destination before admitting a rewrite.
+
+- **Breaking storage SDK 0.20 change.** Complete adapters must implement
+  `handoff_history_archive`. Deploy the claim-receipt migration and update
+  runtime function grants before running the filesystem producer. A verified
+  archive becomes queryable when its catalog entry and claim receipt commit.
+  The original producer can retry after a lost response. Reconcile committed
+  handoffs before downgrading the schema.
+
+- **Breaking storage SDK 0.20 change.** Complete storage adapters must implement
+  `checkpoint_verified_history_archive` and load the optional verified manifest
+  digest during isolated cleanup. Upgrade adapters and recovery tools together.
+  Filesystem archive staging now retains the original verified output across
+  process death. Reconcile checkpointed claims before downgrading the schema.
 
 - Offline recovery can reconcile an interrupted filesystem archive publication
   against its original private root and committed v2 intent, including a crash
@@ -315,6 +405,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   per-subnet login scopes that would otherwise turn a shared proxy address
   into a deployment-wide lockout.
 
+- PostgreSQL retains the digest and JSON-encoded length of 1–4 MiB collection
+  history descriptions for archive verification. Apply the migration with
+  history writers stopped to backfill existing rows before starting updated
+  readers. Disposable test installations of earlier archive drafts must revert the
+  separate migrations with the old migrator or recreate the test database.
+  Logical restore rebuilds the values from the restored history.
+
+- **Breaking for older PostgreSQL archive readers.** New publications store
+  compact per-resource catalogs with complete version UUIDs and payload digests.
+  Stop old API, worker and recovery binaries, back up the database, apply
+  `2026-12-01-000001_archive_history_and_erasure`, reconcile role grants and
+  deploy matching binaries. Existing JSONB catalogs remain readable. Downgrade
+  requires a pre-upgrade backup once packed rows exist.
+
 - Task submissions use less temporary memory when hashing large JSON requests.
   Existing idempotency keys and stored request hashes continue to work.
 
@@ -331,6 +435,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   64 KiB blocks and a v3 index. Only the fixed-width index is compressed.
   Upgrade every archive reader and recovery tool before publishing v3 segments.
   Readers continue to open the JSON v1 and fixed-width v2 formats.
+
+- Experimental archive erasure can verify the same selected resource version
+  in several published segments. Each physical copy counts toward one shared
+  limit of 1,000 selected frames and 16 MiB before staging a replacement.
 
 - Opening a retained history segment now reuses verified header and footer
   blocks while loading the index. Each new open and each subsequent record
@@ -505,14 +613,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   collection and class selectors. Grant the read actions and parent collection
   scopes required by existing imports before upgrading.
 
-- PostgreSQL object aggregates with computed filters can group matching rows
-  when an earlier object has a large payload that the filter excludes.
+- New online history expiry audit records hash the documented v1 membership
+  bytes. Each copy-removal record identifies the exact version removed from
+  that collection. Older protected intents replay their original audit records.
+  **Breaking control-format change.** Upgrade server writers and recovery tools
+  together before admitting new expiry batches. Older binaries cannot read the
+  new intent encoding field.
+- A filesystem archive producer can retry a committed handoff after later catalog
+  updates if the catalog still contains its verified copy.
+
 - **Breaking request-admission change.** Template export submissions now share
   the deployment, principal, time and byte limits for direct export submissions.
   Handle the documented capacity responses when posting to
   `/api/v1/export-templates/{template_id}/exports`. The worker loads the
   collection's rendering templates once the task starts.
-
 - PostgreSQL now decodes each retained expiry decision once when reconciling
   history exclusions. Admission and restore check the original version, intent
   and interval before adding missing exclusions.
@@ -520,6 +634,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Archive catalog publication rejects a batch that gives one history version
   conflicting formats or locations. Both adapters preserve the previous catalog
   and generation when they reject the batch.
+
+- PostgreSQL object aggregates with computed filters can group matching rows
+  when an earlier object has a large payload that the filter excludes.
 - History recovery rejects missing policy revisions and expiry selections or
   size-pressure observations that cite a policy before it could have existed.
   Policy previews also reject false coverage, repeated versions, and eligibility

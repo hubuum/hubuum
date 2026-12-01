@@ -139,6 +139,13 @@
           "tasks_wait_shape"
         ]
       }
+    },
+    {
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-01-000001_archive_history_and_erasure/up.sql",
+      "sha256": "7ac7515a764c4ebb892620c88ce538a240f461aabf08152711b76de4f05bafc6",
+      "reason": "Earlier readers cannot decode packed catalog rows and earlier writers cannot record displaced immutable locations. Installing the history triggers and backfilling description observations holds a write-conflicting lock until commit. Updated producers and auditors also require the new handoff and protected membership functions.",
+      "upgrade_action": "Stop API, worker and recovery processes, back up PostgreSQL and the matching independent recovery state, apply the migration with hubuum-admin --migrate and reconcile runtime grants before starting matching binaries. Roll forward or restore the matching backups once packed rows, displacement evidence or completed handoffs exist. See docs/history_archive_reads.md and docs/lifecycle_audit_contract.md.",
+      "drop_constraints": {}
     }
   ]
 }

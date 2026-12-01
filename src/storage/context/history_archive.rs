@@ -1,15 +1,85 @@
 use super::*;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity};
 use hubuum_storage_core::{
-    HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
-    HistoryArchiveCatalogGeneration, HistoryArchiveCleanupClaim, HistoryArchiveCleanupRequest,
-    HistoryArchiveCleanupSettlement, HistoryArchiveDescriptor, HistoryArchiveExecutionPermit,
-    HistoryArchivePublicationClaim, HistoryArchivePublicationRequest, HistoryArchiveStorage,
+    ApplicationFence, HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
+    HistoryArchiveCatalogGeneration, HistoryArchiveCatalogHandoff, HistoryArchiveCleanupClaim,
+    HistoryArchiveCleanupRequest, HistoryArchiveCleanupSettlement, HistoryArchiveCopyHistory,
+    HistoryArchiveDescriptor, HistoryArchiveExecutionPermit, HistoryArchiveHandoffSettlement,
+    HistoryArchiveHandoffStatus, HistoryArchiveLiveHandoff, HistoryArchivePublicationClaim,
+    HistoryArchivePublicationRequest, HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint,
+    StorageRecordIdentity,
 };
 use uuid::Uuid;
 
 #[async_trait]
 impl HistoryArchiveStorage for StorageHandle {
+    async fn history_archive_copy_history(
+        &self,
+        target: StorageRecordIdentity,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveCopyHistory, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "history_archive_copy_history",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .history_archive_copy_history(target, fence)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn complete_history_archive_handoff(
+        &self,
+        completion: &HistoryArchiveLiveHandoff,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "complete_history_archive_handoff",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .complete_history_archive_handoff(completion)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn load_history_archive_handoff(
+        &self,
+        request: &HistoryArchiveCleanupRequest,
+    ) -> Result<HistoryArchiveHandoffStatus, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "load_history_archive_handoff",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .load_history_archive_handoff(request)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn settle_history_archive_handoff(
+        &self,
+        settlement: HistoryArchiveHandoffSettlement,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "settle_history_archive_handoff",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .settle_history_archive_handoff(settlement)
+                    .await)
+            },
+        )
+        .await
+    }
     async fn load_history_archive_cleanup(
         &self,
         request: &HistoryArchiveCleanupRequest,
@@ -37,6 +107,38 @@ impl HistoryArchiveStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .settle_history_archive_cleanup(settlement)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn checkpoint_verified_history_archive(
+        &self,
+        checkpoint: HistoryArchiveVerifiedCheckpoint<'_>,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "checkpoint_verified_history_archive",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .checkpoint_verified_history_archive(checkpoint)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn handoff_history_archive(
+        &self,
+        handoff: HistoryArchiveCatalogHandoff<'_>,
+    ) -> Result<HistoryArchiveCatalog, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "handoff_history_archive",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .handoff_history_archive(handoff)
                     .await)
             },
         )

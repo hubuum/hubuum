@@ -1,17 +1,43 @@
 use super::*;
+use hubuum_storage_core::artifacts::ArtifactReference;
+use hubuum_storage_core::{
+    HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
+    HistoryArchiveLiveHandoff, HistoryArchiveRecoveryAttempt, HistoryArchiveRetainedHandoff,
+};
 use serde_json::json;
+
+#[derive(Clone)]
+pub(super) struct RetainedPublication {
+    request: HistoryArchivePublicationRequest,
+    verified_manifest_digest: Option<[u8; 32]>,
+    catalog_generation: Option<HistoryArchiveCatalogGeneration>,
+}
+
+impl RetainedPublication {
+    pub(super) fn manifest(&self) -> &HistoryArchivePublicationManifest {
+        self.request.manifest()
+    }
+}
 
 #[derive(Clone, Default)]
 pub(super) struct MemoryHistoryArchive {
     catalogs: BTreeMap<ResourceIdentity, HistoryArchiveCatalog>,
-    pub(super) claims: BTreeMap<Uuid, HistoryArchivePublicationRequest>,
+    pub(super) claims: BTreeMap<Uuid, RetainedPublication>,
     pub(super) publication_claim_bytes: usize,
+    handoff_records: BTreeMap<Uuid, HistoryArchiveHandoffRecord>,
     captures: BTreeMap<Uuid, HistoryArchiveCapture>,
+    historical: BTreeMap<(ResourceIdentity, VersionIdentity), BTreeSet<ArtifactReference>>,
     staging_bytes: usize,
     capture_reservations: BTreeMap<Uuid, usize>,
 }
 
 impl MemoryHistoryArchive {
+    fn remaining_after_claim(&self, id: Uuid) -> Result<usize, StorageError> {
+        let bytes = self.claims[&id].request.retained_manifest_bytes()?;
+        self.publication_claim_bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| StorageError::unavailable("Archive reservation accounting differs"))
+    }
     pub(super) fn require_no_publication_claim(&self, parent: Uuid) -> Result<(), StorageError> {
         if self.claims.contains_key(&parent) {
             return Err(StorageError::unavailable(
@@ -75,12 +101,8 @@ fn row(entry: &MemoryHistoryEntry) -> Result<Option<HistoryArchiveRow>, StorageE
         "revision":collection.revision().get(), "logical_identity":entry.logical_identity
     })).map(Some)
 }
-fn select(
-    state: &MemoryState,
-    selection: &HistoryArchiveSelection,
-    examined: &mut usize,
-) -> Result<HistoryArchiveInput, StorageError> {
-    if state
+fn expiry_pending(state: &MemoryState, resource: ResourceIdentity) -> bool {
+    state
         .history_lifecycle
         .authority()
         .expiry()
@@ -89,9 +111,16 @@ fn select(
         .flat_map(|intent| intent.manifest().members())
         .any(|member| {
             member.family() == StorageIdentityHistoryKind::Collection
-                && member.target().resource() == selection.resource()
+                && member.target().resource() == resource
         })
-    {
+}
+
+fn select(
+    state: &MemoryState,
+    selection: &HistoryArchiveSelection,
+    examined: &mut usize,
+) -> Result<HistoryArchiveInput, StorageError> {
+    if expiry_pending(state, selection.resource()) {
         return Ok(HistoryArchiveInput::Unavailable);
     }
     if selection.family() != StorageBackupHistorySection::CollectionHistory {
@@ -181,10 +210,49 @@ fn select(
     }))
 }
 
-fn cleanup_claim(
+fn copy_history(
+    state: &MemoryState,
+    target: StorageRecordIdentity,
+    fence: ApplicationFence,
+) -> Result<HistoryArchiveCopyHistory, StorageError> {
+    if state.application_control.fence() != fence {
+        return Err(StorageError::conflict(
+            "Archive pin observation fence changed",
+        ));
+    }
+    let pins = state
+        .history_archive
+        .captures
+        .values()
+        .filter_map(HistoryArchiveCapture::archive)
+        .filter(|descriptor| descriptor.identity() == target)
+        .map(|descriptor| descriptor.location().clone());
+    let reclaimed = state
+        .history_archive
+        .historical
+        .get(&(target.resource(), target.version()))
+        .into_iter()
+        .flatten()
+        .cloned();
+    let empty = HistoryArchiveCatalog::empty(target.resource());
+    let catalog = state
+        .history_archive
+        .catalogs
+        .get(&target.resource())
+        .unwrap_or(&empty);
+    let pending = state
+        .history_archive
+        .claims
+        .values()
+        .filter(|claim| claim.manifest().identity() == target)
+        .map(|claim| claim.request.inventory_commitment());
+    HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)
+}
+
+fn require_archive_recovery(
     state: &MemoryState,
     request: &HistoryArchiveCleanupRequest,
-) -> Result<HistoryArchiveCleanupClaim, StorageError> {
+) -> Result<(), StorageError> {
     if state.application_control.fence() != request.fence()
         || state.application_control.released_revision().is_some()
         || !state.runtime_registrations.is_empty()
@@ -193,11 +261,14 @@ fn cleanup_claim(
             "Offline archive cleanup requires the same quarantined image",
         ));
     }
-    let claim = state
-        .history_archive
-        .claims
-        .get(&request.publication())
-        .ok_or_else(|| StorageError::unavailable("Original archive claim is unavailable"))?;
+    Ok(())
+}
+
+fn retained_capture<'a>(
+    state: &'a MemoryState,
+    request: &HistoryArchiveCleanupRequest,
+    claim: &RetainedPublication,
+) -> Result<(&'a HistoryArchiveCapture, [Uuid; 2]), StorageError> {
     let manifest = claim.manifest();
     let capture = state
         .history_archive
@@ -216,17 +287,222 @@ fn cleanup_claim(
     let ownership = state
         .history_publications
         .isolated_archive_ownership(request, manifest)?;
+    Ok((capture, ownership))
+}
+
+fn cleanup_claim(
+    state: &MemoryState,
+    request: &HistoryArchiveCleanupRequest,
+) -> Result<HistoryArchiveCleanupClaim, StorageError> {
+    require_archive_recovery(state, request)?;
+    let claim = state
+        .history_archive
+        .claims
+        .get(&request.publication())
+        .ok_or_else(|| StorageError::unavailable("Original archive claim is unavailable"))?;
+    if claim.catalog_generation.is_some() {
+        return Err(StorageError::conflict(
+            "Catalogued history requires retained-copy reconciliation",
+        ));
+    }
+    let manifest = claim.manifest();
+    let (capture, ownership) = retained_capture(state, request, claim)?;
     HistoryArchiveCleanupClaim::from_retained(
         request,
         manifest.clone(),
         capture,
-        claim.intent().encoded().to_vec(),
+        claim.request.intent().encoded().to_vec(),
         ownership,
+        claim.verified_manifest_digest,
+        &copy_history(state, manifest.identity(), request.fence())?,
     )
+}
+
+fn handoff_status(
+    state: &MemoryState,
+    request: &HistoryArchiveCleanupRequest,
+) -> Result<HistoryArchiveHandoffStatus, StorageError> {
+    require_archive_recovery(state, request)?;
+    let claim = state.history_archive.claims.get(&request.publication());
+    if let Some(record) = state
+        .history_archive
+        .handoff_records
+        .get(&request.publication())
+    {
+        if claim.is_some() {
+            return Err(StorageError::conflict(
+                "Reconciled archive still has an active claim",
+            ));
+        }
+        record.confirm(request)?;
+        return Ok(HistoryArchiveHandoffStatus::Reconciled);
+    }
+    let Some((claim, generation)) = claim.and_then(|c| c.catalog_generation.map(|g| (c, g))) else {
+        return Ok(HistoryArchiveHandoffStatus::Unrecorded);
+    };
+    let (capture, ownership) = retained_capture(state, request, claim)?;
+    let manifest = claim.manifest();
+    let catalog = state
+        .history_archive
+        .catalogs
+        .get(&manifest.identity().resource())
+        .ok_or_else(|| StorageError::conflict("Published catalog is missing"))?;
+    let attempt = HistoryArchiveRecoveryAttempt::from_retained(
+        request,
+        manifest.clone(),
+        capture,
+        claim.request.intent().encoded().to_vec(),
+        ownership,
+        claim.verified_manifest_digest,
+    )?;
+    let handoff =
+        HistoryArchiveRetainedHandoff::from_catalog(attempt, capture, generation, catalog)?;
+    Ok(HistoryArchiveHandoffStatus::Published(Box::new(handoff)))
+}
+
+fn verify_handoff_source(
+    state: &MemoryState,
+    permit: &HistoryArchiveExecutionPermit,
+    manifest: &HistoryArchivePublicationManifest,
+    descriptor: &HistoryArchiveDescriptor,
+) -> Result<(), StorageError> {
+    let resource = manifest.identity().resource();
+    let capture = state
+        .history_archive
+        .captures
+        .get(&manifest.capture())
+        .ok_or_else(|| StorageError::unavailable("Original archive capture is unavailable"))?;
+    manifest.validate_capture(capture, permit, Utc::now())?;
+    if expiry_pending(state, resource) {
+        return Err(StorageError::conflict(
+            "Archive handoff conflicts with expiry",
+        ));
+    }
+    let selection = HistoryArchiveSelection::new(
+        StorageBackupHistorySection::CollectionHistory,
+        resource,
+        HistoryArchivePoint::Exact {
+            version: manifest.identity().version(),
+        },
+    );
+    let HistoryArchiveInput::Available(row) = select(state, &selection, &mut 0)? else {
+        return Err(StorageError::conflict(
+            "Archive handoff requires the exact retained primary version",
+        ));
+    };
+    if !descriptor.matches_row(&row)? {
+        return Err(StorageError::conflict(
+            "Archive handoff differs from the retained primary version",
+        ));
+    }
+    Ok(())
 }
 
 #[async_trait]
 impl HistoryArchiveStorage for MemoryStorage {
+    async fn history_archive_copy_history(
+        &self,
+        target: StorageRecordIdentity,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveCopyHistory, StorageError> {
+        let state = self.state.read_control().await;
+        copy_history(&state, target, fence)
+    }
+
+    async fn complete_history_archive_handoff(
+        &self,
+        completion: &HistoryArchiveLiveHandoff,
+    ) -> Result<(), StorageError> {
+        let permit = completion.permit();
+        permit.validate_scope(&self.current_execution_scope())?;
+        let manifest = completion.request().manifest();
+        let id = manifest.publication_id();
+        let mut state = match self.state.write_history_archive(permit).await {
+            Ok(state) => state,
+            Err(error) => {
+                let state = self.state.read_control().await;
+                return match state.history_archive.handoff_records.get(&id) {
+                    Some(record) if !state.history_archive.claims.contains_key(&id) => {
+                        record.confirm_live(completion)
+                    }
+                    _ => Err(error),
+                };
+            }
+        };
+        entry(&state, permit)?;
+        let archive = &state.history_archive;
+        let missing =
+            || StorageError::conflict("Original committed archive handoff is unavailable");
+        let recorded = archive
+            .claims
+            .get(&id)
+            .filter(|claim| {
+                &claim.request == completion.request()
+                    && claim.verified_manifest_digest.as_ref()
+                        == Some(completion.descriptor().location().manifest_digest())
+            })
+            .and_then(|claim| claim.catalog_generation)
+            .ok_or_else(missing)?;
+        if archive.handoff_records.contains_key(&id) {
+            return Err(StorageError::conflict(
+                "Archive completion still has an active claim",
+            ));
+        }
+        verify_handoff_source(&state, permit, manifest, completion.descriptor())?;
+        let catalog = archive
+            .catalogs
+            .get(&manifest.identity().resource())
+            .ok_or_else(missing)?;
+        completion.verify_catalog(catalog, recorded)?;
+        let remaining = archive.remaining_after_claim(id)?;
+        let record =
+            state
+                .history_publications
+                .complete_live_archive(completion, recorded, Utc::now())?;
+        state.history_archive.handoff_records.insert(id, record);
+        state.history_archive.claims.remove(&id);
+        state.history_archive.publication_claim_bytes = remaining;
+        Ok(())
+    }
+
+    async fn load_history_archive_handoff(
+        &self,
+        request: &HistoryArchiveCleanupRequest,
+    ) -> Result<HistoryArchiveHandoffStatus, StorageError> {
+        let state = self.state.read_control().await;
+        handoff_status(&state, request)
+    }
+
+    async fn settle_history_archive_handoff(
+        &self,
+        settlement: HistoryArchiveHandoffSettlement,
+    ) -> Result<(), StorageError> {
+        let mut state = self.state.write_control().await;
+        let handoff = settlement.handoff();
+        let request = handoff.attempt().request();
+        let HistoryArchiveHandoffStatus::Published(current) = handoff_status(&state, request)?
+        else {
+            return Err(StorageError::conflict(
+                "Original published handoff is unavailable",
+            ));
+        };
+        if *current != *handoff {
+            return Err(StorageError::conflict(
+                "Archive handoff changed during verification",
+            ));
+        }
+        let id = request.publication();
+        let remaining = state.history_archive.remaining_after_claim(id)?;
+        let record = HistoryArchiveHandoffRecord::from_settlement(&settlement, Utc::now());
+        state
+            .history_publications
+            .settle_isolated_handoff(&settlement)?;
+        state.history_archive.handoff_records.insert(id, record);
+        state.history_archive.claims.remove(&id);
+        state.history_archive.publication_claim_bytes = remaining;
+        Ok(())
+    }
+
     async fn load_history_archive_cleanup(
         &self,
         request: &HistoryArchiveCleanupRequest,
@@ -247,18 +523,107 @@ impl HistoryArchiveStorage for MemoryStorage {
             ));
         }
         let id = claim.request().publication();
-        let bytes = state.history_archive.claims[&id].retained_manifest_bytes()?;
-        let remaining = state
-            .history_archive
-            .publication_claim_bytes
-            .checked_sub(bytes)
-            .ok_or_else(|| StorageError::unavailable("Archive reservation accounting differs"))?;
+        let remaining = state.history_archive.remaining_after_claim(id)?;
         state
             .history_publications
             .settle_isolated_archive(&settlement)?;
         state.history_archive.claims.remove(&id);
         state.history_archive.publication_claim_bytes = remaining;
         Ok(())
+    }
+
+    async fn checkpoint_verified_history_archive(
+        &self,
+        checkpoint: HistoryArchiveVerifiedCheckpoint<'_>,
+    ) -> Result<(), StorageError> {
+        let claim = checkpoint.claim();
+        let permit = claim.permit();
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        let manifest = claim.manifest();
+        let capture = state
+            .history_archive
+            .captures
+            .get(&manifest.capture())
+            .ok_or_else(|| StorageError::unavailable("Original archive capture is unavailable"))?;
+        manifest.validate_capture(capture, permit, Utc::now())?;
+        let current = state
+            .history_archive
+            .catalogs
+            .get(&manifest.identity().resource())
+            .map(HistoryArchiveCatalog::generation)
+            .unwrap_or_default();
+        if current != manifest.generation()
+            || expiry_pending(&state, manifest.identity().resource())
+        {
+            return Err(StorageError::conflict(
+                "Archive catalog or expiry changed before checkpoint",
+            ));
+        }
+        let retained = state
+            .history_archive
+            .claims
+            .get_mut(&permit.producer().parent().id())
+            .filter(|retained| &retained.request == claim.request())
+            .ok_or_else(|| {
+                StorageError::unavailable("Original archive publication claim is unavailable")
+            })?;
+        if retained
+            .verified_manifest_digest
+            .is_some_and(|saved| saved != *checkpoint.manifest_digest())
+        {
+            return Err(StorageError::conflict(
+                "Verified archive checkpoint differs",
+            ));
+        }
+        retained.verified_manifest_digest = Some(*checkpoint.manifest_digest());
+        Ok(())
+    }
+
+    async fn handoff_history_archive(
+        &self,
+        handoff: HistoryArchiveCatalogHandoff<'_>,
+    ) -> Result<HistoryArchiveCatalog, StorageError> {
+        let checkpoint = handoff.checkpoint();
+        let claim = checkpoint.claim();
+        let permit = claim.permit();
+        let manifest = claim.manifest();
+        let resource = manifest.identity().resource();
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        let retained = state
+            .history_archive
+            .claims
+            .get(&manifest.publication_id())
+            .filter(|saved| {
+                &saved.request == claim.request()
+                    && saved.verified_manifest_digest.as_ref() == Some(checkpoint.manifest_digest())
+            })
+            .ok_or_else(|| {
+                StorageError::conflict("Original verified archive claim is unavailable")
+            })?;
+        let recorded = retained.catalog_generation;
+        verify_handoff_source(&state, permit, manifest, handoff.descriptor())?;
+        let current = state
+            .history_archive
+            .catalogs
+            .get(&resource)
+            .cloned()
+            .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
+        let next = handoff.catalog_after(&current, recorded)?;
+        if recorded.is_none() {
+            state
+                .history_archive
+                .claims
+                .get_mut(&manifest.publication_id())
+                .expect("original claim locked")
+                .catalog_generation = Some(next.generation());
+            state
+                .history_archive
+                .catalogs
+                .insert(resource, next.clone());
+        }
+        Ok(next)
     }
 
     async fn claim_history_archive_publication(
@@ -307,7 +672,14 @@ impl HistoryArchiveStorage for MemoryStorage {
             .history_publications
             .claim_archive_producer(permit.producer(), permit.producer().parent().epoch())?;
         state.history_archive.publication_claim_bytes = total;
-        state.history_archive.claims.insert(parent, request.clone());
+        state.history_archive.claims.insert(
+            parent,
+            RetainedPublication {
+                request: request.clone(),
+                verified_manifest_digest: None,
+                catalog_generation: None,
+            },
+        );
         drop(state);
         HistoryArchivePublicationClaim::from_committed(request, permit)
     }
@@ -345,7 +717,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             .get(&resource)
             .cloned()
             .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
-        let next = current.publish(expected, descriptors.clone())?;
+        let publication = current.publication(expected, descriptors.clone())?;
         let mut examined = 0;
         let mut bytes =
             history_archive_encoded_bytes(&descriptors, HISTORY_ARCHIVE_BATCH_BYTES)?.len();
@@ -382,6 +754,15 @@ impl HistoryArchiveStorage for MemoryStorage {
                 ));
             }
         }
+        for (version, location) in publication.displaced() {
+            state
+                .history_archive
+                .historical
+                .entry((resource, *version))
+                .or_default()
+                .insert(location.clone());
+        }
+        let next = publication.into_catalog();
         state
             .history_archive
             .catalogs
@@ -424,6 +805,15 @@ impl HistoryArchiveStorage for MemoryStorage {
             .collect();
         for id in expired {
             if let Some(old) = state.history_archive.captures.remove(&id) {
+                if let Some(descriptor) = old.archive() {
+                    let identity = descriptor.identity();
+                    state
+                        .history_archive
+                        .historical
+                        .entry((identity.resource(), identity.version()))
+                        .or_default()
+                        .insert(descriptor.location().clone());
+                }
                 state.history_archive.staging_bytes -= state
                     .history_archive
                     .capture_reservations

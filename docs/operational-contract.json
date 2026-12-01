@@ -2082,6 +2082,7 @@
             "capture_history_lifecycle",
             "change_event_sink_grant",
             "change_task_hold",
+            "checkpoint_verified_history_archive",
             "claim_event_delivery_batch",
             "claim_event_retention_batch",
             "claim_history_archive_publication",
@@ -2093,6 +2094,7 @@
             "commit_history_lifecycle",
             "commit_task_control",
             "complete_event_retention_batch",
+            "complete_history_archive_handoff",
             "complete_task",
             "count_enabled_event_sinks",
             "create_auth_session",
@@ -2203,12 +2205,14 @@
             "get_user",
             "get_user_by_name",
             "get_user_details",
+            "handoff_history_archive",
             "has_group_collection_permission",
             "has_import_class_relation",
             "has_import_group",
             "has_import_object_relation",
             "history_archive_capture",
             "history_archive_catalog",
+            "history_archive_copy_history",
             "initialize_task_policy",
             "is_authorization_principal_group_member",
             "is_default_admin_bootstrap_required",
@@ -2291,6 +2295,7 @@
             "load_group_member_principals",
             "load_groups_with_collection_permission",
             "load_history_archive_cleanup",
+            "load_history_archive_handoff",
             "load_principal_collection_permissions",
             "load_runtime_settings",
             "load_token_metadata_by_ids",
@@ -2327,6 +2332,7 @@
             "purge_task_details_batch",
             "read_application_control",
             "read_deletion_control",
+            "read_protected_erasure_membership",
             "read_task_control",
             "read_task_receipt_activation",
             "read_task_retention_policy",
@@ -2395,6 +2401,7 @@
             "set_user_password",
             "settle_api_request",
             "settle_history_archive_cleanup",
+            "settle_history_archive_handoff",
             "settle_history_producer",
             "settle_history_publication",
             "stage",
@@ -2597,6 +2604,7 @@
             "capture_history_lifecycle",
             "change_event_sink_grant",
             "change_task_hold",
+            "checkpoint_verified_history_archive",
             "claim_event_delivery_batch",
             "claim_event_retention_batch",
             "claim_history_archive_publication",
@@ -2608,6 +2616,7 @@
             "commit_history_lifecycle",
             "commit_task_control",
             "complete_event_retention_batch",
+            "complete_history_archive_handoff",
             "complete_task",
             "count_enabled_event_sinks",
             "create_auth_session",
@@ -2718,12 +2727,14 @@
             "get_user",
             "get_user_by_name",
             "get_user_details",
+            "handoff_history_archive",
             "has_group_collection_permission",
             "has_import_class_relation",
             "has_import_group",
             "has_import_object_relation",
             "history_archive_capture",
             "history_archive_catalog",
+            "history_archive_copy_history",
             "initialize_task_policy",
             "is_authorization_principal_group_member",
             "is_default_admin_bootstrap_required",
@@ -2806,6 +2817,7 @@
             "load_group_member_principals",
             "load_groups_with_collection_permission",
             "load_history_archive_cleanup",
+            "load_history_archive_handoff",
             "load_principal_collection_permissions",
             "load_runtime_settings",
             "load_token_metadata_by_ids",
@@ -2842,6 +2854,7 @@
             "purge_task_details_batch",
             "read_application_control",
             "read_deletion_control",
+            "read_protected_erasure_membership",
             "read_task_control",
             "read_task_receipt_activation",
             "read_task_retention_policy",
@@ -2910,6 +2923,7 @@
             "set_user_password",
             "settle_api_request",
             "settle_history_archive_cleanup",
+            "settle_history_archive_handoff",
             "settle_history_producer",
             "settle_history_publication",
             "stage",
@@ -3979,6 +3993,30 @@
       ],
       "dynamic_default": null,
       "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "all",
+        "api",
+        "worker"
+      ],
+      "appears_in_running_configuration": true,
+      "source": "server",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_ARCHIVE_COLD_RETRIEVAL",
+      "owner": "exports",
+      "exposure": "public",
+      "value_kind": "enum",
+      "default_is_set": true,
+      "default": [
+        "disabled"
+      ],
+      "dynamic_default": null,
+      "allowed_values": [
+        "disabled"
+      ],
       "minimum": null,
       "maximum": null,
       "runtime_roles": [
@@ -7104,6 +7142,42 @@
       "dynamic_prefix": false
     },
     {
+      "name": "HUBUUM_TEST_DB_PASSWORD",
+      "owner": "operations",
+      "exposure": "secret",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "test"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "process",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_TEST_DB_USER",
+      "owner": "operations",
+      "exposure": "sensitive_metadata",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "test"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "process",
+      "dynamic_prefix": false
+    },
+    {
       "name": "HUBUUM_TEST_HISTORY_QUALIFICATION_REPLICA",
       "owner": "operations",
       "exposure": "public",
@@ -8826,6 +8900,27 @@
           "allowed_values": [
             "full",
             "local"
+          ],
+          "required": false,
+          "conflicts_with": [],
+          "requires": []
+        },
+        {
+          "id": "cold_retrieval",
+          "long": "archive-cold-retrieval",
+          "short": null,
+          "environment": "HUBUUM_ARCHIVE_COLD_RETRIEVAL",
+          "value_kind": "enum",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [
+            "disabled"
+          ],
+          "dynamic_default": null,
+          "allowed_values": [
+            "disabled"
           ],
           "required": false,
           "conflicts_with": [],
@@ -12168,6 +12263,25 @@
           ],
           "requires": [
             "control_checkpoint_key"
+          ]
+        },
+        {
+          "id": "archive_copy_target",
+          "long": "archive-copy-target",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "control_status"
           ]
         },
         {

@@ -590,14 +590,50 @@ The provider ownership/outcome bridge remains required before external effects;
 current claim admission cannot retire its physical obligation. Production remains
 Legacy, and generic expiry remains disabled.
 
+After readback through the original owned filesystem session,
+`HistoryArchiveStorage::checkpoint_verified_history_archive` records the SHA-256 digest of the
+encoded artifact manifest on the same claim. Each attempt, including an
+identical retry, requires the original live producer, capture, deadline and
+catalog generation. A competing digest conflicts. Recovery reconstructs
+the expected artifact reference from this digest and the immutable claim
+location. Claims created before this checkpoint have no verified reference.
+The provider phase, catalog handoff and hot-copy retirement each require
+independent evidence. A recording alone leaves the capture and bytes charged.
+
+`HistoryArchiveStorage::handoff_history_archive` appends one verified filesystem
+location to the captured resource's catalog and records the successor generation
+on the original claim in one transaction. It rechecks the live producer, pinned
+capture, original deadline and primary row under the resource lock. A retry
+requires the receipt on the same claim and its exact catalog member at that
+generation or later. The primary row, capture pin and producer reservation remain live.
+
+`HistoryArchiveStorage::complete_history_archive_handoff` settles a live transfer
+after the issued producer has exited and the filesystem driver has verified its
+published copy. It rechecks the retained primary row and exact catalog member
+under the resource lock. The durable receipt and the release of the original
+parent, child, capture pin and reservation commit together. A retry can confirm
+that receipt using the original ownership and intent commitments.
+
 During isolated offline recovery, `HistoryArchiveStorage::load_history_archive_cleanup`
-reads the original claim and pinned capture under the quarantined application
-fence. Provider I/O runs outside database transactions.
+reads the original claim, pinned capture and target version’s copy history under
+the quarantined application fence. A matching physical identity keeps the claim
+charged, even if the recorded digest differs. Provider I/O runs outside database
+transactions.
 `HistoryArchiveStorage::settle_history_archive_cleanup` locks and compares the
-same claim and retires its reservation, child and parent while unpinning the
-capture in a single transaction. Only an exact physical cleanup receipt for
+same claim, rechecks its copy history and retires its reservation, child and
+parent while unpinning the capture in a single transaction. Only an exact physical cleanup receipt for
 the precommitted filesystem intent permits this transition. Signed reapplication
 checks exposure separately.
+
+For a catalogued publication, `HistoryArchiveStorage::load_history_archive_handoff`
+reads the committed generation, current descriptor and original pinned observation
+under the quarantined application fence. A subsequent catalog generation may still
+contain the exact member. The filesystem issuer verifies its durable published
+state, identity indexes, manifest, every block and the original segment version.
+`HistoryArchiveStorage::settle_history_archive_handoff` rechecks the same
+observation and writes the completion record in the transaction that releases the
+claim, producer, parent and capture pin. A retry under the same isolation domain
+reads the original completion. The primary row and catalogued bytes remain available.
 
 ### Native history-expiry admission
 

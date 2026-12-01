@@ -5,9 +5,9 @@ extending the shared design in [#503](https://github.com/hubuum/hubuum/issues/50
 and public contracts in [#545](https://github.com/hubuum/hubuum/issues/545).
 The proposal is based on server commit `beb37f8a`.
 
-This document specifies future lifecycle behavior. It does not enable a new
-event, endpoint, retention policy, or destructive operation. Feature owners must
-implement and qualify their applicable transitions before advertising support.
+The implemented protected-deletion behavior is described below. Feature owners
+qualify additional transitions, endpoints and retention policies before advertising
+support.
 Consumer review is still required; the review table below records inspected
 source, not consumer approval. Unrelated foundations and task/SSE work can ship
 independently.
@@ -20,8 +20,9 @@ request, access restriction, independent recovery protection, copy removal and
 completion. Their original identities, times and exact membership survive recovery
 through the protected control lineage. This introduces the `lifecycle` catalog
 entity, while subscription creation, updates and test delivery reject it.
-The broader transition catalog, public evidence endpoints and safe sink projection
-below remain proposals requiring their owning implementation and qualification.
+Unscoped administrators can retrieve minimum membership by event UUID after the
+canonical audit row expires. The broader transition catalog, remaining public
+evidence endpoints and sink projection require implementation and qualification.
 
 The audit schema groups the exact updated-action names by family in one anchored
 pattern. Its accepted name/action pairs match the closed catalog; pressure start
@@ -235,6 +236,13 @@ encoded byte count includes the header and final LF. JSON pages are views over
 that complete immutable manifest; a single partial page cannot verify its
 whole-manifest digest. The shared complete two-member example includes the
 matching SHA-256 and length.
+
+Online expiry pins the encoding when admitting a batch. A new removal receipt
+binds its membership to the removed resource/version pair, the historical
+collection and the removal operation. Earlier online intents have no encoding
+field. Recovery reproduces their original sorted JSON batch digests, including
+on a single-copy removal. Those historical digests cannot verify a v1 page.
+Upgrade writers and recovery tools together before admitting a new batch.
 
 ## Atomicity and recovery
 
@@ -494,6 +502,14 @@ Output owned by a capture must retain explicit authorization, retention and reso
 accounting ownership before task details retire. If an adapter cannot transfer
 that ownership, dependent task purge remains blocked. Task expiry cannot erase
 an available capture or refund bytes whose physical cleanup is still pending.
+
+The membership endpoint supports protected offline erasure events. An unscoped
+administrator receives the exact historical collection, resource and version on
+one page, including after the ordinary audit row expires. PostgreSQL rebuilds
+the protected index from the existing authority during migration and updates it
+in the same transaction as each control change. Refresh runtime grants after
+applying `2026-12-01-000001_archive_history_and_erasure`. Online expiry and archive
+membership pages remain pending.
 
 A fully available empty membership page means complete empty evidence. Expired,
 missing, minimized, corrupt, unsupported-format or dependency-incomplete evidence

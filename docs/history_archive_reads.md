@@ -35,6 +35,27 @@ migration history to activate expiry. Rollback conservatively refuses any of the
 lifecycle control, expiry-membership or publication tables, even when empty, as
 well as retained catalog records or query pins.
 
+## PostgreSQL catalog upgrade
+
+Stop older API, worker and recovery processes and take a database backup.
+Apply `2026-12-01-000001_archive_history_and_erasure` as the migrator, reconcile
+runtime grants, and deploy matching readers and publishers. Existing JSONB
+catalogs remain readable. A successful publication normally converts that
+resource's catalog to the packed representation. Catalogs above the packed
+row ceiling use the bounded JSONB representation. Both go through the same
+owner and generation checks.
+
+A packed row contains the resource and generation, version count, compressed
+metadata, and the complete UUID and SHA-256 commitment of each version.
+The database checks that the envelope matches the row and that its declared
+length covers every commitment. The reader reconstructs and validates the full
+logical catalog. The catalog migration does not rewrite existing query captures.
+
+An older reader reports an upgrade error when it encounters a packed row.
+The down migration refuses to proceed while any packed row exists. Roll
+forward, or follow the documented [physical recovery procedure](deletion_recovery.md)
+using the pre-upgrade backup, matching binaries and independent authority.
+
 ## Reading a warm filesystem destination
 
 On Unix, set `--history-archive-filesystem UUID=ABSOLUTE_DIRECTORY` or
@@ -51,7 +72,10 @@ An exact-version or as-of query keeps its selected reader for the life of its
 capture. Reads verify the published manifest and segment against the captured
 reference. A sealed copy returns unavailable coverage even if another store
 holds the same bytes. References to other destination IDs continue to use the
-primary artifact store. The current service still requires the captured primary
+primary artifact store. An erasure plan reads each current and displaced copy
+from the store selected by that exact reference. A failure to verify any
+observed copy prevents admission of the rewrite batch. The current service
+still requires the captured primary
 history row for verification.
 
 ## Catalog and captured inputs
@@ -74,6 +98,55 @@ one bounded statement for candidate selection and canonical collection presence.
 A concurrent hot closure cannot alter the captured row. Catalog replacement
 cannot rebind an admitted pin: the pin retains its original immutable location
 and generation. Publication does not delete or move any artifact or primary row.
+
+For a retained collection read, admission compares the observed closed primary
+with the selected descriptor. If the identity, half-open interval and SHA-256
+commitment match, the query pin records those facts and the historical
+collection ID and name under `hot.verified_primary_v1`. Subsequent permission,
+owner, expiry and read-budget checks reload that small pin. Execution hashes the
+payload from the selected segment before normalizing it, checks the frame's
+identity, interval and dependencies, and reconstructs the original collection.
+An absent or changed primary cannot produce a verified pin. A hot-only query
+retains its original full-row snapshot.
+
+When a new collection descriptor covers a description of at least 1 MiB, it
+also records `primary_commitment_v1`. This commits to the SHA-256 digest of
+the description's UTF-8 bytes and the complete remaining collection payload,
+including historical identity evidence and any additional fields. Publication
+checks both commitments against the original closed row. At read admission
+PostgreSQL returns the description digest, its escaped byte count and the rest
+of the primary from one statement snapshot. Admission charges the original
+encoded row size. Changed data fails verification. The verified archive frame
+still has to match the original full-payload SHA-256 digest before delivery.
+
+For a disposable database provisioned from a draft containing the separate
+archive migrations, recreate the database or use that draft’s migrator to revert
+them in reverse order before applying the combined migration. Preserve retained
+evidence whenever a downgrade guard requires roll-forward recovery.
+
+Apply `2026-12-01-000001_archive_history_and_erasure` before
+starting the updated PostgreSQL reader. The migration scans collection history
+and derives a SHA-256 digest and JSON-encoded byte count for descriptions from
+1 through 4 MiB. The updater selects an offline migration. Stop history writers,
+back up the database, allow time for the scan and backfill, and reconcile role
+grants before restarting the service. Runtime logins have read access under the existing
+history-table grant policy. PostgreSQL updates the facts in the source
+transaction and removes them when the source row is deleted or its description
+leaves that range. A restored history rebuilds them from the restored rows.
+If a matching observation is missing, admission computes both values from
+the primary. For rollback, stop the updated readers. If the archive downgrade guards permit
+reversal, revert the combined migration before restarting the previous readers.
+
+Upgrade catalog, query-pin and recovery readers before publishing large
+descriptions with the added field. Old descriptors take the full-primary path
+without a catalog rewrite. An older reader rejects a descriptor with the new
+field. Preserve the catalog and use a matching reader to recover those entries.
+
+**Query pin compatibility.** Updated readers can reopen full-row and verified
+pins. Upgrade processes that read persisted pins before admitting retained
+queries with the updated service. Older readers reject `verified_primary_v1`.
+If recovery must reopen such a pin, use a matching reader and preserve its
+original ownership and deadline.
 
 Segment work happens after that transaction ends. Readers resolve durable artifact
 publication and verify the trusted manifest, index blocks, selected record and
@@ -122,6 +195,26 @@ not the later durable task-discovery or post-ready availability-window contract.
 PostgreSQL commits each bounded cleanup batch even when admission still lacks
 capacity, so later attempts can reclaim further expired captures.
 
+## Staging a claimed filesystem copy
+
+The internal collection-history producer commits the original capture, execution
+owner, destination, issuer binding and 16 MiB reservation before creating a byte
+attempt. It writes one closed version in 64 KiB blocks. A retry with the same
+live claim can replay matching blocks or independently verify an already sealed
+segment. Verification compares the stored manifest and every block with the
+segment derived from the original capture. The claimed producer retains the format-2
+encoding so a restart can replay a staged block or recover the same verified
+manifest. New unclaimed segments use the compressed format-3 index.
+
+Sealing leaves the primary row authoritative. The archive catalog gains a
+location only through a separate handoff. Process death leaves the reservation
+and capture pin in the recovery ledger. Offline recovery can discard the
+unpublished attempt using its original private root and issuer. Recovery checks
+the target version’s catalog, query pins and previously recorded locations before
+touching the filesystem. A reference to the claimed object version preserves the
+attempt and its reservation, including when the recorded manifest digest differs.
+Settlement checks the references again before it releases ownership.
+
 ## Bounds and remaining qualification
 
 | Input or obligation | Enforced bound |
@@ -152,6 +245,27 @@ P1/P2 performance acceptance. Full 10k/100k catalog allocation, worker RSS,
 constrained profiles, complete pipeline amplification and subset-rewrite costs
 remain unqualified. No cold-provider or source-retirement acceptance is claimed.
 
+A published mixed segment can stage a fresh replacement from exact resource and
+version UUIDs. Before staging, the batch admits up to 1,000 selected frames
+and 16 MiB across all supplied sources. A resource version present at two
+immutable destinations consumes two frame slots and the bytes of both copies.
+The coordinator requires coverage of every selected resource version and
+accepts each published source once. The worker authenticates and decodes
+every frame, including selected frames. Surviving frames retain their original
+bytes. An absent version, a
+survivor depending on a selected version, corruption or a depleted read budget
+stops staging. After a restart the same owned attempt can recover a sealed or
+published replacement. The worker verifies the destination and compares every
+surviving frame with the original source before returning its provider state.
+Mixed and untouched segments can be checked against all versions in the batch.
+When every frame in a segment is selected, the worker verifies the complete
+resource and version UUID in each authenticated frame and returns the original
+artifact reference and selection commitment. This produces no replacement.
+The same 16 MiB selected-frame limit applies before reading the frames.
+The owning operation must account for every source and fence the catalog
+generation before publishing the handoff and retiring the old copy. See the
+[local subset-rewrite measurements](performance/history_segment_prototype.md#local-mixed-segment-rewrite).
+
 Capture staging exhaustion preserves at most 4 KiB of encoded historical
 authorization facts plus fixed original request/fence/lifetime metadata in a
 private validated error proof. Both adapters preserve this proof across their
@@ -160,6 +274,56 @@ and the original registered authority before exposing budget-limited admission; 
 errors do not establish authorized coverage. Error display/debug and transport
 serialization omit these facts. This does not establish a publication fence or
 activate the service alongside retained online expiry.
+
+## Preserving superseded archive locations
+
+Erasure review can look up the immutable version of an artifact that a catalog
+previously named, even when no query ever captured it. Publication records the
+former location and manifest digest with the catalog generation change.
+Replaying a location or rejecting a stale publication adds no evidence. The
+operator lookup returns the current catalog generation and the exact version’s
+active location, together with query pins and references retained after query
+reclamation or catalog replacement. A single snapshot covers all of these reads.
+A relocation appears either before or after its commit, with the corresponding
+set of immutable copies. Physical retirement requires independent evidence.
+
+Rewrite planning observes each selected version at the supplied application fence.
+Versions of one resource must share a catalog generation. The planner groups
+selected frames by immutable artifact before opening an index, charges repeated
+physical copies to the batch, and carries the observed generations forward for
+the catalog handoff. Selected versions with no recorded archive copies still
+participate in dependency checks on surviving frames.
+
+Stop API and worker processes and back up PostgreSQL. Apply
+`2026-12-01-000001_archive_history_and_erasure` with `hubuum-admin --migrate`,
+reconcile runtime grants, and start matching writers. PostgreSQL rejects an unaccounted replacement at commit.
+After the first displaced location is recorded, use roll-forward recovery.
+Earlier catalog replacements cannot be recovered from this migration.
+
+## Publishing a claimed filesystem copy
+
+The filesystem producer reopens the published segment and reads the original
+version by identity before registering the file in the catalog. New captures
+can select that location once the catalog transaction commits. Existing captures
+retain their original inputs. If the transaction rolls back after the file was
+published, the live producer can retry with the same file and claim. After a
+lost commit response, a retry checks the original receipt and returns the current
+catalog if it still contains the verified copy. Moving that version to a different
+file makes the original producer's retry fail. The primary row and the producer's reservation stay in place through handoff.
+
+After handoff, a live transfer waits for its producer task to exit and the
+filesystem driver to verify the complete published copy. The original claim records
+a commitment to the driver’s publication response before I/O. Storage verifies
+that response before it releases the reservation. It also confirms the
+original catalog receipt and current location. One transaction records
+completion, releases the producer and parent, and unpins the capture. A lost
+commit response can be confirmed with the same producer evidence. If the
+transaction fails, the reservation stays available for retry or offline recovery.
+Both the primary version and the published bytes survive completion.
+
+Apply `2026-12-01-000001_archive_history_and_erasure` and refresh runtime function
+grants before starting the updated producer. After the first live completion,
+use roll-forward recovery.
 
 ## Synchronizing runtime migrations
 

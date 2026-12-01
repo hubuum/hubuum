@@ -5,7 +5,7 @@
 //! Retained proof types cross task publication without reconstructing raw metadata.
 
 mod cleanup;
-pub use cleanup::ArtifactCleanupReceipt;
+pub use cleanup::{ArtifactCleanupReceipt, ArtifactPublicationReceipt};
 mod backup;
 pub(crate) use backup::validate_backup_artifacts;
 pub use backup::{
@@ -109,7 +109,7 @@ pub type ArtifactResult<T> = Result<T, ArtifactError>;
 
 /// Retained catalog reference. Readers resolve it against durable publication
 /// state and verify its manifest digest before releasing any bytes.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArtifactReference {
     identity: ArtifactIdentity,
