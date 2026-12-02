@@ -56,6 +56,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   download window. Apply `2026-12-02-000002_archive_task_results` before
   starting these workers. Before downgrading, drain archive-capable workers and
   resolve waiting tasks, retained result copies, receipts and reservations.
+  Terminal task backups omit the archive polling timestamp so backups made
+  before archive waits were introduced still pass restore verification.
 
 - Operators can repeat `--archive-copy-target` with `hubuum-admin --control-status`
   to review up to 1,000 exact versions in one snapshot. The report

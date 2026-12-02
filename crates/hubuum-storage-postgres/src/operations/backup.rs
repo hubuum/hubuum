@@ -377,6 +377,7 @@ fn history_private_fields(section: StorageBackupHistorySection) -> &'static [&'s
             "details_purge_pending",
             "task_checkpoint",
             "wait_token",
+            "archive_wait_started_at",
         ],
         StorageBackupHistorySection::AuditEvents => &["fanout_locked_until", "fanout_claim_token"],
         StorageBackupHistorySection::ImportResults => &["execution_index", "execution_claim_token"],
@@ -1123,6 +1124,27 @@ mod tests {
             "execution_claim_token": "00000000-0000-0000-0000-000000000001"});
         history_row_to_logical(StorageBackupHistorySection::ImportResults, &mut row).unwrap();
         assert_eq!(row, json!({"task_id": 4, "outcome": "succeeded"}));
+    }
+
+    #[test]
+    fn terminal_task_backup_matches_the_row_before_archive_waits_were_added() {
+        let original = json!({"id": 4, "kind": "export", "status": "succeeded"});
+        let mut stored = original.clone();
+        stored["archive_wait_started_at"] = Value::Null;
+        history_row_to_logical(StorageBackupHistorySection::TerminalTasks, &mut stored).unwrap();
+        assert_eq!(stored, original);
+    }
+
+    #[test]
+    fn restore_rejects_an_active_archive_wait_clock_in_terminal_history() {
+        let task = json!({"id": 4, "kind": "archive_query", "status": "succeeded",
+            "archive_wait_started_at": "2026-12-02T00:00:00Z"});
+        let error =
+            history_row_to_postgres(StorageBackupHistorySection::TerminalTasks, task).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            hubuum_storage_core::StorageErrorKind::InvalidInput
+        );
     }
 
     #[rstest]

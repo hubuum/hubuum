@@ -175,7 +175,11 @@ impl StorageBackupRow {
     /// additional information; populated values must never disappear.
     pub fn canonicalize_history(&mut self, section: StorageBackupHistorySection) {
         if section == StorageBackupHistorySection::TerminalTasks {
-            for field in ["retention_policy_revision", "details_expires_at"] {
+            for field in [
+                "retention_policy_revision",
+                "details_expires_at",
+                "archive_wait_started_at",
+            ] {
                 if self.0.get(field).is_some_and(Value::is_null) {
                     self.0.remove(field);
                 }
@@ -552,6 +556,7 @@ mod tests {
             "cancel_requested_by",
             "cancel_reason",
             "execution_deadline_at",
+            "archive_wait_started_at",
             "import_effects_committed_at",
             "remote_dispatched_at",
             "terminal_reason"
