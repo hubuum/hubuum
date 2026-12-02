@@ -40,11 +40,51 @@ use crate::permissions::AppContext;
 use crate::storage::{StorageHandle, storage_handle};
 use crate::traits::AuthzSubject;
 
+/// Authorized status at the time of inspection. No pinned row or provider
+/// ticket leaves the service through this projection.
+pub struct HistoryArchiveRetrievalStatus {
+    capture_id: Uuid,
+    captured_at: DateTime<Utc>,
+    request_expires_at: DateTime<Utc>,
+    source_readable_until: Option<DateTime<Utc>>,
+    state: HistoryArchiveRetrievalState,
+}
+
+impl HistoryArchiveRetrievalStatus {
+    fn from_snapshot(snapshot: &HistoryArchiveRetrievalSnapshot) -> Self {
+        let capture = snapshot.capture();
+        Self {
+            capture_id: capture.id(),
+            captured_at: capture.captured_at(),
+            request_expires_at: capture.available_until(),
+            source_readable_until: snapshot.readable_until(),
+            state: snapshot.state(),
+        }
+    }
+
+    pub const fn capture_id(&self) -> Uuid {
+        self.capture_id
+    }
+    pub const fn captured_at(&self) -> DateTime<Utc> {
+        self.captured_at
+    }
+    pub const fn request_expires_at(&self) -> DateTime<Utc> {
+        self.request_expires_at
+    }
+    /// The current source and temporary-copy cutoffs. A result still requires a verified read.
+    pub const fn source_readable_until(&self) -> Option<DateTime<Utc>> {
+        self.source_readable_until
+    }
+    pub const fn state(&self) -> HistoryArchiveRetrievalState {
+        self.state
+    }
+}
+
 /// The observation describes attached blocks. A completed read carries the
 /// verified row and requires a final authorization before projecting it.
 pub enum HistoryArchiveResumption {
     Observed {
-        state: HistoryArchiveRetrievalState,
+        status: HistoryArchiveRetrievalStatus,
         owner: Box<HistoryArchiveExecutionOwner>,
     },
     Read(Box<HistoryArchiveResult>),
@@ -377,6 +417,27 @@ impl HistoryArchiveQuery {
             })
             .await
     }
+    /// Poll progress without starting a segment read or charging its work, even
+    /// when every attached provider block has become readable.
+    pub async fn retrieval_status<S: AuthzSubject + ?Sized>(
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        id: Uuid,
+        owner: &HistoryArchiveExecutionOwner,
+    ) -> Result<HistoryArchiveRetrievalStatus, ApiError> {
+        let snapshot = Self::authorized_retrieval(
+            context,
+            subject,
+            scopes,
+            id,
+            owner.permit(),
+            HistoryArchiveRetrievalAccess::Inspect,
+        )
+        .await?;
+        Ok(HistoryArchiveRetrievalStatus::from_snapshot(&snapshot))
+    }
+
     /// Read the same principal-owned enrollment with a newly admitted execution.
     /// Current and captured authorization both run before exposing even progress.
     pub async fn resume_retrieval<S: AuthzSubject + ?Sized>(
@@ -397,9 +458,10 @@ impl HistoryArchiveQuery {
             HistoryArchiveRetrievalAccess::Inspect,
         )
         .await?;
-        let Some(horizon) = snapshot.readable_until() else {
+        let status = HistoryArchiveRetrievalStatus::from_snapshot(&snapshot);
+        let Some(horizon) = status.source_readable_until() else {
             return Ok(HistoryArchiveResumption::Observed {
-                state: snapshot.state(),
+                status,
                 owner: Box::new(owner),
             });
         };

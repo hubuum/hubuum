@@ -48,6 +48,11 @@ consumers keep their subscriptions. A different principal sees the same response
 as for an unknown UUID. A pending or withdrawn subscription also fences reads
 through the original handle, including a row prepared before cancellation.
 
+Polling status returns the capture UUID, admission time, request expiry and
+the observed source state. A readable source reports the earlier of request
+expiry and temporary-copy expiry. Polling spends no read budget, even after
+the source becomes readable.
+
 Pending, missing, corrupt and expired temporary copies have distinct internal
 outcomes. Once every attached block is readable, the service reserves 16 MiB
 from the capture's 64-MiB cumulative read budget and reads the pinned segment.

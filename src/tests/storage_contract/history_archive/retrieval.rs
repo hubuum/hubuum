@@ -580,14 +580,14 @@ async fn resumed_consumer_observes_pending_or_unreadable_blocks_without_issuing_
             record_for_consumer(ctx, observed).await;
         }
         let (context, runtime, owner) = replacement_reader(ctx).await;
-        let HistoryArchiveResumption::Observed { state, .. } =
+        let HistoryArchiveResumption::Observed { status, .. } =
             HistoryArchiveQuery::resume_retrieval(&context, &ctx.subject, None, id, owner)
                 .await
                 .unwrap()
         else {
             panic!("issued a provider read")
         };
-        assert_eq!(state, expected);
+        assert_eq!(status.state(), expected);
         let saved = ctx
             .with_archive(ctx.storage.resume_history_archive_retrieval(
                 id,
@@ -621,12 +621,8 @@ async fn withdrawn_consumer_observes_cancellation_without_reading_shared_bytes()
         assert!(matches!(
             HistoryArchiveQuery::resume_retrieval(&context, &ctx.subject, None, query.id(), owner)
                 .await,
-            Ok(
-                crate::services::archive::HistoryArchiveResumption::Observed {
-                    state: HistoryArchiveRetrievalState::Withdrawn,
-                    ..
-                }
-            )
+            Ok(crate::services::archive::HistoryArchiveResumption::Observed { status, .. })
+                if status.state() == HistoryArchiveRetrievalState::Withdrawn
         ));
         ctx.storage.unregister_runtime(runtime).await.unwrap();
     })
@@ -996,6 +992,79 @@ async fn the_original_handle_waits_for_its_pending_provider_without_reserving_a_
             .unwrap()
             .unwrap();
         assert_eq!(pending.capture().reserved_read_bytes(), 0);
+    })
+    .await;
+}
+
+#[rstest]
+#[case::shorter_provider_window(15)]
+#[case::shorter_request_window(120)]
+#[actix_web::test]
+async fn repeated_ready_status_checks_preserve_the_budget_for_a_later_verified_read(
+    #[case] minutes: i64,
+) {
+    use crate::services::archive::HistoryArchiveResumption;
+    with_overflow_backend(async |ctx| {
+        let (source, point) = published(ctx).await;
+        let query = ctx.query(point).await;
+        query
+            .reserve_retrieval(&ctx.context, &ctx.subject, None, block(&source, b"inspect"))
+            .await
+            .unwrap();
+        let id = query.id();
+        drop(query);
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        let inspect =
+            || HistoryArchiveQuery::retrieval_status(&context, &ctx.subject, None, id, &owner);
+        let pending = inspect().await.unwrap();
+        assert_eq!(pending.state(), HistoryArchiveRetrievalState::Waiting);
+        assert_eq!(pending.source_readable_until(), None);
+        let provider_until = chrono::DateTime::from_timestamp(
+            (Utc::now() + TimeDelta::minutes(minutes)).timestamp(),
+            0,
+        )
+        .unwrap();
+        record_for_consumer(
+            ctx,
+            HistoryArchiveRetrievalObservation::Temporary {
+                until: provider_until,
+            },
+        )
+        .await;
+        let expected = pending.request_expires_at().min(provider_until);
+        // Four reads exhaust the capture. A client may check progress more often.
+        for _ in 0..5 {
+            let status = inspect().await.unwrap();
+            assert_eq!(status.capture_id(), id);
+            assert_eq!(status.captured_at(), pending.captured_at());
+            assert_eq!(status.request_expires_at(), pending.request_expires_at());
+            assert_eq!(status.source_readable_until(), Some(expected));
+        }
+        let original = ctx
+            .with_archive(ctx.storage.resume_history_archive_retrieval(
+                id,
+                ctx.principal,
+                HistoryArchiveRetrievalAccess::Inspect,
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(original.capture().reserved_read_bytes(), 0);
+        let HistoryArchiveResumption::Read(read) =
+            HistoryArchiveQuery::resume_retrieval(&context, &ctx.subject, None, id, owner)
+                .await
+                .unwrap()
+        else {
+            panic!("expected a verified row after polling")
+        };
+        let result = read.access(&context, &ctx.subject, None).await.unwrap();
+        assert_eq!(
+            result.row().unwrap().collection().id(),
+            ctx.fixture.collection.id()
+        );
+        assert_eq!(result.available_until(), expected);
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
     })
     .await;
 }
