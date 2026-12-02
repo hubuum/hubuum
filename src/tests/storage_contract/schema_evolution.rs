@@ -14,35 +14,11 @@ struct SchemaFixture {
     backend: StorageHandle,
     resources: BackendObjectFixture,
     _permit: OwnedSemaphorePermit,
-    _exclusive: Option<tokio::sync::MutexGuard<'static, ()>>,
 }
 
 impl SchemaFixture {
     async fn new(kind: StorageBackendKind, documents: Vec<Value>) -> Self {
         Self::with_limits(kind, documents, JsonSchemaLimits::default()).await
-    }
-    /// Keep queued work available to the test's exact claimant while ordinary
-    /// API workers continue polling the shared integration database.
-    async fn without_background_workers(kind: StorageBackendKind, documents: Vec<Value>) -> Self {
-        #[cfg(feature = "integration-test-support")]
-        if kind == StorageBackendKind::Postgres {
-            let permit = postgres_permit().await;
-            let exclusive = crate::test_support::RESTORE_TEST_LOCK.lock().await;
-            let pool = crate::test_support::postgres_test_pool(
-                &crate::test_support::archive_test_runtime_database_url(),
-                4,
-            );
-            let mut fixture = Self::in_environment(
-                BackendTestEnvironment::Postgres { pool },
-                documents,
-                JsonSchemaLimits::default(),
-                permit,
-            )
-            .await;
-            fixture._exclusive = Some(exclusive);
-            return fixture;
-        }
-        Self::new(kind, documents).await
     }
     async fn with_limits(
         kind: StorageBackendKind,
@@ -58,14 +34,6 @@ impl SchemaFixture {
                 pool: pool().get_ref().clone(),
             },
         };
-        Self::in_environment(environment, documents, limits, permit).await
-    }
-    async fn in_environment(
-        environment: BackendTestEnvironment,
-        documents: Vec<Value>,
-        limits: JsonSchemaLimits,
-        permit: OwnedSemaphorePermit,
-    ) -> Self {
         let backend = match &environment {
             BackendTestEnvironment::Memory { .. } => environment.storage(),
             BackendTestEnvironment::Postgres { pool } => StorageHandle::from_registered_backend(
@@ -79,7 +47,6 @@ impl SchemaFixture {
             backend,
             resources,
             _permit: permit,
-            _exclusive: None,
         }
     }
     fn class_id(&self) -> ClassId {
@@ -617,7 +584,7 @@ async fn requeued_schema_deadline_expires_without_another_worker(
 ) {
     use hubuum_storage_core::StorageTaskExecutionAdmission;
     use hubuum_task_core::{TaskExecutionLimit, TaskStopReason};
-    let fixture = SchemaFixture::without_background_workers(backend, vec![json!({})]).await;
+    let fixture = SchemaFixture::new(backend, vec![json!({})]).await;
     let revision = fixture.stage(json!({"type":"object"}), true).await;
     let work = fixture
         .request(revision.reference(), StorageSchemaWorkKind::Impact)
@@ -1449,15 +1416,6 @@ async fn generic_schema_tasks_require_administrator_report_access(
     #[values("member", "administrator", "scoped_administrator")] access: &str,
     #[values(false, true)] delegated: bool,
 ) {
-    // These read tests claim work explicitly; automatic workers would consume
-    // other tests' queued schema fixtures in the shared PostgreSQL database.
-    static WORKER_SETTINGS: std::sync::Once = std::sync::Once::new();
-    WORKER_SETTINGS.call_once(|| {
-        let mut config = crate::tests::integration_test_config().unwrap();
-        config.task_workers = 0;
-        crate::tasks::initialize_task_worker_settings(config.task_worker_settings().unwrap())
-            .unwrap();
-    });
     let admin = access != "member";
     let scoped = access == "scoped_administrator";
     let allowed = admin && !scoped;

@@ -100,10 +100,16 @@ fn task_worker_settings() -> TaskWorkerSettings {
 
 fn configured_task_worker_count() -> usize {
     // Worker counts belong to process startup, even inside a runtime policy scope.
-    TASK_WORKER_SETTINGS.get().map_or_else(
-        || task_worker_settings().worker_count(),
-        |settings| settings.worker_count(),
-    )
+    if let Some(settings) = TASK_WORKER_SETTINGS.get() {
+        return settings.worker_count();
+    }
+    // Library fixtures drive their own claims. A lazy worker would poll the
+    // shared PostgreSQL queue even when the submitting fixture uses memory.
+    if cfg!(test) {
+        0
+    } else {
+        task_worker_settings().worker_count()
+    }
 }
 
 fn configured_task_poll_interval() -> Duration {
@@ -1090,6 +1096,18 @@ mod worker_future_tests {
 
     fn execution_future_size<'a, F: Future>(_: impl FnOnce(&'a ClaimedTask) -> F) -> usize {
         size_of::<F>()
+    }
+
+    #[test]
+    fn submitting_from_a_library_fixture_leaves_its_tasks_for_explicit_workers() {
+        let storage = StorageHandle::memory();
+        let context = AppContext::new(
+            storage.clone(),
+            Arc::new(LocalPermissionBackend::new(storage, "admin".into())),
+        );
+        kick_task_worker(context);
+        assert!(!TASK_WORKER.is_completed());
+        assert!(!TASK_WORKER_LISTENER.is_completed());
     }
 
     #[test]
