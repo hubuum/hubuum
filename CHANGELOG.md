@@ -997,6 +997,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- Update `pin-project-lite` to 0.2.19, which rejects incompatible macro options
+  that could violate Rust's pinning guarantees.
+  [Upstream release notes](https://github.com/taiki-e/pin-project-lite/releases/tag/v0.2.19)
+
 - HTML export output is served with a sandboxed
   `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and
   `Cache-Control: private, no-store`, so template-authored markup cannot run
