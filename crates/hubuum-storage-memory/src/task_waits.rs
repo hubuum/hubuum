@@ -2,14 +2,21 @@
 //! releasing execution capacity. Wake tokens are consumed under the state lock.
 
 use super::*;
+use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalPoll};
 
 impl MemoryStorage {
     pub(super) async fn enter_wait(
         &self,
         request: StorageTaskWaitRequest,
     ) -> Result<StorageTaskWait, StorageError> {
+        let archive = request
+            .archive_source()
+            .map(|(permit, actor)| (permit.clone(), actor));
         let (lease, checkpoint) = request.into_parts();
-        let mut guard = self.state.write().await?;
+        let mut guard = match &archive {
+            Some((permit, _)) => self.state.write_history_archive(permit).await?,
+            None => self.state.write().await?,
+        };
         guard.ensure_task_lease_current(&lease)?;
         let task = guard
             .tasks
@@ -18,13 +25,16 @@ impl MemoryStorage {
             .ok_or_else(invalid_task_lease)?;
         if !matches!(
             task.kind,
-            StorageTaskKind::Export | StorageTaskKind::Backup | StorageTaskKind::HistoryExpiry
+            StorageTaskKind::Export
+                | StorageTaskKind::Backup
+                | StorageTaskKind::HistoryExpiry
+                | StorageTaskKind::ArchiveQuery
         ) || !matches!(
             task.control.phase(),
             StorageTaskExecutionPhase::Uncommitted | StorageTaskExecutionPhase::HistoryAuthority
         ) {
             return Err(StorageError::invalid_input(
-                "Only uncommitted export, backup or checkpointed history expiry tasks may wait",
+                "Only uncommitted export, backup, history expiry or archive query tasks may wait",
             ));
         }
         if task.kind == StorageTaskKind::HistoryExpiry {
@@ -40,6 +50,11 @@ impl MemoryStorage {
                 ));
             }
         }
+        if (task.kind == StorageTaskKind::ArchiveQuery) != archive.is_some() {
+            return Err(StorageError::invalid_input(
+                "Archive wait requires its original provider subscription",
+            ));
+        }
         let now = Utc::now();
         if let Some(reason) = task.control.stop_reason(now) {
             return Err(StorageError::task_stopped(reason));
@@ -48,6 +63,21 @@ impl MemoryStorage {
             return Err(StorageError::conflict(
                 "Task execution requires a pinned deadline before waiting",
             ));
+        }
+        if let Some((permit, actor)) = &archive {
+            let stable = guard.task_identity(lease.task_id())?;
+            checkpoint
+                .validate_archive_retrieval(stable)
+                .map_err(invalid_contract_value)?;
+            guard
+                .resume_archive_on(
+                    Uuid::from_bytes(*stable.as_bytes()),
+                    *actor,
+                    HistoryArchiveRetrievalAccess::Inspect,
+                    permit,
+                )?
+                .ok_or_else(|| StorageError::not_found("Archive task source unavailable"))?
+                .validate_task_wait(lease.task_id())?;
         }
         let event = StorageTaskEventInput::new(
             "waiting",
@@ -73,6 +103,12 @@ impl MemoryStorage {
         task.claim_token = None;
         task.lease_expires_at = None;
         task.updated_at = now;
+        if archive.is_some() {
+            task.archive_wait_started_at = Some(now);
+            state
+                .archive_waits
+                .insert((now, lease.task_id()), token.clone());
+        }
         let waiting = StorageTaskWait::try_new(state.projected_task(lease.task_id())?, token)
             .map_err(invalid_contract_value)?;
         state.account_task_checkpoint(lease.task_id())?;
@@ -103,6 +139,26 @@ impl MemoryStorage {
 }
 
 impl MemoryState {
+    /// Each scheduling pass rechecks at most one durable wait. A replacement
+    /// worker uses the persisted capture and the same cumulative budgets.
+    pub(super) fn resume_due_archive_wait(
+        &mut self,
+        now: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        if let Some((&(parked, id), token)) = self.archive_waits.first_key_value()
+            && parked + HistoryArchiveRetrievalPoll::RECHECK_INTERVAL <= now
+        {
+            if self.tasks.get(&id.id()).is_some_and(|task| {
+                task.kind == StorageTaskKind::ArchiveQuery
+                    && task.status == StorageTaskStatus::Waiting
+                    && task.wait_token.as_ref() == Some(token)
+            }) {
+                self.resume_history_wait_on(id)?;
+            }
+            self.archive_waits.remove(&(parked, id));
+        }
+        Ok(())
+    }
     /// Caller holds the state lock and has matched the current wait ownership.
     pub(super) fn resume_history_wait_on(
         &mut self,
@@ -122,6 +178,9 @@ impl MemoryState {
         }
         self.ensure_task_execution_allowed()?;
         let task = self.tasks.get_mut(&id.id()).expect("matched wait");
+        if let Some(started) = task.archive_wait_started_at.take() {
+            self.archive_waits.remove(&(started, id));
+        }
         task.status = StorageTaskStatus::Queued;
         task.wait_token = None;
         task.updated_at = now;

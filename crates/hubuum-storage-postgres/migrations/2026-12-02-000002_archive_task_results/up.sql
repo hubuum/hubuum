@@ -1,6 +1,36 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '600s';
 
+-- Generic task updates refresh updated_at, including changes to the submitting
+-- credential. The poll clock belongs to a specific fenced wait.
+ALTER TABLE public.tasks ADD COLUMN archive_wait_started_at TIMESTAMP;
+UPDATE public.tasks SET archive_wait_started_at=updated_at
+    WHERE kind='archive_query' AND status='waiting';
+CREATE FUNCTION hubuum_control.clock_archive_task_wait() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $clock$
+BEGIN
+    IF NEW.status <> 'waiting' THEN
+        NEW.archive_wait_started_at := NULL;
+    ELSIF TG_OP='INSERT' OR OLD.wait_token IS DISTINCT FROM NEW.wait_token THEN
+        NEW.archive_wait_started_at := clock_timestamp() AT TIME ZONE 'UTC';
+    END IF;
+    RETURN NEW;
+END $clock$;
+REVOKE ALL ON FUNCTION hubuum_control.clock_archive_task_wait() FROM PUBLIC;
+CREATE TRIGGER clock_archive_task_wait BEFORE INSERT OR UPDATE OF kind,status,wait_token
+    ON public.tasks FOR EACH ROW WHEN (NEW.kind='archive_query')
+    EXECUTE FUNCTION hubuum_control.clock_archive_task_wait();
+CREATE INDEX tasks_due_archive_waits ON public.tasks(archive_wait_started_at,id)
+    WHERE kind='archive_query' AND status='waiting' AND deleted_at IS NULL; -- hubuum-compat: bounded-transactional-index
+ALTER TABLE public.tasks ADD CONSTRAINT archive_wait_original_capture CHECK (
+    ((kind='archive_query' AND status='waiting') = (archive_wait_started_at IS NOT NULL))
+    AND (kind<>'archive_query' OR task_checkpoint IS NULL OR
+    ((logical_identity #>> '{subject,identity,identity}') IS NOT NULL AND task_checkpoint::jsonb =
+      jsonb_build_object('format','hubuum.archive_retrieval','version',1,'data',
+        jsonb_build_object('capture',logical_identity #>> '{subject,identity,identity}'))))
+) NOT VALID;
+ALTER TABLE public.tasks VALIDATE CONSTRAINT archive_wait_original_capture;
+
 -- Keep source identity on the physical reservation. It survives expiry of the
 -- input pin, task deletion and restore. Existing purge budgets charge the row.
 ALTER TABLE public.artifact_task_owners ADD COLUMN archive_resource uuid, ADD COLUMN archive_version uuid,

@@ -1142,6 +1142,7 @@ diesel::table! {
         recovery_unavailable -> Bool,
         task_checkpoint -> Nullable<Text>,
         wait_token -> Nullable<Uuid>,
+        archive_wait_started_at -> Nullable<Timestamp>,
     }
 }
 

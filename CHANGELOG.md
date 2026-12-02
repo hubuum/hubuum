@@ -40,8 +40,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Start the configured result retention window when publication succeeds.
   Implement `history_archive_task_result` to reopen that result for its original
   principal in a later authorized session, including after the staging pin expires.
-  Drain archive-capable workers and
-  resolve retained archive tasks, receipts and reservations before downgrade.
+  Storage adapters handling an archive wait must verify the request's
+  `archive_source()`, original capture, provider subscription and live task
+  lease in the transaction that records the checkpoint and releases the slot.
+  Standard workers can publish directly readable archive results or release
+  their execution slots while awaiting a provider. A replacement worker resumes
+  the original task after a wait or lost lease. Set
+  `HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS` to change the default 48-hour
+  download window. Apply `2026-12-02-000002_archive_task_results` before
+  starting these workers. Before downgrading, drain archive-capable workers and
+  resolve waiting tasks, retained result copies, receipts and reservations.
 
 - Operators can repeat `--archive-copy-target` with `hubuum-admin --control-status`
   to review up to 1,000 exact versions in one snapshot. The report

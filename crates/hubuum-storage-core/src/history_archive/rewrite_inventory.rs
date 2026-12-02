@@ -136,10 +136,18 @@ impl HistoryArchiveRewriteInventory {
         let observations = self.into_review(targets, fence)?;
         if observations
             .iter()
-            .any(|item| !item.pending_publications().is_empty() || !item.result_copies().is_empty())
+            .any(|item| !item.pending_publications().is_empty())
         {
             return Err(StorageError::conflict(
-                "The selected history version has a pending publication or retained task result",
+                "The selected history version has an unsettled archive publication",
+            ));
+        }
+        if observations
+            .iter()
+            .any(|item| !item.result_copies().is_empty())
+        {
+            return Err(StorageError::conflict(
+                "The selected history version has a retained task result",
             ));
         }
         Ok(observations)

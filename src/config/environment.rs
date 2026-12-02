@@ -199,6 +199,7 @@ pub const APP_CONFIG_ENVIRONMENT: &[EnvironmentVariable] = &[
     option!("HUBUUM_EXPORT_MAX_OUTPUT_BYTES", Exports),
     option!("HUBUUM_ARTIFACT_MAX_SPOOL_BYTES", Exports),
     option!("HUBUUM_ARCHIVE_COLD_RETRIEVAL", Exports),
+    option!("HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS", Exports),
     option!("HUBUUM_ARTIFACT_WORKER_RESIDENT_BYTES", Exports),
     option!("HUBUUM_EXPORT_STAGE_TIMEOUT_MS", Exports),
     option!("HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS", Exports),
@@ -411,6 +412,12 @@ macro_rules! configuration_bound {
 /// Runtime validation and the generated operational contract consume these
 /// same entries, including the accessor for the value being validated.
 pub(crate) const CONFIGURATION_BOUNDS: &[ConfigurationBound] = &[
+    ConfigurationBound {
+        name: "HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS",
+        minimum: Some(1),
+        maximum: Some(chrono::Duration::MAX.num_seconds()),
+        value: |config| config.artifacts.archive_result_retention_seconds as i128,
+    },
     ConfigurationBound {
         name: "HUBUUM_ARTIFACT_MAX_SPOOL_BYTES",
         minimum: Some(1),

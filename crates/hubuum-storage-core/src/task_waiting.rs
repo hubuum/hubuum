@@ -7,12 +7,15 @@
 use std::fmt;
 
 use hubuum_budget::{ByteLimit, LimitedWriter};
-use hubuum_domain::TaskId;
+use hubuum_domain::{PrincipalIdentity, TaskId, TaskIdentity};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{StorageTask, StorageTaskLease, StorageTaskStatus, StorageValidationError};
+use crate::{
+    HistoryArchiveExecutionPermit, StorageTask, StorageTaskLease, StorageTaskStatus,
+    StorageValidationError,
+};
 
 /// A versioned, bounded checkpoint whose encoded bytes count as resident input.
 #[derive(Clone, PartialEq)]
@@ -33,6 +36,29 @@ struct CheckpointWire<T> {
 
 impl StorageTaskCheckpoint {
     pub const MAX_BYTES: usize = 64 * 1024;
+
+    /// The archive capture has the task's stable identity. Its original source,
+    /// authorizations and byte accounting remain in the capture and retrieval ledger.
+    pub fn archive_retrieval(task: TaskIdentity) -> Self {
+        Self::try_new(
+            "hubuum.archive_retrieval",
+            1,
+            serde_json::json!({ "capture": task }),
+        )
+        .expect("a typed task identity produces a bounded checkpoint")
+    }
+
+    pub fn validate_archive_retrieval(
+        &self,
+        task: TaskIdentity,
+    ) -> Result<(), StorageValidationError> {
+        if self != &Self::archive_retrieval(task) {
+            return Err(StorageValidationError::invalid(
+                "Archive wait must identify the original capture with a supported checkpoint",
+            ));
+        }
+        Ok(())
+    }
 
     pub fn try_new(
         format: impl Into<String>,
@@ -165,12 +191,36 @@ impl fmt::Debug for StorageTaskWaitToken {
 pub struct StorageTaskWaitRequest {
     lease: StorageTaskLease,
     checkpoint: StorageTaskCheckpoint,
+    archive: Option<Box<(HistoryArchiveExecutionPermit, PrincipalIdentity)>>,
 }
 
 impl StorageTaskWaitRequest {
     #[must_use]
     pub const fn new(lease: StorageTaskLease, checkpoint: StorageTaskCheckpoint) -> Self {
-        Self { lease, checkpoint }
+        Self {
+            lease,
+            checkpoint,
+            archive: None,
+        }
+    }
+    /// A worker parking an archive read must prove its live subscription in the
+    /// same transaction that releases its execution lease.
+    pub fn archive_retrieval(
+        lease: StorageTaskLease,
+        capture: TaskIdentity,
+        actor: PrincipalIdentity,
+        permit: HistoryArchiveExecutionPermit,
+    ) -> Self {
+        Self {
+            lease,
+            checkpoint: StorageTaskCheckpoint::archive_retrieval(capture),
+            archive: Some(Box::new((permit, actor))),
+        }
+    }
+    pub fn archive_source(&self) -> Option<(&HistoryArchiveExecutionPermit, PrincipalIdentity)> {
+        self.archive
+            .as_deref()
+            .map(|(permit, actor)| (permit, *actor))
     }
     #[must_use]
     pub const fn lease(&self) -> &StorageTaskLease {

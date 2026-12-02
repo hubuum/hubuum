@@ -2,8 +2,10 @@
 //! own a registered Legacy runtime; this module never advertises online expiry.
 mod output;
 mod submission;
+mod worker;
 pub use output::{ArchiveTaskDownload, StagedArchiveTaskResult};
 pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
+pub(crate) use worker::execute_task;
 
 #[cfg(unix)]
 mod publication;
@@ -558,7 +560,6 @@ impl HistoryArchiveQuery {
         id: Uuid,
         owner: HistoryArchiveExecutionOwner,
     ) -> Result<HistoryArchiveResumption, ApiError> {
-        let storage = storage_handle(context);
         let permit = owner.permit().clone();
         let snapshot = Self::authorized_retrieval(
             context,
@@ -576,15 +577,28 @@ impl HistoryArchiveQuery {
                 owner: Box::new(owner),
             });
         };
+        let read =
+            Self::prepare_retrieved(context, subject, scopes, owner, &snapshot, horizon).await?;
+        Ok(HistoryArchiveResumption::Read(Box::new(read)))
+    }
+
+    async fn prepare_retrieved<S: AuthzSubject + ?Sized>(
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        owner: HistoryArchiveExecutionOwner,
+        snapshot: &HistoryArchiveRetrievalSnapshot,
+        horizon: DateTime<Utc>,
+    ) -> Result<HistoryArchiveResult, ApiError> {
         let capture = snapshot.capture();
         let query = Self {
-            id,
+            id: capture.id(),
             principal: capture.principal(),
             collection: snapshot.collection(),
             resource: capture.selection().resource(),
-            permit,
+            permit: owner.permit().clone(),
             owner,
-            storage,
+            storage: storage_handle(context),
             read_window: Some(
                 if snapshot.state() == HistoryArchiveRetrievalState::Preparing {
                     ArchiveReadWindow::Direct(horizon)
@@ -598,9 +612,7 @@ impl HistoryArchiveQuery {
                     .for_reference(descriptor.location())
             }),
         };
-        Ok(HistoryArchiveResumption::Read(Box::new(
-            query.execute(context, subject, scopes).await?,
-        )))
+        query.execute(context, subject, scopes).await
     }
 
     /// Cancel only this principal's subscription using a current registered execution.
@@ -639,9 +651,10 @@ impl HistoryArchiveQuery {
     ) -> Result<HistoryArchiveRetrievalSnapshot, ApiError> {
         let storage = storage_handle(context);
         let scope = permit.reenter_scope(&storage.current_execution_scope())?;
+        let subject = subject.validated_principal_id()?;
         storage
-            .run_in_scope(scope, async {
-                let actor = principal(context, subject).await?;
+            .run_in_scope_send(scope, async {
+                let actor = principal(context, &subject).await?;
                 let absent = || ApiError::NotFound("History request unavailable".into());
                 let lookup =
                     |mode| storage.resume_history_archive_retrieval(id, actor, mode, permit);
@@ -650,7 +663,7 @@ impl HistoryArchiveQuery {
                     .ok_or_else(absent)?;
                 authorize_capture(
                     context,
-                    subject,
+                    &subject,
                     scopes,
                     observed.collection(),
                     observed.capture(),
@@ -663,7 +676,7 @@ impl HistoryArchiveQuery {
                         "Cancel this archive query through its task".into(),
                     ));
                 }
-                if principal(context, subject).await? != actor {
+                if principal(context, &subject).await? != actor {
                     return Err(absent());
                 }
                 lookup(access).await?.ok_or_else(absent)

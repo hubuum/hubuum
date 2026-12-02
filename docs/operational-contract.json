@@ -4060,6 +4060,28 @@
       "dynamic_prefix": false
     },
     {
+      "name": "HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS",
+      "owner": "exports",
+      "exposure": "public",
+      "value_kind": "integer",
+      "default_is_set": true,
+      "default": [
+        "172800"
+      ],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": 1,
+      "maximum": 9223372036854775,
+      "runtime_roles": [
+        "all",
+        "api",
+        "worker"
+      ],
+      "appears_in_running_configuration": true,
+      "source": "server",
+      "dynamic_prefix": false
+    },
+    {
       "name": "HUBUUM_ARCHIVE_TEST_DATABASE_URL",
       "owner": "operations",
       "exposure": "secret",
@@ -8971,6 +8993,25 @@
           "allowed_values": [
             "disabled"
           ],
+          "required": false,
+          "conflicts_with": [],
+          "requires": []
+        },
+        {
+          "id": "archive_result_retention_seconds",
+          "long": "archive-result-retention-seconds",
+          "short": null,
+          "environment": "HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS",
+          "value_kind": "integer",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [
+            "172800"
+          ],
+          "dynamic_default": null,
+          "allowed_values": [],
           "required": false,
           "conflicts_with": [],
           "requires": []

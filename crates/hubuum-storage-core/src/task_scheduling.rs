@@ -29,9 +29,21 @@ pub struct TaskWorkerKinds(u16);
 
 impl TaskWorkerKinds {
     pub const ALL: Self = Self((1 << StorageTaskKind::ALL.len()) - 1);
-    /// Production workers currently execute the original seven task kinds.
-    /// History expiry and archive queries have separately qualified execution paths.
-    pub const STANDARD: Self = Self(127);
+    /// Kinds with a registered handler in the standard worker.
+    pub const STANDARD: Self = {
+        use StorageTaskKind::*;
+        let mut bits = 0;
+        let mut index = 0;
+        while index < StorageTaskKind::ALL.len() {
+            match StorageTaskKind::ALL[index] {
+                Import | Export | Backup | Reindex | RemoteCall | SchemaValidation
+                | SchemaProfiling | ArchiveQuery => bits |= 1 << index,
+                HistoryExpiry => {}
+            }
+            index += 1;
+        }
+        Self(bits)
+    };
 
     pub fn new(kinds: &[StorageTaskKind]) -> Result<Self, StorageValidationError> {
         if kinds.is_empty() {

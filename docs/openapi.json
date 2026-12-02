@@ -29940,6 +29940,13 @@
         "type": "object",
         "description": "Operational admission limits. Retained manifests use a stable format ceiling,\nso lowering these limits never changes which existing outputs can be read.",
         "properties": {
+          "archive_result_retention_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long a verified archive task result remains available after publication.",
+            "default": 172800,
+            "minimum": 0
+          },
           "cold_retrieval": {
             "$ref": "#/components/schemas/ArchiveColdRetrieval",
             "description": "Select the archive cold retrieval mode. This release supports only disabled.",

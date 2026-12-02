@@ -147,6 +147,9 @@ pub async fn claim_next_task(
             if !maintenance_is_normal(connection).await? {
                 return Ok(None);
             }
+            if request.kinds().contains(StorageTaskKind::ArchiveQuery) {
+                super::task_control::resume_due_archive_wait(connection).await?;
+            }
             let worker =
                 Uuid::parse_str(&request.worker().as_string()).expect("typed worker identity");
             let supported: Vec<_> = request
@@ -348,9 +351,9 @@ pub async fn recover_expired_task_leases(
                     recovered.push(super::task_control::finish_stopped_on(connection, stale_task, reason, &provenance).await?);
                     continue;
                 }
-                if stale_task.status != "queued" && (kind == StorageTaskKind::HistoryExpiry || (kind == StorageTaskKind::SchemaValidation && diesel::select(diesel::dsl::exists(crate::schema::schema_validation_work::table.filter(crate::schema::schema_validation_work::task_id.eq(stale_task.id)))).get_result::<bool>(connection).await?)) {
+                if stale_task.status != "queued" && (matches!(kind, StorageTaskKind::HistoryExpiry | StorageTaskKind::ArchiveQuery) || (kind == StorageTaskKind::SchemaValidation && diesel::select(diesel::dsl::exists(crate::schema::schema_validation_work::table.filter(crate::schema::schema_validation_work::task_id.eq(stale_task.id)))).get_result::<bool>(connection).await?)) {
                     append_task_lifecycle_event(connection, &stale_task,
-                        StorageTaskEventInput::new("queued", "Internal work resumed from durable checkpoint after lease expiry"),
+                        StorageTaskEventInput::new("queued", "Work requeued after lease expiry using its durable task state"),
                         &system_provenance(&stale_task)?).await?;
                     let row = diesel::update(tasks::tasks.filter(tasks::id.eq(stale_task.id))).set((
                         tasks::status.eq("queued"), tasks::lease_token.eq::<Option<Uuid>>(None),

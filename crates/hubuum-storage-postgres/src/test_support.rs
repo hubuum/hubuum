@@ -1548,6 +1548,41 @@ impl IsolatedRestoreTarget {
     }
 }
 
+/// Move one existing, lease-free archive wait past the scheduler's due time.
+/// Only the task's age changes. The fixture must obtain readiness from the
+/// provider observation path and a fresh claim through the regular scheduler.
+pub async fn age_isolated_archive_wait(
+    pool: &PostgresPool,
+    target: &IsolatedRestoreTarget,
+    identity: hubuum_domain::TaskIdentity,
+) -> Result<(), PostgresStorageError> {
+    crate::with_transaction(pool, async |connection| {
+        target.validate_connection(connection).await?;
+        if database_role_tests_enabled() {
+            diesel::sql_query("SELECT set_config('role', $1, true)")
+                .bind::<Text, _>(integration_test_database_roles().owner().as_str())
+                .execute(connection)
+                .await?;
+        }
+        let changed = diesel::sql_query(
+            "UPDATE public.tasks SET archive_wait_started_at=archive_wait_started_at-interval '25 hours'
+             WHERE logical_identity #>> '{subject,identity,identity}'=$1
+                AND kind='archive_query' AND status='waiting' AND wait_token IS NOT NULL
+                AND lease_token IS NULL AND deleted_at IS NULL",
+        )
+        .bind::<Text, _>(uuid::Uuid::from_bytes(*identity.as_bytes()).to_string())
+        .execute(connection)
+        .await?;
+        if changed != 1 {
+            return Err(PostgresStorageError::invalid_input(
+                "Expected one parked archive task",
+            ));
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Fill the isolated capture ledger with charged metadata. Two 16-pin batches
 /// have different, ordered charges: the first frees just 16 bytes (too little
 /// for even an empty capture), the second frees another 64 KiB.

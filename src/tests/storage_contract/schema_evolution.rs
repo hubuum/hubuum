@@ -34,6 +34,14 @@ impl SchemaFixture {
                 pool: pool().get_ref().clone(),
             },
         };
+        Self::in_environment(environment, documents, limits, permit).await
+    }
+    async fn in_environment(
+        environment: BackendTestEnvironment,
+        documents: Vec<Value>,
+        limits: JsonSchemaLimits,
+        permit: OwnedSemaphorePermit,
+    ) -> Self {
         let backend = match &environment {
             BackendTestEnvironment::Memory { .. } => environment.storage(),
             BackendTestEnvironment::Postgres { pool } => StorageHandle::from_registered_backend(
@@ -584,7 +592,29 @@ async fn requeued_schema_deadline_expires_without_another_worker(
 ) {
     use hubuum_storage_core::StorageTaskExecutionAdmission;
     use hubuum_task_core::{TaskExecutionLimit, TaskStopReason};
-    let fixture = SchemaFixture::new(backend, vec![json!({})]).await;
+    // A queued schema task is eligible for every normal worker. Keep the
+    // no-worker interval independent of unrelated API tests that start one.
+    #[cfg(feature = "integration-test-support")]
+    let _exclusive;
+    let fixture = match backend {
+        #[cfg(feature = "integration-test-support")]
+        StorageBackendKind::Postgres => {
+            let permit = postgres_permit().await;
+            _exclusive = crate::test_support::RESTORE_TEST_LOCK.lock().await;
+            let pool = crate::test_support::postgres_test_pool(
+                &crate::test_support::archive_test_runtime_database_url(),
+                4,
+            );
+            SchemaFixture::in_environment(
+                BackendTestEnvironment::Postgres { pool },
+                vec![json!({})],
+                JsonSchemaLimits::default(),
+                permit,
+            )
+            .await
+        }
+        _ => SchemaFixture::new(backend, vec![json!({})]).await,
+    };
     let revision = fixture.stage(json!({"type":"object"}), true).await;
     let work = fixture
         .request(revision.reference(), StorageSchemaWorkKind::Impact)

@@ -311,6 +311,14 @@ pub(crate) async fn qualify_history_expiry_iteration(
     .await
 }
 
+#[cfg(all(test, feature = "integration-test-support"))]
+pub(crate) async fn run_standard_iteration_for_test(
+    context: &AppContext,
+    worker: TaskWorkerId,
+) -> Result<bool, ApiError> {
+    process_one_task_with_settings(context, worker, None, &configured_backup_settings()).await
+}
+
 async fn process_one_task_with_settings(
     context: &AppContext,
     worker: TaskWorkerId,
@@ -969,7 +977,7 @@ async fn process_claimed_task(
     if task_kind == TaskKind::HistoryExpiry {
         return crate::services::deletion_recovery::history_expiry::execute(context, task).await;
     }
-    if task.checkpoint.is_some() {
+    if task.checkpoint.is_some() && task_kind != TaskKind::ArchiveQuery {
         return Err(ApiError::BadRequest(
             "This worker does not support the task's stored checkpoint".to_string(),
         ));
@@ -1040,9 +1048,12 @@ async fn dispatch_claimed_task(
     );
 
     match task_kind {
-        TaskKind::ArchiveQuery => Err(ApiError::ServiceUnavailable(
-            "Archive query execution is unavailable on this worker".into(),
-        )),
+        TaskKind::ArchiveQuery => {
+            Box::pin(crate::services::archive::execute_task(
+                context, &principal, scopes, task,
+            ))
+            .await
+        }
         TaskKind::SchemaProfiling => {
             crate::services::schema_profiling::execute(context, task, &principal, scopes).await
         }

@@ -569,6 +569,9 @@ impl TaskExecutionStorage for MemoryStorage {
         }
         state.task_capacity = state.task_accounting_snapshot()?;
         let now = Utc::now();
+        if request.kinds().contains(StorageTaskKind::ArchiveQuery) {
+            state.resume_due_archive_wait(now)?;
+        }
         let Some(selection) = state.select_scheduled_task(request, now)? else {
             return Ok(None);
         };
@@ -699,6 +702,7 @@ impl TaskExecutionStorage for MemoryStorage {
                 .expect("selected task remains present");
             if (task.kind == StorageTaskKind::SchemaValidation && has_schema_work)
                 || task.kind == StorageTaskKind::HistoryExpiry
+                || task.kind == StorageTaskKind::ArchiveQuery
             {
                 task.status = StorageTaskStatus::Queued;
                 task.lease_expires_at = None;
@@ -709,7 +713,7 @@ impl TaskExecutionStorage for MemoryStorage {
                     task_id,
                     StorageTaskEventInput::new(
                         "queued",
-                        "Internal work resumed from durable checkpoint after lease expiry",
+                        "Work requeued after lease expiry using its durable task state",
                     ),
                 )?;
                 continue;
@@ -1827,6 +1831,7 @@ impl MemoryState {
         let record = MemoryTaskRecord {
             checkpoint: None,
             wait_token: None,
+            archive_wait_started_at: None,
             control: StorageTaskControl::new(request.kind()),
             id,
             kind: request.kind(),

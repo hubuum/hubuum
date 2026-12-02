@@ -798,7 +798,10 @@ impl StorageTaskBuilder {
         if self.task.checkpoint.is_some()
             && (!matches!(
                 self.task.kind,
-                StorageTaskKind::Export | StorageTaskKind::Backup | StorageTaskKind::HistoryExpiry
+                StorageTaskKind::Export
+                    | StorageTaskKind::Backup
+                    | StorageTaskKind::HistoryExpiry
+                    | StorageTaskKind::ArchiveQuery
             ) || self.task.status.is_terminal()
                 || self.task.started_at.is_none()
                 || self.task.attempt_count == 0
@@ -810,7 +813,7 @@ impl StorageTaskBuilder {
                 ))
         {
             return Err(StorageValidationError::invalid(
-                "A checkpoint requires a started export, backup or history expiry task with its original deadline and supported execution phase",
+                "A checkpoint requires a started export, backup, history expiry or archive query task with its original deadline and supported execution phase",
             ));
         }
         if self.task.updated_at < self.task.created_at {
@@ -864,14 +867,15 @@ impl StorageTaskBuilder {
         }
         let lifecycle_is_consistent = match self.task.status {
             StorageTaskStatus::Queued => {
-                // Durable schema and reindex work can retain its original start
-                // timestamp while awaiting a replacement claim after recovery.
+                // Resumable work retains its original start while awaiting a
+                // replacement claim after recovery.
                 (self.task.started_at.is_none()
                     || (matches!(
                         self.task.kind,
                         StorageTaskKind::SchemaValidation
                             | StorageTaskKind::Reindex
                             | StorageTaskKind::HistoryExpiry
+                            | StorageTaskKind::ArchiveQuery
                     ) && self.task.attempt_count > 0)
                     || self.task.checkpoint.is_some())
                     && self.task.finished_at.is_none()

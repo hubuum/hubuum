@@ -3,8 +3,9 @@
 This internal service slice of [#514](https://github.com/hubuum/hubuum/issues/514)
 persists catalogs and query captures in both complete storage adapters. It builds
 on the retained [segment format](performance/history_segment_prototype.md).
-Public archive tasks/routes, primary-copy retirement, production AWS cold
-retrieval and predicate search remain disabled.
+The standard worker handles admitted collection archive tasks. Public submission
+and download routes, primary-copy retirement, production AWS cold retrieval and
+predicate search are still pending.
 
 ## Supported mode
 
@@ -61,7 +62,17 @@ segment read spends the original capture's budget. Cancelling the task or
 revoking collection access prevents delivery even after preparation. Task
 cancellation also releases that task's provider subscriptions. Another request
 for the same block keeps its subscription and the shared physical charge. The
-public submission route and standard production worker are still pending.
+public submission route is still pending.
+
+The standard worker processes directly readable sources in its first claim.
+When the provider is still preparing a copy, storage rechecks the original
+subscription and task lease before recording a wait. This releases the
+execution slot and preserves the task UUID, source pin, original deadline and
+cumulative charges. A replacement worker can resume a wait fifteen minutes
+after it was recorded. Later changes to the task or submitting credential
+preserve that clock. Each scheduling pass considers one due wait and uses normal task
+scheduling for its next claim. A lost execution lease also returns the
+original archive task to the queue.
 
 A worker holding the task lease can stage the prepared result in the primary
 artifact store. It reserves space before encoding the collection's public fields,
@@ -71,7 +82,9 @@ reads its blocks back to verify the digest, then rechecks access to the captured
 source. Staging uses the input deadline. Publication checks the original source
 and worker lease again, then records the verified artifact, its expiry and the
 successful task event in one transaction. The result has its own retention
-window starting at publication. The worker releases its source reader after
+window starting at publication. Set `HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS`
+to change that window. Its default is 172800 seconds (48 hours).
+The worker releases its source reader after
 the read task has joined and the artifact store has confirmed publication or
 accepted cleanup of the staging attempt. If cleanup is unconfirmed, the
 reader remains registered. A new authorized session can read the verified
@@ -82,12 +95,14 @@ the verified bytes. Its physical copy stays in the source version's
 erasure inventory until cleanup removes the bytes.
 
 Stop API, worker and recovery processes before installing
-`2026-12-02-000001_archive_retrieval`. Back up the database and matching
+`2026-12-02-000001_archive_retrieval` and
+`2026-12-02-000002_archive_task_results`. Back up the database and matching
 independent recovery state, run `hubuum-admin --migrate`, reconcile runtime
 grants, and deploy matching binaries. Earlier processes expect the eight-kind
 task policy. The new class inherits the existing export limits and scheduler
-weight. Downgrade requires drained archive-capable workers and settlement of
-retained archive tasks, accounting, receipts and physical retrieval obligations.
+weight. Before downgrading, drain archive-capable workers, finish or cancel
+tasks with a saved archive checkpoint, clean up retained result copies, and
+settle outstanding accounting, receipts and physical retrieval obligations.
 
 ## Reopening an attached retrieval
 
