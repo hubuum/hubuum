@@ -11,7 +11,7 @@ mod reapplication;
 mod repository;
 mod status;
 pub(crate) use reapplication::reapply;
-pub(crate) use status::status;
+pub(crate) use status::{erasure_receipt, status};
 mod task_admin;
 mod task_key;
 mod task_receipts;

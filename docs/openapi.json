@@ -25595,6 +25595,126 @@
         ]
       }
     },
+    "/api/v1/lifecycle-receipts/{receipt_uuid}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Api V1 Lifecycle Receipts By Receipt Uuid",
+        "description": "Auto-generated documentation for GET /api/v1/lifecycle-receipts/{receipt_uuid}.",
+        "operationId": "getApiV1LifecycleReceiptsByReceiptUuid",
+        "parameters": [
+          {
+            "name": "receipt_uuid",
+            "in": "path",
+            "description": "Original offline erasure intent UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Retention-independent status of the declared managed copies",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErasureReceipt"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No visible erasure receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Independent recovery evidence is unavailable or requires recovery Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/relations/classes": {
       "get": {
         "tags": [
@@ -31755,6 +31875,116 @@
             "$ref": "#/components/schemas/Collection"
           }
         }
+      },
+      "ErasureReceipt": {
+        "type": "object",
+        "required": [
+          "receipt_uuid",
+          "generation",
+          "scope",
+          "unmanaged_exports_covered",
+          "application_access_restricted",
+          "recovery_protection",
+          "pending_copies",
+          "blocked_copies",
+          "unbound_copies",
+          "recorded_removed_copies",
+          "confirmed_managed_scope_completion",
+          "next_action"
+        ],
+        "properties": {
+          "application_access_restricted": {
+            "type": "boolean",
+            "description": "Whole-application quarantine as observed at lookup time."
+          },
+          "blocked_copies": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "confirmed_managed_scope_completion": {
+            "type": "boolean",
+            "description": "Covers only the copy obligations recorded in this intent."
+          },
+          "generation": {
+            "type": "string",
+            "description": "Original positive deletion generation, encoded losslessly for clients.",
+            "maxLength": 19,
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "membership": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ErasureReceiptMembership",
+                "description": "Older intents may predate audited membership."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_action": {
+            "$ref": "#/components/schemas/NextAction"
+          },
+          "pending_copies": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "receipt_uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "recorded_removed_copies": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "recovery_protection": {
+            "$ref": "#/components/schemas/RecoveryProtection"
+          },
+          "reviewed_archive_inventory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Original inventory confirmed at admission, when the operator requested a review.",
+            "maxLength": 43,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/ErasureReceiptScope"
+          },
+          "unbound_copies": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unmanaged_exports_covered": {
+            "type": "boolean",
+            "description": "Independently downloaded or exported copies are outside the server's authority."
+          }
+        }
+      },
+      "ErasureReceiptMembership": {
+        "type": "object",
+        "required": [
+          "membership_uuid",
+          "target"
+        ],
+        "properties": {
+          "membership_uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target": {
+            "$ref": "#/components/schemas/StorageRecordIdentity"
+          }
+        }
+      },
+      "ErasureReceiptScope": {
+        "type": "string",
+        "description": "Scope recorded in the deletion intent. Other managed copies require their own\nobligations. Independently retained exports are outside this scope.",
+        "enum": [
+          "declared_managed_copies"
+        ]
       },
       "EventConfig": {
         "type": "object",
@@ -40352,6 +40582,19 @@
           "proper_name": "Alice Doe"
         }
       },
+      "NextAction": {
+        "type": "string",
+        "enum": [
+          "restore_independent_evidence",
+          "resolve_control_lineage",
+          "recover_control",
+          "publish_checkpoint",
+          "resolve_copy_obligations",
+          "retry_managed_cleanup",
+          "reapply_control",
+          "none"
+        ]
+      },
       "ObjectAggregateDimensionValue": {
         "type": "object",
         "required": [
@@ -42452,6 +42695,14 @@
             "format": "int64"
           }
         }
+      },
+      "RecoveryProtection": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "protected",
+          "blocked"
+        ]
       },
       "RefreshToken": {
         "type": "string"

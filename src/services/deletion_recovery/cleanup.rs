@@ -1,9 +1,10 @@
 use std::path::Path;
 
 use hubuum_storage_core::{
-    ControlCheckpointCapture, DeletionAudit, DeletionAuditObservation, DeletionAuditProtection,
-    DeletionCheckpointIdentity, DeletionControlState, DeletionControlStorage,
-    HotObjectHistoryCleanup, HotObjectHistoryDeletion, StorageRecordIdentity, TaskRetentionStorage,
+    ArchiveInventoryFingerprint, ControlCheckpointCapture, DeletionAudit, DeletionAuditObservation,
+    DeletionAuditProtection, DeletionCheckpointIdentity, DeletionControlState,
+    DeletionControlStorage, HotObjectHistoryCleanup, HotObjectHistoryDeletion,
+    StorageRecordIdentity, TaskRetentionStorage,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -116,6 +117,7 @@ pub(crate) async fn cleanup_object_history(
     key_file: &Path,
     intent: Uuid,
     target: StorageRecordIdentity,
+    review: Option<ArchiveInventoryFingerprint>,
 ) -> Result<HotHistoryCleanupReport, ApiError> {
     let directory = directory.to_owned();
     let key_file = key_file.to_owned();
@@ -143,8 +145,11 @@ pub(crate) async fn cleanup_object_history(
         }
         None => Uuid::new_v4(),
     };
-    let request = HotObjectHistoryDeletion::new(intent, copy, target)
+    let mut request = HotObjectHistoryDeletion::new(intent, copy, target)
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    if let Some(review) = review {
+        request = request.with_review(review);
+    }
     let prepared = storage
         .prepare_hot_object_history_deletion(before, request.clone())
         .await?;

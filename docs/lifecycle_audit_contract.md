@@ -503,6 +503,9 @@ accounting ownership before task details retire. If an adapter cannot transfer
 that ownership, dependent task purge remains blocked. Task expiry cannot erase
 an available capture or refund bytes whose physical cleanup is still pending.
 
+The receipt endpoint supports offline erasure intent UUIDs. Its scope, recovery
+checks and operator actions are described in [deletion recovery](deletion_recovery.md).
+
 The membership endpoint supports protected offline erasure events. An unscoped
 administrator receives the exact historical collection, resource and version on
 one page, including after the ordinary audit row expires. PostgreSQL rebuilds

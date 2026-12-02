@@ -47,6 +47,9 @@ pub(crate) fn operation(method: &Method, path: &str) -> Option<ApiRequestClass> 
         return Some(ApiRequestClass::Audit);
     }
     let suffix = match &parts[2..] {
+        // A receipt authenticates the independent checkpoint and reads protected
+        // task and deletion authority even though the response names one intent.
+        ["lifecycle-receipts", _] => return Some(ApiRequestClass::Audit),
         ["classes", "by-name", _, "object-aggregates"] => {
             return Some(ApiRequestClass::Aggregate);
         }
@@ -312,6 +315,8 @@ mod tests {
     #[case("/api/v1/classes/by-name/object-aggregates")]
     #[case("/api/v1/tasks")]
     #[case("/api/v1/tasks/42/events")]
+    #[case("/api/v1/lifecycle-receipts")]
+    #[case("/api/v1/lifecycle-receipts/42/missing")]
     #[case("/api/v1/exports/42/output")]
     fn cheap_and_operational_paths_are_exempt(#[case] path: &str) {
         assert_eq!(operation(&Method::GET, path), None);
@@ -330,6 +335,10 @@ mod tests {
         ApiRequestClass::History
     )]
     #[case("/api/v1/events", ApiRequestClass::Audit)]
+    #[case(
+        "/api/v1/lifecycle-receipts/700a3d35-6c71-41b3-87d5-a691cd0774b7",
+        ApiRequestClass::Audit
+    )]
     #[case("/api/v1/iam/users/42/events", ApiRequestClass::Audit)]
     fn measured_paths_are_selected(#[case] path: &str, #[case] class: ApiRequestClass) {
         assert_eq!(operation(&Method::GET, path), Some(class));

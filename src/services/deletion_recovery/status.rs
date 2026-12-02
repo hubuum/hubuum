@@ -1,39 +1,21 @@
 use std::path::Path;
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hubuum_storage_core::{
-    ApplicationControlState, ControlCheckpointCapture, DeletionAudit, DeletionControlStorage,
-    DeletionCopyState, HistoryArchiveCatalogGeneration, HistoryArchiveCopyHistory,
-    HistoryArchiveStorage, StorageRecordIdentity, TaskRetentionStorage,
+    ApplicationControlState, ArchiveInventoryFingerprint, ControlCheckpointCapture, DeletionAudit,
+    DeletionControlStorage, DeletionCopyState, HistoryArchiveCatalogGeneration,
+    HistoryArchiveCopyHistory, HistoryArchiveStorage, StorageRecordIdentity, TaskRetentionStorage,
 };
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{RecoveryEvidence, evidence};
 use crate::errors::ApiError;
+use crate::extractors::UnscopedRuntimeAdmin;
+use crate::models::lifecycle_receipt::{
+    ErasureReceipt, ErasureReceiptMembership, ErasureReceiptScope, NextAction, RecoveryProtection,
+};
+use crate::permissions::AppContext;
 use crate::storage::{StorageContext, storage_handle};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum RecoveryProtection {
-    Pending,
-    Protected,
-    Blocked,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum NextAction {
-    RestoreIndependentEvidence,
-    ResolveControlLineage,
-    RecoverControl,
-    PublishCheckpoint,
-    ResolveCopyObligations,
-    RetryManagedCleanup,
-    ReapplyControl,
-    None,
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,47 +49,19 @@ struct ArchiveCopyInventory {
     currently_catalogued: bool,
     recorded_locations: usize,
     pending_publications: usize,
-    inventory_fingerprint: String,
+    inventory_fingerprint: ArchiveInventoryFingerprint,
 }
 
 impl From<HistoryArchiveCopyHistory> for ArchiveCopyInventory {
     fn from(history: HistoryArchiveCopyHistory) -> Self {
         let target = history.target();
-        let mut digest = Sha256::new();
-        let pending = history.pending_publications();
-        // Preserve earlier fingerprints when there is no claim. With claims,
-        // frame both sets explicitly before hashing their fixed-width members.
-        if pending.is_empty() {
-            digest.update(b"hubuum/archive-copy-inventory/v1\0");
-        } else {
-            digest.update(b"hubuum/archive-copy-inventory/v2\0");
-            digest.update((history.locations().len() as u64).to_be_bytes());
-            digest.update((pending.len() as u64).to_be_bytes());
-        }
-        digest.update(target.resource().as_bytes());
-        digest.update(target.version().as_bytes());
-        digest.update(history.fence().incarnation().as_bytes());
-        digest.update(history.fence().revision().to_be_bytes());
-        digest.update(history.catalog_generation().value().to_be_bytes());
-        for location in history.locations() {
-            let id = location.identity();
-            digest.update([u8::from(Some(location) == history.current_location())]);
-            digest.update(id.artifact().as_bytes());
-            digest.update(id.attempt().as_bytes());
-            digest.update(id.destination().as_bytes());
-            digest.update(id.version().as_bytes());
-            digest.update(location.manifest_digest());
-        }
-        for commitment in pending {
-            digest.update(commitment);
-        }
         Self {
             target,
             catalog_generation: history.catalog_generation(),
             currently_catalogued: history.current_location().is_some(),
             recorded_locations: history.locations().len(),
-            pending_publications: pending.len(),
-            inventory_fingerprint: URL_SAFE_NO_PAD.encode(digest.finalize()),
+            pending_publications: history.pending_publications().len(),
+            inventory_fingerprint: history.inventory_fingerprint(),
         }
     }
 }
@@ -123,6 +77,8 @@ struct IntentStatus {
     unbound_copies: usize,
     confirmed_managed_scope_completion: bool,
     next_action: NextAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reviewed_archive_inventory: Option<ArchiveInventoryFingerprint>,
     audit_evidence: IntentAuditEvidence,
 }
 
@@ -148,7 +104,7 @@ pub(crate) async fn status(
     let storage = storage_handle(context);
     let current = storage.capture_control_checkpoint().await?;
     let application = storage.read_application_control().await?;
-    let mut report = observe(&current, &application, required.as_ref());
+    let mut report = observe(&current, &application, required.as_ref(), None);
     if let Some(target) = target {
         if report.recovery_protection == RecoveryProtection::Blocked {
             return Err(super::unavailable(
@@ -172,10 +128,59 @@ pub(crate) async fn status(
     Ok(report)
 }
 
+/// Read one offline decision using the same independent protection and
+/// application-release checks as the operator status command.
+pub(crate) async fn erasure_receipt(
+    context: &AppContext,
+    _administrator: &UnscopedRuntimeAdmin,
+    receipt_uuid: Uuid,
+) -> Result<Option<ErasureReceipt>, ApiError> {
+    let (directory, key) = context.history_retention().paths()?.ok_or_else(|| {
+        super::unavailable("Erasure receipt lookup requires independent recovery evidence")
+    })?;
+    let required = evidence(directory, key)
+        .await
+        .map_err(|_| super::unavailable("Independent erasure evidence is busy or unavailable"))?;
+    let storage = storage_handle(context);
+    let current = storage.capture_control_checkpoint().await?;
+    let application = storage.read_application_control().await?;
+    let mut report = observe(&current, &application, Some(&required), Some(receipt_uuid));
+    if report.recovery_protection == RecoveryProtection::Blocked {
+        return Err(super::unavailable(
+            "Recover deletion control before reading erasure receipts",
+        ));
+    }
+    Ok(report.intents.pop().map(|intent| ErasureReceipt {
+        receipt_uuid: intent.intent,
+        generation: intent.generation.to_string(),
+        scope: ErasureReceiptScope::DeclaredManagedCopies,
+        unmanaged_exports_covered: false,
+        reviewed_archive_inventory: intent
+            .reviewed_archive_inventory
+            .map(|fingerprint| fingerprint.as_str().to_owned()),
+        application_access_restricted: report.access_restricted,
+        recovery_protection: intent.recovery_protection,
+        pending_copies: intent.pending_copies,
+        blocked_copies: intent.blocked_copies,
+        unbound_copies: intent.unbound_copies,
+        recorded_removed_copies: intent.recorded_removed_copies,
+        confirmed_managed_scope_completion: intent.confirmed_managed_scope_completion,
+        next_action: intent.next_action,
+        membership: match intent.audit_evidence {
+            IntentAuditEvidence::Retained { target, audit } => Some(ErasureReceiptMembership {
+                membership_uuid: audit.membership(),
+                target,
+            }),
+            IntentAuditEvidence::NotRecorded => None,
+        },
+    }))
+}
+
 fn observe(
     capture: &ControlCheckpointCapture,
     application: &ApplicationControlState,
     required: Option<&RecoveryEvidence>,
+    receipt: Option<Uuid>,
 ) -> DeletionStatusReport {
     let current = capture.deletion().state();
     let authority_covered =
@@ -231,6 +236,7 @@ fn observe(
     let intents: Vec<_> = current
         .intents()
         .iter()
+        .filter(|(identity, _)| receipt.is_none_or(|id| id == **identity))
         .map(|(identity, intent)| {
             let protection = if !authority_covered {
                 RecoveryProtection::Blocked
@@ -278,6 +284,7 @@ fn observe(
                 unbound_copies: unbound,
                 confirmed_managed_scope_completion: complete,
                 next_action: action,
+                reviewed_archive_inventory: intent.reviewed_inventory().cloned(),
                 audit_evidence: match (intent.audit(), intent.bindings().values().next()) {
                     (Some(audit), Some(binding)) => IntentAuditEvidence::Retained {
                         target: binding.target(),

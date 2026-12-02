@@ -15,7 +15,9 @@ and limits as direct exports. The worker loads the collection's rendering
 templates after it checks permission to read the selected template. Existing authorization remains in each handler.
 Health/readiness, ordinary resource reads, task status/cancel/event streams and
 artifact downloads are outside this request lane. Artifact producers and durable
-task admission retain their own accounting.
+task admission retain their own accounting. The audit class also covers
+`GET /api/v1/lifecycle-receipts/{receipt_uuid}`, which reads the independent
+checkpoint and current control state to verify a single erasure receipt.
 
 The authoritative PostgreSQL control policy initially permits 16 concurrent
 expensive requests deployment-wide and two per captured principal UUID. Each

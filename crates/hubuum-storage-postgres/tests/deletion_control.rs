@@ -1073,6 +1073,55 @@ mod managed_cleanup {
     }
 
     #[tokio::test]
+    async fn archive_writer_blocks_reviewed_intent_without_changing_authority() {
+        use hubuum_storage_core::HistoryArchiveStorage;
+        let _guard = CONTROL_TEST_LOCK.lock().await;
+        let fixture = Fixture::new(true).await;
+        let storage = fixture.storage();
+        let target = fixture.request.target();
+        let fence = storage.read_application_control().await.unwrap().fence();
+        let reviewed = storage
+            .history_archive_copy_history(target, fence)
+            .await
+            .unwrap()
+            .inventory_fingerprint();
+        let request = fixture.request.clone().with_review(reviewed);
+        // Settlement owns a source relation even before its row becomes visible.
+        let blocked = with_transaction(&fixture.pool, async |connection| {
+            sql_query(
+                "LOCK TABLE hubuum_control.history_archive_reclaimed_pins IN ROW EXCLUSIVE MODE",
+            )
+            .execute(connection)
+            .await?;
+            Ok::<_, PostgresStorageError>(
+                timeout(
+                    Duration::from_secs(5),
+                    storage.prepare_hot_object_history_deletion(
+                        fixture.before.clone(),
+                        request.clone(),
+                    ),
+                )
+                .await,
+            )
+        })
+        .await
+        .unwrap();
+        let after = storage.read_deletion_control().await.unwrap();
+        let retry = storage
+            .prepare_hot_object_history_deletion(fixture.before.clone(), request)
+            .await;
+        let before = fixture.before.clone();
+        fixture.finish().await;
+        assert!(
+            blocked
+                .expect("offline review must return promptly")
+                .is_err()
+        );
+        assert_eq!(after, before);
+        assert!(retry.is_ok());
+    }
+
+    #[tokio::test]
     async fn cleanup_removes_only_bound_uuid_and_keeps_reused_integer_history() {
         let _guard = CONTROL_TEST_LOCK.lock().await;
         let fixture = Fixture::new(true).await;

@@ -8,7 +8,9 @@ use hubuum_domain::{ResourceIdentity, VersionIdentity};
 use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant};
 
-use crate::{StorageError, StorageIdentityResourceKind, StorageValidationError};
+use crate::{
+    ArchiveInventoryFingerprint, StorageError, StorageIdentityResourceKind, StorageValidationError,
+};
 
 mod application;
 pub use application::*;
@@ -60,6 +62,8 @@ pub struct DeletionIntent {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     receipts: BTreeMap<Uuid, DeletionCopyReceipt>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    reviewed_inventory: Option<ArchiveInventoryFingerprint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     audit: Option<DeletionAudit>,
 }
 
@@ -73,6 +77,8 @@ struct IntentInput {
     bindings: BTreeMap<Uuid, DeletionCopyBinding>,
     #[serde(default)]
     receipts: BTreeMap<Uuid, DeletionCopyReceipt>,
+    #[serde(default)]
+    reviewed_inventory: Option<ArchiveInventoryFingerprint>,
     #[serde(default)]
     audit: Option<DeletionAudit>,
 }
@@ -114,6 +120,13 @@ impl TryFrom<IntentInput> for DeletionIntent {
         {
             return Err(invalid("Deletion receipt has no managed copy binding"));
         }
+        if value.reviewed_inventory.is_some()
+            && (value.bindings.len() != 1 || value.copies.len() != 1)
+        {
+            return Err(invalid(
+                "A reviewed hot-copy intent requires one exact binding",
+            ));
+        }
         if let Some(audit) = &value.audit {
             let removed = audit
                 .events()
@@ -138,6 +151,7 @@ impl TryFrom<IntentInput> for DeletionIntent {
             copies: value.copies,
             bindings: value.bindings,
             receipts: value.receipts,
+            reviewed_inventory: value.reviewed_inventory,
             audit: value.audit,
         })
     }
@@ -153,6 +167,10 @@ impl DeletionIntent {
     pub fn copies(&self) -> &BTreeMap<Uuid, DeletionCopyState> {
         &self.copies
     }
+    pub fn reviewed_inventory(&self) -> Option<&ArchiveInventoryFingerprint> {
+        self.reviewed_inventory.as_ref()
+    }
+
     pub fn bindings(&self) -> &BTreeMap<Uuid, DeletionCopyBinding> {
         &self.bindings
     }
@@ -370,6 +388,7 @@ impl DeletionControlState {
                 copies,
                 bindings: BTreeMap::new(),
                 receipts: BTreeMap::new(),
+                reviewed_inventory: None,
                 audit: None,
             },
         );
@@ -464,6 +483,7 @@ impl DeletionControlState {
                         && current.generation == old.generation
                         && current.copies.keys().eq(old.copies.keys())
                         && current.bindings == old.bindings
+                        && current.reviewed_inventory == old.reviewed_inventory
                         && old.audit.as_ref().is_none_or(|required| {
                             current
                                 .audit
@@ -685,8 +705,9 @@ pub trait DeletionControlStorage: Send + Sync {
         &self,
         registration: RuntimeRegistration,
     ) -> Result<(), StorageError>;
-    /// Privileged, offline admission. Lock authority, require no registered
-    /// runtimes and the exact expected state, then validate the closed copy.
+    /// Privileged offline admission. Lock authority and validate the closed copy.
+    /// For a new reviewed intent, serialize an inventory read with publication
+    /// and settlement through commit and provide it to the decision transition.
     async fn prepare_hot_object_history_deletion(
         &self,
         expected: DeletionControlState,

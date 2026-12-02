@@ -160,3 +160,48 @@ fn registration_debug_does_not_disclose_ownership() {
     let registration = RuntimeRegistration::generate();
     assert!(!format!("{registration:?}").contains(&registration.ownership_token().to_string()));
 }
+
+#[rstest]
+#[case::recorded_copy(true, false)]
+#[case::pending_publication(false, true)]
+fn reviewed_hot_cleanup_rejects_known_archive_obligations(
+    #[case] recorded: bool,
+    #[case] pending: bool,
+) {
+    use crate::artifacts::{ArtifactIdentity, ArtifactReference, DestinationId};
+    use crate::{HistoryArchiveCatalog, HistoryArchiveCopyHistory};
+    let state = empty();
+    let request = request();
+    let target = request.target();
+    let observation = HistoryArchiveCopyHistory::from_sources(
+        target,
+        ApplicationFence::new(Uuid::new_v4(), state.revision()).unwrap(),
+        &HistoryArchiveCatalog::empty(target.resource()),
+        recorded.then(|| {
+            ArtifactReference::from_catalog(
+                ArtifactIdentity::new(DestinationId::generate()),
+                [7; 32],
+            )
+        }),
+        [],
+        pending.then_some([8; 32]),
+    )
+    .unwrap();
+    let request = request.with_review(observation.inventory_fingerprint());
+    let error = state
+        .record_hot_object_history_intent_with_inventory(&request, Some(&observation))
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("block reviewed hot-copy cleanup")
+    );
+}
+
+#[rstest]
+#[case::wrong_length("AA")]
+#[case::padding("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")]
+#[case::unused_trailing_bits("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB")]
+fn malformed_archive_inventory_fingerprint_is_rejected(#[case] value: &str) {
+    assert!(value.parse::<ArchiveInventoryFingerprint>().is_err());
+}

@@ -411,3 +411,13 @@ change: adapters and consumers must handle every variant and persist complete
 are shared across configuration and persistence; `TrustedProxies::nets()` and
 `ClientAllowlist::Nets` intentionally retain the existing `ipnet::IpNet`
 integration surface. Upgrade every reader before introducing new group rows.
+
+## Reviewed hot-copy deletion
+
+For a new reviewed `HotObjectHistoryDeletion`, use
+`requires_inventory` on the locked authority. Read the bounded archive
+inventory under the same transaction and serialize changes to all its sources
+until the decision commits. Pass the observation to
+`record_hot_object_history_intent_with_inventory`. Retries bind the same intent,
+copy, target and original fingerprint. Independent checkpoint recovery preserves
+the confirmed observation. Earlier unreviewed decisions retain their wire format.

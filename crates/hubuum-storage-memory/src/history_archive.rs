@@ -210,7 +210,7 @@ fn select(
     }))
 }
 
-fn copy_history(
+pub(super) fn copy_history(
     state: &MemoryState,
     target: StorageRecordIdentity,
     fence: ApplicationFence,

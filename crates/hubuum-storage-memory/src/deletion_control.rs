@@ -338,10 +338,30 @@ impl DeletionControlStorage for MemoryStorage {
                 "Deletion authority changed; recapture before retrying",
             ));
         }
-        let mut change = state
-            .deletion_control
-            .record_hot_object_history_intent(&request)
-            .map_err(invalid_contract_value)?;
+        let inventory = request
+            .requires_inventory(&expected)
+            .then(|| {
+                super::history_archive::copy_history(
+                    &state,
+                    request.target(),
+                    state.application_control.fence(),
+                )
+            })
+            .transpose()?;
+        let mut change = expected
+            .record_hot_object_history_intent_with_inventory(&request, inventory.as_ref())
+            .map_err(|error| {
+                if inventory.is_some()
+                    || expected
+                        .intents()
+                        .get(&request.intent())
+                        .is_some_and(|intent| intent.reviewed_inventory().is_some())
+                {
+                    StorageError::conflict(error.to_string())
+                } else {
+                    invalid_contract_value(error)
+                }
+            })?;
         let existing = state
             .deletion_control
             .intents()

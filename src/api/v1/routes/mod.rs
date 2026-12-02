@@ -83,6 +83,11 @@ pub fn config(cfg: &mut web::ServiceConfig) {
     .service(web::scope("/tasks").configure(tasks::config))
     .service(web::scope("/events").configure(events::config))
     .service(
+        web::scope("/lifecycle-receipts")
+            .wrap(actix_web::middleware::DefaultHeaders::new().add(("Cache-Control", "no-store")))
+            .service(crate::api::v1::handlers::lifecycle_receipts::get_receipt),
+    )
+    .service(
         web::scope("/admin/history-lifecycle")
             .wrap(actix_web::middleware::DefaultHeaders::new().add(("Cache-Control", "no-store")))
             .configure(crate::api::v1::handlers::history_lifecycle::config),

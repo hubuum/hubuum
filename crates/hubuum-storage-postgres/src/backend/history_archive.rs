@@ -73,6 +73,7 @@ macro_rules! fenced {
     };
 }
 mod pins;
+pub(super) use pins::read_on as read_copy_history_on;
 
 fn decode<T: DeserializeOwned>(encoded: &str) -> Result<T, PostgresStorageError> {
     serde_json::from_str(encoded)

@@ -345,6 +345,21 @@ hubuum-admin \
   --control-checkpoint-key /independent-secrets/control.key
 ```
 
+For reviewed cleanup, run the archive inventory command before submitting the
+decision. Check the resource, version, recorded locations and pending
+publications. Supply its `inventory_fingerprint` on the deletion command
+as `--reviewed-archive-inventory FINGERPRINT`. Admission checks the original
+application incarnation, deletion revision, catalog generation, immutable
+locations and unsettled publications in the transaction that records the intent.
+A changed inventory requires a fresh review. A matching inventory with a
+recorded archive copy or unsettled publication blocks this hot-copy operation.
+Backups, replicas and unmanaged exports fall outside this review.
+
+Retry a committed reviewed intent with the original fingerprint and intent UUID.
+The independent checkpoint retains the review across recovery. After the first
+reviewed decision, all binaries reading that authority or its checkpoints must
+support reviewed inventories. Roll forward if restoring an older application.
+
 The command uses the privileged migration connection. It authenticates the latest
 independent checkpoint and requires the primary to cover it. Prepare then locks
 authority, validates the exact closed history copy and commits a minimal bound
@@ -452,6 +467,33 @@ fencing. Its JSON status is independent of task rows and task/result expiry.
 Intent identifiers remain inspectable for the deployment's indefinite control
 retention horizon. An unavailable primary produces an error, never an empty list
 claiming there are no retained decisions.
+
+When the API is serving, an unscoped runtime administrator can use
+`GET /api/v1/lifecycle-receipts/{receipt_uuid}` with the original offline
+erasure intent UUID. The receipt survives ordinary event and task retention.
+Its original deletion generation is a positive decimal string.
+It reports the protection state, pending, blocked and unbound copy counts,
+recorded removals, application quarantine and the next operator action. Audited
+decisions also include the original membership UUID and exact resource/version.
+Older decisions can have a null membership. The
+[shared receipt example](https://github.com/hubuum/hubuum/blob/project/workload-lifecycle/tests/fixtures/lifecycle/erasure_receipt.json)
+shows a protected legacy intent with one pending and one blocked copy.
+
+The receipt covers the managed copies declared by that intent.
+`unmanaged_exports_covered` is always false. For reviewed decisions,
+`reviewed_archive_inventory` identifies the observation confirmed at admission. The enabled
+cleanup command declares one closed object-history row. Additional archives,
+backups, replicas and exports are outside that acknowledgement. A restored
+application requires fresh protected reapplication before the receipt can
+confirm completion again.
+
+Authenticated callers without unscoped administrator access receive the same
+404 as an administrator looking up an unknown receipt.
+If the independent evidence cannot be authenticated or primary control needs
+recovery, the server returns 503. Responses use `Cache-Control: no-store`.
+Receipt lookups use the shared audit-read admission limits while verifying
+control evidence. A saturated limit returns 429. Use the offline command
+while the application is quarantined.
 
 To review the recorded archive copies of one version, add
 `--archive-copy-target RESOURCE_UUID/VERSION_UUID` to the same command. This
