@@ -1,9 +1,10 @@
 use super::*;
 use hubuum_storage_core::artifacts::*;
 use hubuum_storage_core::{
-    HistoryArchiveReceiptScope, HistoryArchiveRetrievalAccess, HistoryArchiveTaskResultPublication,
+    HistoryArchiveReadyResult, HistoryArchiveReceiptScope, HistoryArchiveRetrievalAccess,
+    HistoryArchiveTaskResultPublication,
 };
-use hubuum_storage_core::{TaskPurgeBlock, TaskReceiptActivation};
+use hubuum_storage_core::{TaskExplicitTarget, TaskPurgeBlock, TaskReceiptActivation};
 
 use super::task_retention::{PurgeWork, measured};
 
@@ -299,6 +300,66 @@ impl Attempt {
     }
 }
 impl MemoryState {
+    pub(super) fn ready_archive_result(
+        &self,
+        stable: TaskIdentity,
+        principal: PrincipalIdentity,
+    ) -> Result<Option<HistoryArchiveReadyResult>, StorageError> {
+        let Some(result) = self.artifacts.archive_results.get(&stable) else {
+            return Ok(None);
+        };
+        let attempt = self
+            .artifacts
+            .attempts
+            .get(&result.artifact)
+            .ok_or_else(|| StorageError::internal("Missing archive result attempt"))?;
+        let Some(owner) = &attempt.owner else {
+            return Ok(None);
+        };
+        let id = owner.lease.task_id();
+        let Some((resource, _)) = owner.archive_source else {
+            return Ok(None);
+        };
+        let Some(task) = self.tasks.get(&id.id()) else {
+            return Ok(None);
+        };
+        if owner.task != stable
+            || owner.expires <= Utc::now()
+            || attempt.phase != Phase::Published
+            || task.kind != StorageTaskKind::ArchiveQuery
+            || task.status != StorageTaskStatus::Succeeded
+            || task.deleted_at.is_some()
+            || task.control.cancellation().is_some()
+            || !self.task_outputs_visible(id)
+            || !self.task_admission_claimable(task)
+            || super::history_archive::expiry_pending(self, resource)
+            || task.metadata.as_ref().and_then(|m| m.details().target())
+                != Some(TaskExplicitTarget::Collection {
+                    collection_id: result.scope.collection(),
+                })
+        {
+            return Ok(None);
+        }
+        let evidence = self
+            .logical_identities
+            .record(StorageIdentityTarget::Task(id))?;
+        if evidence.archive_task_identity(principal, resource).ok() != Some(stable) {
+            return Ok(None);
+        }
+        let reference = attempt
+            .reference
+            .clone()
+            .ok_or_else(|| StorageError::internal("Missing published archive result reference"))?;
+        HistoryArchiveReadyResult::from_published(
+            id,
+            result.scope,
+            reference,
+            result.ready_at,
+            owner.expires,
+        )
+        .map(Some)
+    }
+
     pub(super) fn publish_archive_task_result(
         &mut self,
         lease: &StorageTaskLease,

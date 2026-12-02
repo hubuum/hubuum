@@ -38,6 +38,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `StorageTaskCompletionPayload::ArchiveQuery` variant by publishing the
   verified result and its terminal task event in one lease-fenced transaction.
   Start the configured result retention window when publication succeeds.
+  Implement `history_archive_task_result` to reopen that result for its original
+  principal in a later authorized session, including after the staging pin expires.
   Drain archive-capable workers and
   resolve retained archive tasks, receipts and reservations before downgrade.
 

@@ -8,7 +8,9 @@
 
 use hubuum_domain::PrincipalIdentity;
 use hubuum_storage_core::artifacts::TaskArtifactCleanup;
-use hubuum_storage_core::{HistoryArchiveKeyResolution, HistoryArchiveSubmissionKey};
+use hubuum_storage_core::{
+    HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
+};
 use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
 use hubuum_storage_core::{
     HistoryExpiryTaskAdmission, HistoryExpiryTaskSubmission, HistoryPolicyReference,
@@ -2845,6 +2847,15 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         targets: &HistoryArchiveRewriteTargets,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
+        fixture_result()
+    }
+
+    async fn history_archive_task_result(
+        &self,
+        task: TaskIdentity,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveReadyResult>, StorageError> {
         fixture_result()
     }
 

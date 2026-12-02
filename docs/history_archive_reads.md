@@ -71,7 +71,11 @@ reads its blocks back to verify the digest, then rechecks access to the captured
 source. Staging uses the input deadline. Publication checks the original source
 and worker lease again, then records the verified artifact, its expiry and the
 successful task event in one transaction. The result has its own retention
-window starting at publication. Its physical copy stays in the source version's
+window starting at publication. A new authorized session can read the verified
+document by stable task UUID after the input pin expires. The reader checks
+task access, the submitting token's scope and the current and original
+collection permissions before opening the artifact and again before returning
+the verified bytes. Its physical copy stays in the source version's
 erasure inventory until cleanup removes the bytes.
 
 Stop API, worker and recovery processes before installing

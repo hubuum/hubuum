@@ -1,5 +1,5 @@
 use super::*;
-use hubuum_domain::{PrincipalIdentity, ResourceIdentity};
+use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskIdentity};
 use hubuum_storage_core::{
     ApplicationFence, HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
     HistoryArchiveCatalogGeneration, HistoryArchiveCatalogHandoff, HistoryArchiveCleanupClaim,
@@ -11,7 +11,9 @@ use hubuum_storage_core::{
     HistoryArchiveRetrievalRequest, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
     HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint, StorageRecordIdentity,
 };
-use hubuum_storage_core::{HistoryArchiveKeyResolution, HistoryArchiveSubmissionKey};
+use hubuum_storage_core::{
+    HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
+};
 use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
 use uuid::Uuid;
 
@@ -82,6 +84,25 @@ impl HistoryArchiveStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .history_archive_rewrite_inventory(targets, fence)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn history_archive_task_result(
+        &self,
+        task: TaskIdentity,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveReadyResult>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "history_archive_task_result",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .history_archive_task_result(task, principal, permit)
                     .await)
             },
         )

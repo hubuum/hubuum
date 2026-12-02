@@ -12,8 +12,10 @@ use diesel::sql_types::{
 };
 use diesel::{QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
-use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId};
-use hubuum_storage_core::{HistoryArchiveKeyResolution, HistoryArchiveSubmissionKey};
+use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId, TaskIdentity};
+use hubuum_storage_core::{
+    HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use uuid::Uuid;
@@ -75,6 +77,7 @@ macro_rules! fenced {
     };
 }
 mod pins;
+mod result;
 mod retrieval;
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot, HistoryArchiveTaskReview,
@@ -539,6 +542,21 @@ impl HistoryArchiveStorage for PostgresStorage {
         self.runtime()
             .with_control_snapshot(async |connection| {
                 pins::read_rewrite_inventory(connection, targets, fence).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn history_archive_task_result(
+        &self,
+        task: TaskIdentity,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveReadyResult>, StorageError> {
+        self.require_archive_owner(permit)?;
+        self.runtime()
+            .with_history_archive_connection(permit, async |connection| {
+                result::load(connection, task, principal).await
             })
             .await
             .map_err(StorageError::from)

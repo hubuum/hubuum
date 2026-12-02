@@ -8,7 +8,7 @@ use chrono::{DateTime, Duration, Utc};
 use hubuum_budget::{ByteLimit, LimitedWriter};
 use hubuum_domain::{
     CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity, ResourceRevision, TaskId,
-    VersionIdentity,
+    TaskIdentity, VersionIdentity,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1371,6 +1371,14 @@ pub trait HistoryArchiveStorage: Send + Sync {
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<crate::StorageTaskSubmissionOutcome, StorageError>;
 
+    /// Find the live, verified output by its stable task and submitting principal.
+    async fn history_archive_task_result(
+        &self,
+        task: TaskIdentity,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveReadyResult>, StorageError>;
+
     /// Inspect, debit a read, or withdraw the principal’s subscription under a fresh reader.
     /// Serialize reads and idempotent withdrawal on the capture and retain shared physical work.
     async fn resume_history_archive_retrieval(
@@ -1529,7 +1537,9 @@ mod receipt;
 pub use receipt::HistoryArchiveReceiptScope;
 
 mod result;
-pub use result::{HistoryArchiveReadWindow, HistoryArchiveTaskResultPublication};
+pub use result::{
+    HistoryArchiveReadWindow, HistoryArchiveReadyResult, HistoryArchiveTaskResultPublication,
+};
 
 mod task;
 pub use task::{

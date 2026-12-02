@@ -114,7 +114,7 @@ impl ArchiveTaskSubmission {
                     )
                     .await?;
                     if principal(context, subject).await? != actor {
-                        return Err(unavailable());
+                        return Err(archive_unavailable());
                     }
                     let submission = TaskSubmission::new(
                         TaskKind::ArchiveQuery,
@@ -134,15 +134,15 @@ impl ArchiveTaskSubmission {
                     Err(ApiError::IdempotencyConflict) => {
                         return match replay.lookup().await? {
                             ArchiveLookup::Existing(reference) => Ok(reference),
-                            _ => Err(unavailable()),
+                            _ => Err(archive_unavailable()),
                         };
                     }
                     Err(ApiError::TaskDetailsExpired(response)) => {
                         let ArchiveLookup::Receipt(Some(proof)) = replay.lookup().await? else {
-                            return Err(unavailable());
+                            return Err(archive_unavailable());
                         };
                         if response.task_identity() != proof.task() {
-                            return Err(unavailable());
+                            return Err(archive_unavailable());
                         }
                         replay
                             .authorize_expired(
@@ -153,14 +153,16 @@ impl ArchiveTaskSubmission {
                             .map_err(replay_access_error)?;
                         return Err(ApiError::TaskDetailsExpired(response));
                     }
-                    Err(ApiError::LegacyTaskRequestUnverifiable) => return Err(unavailable()),
+                    Err(ApiError::LegacyTaskRequestUnverifiable) => {
+                        return Err(archive_unavailable());
+                    }
                     Err(error) => return Err(error),
                 };
-                let identity = task.identity.ok_or_else(unavailable)?;
+                let identity = task.identity.ok_or_else(archive_unavailable)?;
                 let snapshot = replay.original(identity).await?;
                 let reference = replay.reference(&snapshot, identity)?;
                 if reference.id().id() != task.id {
-                    return Err(unavailable());
+                    return Err(archive_unavailable());
                 }
                 Ok(reference)
             })
@@ -211,10 +213,10 @@ impl<S: AuthzSubject + ?Sized> ArchiveReplay<'_, S> {
             || capture.selection().resource() != self.resource
             || capture.selection().point() != self.query.point()
         {
-            return Err(unavailable());
+            return Err(archive_unavailable());
         }
         Ok(ArchiveTaskReference {
-            id: capture.task_id().ok_or_else(unavailable)?,
+            id: capture.task_id().ok_or_else(archive_unavailable)?,
             identity,
         })
     }
@@ -224,48 +226,24 @@ impl<S: AuthzSubject + ?Sized> ArchiveReplay<'_, S> {
         proof: HistoryArchiveReceiptReview,
         expected: HistoryArchiveKeyResolution,
     ) -> Result<(), ApiError> {
-        let scope = proof.scope();
-        let storage = storage_handle(self.context);
-        let actor = principal(self.context, self.subject).await?;
-        if actor != proof.principal() {
-            return Err(unavailable());
+        if principal(self.context, self.subject).await? != proof.principal() {
+            return Err(archive_unavailable());
         }
-        let resource = collection_resource(&storage, scope.collection()).await?;
-        let catalog = storage
-            .history_archive_catalog(resource, self.permit)
-            .await?;
-        let request = HistoryArchiveCaptureRequest::new(
-            actor,
-            HistoryArchiveSelection::new(
-                StorageBackupHistorySection::CollectionHistory,
-                resource,
-                scope.point(),
-            ),
-            catalog.generation(),
-            Utc::now() + Duration::hours(48),
-        );
-        let review = || storage.review_history_archive_task(request.clone(), self.permit);
-        let original = review().await?;
-        if !proof.matches(&original) {
-            return Err(unavailable());
-        }
-        authorize(
+        authorize_retained_source(
             self.context,
             self.subject,
             self.scopes,
-            scope.collection(),
-            resource,
-            original.authorization(),
+            proof.task(),
+            proof.scope(),
+            self.permit,
         )
         .await?;
-        if principal(self.context, self.subject).await? != actor
-            || !proof.matches(&review().await?)
-            || storage
-                .lookup_history_archive_submission(&self.key, self.permit)
-                .await?
-                != expected
+        if storage_handle(self.context)
+            .lookup_history_archive_submission(&self.key, self.permit)
+            .await?
+            != expected
         {
-            return Err(unavailable());
+            return Err(archive_unavailable());
         }
         Ok(())
     }
@@ -293,13 +271,13 @@ impl<S: AuthzSubject + ?Sized> ArchiveReplay<'_, S> {
                     .map_err(replay_access_error)?;
                 return Err(ApiError::IdempotencyConflict);
             }
-            HistoryArchiveKeyResolution::Unavailable => return Err(unavailable()),
+            HistoryArchiveKeyResolution::Unavailable => return Err(archive_unavailable()),
             HistoryArchiveKeyResolution::MatchingLegacy(id)
             | HistoryArchiveKeyResolution::Changed(id) => id,
         };
         let snapshot = self.original(identity).await?;
         if snapshot.capture().task_id().is_none() || lookup().await? != key {
-            return Err(unavailable());
+            return Err(archive_unavailable());
         }
         if matches!(key, HistoryArchiveKeyResolution::Changed(_)) {
             return Err(ApiError::IdempotencyConflict);
@@ -309,13 +287,9 @@ impl<S: AuthzSubject + ?Sized> ArchiveReplay<'_, S> {
     }
 }
 
-fn unavailable() -> ApiError {
-    ApiError::NotFound("History request unavailable".into())
-}
-
 fn replay_access_error(error: ApiError) -> ApiError {
     match error {
-        ApiError::Forbidden(_) | ApiError::NotFound(_) => unavailable(),
+        ApiError::Forbidden(_) | ApiError::NotFound(_) => archive_unavailable(),
         other => other,
     }
 }

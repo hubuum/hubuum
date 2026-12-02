@@ -2,7 +2,7 @@
 //! own a registered Legacy runtime; this module never advertises online expiry.
 mod output;
 mod submission;
-pub use output::StagedArchiveTaskResult;
+pub use output::{ArchiveTaskDownload, StagedArchiveTaskResult};
 pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
 
 #[cfg(unix)]
@@ -16,7 +16,9 @@ use std::sync::Arc;
 use hubuum_artifacts::ArtifactResult;
 use hubuum_artifacts::{ArtifactError, ArtifactReference, ArtifactStore, DestinationId};
 use hubuum_budget::ByteLimit;
-use hubuum_domain::{CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity};
+use hubuum_domain::{
+    CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity, TaskId, TaskIdentity,
+};
 use hubuum_storage_core::{
     AuthorizationDataStorage, ExecutionStorage, HistoryArchiveAuthorization, HistoryArchiveCapture,
     HistoryArchiveCaptureRequest, HistoryArchiveCatalogGeneration, HistoryArchiveCoverageState,
@@ -30,8 +32,8 @@ use hubuum_storage_core::{
 };
 use hubuum_storage_core::{
     HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as ATTEMPT_BYTES,
-    HistoryArchiveReadWindow as ArchiveReadWindow, HistoryArchiveRetrievalAccess,
-    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
+    HistoryArchiveReadWindow as ArchiveReadWindow, HistoryArchiveReceiptScope,
+    HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState,
 };
 use tracing::{Instrument, instrument::WithSubscriber};
@@ -304,6 +306,83 @@ async fn authorize<S: AuthzSubject + ?Sized>(
     Ok(())
 }
 
+async fn authorize_task_source<S: AuthzSubject + ?Sized>(
+    context: &AppContext,
+    subject: &S,
+    scopes: Option<&TokenScope>,
+    task_id: TaskId,
+    stable: Uuid,
+    collection: CollectionId,
+) -> Result<(), ApiError> {
+    let task = load_authorized_task(context, subject, task_id, scopes).await?;
+    if task
+        .identity
+        .is_none_or(|identity| identity.as_bytes() != stable.as_bytes())
+    {
+        return Err(ApiError::NotFound("History request unavailable".into()));
+    }
+    if task.submitted_token_scoped {
+        let original = TokenScope::from_snapshot_json(&task.submitted_token_scopes)?;
+        if !original.allows_permissions(&[Permissions::ReadCollection])
+            || !original.allows_resource(&ResourceRef::collection(collection.id()))
+        {
+            return Err(ApiError::Forbidden(
+                "Submitting token cannot read this collection".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A result or receipt can outlive its staging pin. Reproduce the historical
+/// selection under this reader's current authority before disclosing it.
+async fn authorize_retained_source<S: AuthzSubject + ?Sized>(
+    context: &AppContext,
+    subject: &S,
+    scopes: Option<&TokenScope>,
+    task: TaskIdentity,
+    scope: HistoryArchiveReceiptScope,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<(), ApiError> {
+    let storage = storage_handle(context);
+    let actor = principal(context, subject).await?;
+    let resource = collection_resource(&storage, scope.collection()).await?;
+    let catalog = storage.history_archive_catalog(resource, permit).await?;
+    let request = HistoryArchiveCaptureRequest::new(
+        actor,
+        HistoryArchiveSelection::new(
+            StorageBackupHistorySection::CollectionHistory,
+            resource,
+            scope.point(),
+        ),
+        catalog.generation(),
+        Utc::now() + chrono::Duration::hours(48),
+    );
+    let review = || storage.review_history_archive_task(request.clone(), permit);
+    let original = review().await?;
+    if !scope.matches_review(task, &original) {
+        return Err(archive_unavailable());
+    }
+    authorize(
+        context,
+        subject,
+        scopes,
+        scope.collection(),
+        resource,
+        original.authorization(),
+    )
+    .await?;
+    if principal(context, subject).await? != actor || !scope.matches_review(task, &review().await?)
+    {
+        return Err(archive_unavailable());
+    }
+    Ok(())
+}
+
+fn archive_unavailable() -> ApiError {
+    ApiError::NotFound("History request unavailable".into())
+}
+
 async fn authorize_capture<S: AuthzSubject + ?Sized>(
     context: &AppContext,
     subject: &S,
@@ -312,23 +391,7 @@ async fn authorize_capture<S: AuthzSubject + ?Sized>(
     capture: &HistoryArchiveCapture,
 ) -> Result<(), ApiError> {
     if let Some(task_id) = capture.task_id() {
-        let task = load_authorized_task(context, subject, task_id, scopes).await?;
-        if task
-            .identity
-            .is_none_or(|identity| identity.as_bytes() != capture.id().as_bytes())
-        {
-            return Err(ApiError::NotFound("History request unavailable".into()));
-        }
-        if task.submitted_token_scoped {
-            let original = TokenScope::from_snapshot_json(&task.submitted_token_scopes)?;
-            if !original.allows_permissions(&[Permissions::ReadCollection])
-                || !original.allows_resource(&ResourceRef::collection(collection.id()))
-            {
-                return Err(ApiError::Forbidden(
-                    "Submitting token cannot read this collection".into(),
-                ));
-            }
-        }
+        authorize_task_source(context, subject, scopes, task_id, capture.id(), collection).await?;
     }
     authorize(
         context,

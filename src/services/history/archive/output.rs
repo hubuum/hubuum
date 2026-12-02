@@ -3,7 +3,7 @@ use super::*;
 use crate::models::{Collection, NewTaskEventRecord, TaskKind, TaskResultCounts, TaskStatus};
 use crate::services::artifacts::{TaskOutput, TaskPublication, error as artifact_error};
 use crate::services::tasks::{ClaimedTask, TaskStateChange, complete_task};
-use hubuum_artifacts::{ArtifactWriter, VerifiedArtifact, verify};
+use hubuum_artifacts::{ArtifactReader, ArtifactWriter, VerifiedArtifact, verify};
 use hubuum_domain::VersionIdentity;
 use hubuum_storage_core::{
     HISTORY_ARCHIVE_ROW_BYTES, HistoryArchiveTaskResultPublication, StorageTaskCompletionPayload,
@@ -244,5 +244,93 @@ impl HistoryArchiveResult {
                 }
             })
             .await
+    }
+}
+
+/// Bounded, verified JSON held with its admitted reader through delivery.
+pub struct ArchiveTaskDownload {
+    bytes: Vec<u8>,
+    ready_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+    _owner: HistoryArchiveExecutionOwner,
+}
+
+impl ArchiveTaskDownload {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn ready_at(&self) -> DateTime<Utc> {
+        self.ready_at
+    }
+    pub fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
+
+    pub async fn read<S: AuthzSubject + ?Sized>(
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        task: TaskIdentity,
+        owner: HistoryArchiveExecutionOwner,
+    ) -> Result<Self, ApiError> {
+        let storage = storage_handle(context);
+        let permit = owner.permit();
+        let active = permit.reenter_scope(&storage.current_execution_scope())?;
+        let (bytes, result) = storage
+            .run_in_scope(active, async {
+                let actor = principal(context, subject).await?;
+                let lookup = || storage.history_archive_task_result(task, actor, permit);
+                let result = lookup().await?.ok_or_else(archive_unavailable)?;
+                let check = async || {
+                    authorize_task_source(
+                        context,
+                        subject,
+                        scopes,
+                        result.task_id(),
+                        Uuid::from_bytes(*task.as_bytes()),
+                        result.scope().collection(),
+                    )
+                    .await?;
+                    authorize_retained_source(
+                        context,
+                        subject,
+                        scopes,
+                        task,
+                        result.scope(),
+                        permit,
+                    )
+                    .await?;
+                    if Utc::now() >= result.expires_at()
+                        || lookup().await?.as_ref() != Some(&result)
+                    {
+                        return Err(archive_unavailable());
+                    }
+                    Ok(())
+                };
+                check().await?;
+                let store = storage.artifact_store();
+                let mut reader = ArtifactReader::open(store.as_ref(), result.reference())
+                    .await
+                    .map_err(artifact_error)?;
+                let size = reader.manifest().byte_size();
+                if size > RESULT_BYTES as u64 {
+                    return Err(ApiError::InternalServerError(
+                        "Archive result exceeds its byte limit".into(),
+                    ));
+                }
+                let mut bytes = Vec::with_capacity(size as usize);
+                while let Some(block) = reader.next_block().await.map_err(artifact_error)? {
+                    bytes.extend_from_slice(&block);
+                }
+                check().await?;
+                Ok::<_, ApiError>((bytes, result))
+            })
+            .await?;
+        Ok(Self {
+            bytes,
+            ready_at: result.ready_at(),
+            expires_at: result.expires_at(),
+            _owner: owner,
+        })
     }
 }

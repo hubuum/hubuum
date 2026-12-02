@@ -636,3 +636,111 @@ async fn archive_result_publication_requires_its_live_subscription(#[case] withd
     })
     .await;
 }
+
+#[actix_web::test]
+async fn published_archive_result_is_bound_to_its_principal_after_input_expiry() {
+    use crate::services::archive::ArchiveTaskDownload;
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let point = HistoryArchivePoint::Exact {
+            version: row.identity().version(),
+        };
+        let cutoff = Utc::now() + TimeDelta::seconds(15);
+        let request = HistoryArchiveCaptureRequest::new(
+            ctx.principal,
+            HistoryArchiveSelection::new(
+                StorageBackupHistorySection::CollectionHistory,
+                ctx.resource,
+                point.clone(),
+            ),
+            HistoryArchiveCatalogGeneration::default(),
+            cutoff,
+        );
+        let review = ctx
+            .with_archive(
+                ctx.storage
+                    .review_history_archive_task(request, &ctx.archive_permit),
+            )
+            .await
+            .unwrap();
+        let admission = review
+            .into_admission(submission(ctx, &prefix("retained_result"), &point))
+            .unwrap();
+        let StorageTaskSubmissionOutcome::CreatedReady(task) = ctx
+            .with_archive(
+                ctx.storage
+                    .admit_history_archive_task(admission, &ctx.archive_permit),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected a new archive task")
+        };
+        let stable = task.identity().unwrap();
+        let capture = uuid::Uuid::from_bytes(*stable.as_bytes());
+        let lookup = |principal| {
+            ctx.with_archive(ctx.storage.history_archive_task_result(
+                stable,
+                principal,
+                &ctx.archive_permit,
+            ))
+        };
+        assert!(lookup(ctx.principal).await.unwrap().is_none());
+        let claimed = claim_archive_task(ctx, &task).await;
+        let (worker, runtime, owner) = replacement_reader(ctx).await;
+        let HistoryArchiveResumption::Read(read) =
+            HistoryArchiveQuery::resume_retrieval(&worker, &ctx.subject, None, capture, owner)
+                .await
+                .unwrap()
+        else {
+            panic!("expected the reviewed archive source")
+        };
+        let staged = read
+            .stage_task_result(&worker, &ctx.subject, None, &claimed)
+            .await
+            .unwrap();
+        let reference = staged.sealed_result().reference();
+        let (status, _read) = staged
+            .publish(&worker, &ctx.subject, None, &claimed, 48 * 3600)
+            .await
+            .unwrap();
+        assert_eq!(status, crate::models::TaskStatus::Succeeded);
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+        if let Ok(remaining) = (cutoff - Utc::now()).to_std() {
+            tokio::time::sleep(remaining).await;
+        }
+        assert!(
+            lookup(PrincipalIdentity::generate())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let kept = lookup(ctx.principal).await.unwrap().unwrap();
+        assert_eq!(kept.reference(), &reference);
+        assert_eq!(kept.expires_at() - kept.ready_at(), TimeDelta::hours(48));
+
+        let (session, runtime, owner) = replacement_reader(ctx).await;
+        let download = ArchiveTaskDownload::read(&session, &ctx.subject, None, stable, owner)
+            .await
+            .unwrap();
+        assert_eq!(
+            (download.ready_at(), download.expires_at()),
+            (kept.ready_at(), kept.expires_at())
+        );
+        let result: serde_json::Value = serde_json::from_slice(download.bytes()).unwrap();
+        assert_eq!(result["capture_id"], json!(capture));
+        assert_eq!(result["row"]["version"], json!(row.identity().version()));
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+
+        let current_only = prefix("archive_download_renamed");
+        rename(ctx, &current_only).await;
+        let (session, runtime, owner) = replacement_reader(ctx).await;
+        let session = reader_for_name(ctx, &session, current_only);
+        assert!(matches!(
+            ArchiveTaskDownload::read(&session, &ctx.subject, None, stable, owner).await,
+            Err(ApiError::Forbidden(_))
+        ));
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}

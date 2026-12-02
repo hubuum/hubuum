@@ -1318,6 +1318,13 @@ capacity rejection rolls back the new task, receipt and key. Commit bounded
 reclamation of up to 16 expired, unclaimed captures so retries can make
 progress. Preserve shared physical retrieval reservations.
 
+`HistoryArchiveStorage::history_archive_task_result` looks up a published result
+by stable task and submitting principal under a registered archive reader.
+Check the physical owner, the task's stable target and principal, visibility,
+deletion state and the publication expiry before returning the protected
+reference and its retained review scope. The download service reproduces the
+historical permissions and rechecks the binding after byte verification.
+
 `HistoryArchiveStorage::resume_history_archive_retrieval` accepts a capture UUID
 and the original principal under a newly admitted reader. Require an active
 subscription, a retained withdrawal, or a live task binding. All three require

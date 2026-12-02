@@ -103,3 +103,52 @@ impl HistoryArchiveTaskResultPublication {
         self.availability.expires_at(now)
     }
 }
+
+/// A physical result still attached to its succeeded task. The application must
+/// reproduce the captured source authority before it discloses any bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HistoryArchiveReadyResult {
+    task_id: TaskId,
+    scope: HistoryArchiveReceiptScope,
+    reference: ArtifactReference,
+    ready_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
+}
+
+impl HistoryArchiveReadyResult {
+    pub fn from_published(
+        task_id: TaskId,
+        scope: HistoryArchiveReceiptScope,
+        reference: ArtifactReference,
+        ready_at: DateTime<Utc>,
+        expires_at: DateTime<Utc>,
+    ) -> Result<Self, StorageError> {
+        if ready_at >= expires_at {
+            return Err(StorageError::unavailable(
+                "Invalid retained archive result lifetime",
+            ));
+        }
+        Ok(Self {
+            task_id,
+            scope,
+            reference,
+            ready_at,
+            expires_at,
+        })
+    }
+    pub fn task_id(&self) -> TaskId {
+        self.task_id
+    }
+    pub fn scope(&self) -> HistoryArchiveReceiptScope {
+        self.scope
+    }
+    pub fn reference(&self) -> &ArtifactReference {
+        &self.reference
+    }
+    pub fn ready_at(&self) -> DateTime<Utc> {
+        self.ready_at
+    }
+    pub fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
+}

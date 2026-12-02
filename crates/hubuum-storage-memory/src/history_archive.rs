@@ -1,7 +1,7 @@
 use super::*;
 use hubuum_storage_core::artifacts::ArtifactReference;
 use hubuum_storage_core::{
-    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
+    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess,
     HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState, HistoryArchiveTaskReview,
     TaskExplicitTarget,
 };
@@ -206,7 +206,7 @@ fn row(entry: &MemoryHistoryEntry) -> Result<Option<HistoryArchiveRow>, StorageE
         "revision":collection.revision().get(), "logical_identity":entry.logical_identity
     })).map(Some)
 }
-fn expiry_pending(state: &MemoryState, resource: ResourceIdentity) -> bool {
+pub(super) fn expiry_pending(state: &MemoryState, resource: ResourceIdentity) -> bool {
     state
         .history_lifecycle
         .authority()
@@ -789,6 +789,17 @@ impl HistoryArchiveStorage for MemoryStorage {
             scan.record(copy_history(&state, target, fence)?)?;
         }
         scan.finish()
+    }
+
+    async fn history_archive_task_result(
+        &self,
+        task: TaskIdentity,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveReadyResult>, StorageError> {
+        let state = self.state.read_history_archive(permit).await?;
+        entry(&state, permit)?;
+        state.ready_archive_result(task, principal)
     }
 
     async fn resume_history_archive_retrieval(

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    StorageCapturedIdentity, StorageIdentityResourceKind, StorageTaskCreateRequest,
-    StorageTaskKind, TaskExplicitTarget, TaskMetadataDetails, TaskOutputMetadata,
+    StorageIdentityResourceKind, StorageTaskCreateRequest, StorageTaskKind, TaskExplicitTarget,
+    TaskMetadataDetails, TaskOutputMetadata,
 };
 use crate::{TaskReceipt, TaskReceiptActivation, TaskReceiptBinding, TaskSubmissionLookup};
 use hubuum_domain::{IdentityReference, PrincipalId, TaskIdentity, canonical_json_sha256};
@@ -106,17 +106,26 @@ impl HistoryArchiveReceiptReview {
         self.scope
     }
     pub fn matches(self, observation: &HistoryArchiveTaskReview) -> bool {
+        self.scope.matches_review(self.task, observation)
+    }
+}
+
+impl HistoryArchiveReceiptScope {
+    pub fn matches_review(
+        self,
+        task: TaskIdentity,
+        observation: &HistoryArchiveTaskReview,
+    ) -> bool {
         let request = &observation.request;
-        self.scope
-            == HistoryArchiveReceiptScope::observe(
-                self.task,
-                request.principal,
-                self.scope.collection(),
-                request.selection(),
-                observation.authorization(),
-                observation.source.execution.history,
-                observation.source.execution.generation,
-            )
+        self == HistoryArchiveReceiptScope::observe(
+            task,
+            request.principal,
+            self.collection(),
+            request.selection(),
+            observation.authorization(),
+            observation.source.execution.history,
+            observation.source.execution.generation,
+        )
     }
 }
 
@@ -400,22 +409,37 @@ impl HistoryArchiveCapture {
                 .is_ok_and(|identity| identity == self.id)
     }
     fn task_identity(&self, evidence: &StorageIdentityEvidence) -> Result<Uuid, StorageError> {
-        let refs = evidence.references();
+        evidence
+            .archive_task_identity(self.principal, self.selection.resource())
+            .map(|identity| Uuid::from_bytes(*identity.as_bytes()))
+    }
+}
+
+impl StorageIdentityEvidence {
+    /// Recover the stable task only if its submitter and collection match the source.
+    pub fn archive_task_identity(
+        &self,
+        principal: PrincipalIdentity,
+        resource: ResourceIdentity,
+    ) -> Result<TaskIdentity, StorageError> {
         let Some(crate::StorageIdentitySubject::Task {
             identity: IdentityReference::Known { identity },
-        }) = evidence.subject()
+        }) = self.subject()
         else {
             return Err(StorageError::conflict(
                 "Archive task has no stable identity",
             ));
         };
-        if !matches!(refs.get("/submitted_by"), Some(StorageCapturedIdentity::Principal { reference: IdentityReference::Known { identity } }) if *identity == self.principal)
-            || !matches!(refs.get("/discovery_metadata/data/target/collection_id"), Some(StorageCapturedIdentity::Resource { family: StorageIdentityResourceKind::Collection, reference: IdentityReference::Known { identity } }) if *identity == self.selection.resource())
+        if self.principal_reference("/submitted_by") != Some(principal)
+            || self.resource_reference(
+                "/discovery_metadata/data/target/collection_id",
+                StorageIdentityResourceKind::Collection,
+            ) != Some(resource)
         {
             return Err(StorageError::conflict(
                 "Archive task source or submitting principal changed before admission",
             ));
         }
-        Ok(Uuid::from_bytes(*identity.as_bytes()))
+        Ok(identity)
     }
 }
