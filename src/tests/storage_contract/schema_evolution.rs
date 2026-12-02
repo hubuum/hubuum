@@ -14,11 +14,35 @@ struct SchemaFixture {
     backend: StorageHandle,
     resources: BackendObjectFixture,
     _permit: OwnedSemaphorePermit,
+    _exclusive: Option<tokio::sync::MutexGuard<'static, ()>>,
 }
 
 impl SchemaFixture {
     async fn new(kind: StorageBackendKind, documents: Vec<Value>) -> Self {
         Self::with_limits(kind, documents, JsonSchemaLimits::default()).await
+    }
+    /// Keep queued work available to the test's exact claimant while ordinary
+    /// API workers continue polling the shared integration database.
+    async fn without_background_workers(kind: StorageBackendKind, documents: Vec<Value>) -> Self {
+        #[cfg(feature = "integration-test-support")]
+        if kind == StorageBackendKind::Postgres {
+            let permit = postgres_permit().await;
+            let exclusive = crate::test_support::RESTORE_TEST_LOCK.lock().await;
+            let pool = crate::test_support::postgres_test_pool(
+                &crate::test_support::archive_test_runtime_database_url(),
+                4,
+            );
+            let mut fixture = Self::in_environment(
+                BackendTestEnvironment::Postgres { pool },
+                documents,
+                JsonSchemaLimits::default(),
+                permit,
+            )
+            .await;
+            fixture._exclusive = Some(exclusive);
+            return fixture;
+        }
+        Self::new(kind, documents).await
     }
     async fn with_limits(
         kind: StorageBackendKind,
@@ -55,6 +79,7 @@ impl SchemaFixture {
             backend,
             resources,
             _permit: permit,
+            _exclusive: None,
         }
     }
     fn class_id(&self) -> ClassId {
@@ -592,29 +617,7 @@ async fn requeued_schema_deadline_expires_without_another_worker(
 ) {
     use hubuum_storage_core::StorageTaskExecutionAdmission;
     use hubuum_task_core::{TaskExecutionLimit, TaskStopReason};
-    // A queued schema task is eligible for every normal worker. Keep the
-    // no-worker interval independent of unrelated API tests that start one.
-    #[cfg(feature = "integration-test-support")]
-    let _exclusive;
-    let fixture = match backend {
-        #[cfg(feature = "integration-test-support")]
-        StorageBackendKind::Postgres => {
-            let permit = postgres_permit().await;
-            _exclusive = crate::test_support::RESTORE_TEST_LOCK.lock().await;
-            let pool = crate::test_support::postgres_test_pool(
-                &crate::test_support::archive_test_runtime_database_url(),
-                4,
-            );
-            SchemaFixture::in_environment(
-                BackendTestEnvironment::Postgres { pool },
-                vec![json!({})],
-                JsonSchemaLimits::default(),
-                permit,
-            )
-            .await
-        }
-        _ => SchemaFixture::new(backend, vec![json!({})]).await,
-    };
+    let fixture = SchemaFixture::without_background_workers(backend, vec![json!({})]).await;
     let revision = fixture.stage(json!({"type":"object"}), true).await;
     let work = fixture
         .request(revision.reference(), StorageSchemaWorkKind::Impact)

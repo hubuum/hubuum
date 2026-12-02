@@ -169,7 +169,7 @@ async fn completed_impact_readiness_tracks_current_state(
     #[case] backend: StorageBackendKind,
     #[case] change: &str,
 ) {
-    let fixture = SchemaFixture::new(backend, vec![json!({"n":1})]).await;
+    let fixture = SchemaFixture::without_background_workers(backend, vec![json!({"n":1})]).await;
     let alternative = fixture.stage(json!({"type":"object"}), true).await;
     let candidate = fixture
         .stage(json!({"properties":{"n":{"type":"integer"}}}), true)
