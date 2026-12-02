@@ -62,6 +62,15 @@ if [[ "${1:-}" == "inspect" && "$*" == *"Config.Labels"* ]]; then
   exit 0
 fi
 
+if [[ "${1:-}" == "inspect" && "$*" == *".State.Running"* ]]; then
+  if [[ -e "$TEST_ROOT/started-caddy" ]]; then
+    echo true
+  else
+    echo "$FAKE_CADDY_RUNNING"
+  fi
+  exit 0
+fi
+
 if [[ "${1:-}" == "inspect" ]]; then
   service="${*: -1}"
   service="${service#container-}"
