@@ -1,0 +1,187 @@
+//! Prepare the bounded, private result of a claimed archive query.
+use super::*;
+use crate::models::{Collection, TaskKind};
+use crate::services::artifacts::{TaskOutput, TaskPublication, error as artifact_error};
+use crate::services::tasks::ClaimedTask;
+use hubuum_artifacts::{ArtifactWriter, VerifiedArtifact, verify};
+use hubuum_domain::VersionIdentity;
+use hubuum_storage_core::{HISTORY_ARCHIVE_ROW_BYTES, history_archive_encoded_bytes};
+use serde::Serialize;
+
+// The source row has already been bounded, but the public envelope adds clocks,
+// version and selection. Reserve the complete encoded document before writing.
+const RESULT_BYTES: usize = HISTORY_ARCHIVE_ROW_BYTES + 4096;
+
+#[derive(Serialize)]
+struct ArchiveTaskDocument<'a> {
+    capture_id: Uuid,
+    selection: &'a HistoryArchiveSelection,
+    captured_at: DateTime<Utc>,
+    coverage: HistoryArchiveCoverageState,
+    row: Option<ArchiveCollectionVersion>,
+}
+
+#[derive(Serialize)]
+struct ArchiveCollectionVersion {
+    version: VersionIdentity,
+    valid_from: DateTime<Utc>,
+    valid_to: Option<DateTime<Utc>>,
+    collection: Collection,
+}
+
+impl ArchiveTaskDocument<'_> {
+    fn encode(
+        capture: HistoryArchiveCapture,
+        prepared: &PreparedArchiveRead,
+    ) -> Result<Vec<u8>, StorageError> {
+        let document = ArchiveTaskDocument {
+            capture_id: capture.id(),
+            selection: capture.selection(),
+            captured_at: capture.captured_at(),
+            coverage: prepared.coverage,
+            row: prepared.row.as_ref().map(|row| ArchiveCollectionVersion {
+                version: row.identity().version(),
+                valid_from: row.valid_from(),
+                valid_to: row.valid_to(),
+                collection: Collection::from(row.collection().clone()),
+            }),
+        };
+        history_archive_encoded_bytes(&document, RESULT_BYTES)
+    }
+}
+
+/// A sealed, independently read-back result still owned by its original task
+/// lease. Its source owner stays attached until final publication or cleanup.
+pub struct StagedArchiveTaskResult {
+    result: HistoryArchiveResult,
+    output: TaskOutput,
+    publication: TaskPublication,
+    verified: VerifiedArtifact,
+}
+
+impl StagedArchiveTaskResult {
+    pub fn byte_size(&self) -> u64 {
+        self.verified.manifest().byte_size()
+    }
+
+    pub fn sha256(&self) -> [u8; 32] {
+        *self.verified.manifest().stream_digest()
+    }
+
+    #[cfg(all(test, feature = "integration-test-support"))]
+    pub(crate) fn sealed_result(&self) -> &VerifiedArtifact {
+        &self.verified
+    }
+
+    /// Abort the exact lease-owned staging attempt before returning the joined
+    /// source read to its supervisor. Failure leaves its obligation outstanding.
+    pub async fn discard(mut self) -> Result<HistoryArchiveResult, ApiError> {
+        self.output.abort(&mut self.publication).await?;
+        Ok(self.result)
+    }
+}
+
+impl HistoryArchiveResult {
+    /// Materialize only the public collection projection. Recheck the captured
+    /// authority and the current subscription after all artifact I/O.
+    pub async fn stage_task_result<S: AuthzSubject + ?Sized>(
+        mut self,
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        task: &ClaimedTask,
+    ) -> Result<StagedArchiveTaskResult, ApiError> {
+        let query = &self.prepared.query;
+        if task.kind != TaskKind::ArchiveQuery.as_str()
+            || task
+                .identity
+                .is_none_or(|id| id.as_bytes() != query.id.as_bytes())
+        {
+            return Err(ApiError::NotFound("History request unavailable".into()));
+        }
+        let storage = query.storage.clone();
+        let scope = query
+            .permit
+            .reenter_scope(&storage.current_execution_scope())?;
+        storage
+            .run_in_scope(scope, async {
+                let capture = self
+                    .prepared
+                    .query
+                    .checked(context, subject, scopes)
+                    .await?;
+                self.prepared
+                    .query
+                    .bind_current_subscription(&capture)
+                    .await?;
+                if capture.task_id() != Some(task.lease().task_id()) {
+                    return Err(ApiError::NotFound("History request unavailable".into()));
+                }
+                let expires = self
+                    .prepared
+                    .query
+                    .read_window
+                    .map_or(capture.available_until(), ArchiveReadWindow::until);
+                if expires <= Utc::now()
+                    || self.prepared.coverage == HistoryArchiveCoverageState::Expired
+                {
+                    return Err(ApiError::Gone(
+                        "Archive input expired before result staging".into(),
+                    ));
+                }
+
+                let mut publication = TaskPublication::admit(&storage, None).await?;
+                let output = TaskOutput::begin(
+                    &mut publication,
+                    task,
+                    RESULT_BYTES,
+                    RESULT_BYTES as u64,
+                    expires,
+                )
+                .await?;
+                let verified = async {
+                    let encoded = ArchiveTaskDocument::encode(capture, &self.prepared)?;
+                    let mut writer = ArtifactWriter::new(
+                        output.store.as_ref(),
+                        output.identity.clone(),
+                        output.limits,
+                    )
+                    .await
+                    .map_err(artifact_error)?;
+                    writer.write(&encoded).await.map_err(artifact_error)?;
+                    drop(encoded);
+                    let manifest = writer.seal().await.map_err(artifact_error)?;
+                    let verified = verify(output.store.as_ref(), &manifest)
+                        .await
+                        .map_err(artifact_error)?;
+                    let latest = self
+                        .prepared
+                        .query
+                        .checked(context, subject, scopes)
+                        .await?;
+                    if latest.coverage(Utc::now()) == HistoryArchiveCoverageState::Expired
+                        || Utc::now() >= expires
+                    {
+                        return Err(ApiError::Gone(
+                            "Archive input expired during result staging".into(),
+                        ));
+                    }
+                    Ok(verified)
+                }
+                .await;
+                match verified {
+                    Ok(verified) => Ok(StagedArchiveTaskResult {
+                        result: self,
+                        output,
+                        publication,
+                        verified,
+                    }),
+                    Err(error) => {
+                        output.abort(&mut publication).await?;
+                        Err(error)
+                    }
+                }
+            })
+            .await
+    }
+}

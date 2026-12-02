@@ -1,6 +1,8 @@
 //! Inactive public-path, collection-only query service. A caller must already
 //! own a registered Legacy runtime; this module never advertises online expiry.
+mod output;
 mod submission;
+pub use output::StagedArchiveTaskResult;
 pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
 
 #[cfg(unix)]

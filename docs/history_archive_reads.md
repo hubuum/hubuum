@@ -63,6 +63,14 @@ cancellation also releases that task's provider subscriptions. Another request
 for the same block keeps its subscription and the shared physical charge. The
 public submission route and standard production worker are still pending.
 
+A worker holding the task lease can stage the prepared result in the primary
+artifact store. It reserves space before encoding the collection's public fields,
+selected version, validity interval and coverage. An empty or unavailable result
+has a null row and retains its specific coverage. The worker seals the artifact,
+reads its blocks back to verify the digest, then rechecks access to the captured
+source. Staging uses the input deadline. The post-ready retention window starts
+only when a worker commits publication, which is still pending.
+
 Stop API, worker and recovery processes before installing
 `2026-12-02-000001_archive_retrieval`. Back up the database and matching
 independent recovery state, run `hubuum-admin --migrate`, reconcile runtime

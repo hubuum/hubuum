@@ -207,16 +207,22 @@ impl TaskOutput {
         })
     }
 
+    pub(crate) async fn abort(&self, publication: &mut TaskPublication) -> Result<(), ApiError> {
+        self.store.abort_task(&self.cleanup).await.map_err(error)?;
+        publication.pending = false;
+        Ok(())
+    }
+
     pub(crate) async fn finish(
         &self,
         publication: &mut TaskPublication,
         result: Result<TaskStatus, ApiError>,
     ) -> Result<TaskStatus, ApiError> {
         if !matches!(result, Ok(TaskStatus::Succeeded))
-            && let Err(cleanup) = self.store.abort_task(&self.cleanup).await
+            && let Err(cleanup) = self.abort(publication).await
         {
             tracing::warn!(%cleanup, "Task output abort remains unconfirmed");
-            return result.and_then(|_| Err(error(cleanup)));
+            return result.and(Err(cleanup));
         }
         publication.pending = false;
         result

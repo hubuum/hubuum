@@ -766,3 +766,89 @@ async fn new_task_reader_requires_both_token_scopes(
     })
     .await;
 }
+
+#[rstest]
+#[case::pinned_version(true, HistoryArchiveCoverageState::Complete)]
+#[case::complete_empty(false, HistoryArchiveCoverageState::Complete)]
+#[case::unknown_version(false, HistoryArchiveCoverageState::Unavailable)]
+#[actix_web::test]
+async fn archive_task_stages_the_verified_public_collection_result(
+    #[case] has_row: bool,
+    #[case] coverage: HistoryArchiveCoverageState,
+) {
+    use crate::services::tasks::claim_next_task;
+    use sha2::{Digest, Sha256};
+
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let point = if coverage == HistoryArchiveCoverageState::Unavailable {
+            HistoryArchivePoint::Exact {
+                version: VersionIdentity::generate(),
+            }
+        } else if !has_row {
+            HistoryArchivePoint::AsOf {
+                at: ctx.fixture.collection.created_at() - TimeDelta::seconds(1),
+            }
+        } else {
+            HistoryArchivePoint::Exact {
+                version: row.identity().version(),
+            }
+        };
+        let task = queued(ctx, point).await;
+        let claimed = claim_next_task(
+            &ctx.storage,
+            StorageTaskClaimRequest::new(
+                TaskWorkerId::generate(),
+                StorageTaskLeaseDuration::from_milliseconds(60000).unwrap(),
+            )
+            .with_kinds(TaskWorkerKinds::new(&[StorageTaskKind::ArchiveQuery]).unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(claimed.lease().task_id(), task.id());
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        let id = uuid::Uuid::from_bytes(*task.identity().unwrap().as_bytes());
+        let HistoryArchiveResumption::Read(result) =
+            HistoryArchiveQuery::resume_retrieval(&context, &ctx.subject, None, id, owner)
+                .await
+                .unwrap()
+        else {
+            panic!("expected a source ready for preparation");
+        };
+        let staged = result
+            .stage_task_result(&context, &ctx.subject, None, &claimed)
+            .await
+            .unwrap();
+        let manifest = staged.sealed_result().manifest();
+        let store = ctx.storage.artifact_store();
+        let mut bytes = Vec::new();
+        for ordinal in 0..manifest.block_count() {
+            let block = store
+                .block(manifest.identity(), ordinal)
+                .await
+                .unwrap()
+                .expect("a verified block");
+            bytes.extend_from_slice(&block);
+        }
+        assert_eq!(bytes.len() as u64, staged.byte_size());
+        assert_eq!(<[u8; 32]>::from(Sha256::digest(&bytes)), staged.sha256());
+        let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(document["coverage"], json!(coverage));
+        assert_eq!(document["capture_id"], json!(id));
+        let expected = if !has_row {
+            serde_json::Value::Null
+        } else {
+            json!({
+                "version": row.identity().version(),
+                "valid_from": row.valid_from(),
+                "valid_to": row.valid_to(),
+                "collection": crate::models::Collection::from(row.collection().clone()),
+            })
+        };
+        assert_eq!(document["row"], expected);
+        staged.discard().await.unwrap();
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
