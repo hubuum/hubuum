@@ -322,8 +322,13 @@ async fn failed_archive_task_capture_does_not_consume_the_key_or_admit_work(
     .await;
 }
 
+#[rstest]
+#[case::full_row(true)]
+#[case::complete_empty(false)]
 #[actix_web::test]
-async fn postgres_archive_task_retry_reclaims_expired_staging_without_consuming_its_key() {
+async fn postgres_archive_task_retry_reclaims_expired_staging_without_consuming_its_key(
+    #[case] full_row: bool,
+) {
     use hubuum_storage_postgres::test_support::{
         IsolatedRestoreTarget, fill_isolated_archive_staging,
     };
@@ -336,32 +341,38 @@ async fn postgres_archive_task_retry_reclaims_expired_staging_without_consuming_
     .unwrap();
     let pool = crate::test_support::postgres_test_pool(&migration, 2);
     with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime, async |ctx| {
-        let collection = ctx.fixture.collection.id();
-        ctx.storage
-            .collection_store()
-            .update_collection(
-                collection,
-                StorageCollectionUpdate::new(None, Some("x".repeat(24 * 1024))),
-                &EventContext::system(),
-            )
-            .await
-            .unwrap()
-            .into_value();
-        // Use the database's exact updated version so the staged input is
-        // always the 24-KiB row, even if the runner's wall clock is behind.
-        let identity = ctx
-            .storage
-            .resolve_logical_identity(StorageIdentityTarget::Resource {
-                kind: StorageIdentityResourceKind::Collection,
-                id: collection.into(),
-            })
-            .await
-            .unwrap()
-            .subject()
-            .and_then(StorageIdentitySubject::record_identity)
-            .unwrap();
-        let point = HistoryArchivePoint::Exact {
-            version: identity.version(),
+        let point = if full_row {
+            let collection = ctx.fixture.collection.id();
+            ctx.storage
+                .collection_store()
+                .update_collection(
+                    collection,
+                    StorageCollectionUpdate::new(None, Some("x".repeat(24 * 1024))),
+                    &EventContext::system(),
+                )
+                .await
+                .unwrap()
+                .into_value();
+            // Use the database's exact updated version so the staged input is
+            // always the 24-KiB row, even if the runner's wall clock is behind.
+            let identity = ctx
+                .storage
+                .resolve_logical_identity(StorageIdentityTarget::Resource {
+                    kind: StorageIdentityResourceKind::Collection,
+                    id: collection.into(),
+                })
+                .await
+                .unwrap()
+                .subject()
+                .and_then(StorageIdentitySubject::record_identity)
+                .unwrap();
+            HistoryArchivePoint::Exact {
+                version: identity.version(),
+            }
+        } else {
+            HistoryArchivePoint::AsOf {
+                at: ctx.fixture.collection.created_at() - TimeDelta::seconds(1),
+            }
         };
         let request = submission(ctx, &prefix("archive_retry_pressure"), &point);
         fill_isolated_archive_staging(
@@ -395,6 +406,16 @@ async fn postgres_archive_task_retry_reclaims_expired_staging_without_consuming_
         let captured = pin(ctx, task.identity().unwrap()).await;
         assert_eq!(captured.task_id(), Some(task.id()));
         assert_eq!(captured.selection().point(), &point);
+        assert_eq!(
+            captured.coverage(Utc::now()),
+            HistoryArchiveCoverageState::Complete
+        );
+        assert_eq!(
+            captured
+                .hot()
+                .map(|row| row.collection().description().len()),
+            full_row.then_some(24 * 1024)
+        );
     })
     .await;
 }

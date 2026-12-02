@@ -1549,7 +1549,8 @@ impl IsolatedRestoreTarget {
 }
 
 /// Fill the isolated capture ledger with charged metadata. Two 16-pin batches
-/// free enough space for a 24-KiB primary row without allocating a GiB of data.
+/// have different, ordered charges: the first frees just 16 bytes (too little
+/// for even an empty capture), the second frees another 64 KiB.
 pub async fn fill_isolated_archive_staging(
     pool: &PostgresPool,
     target: &IsolatedRestoreTarget,
@@ -1570,12 +1571,16 @@ pub async fn fill_isolated_archive_staging(
             diesel::sql_query("SELECT set_config('role', $1, true)")
                 .bind::<Text, _>(integration_test_database_roles().owner().as_str()).execute(connection).await?;
         }
-        let capacity = diesel::sql_query("SELECT current_database() AS database,1073741824-bytes-32768 AS live_bytes,1024-captures AS free_slots FROM hubuum_control.history_archive_capture_capacity WHERE id=1 FOR UPDATE")
+        const BATCH: i32 = 16;
+        const SECOND_CHARGE: i32 = 4096;
+        let expired_bytes = i64::from(BATCH * (1 + SECOND_CHARGE));
+        let capacity = diesel::sql_query("SELECT current_database() AS database,1073741824-bytes-$1 AS live_bytes,1024-captures AS free_slots FROM hubuum_control.history_archive_capture_capacity WHERE id=1 FOR UPDATE")
+            .bind::<diesel::sql_types::BigInt, _>(expired_bytes)
             .get_result::<Capacity>(connection).await?;
         target.validate_connected_database(&capacity.database)?;
         const CHARGE: i64 = 4 * 1024 * 1024;
         let live_pins = (capacity.live_bytes + CHARGE - 1) / CHARGE;
-        if capacity.live_bytes <= 0 || live_pins + 32 > i64::from(capacity.free_slots) {
+        if capacity.live_bytes <= 0 || live_pins + i64::from(2 * BATCH) > i64::from(capacity.free_slots) {
             return Err(PostgresStorageError::invalid_input("Archive staging fixture requires room for its charged pins"));
         }
         let material = serde_json::json!({"runtime":runtime,"selection":{"resource":resource}});
@@ -1587,11 +1592,15 @@ pub async fn fill_isolated_archive_staging(
             .bind::<diesel::sql_types::BigInt, _>(CHARGE)
             .bind::<diesel::sql_types::BigInt, _>(live_pins).execute(connection).await?;
         diesel::sql_query("INSERT INTO hubuum_control.history_archive_captures(id,principal,expires_at,material,bytes)
-            SELECT gen_random_uuid(),gen_random_uuid(),'-infinity'::timestamptz,$1,1024 FROM generate_series(1,32)")
-            .bind::<diesel::sql_types::Jsonb, _>(&material).execute(connection).await?;
+            SELECT gen_random_uuid(),gen_random_uuid(),
+                CASE WHEN n <= $2 THEN '-infinity'::timestamptz ELSE 'epoch'::timestamptz END,$1,
+                CASE WHEN n <= $2 THEN 1 ELSE $3 END FROM generate_series(1,2*$2) n")
+            .bind::<diesel::sql_types::Jsonb, _>(&material)
+            .bind::<Integer, _>(BATCH)
+            .bind::<Integer, _>(SECOND_CHARGE).execute(connection).await?;
         diesel::sql_query("UPDATE hubuum_control.history_archive_capture_capacity SET captures=captures+$1,bytes=bytes+$2 WHERE id=1")
-            .bind::<Integer, _>(live_pins as i32 + 32)
-            .bind::<diesel::sql_types::BigInt, _>(capacity.live_bytes + 32768)
+            .bind::<Integer, _>(live_pins as i32 + 2 * BATCH)
+            .bind::<diesel::sql_types::BigInt, _>(capacity.live_bytes + expired_bytes)
             .execute(connection).await?;
         Ok::<_, PostgresStorageError>(())
     }).await
