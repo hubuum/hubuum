@@ -252,6 +252,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- Update `pin-project-lite` to 0.2.19, which rejects incompatible macro options
+  that could violate Rust's pinning guarantees.
+  [Upstream release notes](https://github.com/taiki-e/pin-project-lite/releases/tag/v0.2.19)
+
 - Update `curve25519-dalek` to 5.1.0 to fix incorrect scalar multiplication
   in its x86-64 AVX-512 backend.
   [RustSec advisory RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620)
