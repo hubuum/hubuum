@@ -322,8 +322,8 @@ impl TaskQueueStorage for MemoryStorage {
             if existing.kind == request.kind()
                 && existing.request_hash.as_deref() == request.request_hash()
             {
-                return existing
-                    .projection()
+                return state
+                    .identified_task_projection(existing)
                     .map(StorageTaskSubmissionOutcome::DuplicateAvailable);
             }
             return Err(StorageError::conflict(
@@ -371,8 +371,8 @@ impl TaskQueueStorage for MemoryStorage {
                 .map(|invocation| state.capture_task_invocation(invocation))
                 .transpose()?,
         };
-        let task = record.projection()?;
         state.store_task(id.id(), record)?;
+        let task = state.projected_task(id)?;
         let outcome = if protected {
             let receipt = TaskReceipt::admit(
                 TaskReceiptAdmission::new(
@@ -752,7 +752,7 @@ impl TaskExecutionStorage for MemoryStorage {
         task.attempt_count = attempt_count;
         task.claim_token = Some(claim_token.clone());
         task.execution_fence = Some(fence);
-        let projection = task.projection()?;
+        let projection = state.projected_task(task_id)?;
         state
             .task_capacity
             .scheduler
@@ -860,7 +860,7 @@ impl TaskExecutionStorage for MemoryStorage {
                 task.lease_expires_at = None;
                 task.claim_token = None;
                 task.updated_at = now;
-                recovered.push(task.projection()?);
+                recovered.push(state.projected_task(task_id)?);
                 state.append_task_event_record(
                     task_id,
                     StorageTaskEventInput::new(
@@ -904,7 +904,7 @@ impl TaskExecutionStorage for MemoryStorage {
             task.checkpoint = None;
             task.wait_token = None;
             task.updated_at = now;
-            recovered.push(task.projection()?);
+            recovered.push(state.projected_task(task_id)?);
             state.append_task_event_record(
                 task_id,
                 StorageTaskEventInput::new(status.as_str(), summary),
@@ -938,7 +938,7 @@ impl TaskExecutionStorage for MemoryStorage {
             }
             state.settle_task_receipt(id)?;
             bytes += size;
-            recovered.push(state.tasks[&id.id()].projection()?);
+            recovered.push(state.projected_task(id)?);
         }
         state.task_capacity = state.task_accounting_snapshot()?;
         Ok(recovered)
@@ -984,7 +984,7 @@ impl TaskExecutionStorage for MemoryStorage {
         .map_err(invalid_contract_value)?;
         task.started_at = started_at.or(task.started_at).or(Some(now));
         task.updated_at = now;
-        let projection = task.projection()?;
+        let projection = state.projected_task(lease.task_id())?;
         state.task_capacity = state.task_accounting_snapshot()?;
         Ok(projection)
     }
@@ -1200,7 +1200,7 @@ impl TaskExecutionStorage for MemoryStorage {
         task.checkpoint = None;
         task.wait_token = None;
         task.updated_at = now;
-        let projection = task.projection()?;
+        let projection = state.projected_task(lease.task_id())?;
         state.task_capacity = state.task_accounting_snapshot()?;
         state.append_task_event_record(lease.task_id(), event)?;
         *guard = state;
@@ -1237,7 +1237,7 @@ impl TaskExecutionStorage for MemoryStorage {
         task.checkpoint = None;
         task.wait_token = None;
         task.updated_at = now;
-        let projection = task.projection()?;
+        let projection = state.projected_task(lease.task_id())?;
         if let Some(work) = state.schema_work.get(&lease.task_id().id()) {
             let epoch = state
                 .schema_epochs
@@ -1868,11 +1868,34 @@ impl ExportTemplateStorage for MemoryStorage {
 }
 
 impl MemoryState {
+    pub(super) fn projected_task(&self, id: TaskId) -> Result<StorageTask, StorageError> {
+        let task = self
+            .tasks
+            .get(&id.id())
+            .ok_or_else(|| StorageError::not_found("Task not found"))?;
+        self.identified_task_projection(task)
+    }
+
+    pub(super) fn identified_task_projection(
+        &self,
+        task: &MemoryTaskRecord,
+    ) -> Result<StorageTask, StorageError> {
+        let evidence = self
+            .logical_identities
+            .record_ref(StorageIdentityTarget::Task(task.id))?;
+        let Some(StorageIdentitySubject::Task { identity }) = evidence.subject() else {
+            return Err(StorageError::backend_failure(
+                "Stored task has invalid logical identity evidence",
+            ));
+        };
+        Ok(task.projection()?.with_identity(identity.known_identity()))
+    }
+
     pub(super) fn task_discovery_projection(
         &self,
         task: &MemoryTaskRecord,
     ) -> Result<StorageTask, StorageError> {
-        let mut projection = task.projection()?;
+        let mut projection = self.identified_task_projection(task)?;
         projection.set_discovery_state(hubuum_storage_core::StorageTaskDiscoveryState::new(
             self.schema_work
                 .get(&task.id.id())

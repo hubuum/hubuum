@@ -287,8 +287,12 @@ reclamation or catalog replacement. A single snapshot covers all of these reads.
 A relocation appears either before or after its commit, with the corresponding
 set of immutable copies. Physical retirement requires independent evidence.
 
-Rewrite planning observes each selected version at the supplied application fence.
-Versions of one resource must share a catalog generation. The planner groups
+Rewrite planning observes all selected versions at the supplied application fence
+in one storage snapshot. A publication that commits during the scan appears in
+the next inventory. PostgreSQL reuses each resource's catalog across its selected
+versions. The snapshot ends before the planner opens any segment. A later
+handoff must recheck the current authority, catalog and copy obligations.
+The planner groups
 selected frames by immutable artifact before opening an index, charges repeated
 physical copies to the batch, and carries the observed generations forward for
 the catalog handoff. Selected versions with no recorded archive copies still

@@ -160,6 +160,7 @@ fn openapi_paths_match_mounted_routes() {
         "/api/v0/meta/login-rate-limit",
         "/api/v0/meta/login-rate-limit/{id}",
         "/api/v1/config",
+        "/api/v1/config/lifecycle",
         "/api/v1/admin/config",
         "/api/v1/admin/task-capacity",
         "/api/v1/admin/history-lifecycle/policies",

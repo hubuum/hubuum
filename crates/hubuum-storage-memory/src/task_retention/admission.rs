@@ -445,7 +445,9 @@ impl MemoryStorage {
             .filter(|admission| admission.ticket == *request.ticket())
             .ok_or_else(|| StorageError::conflict("Task row lacks its original receipt binding"))?;
         if admission.activated.is_some() {
-            return task.projection().map(TaskActivationOutcome::AlreadyActive);
+            return state
+                .identified_task_projection(task)
+                .map(TaskActivationOutcome::AlreadyActive);
         }
         if !matches!(receipt.outcome(), TaskReceiptOutcome::MayExecute)
             || task.status.is_terminal()
@@ -471,7 +473,7 @@ impl MemoryStorage {
         if emit_admission_event {
             state.emit_task_admission(id)?;
         }
-        let result = state.tasks[&id.id()].projection()?;
+        let result = state.projected_task(id)?;
         *guard = state;
         Ok(TaskActivationOutcome::Activated(result))
     }

@@ -297,7 +297,10 @@ Complete adapters must implement `register_history_runtime`, `capture_history_li
 `scan_history_lifecycle`, `observe_history_size`, `admit_history_expiry`,
 `commit_history_lifecycle` and `recover_history_lifecycle`. Capture returns the
 adapter clock with application incarnation and history/deletion revision fences.
-The unreleased 0.20 archive contract requires `history_archive_copy_history`.
+The unreleased 0.20 archive contract requires `history_archive_copy_history`
+and `history_archive_rewrite_inventory`. For a rewrite, observe every selected
+version under one native snapshot. Return the completed bounded inventory
+before the planner opens a segment. A pending publication blocks admission.
 Upgrade complete adapters to return the fenced set of immutable locations from
 current and reclaimed captures and prior catalog generations for one resource/version
 pair under operator database authority. Pass the resource catalog from the same

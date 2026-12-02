@@ -21,6 +21,7 @@ pub mod history;
 pub mod identity;
 pub mod import;
 pub(crate) mod json_patch;
+pub(crate) mod lifecycle_capabilities;
 pub(crate) mod lifecycle_receipt;
 pub(crate) mod maintenance;
 pub mod object;

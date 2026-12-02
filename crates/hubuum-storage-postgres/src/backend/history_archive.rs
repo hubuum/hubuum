@@ -391,6 +391,19 @@ impl PostgresStorage {
 }
 #[async_trait]
 impl HistoryArchiveStorage for PostgresStorage {
+    async fn history_archive_rewrite_inventory(
+        &self,
+        targets: &HistoryArchiveRewriteTargets,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
+        self.runtime()
+            .with_control_snapshot(async |connection| {
+                pins::read_rewrite_inventory(connection, targets, fence).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn history_archive_copy_history(
         &self,
         target: StorageRecordIdentity,

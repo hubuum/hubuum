@@ -9,6 +9,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Operators can repeat `--archive-copy-target` with `hubuum-admin --control-status`
+  to review up to 1,000 exact versions in one snapshot. The report
+  gives each version's copy counts, pending publications and review fingerprint.
+
+- Task submissions and discovery responses include the stable `task_identity`
+  UUID when known. A later session can look up the original task using
+  `GET /api/v1/tasks?task_identity=UUID` under its current permissions.
+
+- Authenticated clients can use `GET /api/v1/config/lifecycle` to discover task
+  and archived-history capabilities. Unscoped administrators can also discover
+  receipt access. Human administrators see the history policy actions, enforced
+  review limits and archive configuration for the responding replica.
+
 - Unscoped runtime administrators can look up offline erasure receipts by
   intent UUID at `GET /api/v1/lifecycle-receipts/{receipt_uuid}`. The response
   reports independent recovery protection, declared copy obligations and
@@ -401,6 +414,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   restore; stale claims cannot occupy capacity after reconciliation.
 
 ### Changed
+
+- Archive erasure planning now observes all selected versions in one storage
+  snapshot, including when a publisher relocates a version during the scan.
+  **Breaking storage SDK 0.20 change.** Custom adapters must implement
+  `HistoryArchiveStorage::history_archive_rewrite_inventory` and release the
+  snapshot before the planner opens any artifacts.
 
 - **Breaking deployment change.** Every API and worker requires a resolvable
   32-byte key named by `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` at

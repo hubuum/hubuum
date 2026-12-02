@@ -55,6 +55,11 @@ pub fn config(cfg: &mut web::ServiceConfig) {
             .configure(crate::api::v1::handlers::credential_approvals::config),
     )
     .service(client_config::get_client_config)
+    .service(
+        web::scope("/config/lifecycle")
+            .wrap(actix_web::middleware::DefaultHeaders::new().add(("Cache-Control", "no-store")))
+            .service(client_config::get_lifecycle_capabilities),
+    )
     .service(web::scope("/iam/users").configure(users::config))
     .service(web::scope("/iam/groups").configure(groups::config))
     .service(

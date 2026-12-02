@@ -31,6 +31,17 @@ intervals and read epochs through typed error evidence and restore remapping.
 Preserve both archive-budget and lifecycle-gap evidence through adapter errors;
 API request rejection reasons keep their existing priority.
 
+**Breaking archive rewrite inventory change in SDK 0.20.** Implement
+`HistoryArchiveStorage::history_archive_rewrite_inventory` for operator reads.
+Hold one native snapshot from the first target through the last.
+Use `HistoryArchiveRewriteTargets::begin_inventory`, record the observation for
+each requested target and finish the scan before returning. A target without a
+recorded location still needs a fenced observation. Retain unsettled publication
+commitments so an operator can review every blocker. The planner requires
+settled observations before it reads any segment. At most 1,000 selected
+versions and 1,000 physical frames can enter one batch. Release the snapshot
+before reading artifacts.
+
 **Breaking archive copy history lookup.** Implement `history_archive_copy_history`
 under operator database authority. This replaces the unreleased
 `history_archive_pinned_copies` method and returns `HistoryArchiveCopyHistory`.

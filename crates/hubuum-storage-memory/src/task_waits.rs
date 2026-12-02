@@ -73,8 +73,8 @@ impl MemoryStorage {
         task.claim_token = None;
         task.lease_expires_at = None;
         task.updated_at = now;
-        let waiting =
-            StorageTaskWait::try_new(task.projection()?, token).map_err(invalid_contract_value)?;
+        let waiting = StorageTaskWait::try_new(state.projected_task(lease.task_id())?, token)
+            .map_err(invalid_contract_value)?;
         state.account_task_checkpoint(lease.task_id())?;
         state.append_task_event_record(lease.task_id(), event)?;
         *guard = state;
@@ -125,7 +125,7 @@ impl MemoryState {
         task.status = StorageTaskStatus::Queued;
         task.wait_token = None;
         task.updated_at = now;
-        let task = task.projection()?;
+        let task = self.projected_task(id)?;
         self.task_capacity = self.task_accounting_snapshot()?;
         self.append_task_event_record(
             id,
@@ -189,7 +189,7 @@ mod tests {
         let task = state.tasks.get_mut(&lease.task_id().id()).unwrap();
         task.control.admit_deadline(Utc::now() + Duration::hours(1));
         task.progress = StorageTaskProgress::try_new(10, 3, 3, 0).unwrap();
-        (task.projection().unwrap(), lease)
+        (state.projected_task(lease.task_id()).unwrap(), lease)
     }
 
     async fn waiting(storage: &MemoryStorage) -> StorageTaskWait {
@@ -292,10 +292,7 @@ mod tests {
                 Some(TaskCapacityRejection::ResidentBytes)
             );
             let state = storage.state.read_control().await;
-            assert_eq!(
-                state.tasks[&original.id().id()].projection().unwrap(),
-                original
-            );
+            assert_eq!(state.projected_task(original.id()).unwrap(), original);
             assert!(state.tasks[&original.id().id()].lease_matches(&lease));
             assert!(state.task_events == events, "failed wait appended an event");
             drop(state);
@@ -662,8 +659,11 @@ mod tests {
             if invalid == "expired_deadline" {
                 expire_deadline(&storage, lease.task_id()).await;
             }
-            let original = storage.state.read_control().await.tasks[&lease.task_id().id()]
-                .projection()
+            let original = storage
+                .state
+                .read_control()
+                .await
+                .projected_task(lease.task_id())
                 .unwrap();
             assert!(
                 storage
@@ -672,8 +672,11 @@ mod tests {
                     .is_err()
             );
             assert_eq!(
-                storage.state.read_control().await.tasks[&original.id().id()]
-                    .projection()
+                storage
+                    .state
+                    .read_control()
+                    .await
+                    .projected_task(original.id())
                     .unwrap(),
                 original
             );
@@ -708,23 +711,27 @@ mod tests {
         });
     }
 
+    async fn restore_while_waiting(storage: &MemoryStorage) {
+        let snapshot = storage
+            .capture_backup_replay(true, StorageBackupBudget::new(1_000_000, 10_000).unwrap())
+            .await
+            .unwrap()
+            .materialize()
+            .unwrap();
+        let (capacity, artifacts) = {
+            let state = storage.state.read_control().await;
+            (state.task_capacity.clone(), state.artifacts.clone())
+        };
+        let replacement = crate::backup::restore(snapshot, capacity, artifacts).unwrap();
+        *storage.state.write_control().await = replacement;
+    }
+
     #[test]
     fn restore_discards_waits_and_old_tokens_cannot_wake_reused_task_ids() {
         run(async {
             let storage = MemoryStorage::new();
             let first = waiting(&storage).await;
-            let snapshot = storage
-                .capture_backup_replay(true, StorageBackupBudget::new(1_000_000, 10_000).unwrap())
-                .await
-                .unwrap()
-                .materialize()
-                .unwrap();
-            let (capacity, artifacts) = {
-                let state = storage.state.read_control().await;
-                (state.task_capacity.clone(), state.artifacts.clone())
-            };
-            let replacement = crate::backup::restore(snapshot, capacity, artifacts).unwrap();
-            *storage.state.write_control().await = replacement;
+            restore_while_waiting(&storage).await;
             let second = waiting(&storage).await;
             assert_eq!(first.task().id(), second.task().id());
             assert!(matches!(
@@ -735,6 +742,33 @@ mod tests {
                 storage.resume_task(resume(&second)).await.unwrap(),
                 StorageTaskResumeOutcome::Queued(_)
             ));
+        });
+    }
+    #[test]
+    fn stable_task_filter_does_not_match_a_reused_id_after_restore() {
+        use hubuum_query::QueryOptions;
+        use hubuum_storage_core::StorageTaskSearch;
+        run(async {
+            let storage = MemoryStorage::new();
+            let first = waiting(&storage).await;
+            let first_uuid = first.task().identity().expect("original task UUID");
+            restore_while_waiting(&storage).await;
+            let second = waiting(&storage).await;
+            assert_eq!(first.task().id(), second.task().id());
+            assert_ne!(
+                first_uuid,
+                second.task().identity().expect("replacement task UUID")
+            );
+            let lookup = StorageTaskListQuery::new(
+                None,
+                None,
+                None,
+                QueryOptions::new(vec![], vec![], Some(1), None, true).unwrap(),
+            )
+            .searching(StorageTaskSearch::default().with_identity(Some(first_uuid)));
+            let (rows, count) = storage.list_tasks(lookup).await.unwrap().into_parts();
+            assert!(rows.is_empty());
+            assert_eq!(count, Some(0));
         });
     }
 }

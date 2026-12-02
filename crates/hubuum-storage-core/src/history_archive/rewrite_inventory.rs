@@ -1,0 +1,249 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use hubuum_domain::{ResourceIdentity, VersionIdentity};
+
+use crate::{
+    ApplicationFence, HistoryArchiveCopyHistory, HistoryExpiryManifest, StorageError,
+    StorageRecordIdentity,
+};
+
+/// Immutable exact versions shared by the storage observation and every segment in a rewrite.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HistoryArchiveRewriteTargets(Arc<BTreeMap<VersionIdentity, ResourceIdentity>>);
+
+impl HistoryArchiveRewriteTargets {
+    pub fn try_new(
+        members: impl IntoIterator<Item = StorageRecordIdentity>,
+    ) -> Result<Self, StorageError> {
+        let mut versions = BTreeMap::new();
+        for member in members {
+            if versions.len() >= HistoryExpiryManifest::MAX_MEMBERS {
+                return Err(StorageError::input_too_large(
+                    "Too many history rewrite members",
+                ));
+            }
+            if versions
+                .insert(member.version(), member.resource())
+                .is_some()
+            {
+                return Err(StorageError::invalid_input(
+                    "Duplicate history rewrite version",
+                ));
+            }
+        }
+        if versions.is_empty() {
+            return Err(StorageError::invalid_input(
+                "Empty history rewrite selection",
+            ));
+        }
+        Ok(Self(Arc::new(versions)))
+    }
+
+    pub fn versions(&self) -> &BTreeMap<VersionIdentity, ResourceIdentity> {
+        &self.0
+    }
+
+    pub fn begin_inventory(&self, fence: ApplicationFence) -> HistoryArchiveInventoryScan {
+        // Group reads so a native adapter can release one catalog before decoding the next.
+        let mut targets: Vec<_> = self
+            .versions()
+            .iter()
+            .map(|(&version, &resource)| StorageRecordIdentity::new(resource, version))
+            .collect();
+        targets.sort_unstable_by_key(|target| (target.resource(), target.version()));
+        HistoryArchiveInventoryScan {
+            pending: targets.into_iter(),
+            frames_left: HistoryExpiryManifest::MAX_MEMBERS,
+            inventory: HistoryArchiveRewriteInventory {
+                targets: self.clone(),
+                fence,
+                observations: Vec::with_capacity(self.0.len()),
+            },
+        }
+    }
+}
+
+/// Keep one adapter-owned snapshot until the exact requested membership is complete.
+pub struct HistoryArchiveInventoryScan {
+    pending: std::vec::IntoIter<StorageRecordIdentity>,
+    frames_left: usize,
+    inventory: HistoryArchiveRewriteInventory,
+}
+
+impl HistoryArchiveInventoryScan {
+    pub fn next_target(&self) -> Option<StorageRecordIdentity> {
+        self.pending.as_slice().first().copied()
+    }
+
+    pub fn record(&mut self, observation: HistoryArchiveCopyHistory) -> Result<(), StorageError> {
+        if self.next_target() != Some(observation.target())
+            || observation.fence() != self.inventory.fence
+        {
+            return Err(StorageError::conflict(
+                "Archive copy observation differs from the requested version or fence",
+            ));
+        }
+        self.frames_left = self
+            .frames_left
+            .checked_sub(observation.locations().len())
+            .ok_or_else(|| {
+                StorageError::input_too_large("Too many selected physical history frames")
+            })?;
+        self.pending.next();
+        self.inventory.observations.push(observation);
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<HistoryArchiveRewriteInventory, StorageError> {
+        if self.next_target().is_some() {
+            return Err(StorageError::conflict(
+                "Archive rewrite inventory is incomplete",
+            ));
+        }
+        Ok(self.inventory)
+    }
+}
+
+/// All selected versions, including versions with no published archive locations.
+pub struct HistoryArchiveRewriteInventory {
+    targets: HistoryArchiveRewriteTargets,
+    fence: ApplicationFence,
+    observations: Vec<HistoryArchiveCopyHistory>,
+}
+
+impl HistoryArchiveRewriteInventory {
+    /// Return the complete review, including the claims blocking a rewrite.
+    pub fn into_review(
+        self,
+        targets: &HistoryArchiveRewriteTargets,
+        fence: ApplicationFence,
+    ) -> Result<Vec<HistoryArchiveCopyHistory>, StorageError> {
+        if self.fence != fence || &self.targets != targets {
+            return Err(StorageError::conflict(
+                "Archive rewrite observation belongs to a different selection or fence",
+            ));
+        }
+        Ok(self.observations)
+    }
+
+    /// Release observations for rewrite planning only after every selected publication settles.
+    pub fn into_settled_observations(
+        self,
+        targets: &HistoryArchiveRewriteTargets,
+        fence: ApplicationFence,
+    ) -> Result<Vec<HistoryArchiveCopyHistory>, StorageError> {
+        let observations = self.into_review(targets, fence)?;
+        if observations
+            .iter()
+            .any(|item| !item.pending_publications().is_empty())
+        {
+            return Err(StorageError::conflict(
+                "The selected history version has an unsettled archive publication",
+            ));
+        }
+        Ok(observations)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::artifacts::{ArtifactIdentity, ArtifactReference, DestinationId};
+    use crate::{HistoryArchiveCatalog, StorageErrorKind};
+    use uuid::Uuid;
+
+    fn target() -> StorageRecordIdentity {
+        StorageRecordIdentity::new(ResourceIdentity::generate(), VersionIdentity::generate())
+    }
+
+    fn observation(
+        target: StorageRecordIdentity,
+        fence: ApplicationFence,
+        copies: usize,
+    ) -> HistoryArchiveCopyHistory {
+        let destination = DestinationId::generate();
+        let copies = (0..copies)
+            .map(|_| ArtifactReference::from_catalog(ArtifactIdentity::new(destination), [1; 32]));
+        HistoryArchiveCopyHistory::from_locations(
+            target,
+            fence,
+            &HistoryArchiveCatalog::empty(target.resource()),
+            copies,
+        )
+        .unwrap()
+    }
+
+    #[rstest::rstest]
+    #[case::at_limit(500, true)]
+    #[case::one_over(501, false)]
+    fn physical_copy_limit_is_shared_between_versions(
+        #[case] second_copies: usize,
+        #[case] fits: bool,
+    ) {
+        let targets = HistoryArchiveRewriteTargets::try_new([target(), target()]).unwrap();
+        let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+        let mut scan = targets.begin_inventory(fence);
+        scan.record(observation(scan.next_target().unwrap(), fence, 500))
+            .unwrap();
+        let second = scan.record(observation(
+            scan.next_target().unwrap(),
+            fence,
+            second_copies,
+        ));
+        if fits {
+            second.unwrap();
+            assert_eq!(
+                scan.finish()
+                    .unwrap()
+                    .into_settled_observations(&targets, fence)
+                    .unwrap()
+                    .len(),
+                2
+            );
+        } else {
+            assert_eq!(second.unwrap_err().kind(), StorageErrorKind::InputTooLarge);
+            assert!(scan.finish().is_err());
+        }
+    }
+
+    #[test]
+    fn missing_observation_cannot_be_treated_as_a_hot_only_version() {
+        let targets = HistoryArchiveRewriteTargets::try_new([target(), target()]).unwrap();
+        let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+        let mut scan = targets.begin_inventory(fence);
+        scan.record(observation(scan.next_target().unwrap(), fence, 0))
+            .unwrap();
+        assert!(scan.finish().is_err());
+    }
+
+    #[rstest::rstest]
+    #[case::other_version(true)]
+    #[case::other_fence(false)]
+    fn review_cannot_be_reused_for_another_selection_or_fence(#[case] other_version: bool) {
+        let targets = HistoryArchiveRewriteTargets::try_new([target()]).unwrap();
+        let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+        let mut scan = targets.begin_inventory(fence);
+        scan.record(observation(scan.next_target().unwrap(), fence, 0))
+            .unwrap();
+        let (requested, fence) = if other_version {
+            (
+                HistoryArchiveRewriteTargets::try_new([target()]).unwrap(),
+                fence,
+            )
+        } else {
+            (
+                targets,
+                ApplicationFence::new(fence.incarnation(), 1).unwrap(),
+            )
+        };
+        assert_eq!(
+            scan.finish()
+                .unwrap()
+                .into_review(&requested, fence)
+                .unwrap_err()
+                .kind(),
+            StorageErrorKind::Conflict
+        );
+    }
+}

@@ -667,6 +667,62 @@ fn pin_operator(ctx: &TestContext) -> StorageHandle {
     }
 }
 
+#[cfg(feature = "integration-test-support")]
+#[actix_web::test]
+async fn postgres_rewrite_inventory_keeps_one_snapshot_when_a_later_target_moves() {
+    use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+    use std::time::Duration;
+
+    let runtime_url = crate::test_support::archive_test_runtime_database_url();
+    with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime_url, async |ctx| {
+        let mut rows = [ctx.closed().await, ctx.closed().await];
+        rows.sort_by_key(|row| row.identity().version());
+        let targets =
+            HistoryArchiveRewriteTargets::try_new(rows.iter().map(HistoryArchiveRow::identity))
+                .unwrap();
+        let original = ctx.descriptor(&rows[1], false, vec![]).await;
+        let replacement = ctx.descriptor(&rows[1], false, vec![]).await;
+        let original_generation = ctx.publish(original.clone()).await.generation();
+        let fence = ctx.permit.fence();
+        let operator = pin_operator(ctx);
+        let pause =
+            PostgresFaultController::pausing(PostgresFaultPoint::ArchiveInventoryAfterFirstTarget);
+        let read = pause.run(operator.history_archive_rewrite_inventory(&targets, fence));
+        let relocate = async {
+            tokio::time::timeout(Duration::from_secs(10), pause.wait_until_reached())
+                .await
+                .unwrap();
+            let catalog = ctx.publish(replacement.clone()).await;
+            pause.resume();
+            catalog.generation()
+        };
+        let (before, new_generation) = tokio::join!(read, relocate);
+        let before = before
+            .unwrap()
+            .into_settled_observations(&targets, fence)
+            .unwrap();
+        let after = operator
+            .history_archive_rewrite_inventory(&targets, fence)
+            .await
+            .unwrap()
+            .into_settled_observations(&targets, fence)
+            .unwrap();
+        assert!(
+            before
+                .iter()
+                .all(|observation| observation.catalog_generation() == original_generation)
+        );
+        assert_eq!(
+            before[1].locations(),
+            std::slice::from_ref(original.location())
+        );
+        assert_eq!(after[1].catalog_generation(), new_generation);
+        assert_eq!(after[1].current_location(), Some(replacement.location()));
+        assert!(after[1].locations().contains(original.location()));
+    })
+    .await;
+}
+
 #[cfg(all(unix, feature = "integration-test-support"))]
 #[rstest]
 #[case::no_catalog_member(0)]
@@ -678,7 +734,7 @@ async fn operator_archive_copy_review_exposes_only_the_selected_version_inventor
 ) {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
-    use crate::services::deletion_recovery::{status, tests::Fixture};
+    use crate::services::deletion_recovery::{ArchiveCopyReview, status, tests::Fixture};
 
     with_overflow_backend(async |ctx| {
         let row = ctx.closed().await;
@@ -689,7 +745,7 @@ async fn operator_archive_copy_review_exposes_only_the_selected_version_inventor
                 &repository.storage,
                 &repository.directory,
                 &repository.key,
-                Some(target),
+                Some(ArchiveCopyReview::Single(target)),
             )
             .await
             .unwrap();
@@ -719,6 +775,41 @@ async fn operator_archive_copy_review_exposes_only_the_selected_version_inventor
                 "inventory_fingerprint": fingerprint,
             })
         );
+    })
+    .await;
+}
+
+#[cfg(all(unix, feature = "integration-test-support"))]
+#[actix_web::test]
+async fn operator_batch_review_matches_single_target_fingerprints_in_uuid_order() {
+    use crate::services::deletion_recovery::{ArchiveCopyReview, status, tests::Fixture};
+
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let empty = ctx.closed().await.identity();
+        ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
+        let repository = Fixture::with_storage(pin_operator(ctx)).await;
+        let review = async |targets| {
+            let report = status(
+                &repository.storage,
+                &repository.directory,
+                &repository.key,
+                ArchiveCopyReview::from_targets(targets).unwrap(),
+            )
+            .await
+            .unwrap();
+            serde_json::to_value(report).unwrap()
+        };
+        let mut targets = [row.identity(), empty];
+        targets.sort_by_key(|target| (target.resource(), target.version()));
+        let [first, second] = targets;
+        let batch = review(vec![second, first]).await;
+        assert!(batch.get("archive_copy_inventory").is_none());
+        let expected = [
+            review(vec![first]).await["archive_copy_inventory"].clone(),
+            review(vec![second]).await["archive_copy_inventory"].clone(),
+        ];
+        assert_eq!(batch["archive_copy_inventories"], json!(expected));
     })
     .await;
 }

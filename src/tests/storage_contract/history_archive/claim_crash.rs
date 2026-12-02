@@ -2,8 +2,8 @@ use super::*;
 use crate::errors::ApiError;
 use crate::services::archive::{ClaimedFilesystemHistory, HistoryArchiveReaders};
 use crate::services::deletion_recovery::{
-    RuntimeRecoveryLifetime, reapply, recover, recover_with_archive_cleanup,
-    require_runtime_permit,
+    ArchiveCopyReview, RuntimeRecoveryLifetime, reapply, recover, recover_with_archive_cleanup,
+    require_runtime_permit, status,
     tests::{Fixture, after_repository_release},
 };
 use crate::test_support::{
@@ -1096,11 +1096,11 @@ async fn assert_rewrite_admission(fixture: &Fixture, target: StorageRecordIdenti
 }
 
 async fn archive_inventory_counts(fixture: &Fixture, target: StorageRecordIdentity) -> (u64, u64) {
-    let report = crate::services::deletion_recovery::status(
+    let report = status(
         &fixture.storage,
         &fixture.directory,
         &fixture.key,
-        Some(target),
+        Some(ArchiveCopyReview::Single(target)),
     )
     .await
     .unwrap();
@@ -1119,8 +1119,20 @@ async fn pending_archive_write_is_scoped_to_its_exact_version_until_settlement()
     fs::DirBuilder::new().mode(0o700).create(&provider).unwrap();
     let (id, target, lifetime) = stage_archive(fixture.storage.clone(), &root, true).await;
     let unrelated = StorageRecordIdentity::new(target.resource(), VersionIdentity::generate());
-    assert_eq!(archive_inventory_counts(&fixture, unrelated).await, (0, 0));
-    assert_eq!(archive_inventory_counts(&fixture, target).await, (0, 1));
+    let review = ArchiveCopyReview::from_targets(vec![unrelated, target]).unwrap();
+    let report = status(&fixture.storage, &fixture.directory, &fixture.key, review)
+        .await
+        .unwrap();
+    let report = serde_json::to_value(report).unwrap();
+    assert!(report.get("archive_copy_inventory").is_none());
+    let inventories = report["archive_copy_inventories"].as_array().unwrap();
+    assert_eq!(inventories.len(), 2);
+    for entry in inventories {
+        let member: StorageRecordIdentity =
+            serde_json::from_value(entry["target"].clone()).unwrap();
+        assert_eq!(entry["recorded_locations"], 0);
+        assert_eq!(entry["pending_publications"], u64::from(member == target));
+    }
     assert_rewrite_admission(&fixture, target, true).await;
     assert_rewrite_admission(&fixture, unrelated, false).await;
     lifetime.release();

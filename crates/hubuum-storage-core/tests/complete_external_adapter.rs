@@ -2814,6 +2814,14 @@ impl TaskArtifactStore for CompleteExternalAdapter {
 
 #[async_trait]
 impl HistoryArchiveStorage for CompleteExternalAdapter {
+    async fn history_archive_rewrite_inventory(
+        &self,
+        targets: &HistoryArchiveRewriteTargets,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
+        fixture_result()
+    }
+
     async fn history_archive_copy_history(
         &self,
         target: StorageRecordIdentity,

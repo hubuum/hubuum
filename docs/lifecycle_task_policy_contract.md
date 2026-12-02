@@ -67,6 +67,51 @@ Consumer tracking remains [frontend #183](https://github.com/hubuum/hubuum-front
 [Python #82](https://github.com/hubuum/hubuum-client-python/issues/82), and
 [CLI #146](https://github.com/hubuum/hubuum-cli/issues/146).
 
+## Discovering lifecycle capabilities
+
+Call `GET /api/v1/config/lifecycle` with the credential that will perform the
+operation. The server returns HTTP 401 for an unauthenticated request and marks
+responses `Cache-Control: no-store`. Each operation checks permission again.
+
+A scoped administrator and an ordinary authenticated user both receive the
+following response.
+
+```json
+{
+  "task_discovery": "available",
+  "archive_queries": {
+    "exact_version": "unsupported",
+    "as_of": "unsupported",
+    "timeline": "unsupported",
+    "predicate": "unsupported"
+  }
+}
+```
+
+`task_discovery` describes access to the caller's visible tasks, including
+lookup by stable UUID after signing in again. See [task discovery across
+sessions](task_api.md#return-to-an-export-from-another-session). The archive
+query modes describe public requests for retained archive data. Existing
+hot-history routes have their own access rules.
+
+Unscoped runtime administrators also receive `erasure_receipt`. Unscoped human
+administrators receive `history_management`, including policy and hold actions,
+preview limits, whether a warm filesystem destination is configured, and the
+cold retrieval mode. The current cold retrieval mode is `disabled`.
+
+| Value | Meaning for this replica and credential |
+| --- | --- |
+| `available` | The operation is supported and its required settings are present. The operation checks authority, capacity and service health when called. |
+| `disabled` | The selected runtime or provider mode disables the operation. |
+| `unconfigured` | The operation requires configuration, such as independent recovery storage. |
+| `unsupported` | The server has no public implementation of this operation. |
+| Field omitted | This credential receives no information about the capability. |
+
+Refresh discovery after signing in, switching credentials, or changing policy or
+configuration. Older servers may return 404. Clients should treat missing
+fields and unfamiliar values as unknown, preserve independently understood
+fields, and enable an action only for a recognized affirmative state.
+
 ## Proposed history policy boundary for #513
 
 Management is restricted to an unscoped administrator, including the configured
@@ -82,11 +127,8 @@ accepted server work.
 | `PUT /api/v1/admin/history-lifecycle/policies` | Apply an explicit revision-bound change; retrospective changes require the issued preview. |
 | `POST /api/v1/admin/history-lifecycle/runs` | Admit an explicit scoped `expire_configured_hot_history` run under configured policy. |
 
-The administrator configuration advertises support, enabled/configured state,
-allowed actions and effective preview limits only when implemented. An absent
-capability is unknown/unsupported; consumers must not infer support from a server
-version or probe a mutating route. This review does not settle #545's wider
-permission-filtered capability discovery contract.
+Human administrators can read action availability and the request size, row,
+sample and preview lifetime limits through [capability discovery](#discovering-lifecycle-capabilities).
 
 ### Scope, inheritance and clocks
 

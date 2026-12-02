@@ -3,6 +3,8 @@ use actix_web::{HttpRequest, Responder, get, http::StatusCode, web};
 
 use crate::config::running::{ClientConfig, RunningConfig};
 use crate::errors::ApiError;
+use crate::extractors::Authenticated;
+use crate::models::lifecycle_capabilities::LifecycleCapabilities;
 use crate::pagination::PageLimits;
 use crate::permissions::AppContext;
 
@@ -42,6 +44,30 @@ pub async fn get_client_config(
         client.authentication.default_token_lifetime_hours = effective.token_lifetime_hours;
     }
     Ok(ApiResponse::new(client, StatusCode::OK))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/config/lifecycle", tag = "config",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Lifecycle operations visible to this credential on the responding replica", body = LifecycleCapabilities),
+        (status = 401, description = "Authentication required", body = ApiErrorResponse),
+        (status = 503, description = "Authorization or application control unavailable", body = ApiErrorResponse)
+    )
+)]
+#[get("")]
+pub async fn get_lifecycle_capabilities(
+    context: AppContext,
+    requestor: Authenticated,
+    config: web::Data<RunningConfig>,
+) -> Result<impl Responder, ApiError> {
+    let public = LifecycleCapabilities::for_authenticated_session();
+    let capabilities = match requestor.into_runtime_admin(&context).await {
+        Ok(admin) => public.with_administration(&admin, &context, &config),
+        Err(ApiError::Forbidden(_)) => public,
+        Err(error) => return Err(error),
+    };
+    Ok(ApiResponse::new_no_store(capabilities, StatusCode::OK))
 }
 
 #[cfg(test)]

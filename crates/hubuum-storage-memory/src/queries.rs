@@ -514,8 +514,8 @@ impl ComputedFieldStorage for MemoryStorage {
             recovery_unavailable: false,
             invocation: None,
         };
-        let task = record.projection()?;
         state.store_task(task_id.id(), record)?;
+        let task = state.projected_task(task_id)?;
         state.append_task_event_record(
             task_id,
             StorageTaskEventInput::new("queued", "Computation rebuild queued"),
@@ -566,7 +566,7 @@ impl ComputedFieldStorage for MemoryStorage {
         task.claim_token = None;
         task.request_payload = None;
         task.request_redacted_at = Some(now);
-        let completed = task.projection()?;
+        let completed = state.projected_task(lease.task_id())?;
         let previous = state
             .computation_states
             .get(&class_id.id())

@@ -36,6 +36,7 @@ use crate::restores::{
     execute_confirmed_restore_with_recovery, restore_status, stage_restore,
 };
 use crate::secrets::{self, DatabaseCredential};
+use crate::services::deletion_recovery::ArchiveCopyReview;
 use crate::services::identity as identity_service;
 use crate::services::operational_administration as operational_service;
 #[cfg(feature = "embedded-migrations")]
@@ -119,9 +120,9 @@ struct AdminCli {
     #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
     control_status: Option<PathBuf>,
 
-    /// Include the catalog and recorded archive copies for one exact version in control status
+    /// Review recorded archive copies in control status. Repeat for a batch of up to 1,000 exact versions
     #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "control_status", value_parser = parse_archive_copy_target)]
-    archive_copy_target: Option<StorageRecordIdentity>,
+    archive_copy_target: Vec<StorageRecordIdentity>,
 
     /// Recover the latest authenticated control checkpoint; all runtime replicas must be stopped
     #[arg(long, value_name = "DIRECTORY", requires = "control_checkpoint_key", conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
@@ -767,7 +768,7 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
             &storage,
             directory,
             key,
-            admin_cli.archive_copy_target,
+            ArchiveCopyReview::from_targets(admin_cli.archive_copy_target)?,
         )
         .await?;
         println!(
@@ -1896,6 +1897,7 @@ fn init_logging(log_level: &str, report_on_stdout: bool) {
 #[cfg(test)]
 mod tests {
     use crate::models::{BackupDocument, BackupManifest, BackupState, CURRENT_BACKUP_VERSION};
+    use crate::services::deletion_recovery::ArchiveCopyReview;
     use crate::storage::StorageBackupBudget;
     use chrono::Utc;
     use clap::Parser;
@@ -1942,6 +1944,36 @@ mod tests {
             ]);
         }
         assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case::distinct("a1db7312-acb1-4a4e-8797-bf5bc55d47ed", true)]
+    #[case::duplicate("a1db7312-acb1-4a4e-8797-bf5bc55d47ec", false)]
+    fn repeated_archive_copy_targets_validate_the_entire_selection(
+        #[case] second_version: &str,
+        #[case] valid: bool,
+    ) {
+        let resource = "f92b92b2-db30-4501-9678-a14b9780a12f";
+        let second = format!("{resource}/{second_version}");
+        let cli = AdminCli::try_parse_from([
+            "hubuum-admin",
+            "--control-status",
+            "/control",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-copy-target",
+            "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            "--archive-copy-target",
+            &second,
+        ])
+        .unwrap();
+        assert_eq!(
+            matches!(
+                ArchiveCopyReview::from_targets(cli.archive_copy_target),
+                Ok(Some(ArchiveCopyReview::Batch(_)))
+            ),
+            valid
+        );
     }
 
     fn history_cleanup_arguments() -> Vec<String> {

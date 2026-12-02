@@ -25,8 +25,44 @@ pub(in crate::backend) async fn read_on(
     target: StorageRecordIdentity,
     fence: ApplicationFence,
 ) -> Result<HistoryArchiveCopyHistory, PostgresStorageError> {
+    read_target(connection, target, fence, &mut None).await
+}
+
+/// The caller holds one repeatable-read snapshot for this whole operation.
+pub(super) async fn read_rewrite_inventory(
+    connection: &mut PostgresConnection,
+    targets: &HistoryArchiveRewriteTargets,
+    fence: ApplicationFence,
+) -> Result<HistoryArchiveRewriteInventory, PostgresStorageError> {
+    let mut catalog = None;
+    let mut scan = targets.begin_inventory(fence);
+    while let Some(target) = scan.next_target() {
+        #[cfg(feature = "integration-test-support")]
+        let first = catalog.is_none();
+        scan.record(read_target(connection, target, fence, &mut catalog).await?)?;
+        #[cfg(feature = "integration-test-support")]
+        if first && scan.next_target().is_some() {
+            crate::reach_fault_point(
+                crate::PostgresFaultPoint::ArchiveInventoryAfterFirstTarget,
+                Some(connection),
+            )
+            .await?;
+        }
+    }
+    Ok(scan.finish()?)
+}
+
+async fn read_target(
+    connection: &mut PostgresConnection,
+    target: StorageRecordIdentity,
+    fence: ApplicationFence,
+    cached: &mut Option<HistoryArchiveCatalog>,
+) -> Result<HistoryArchiveCopyHistory, PostgresStorageError> {
     // Read protected catalog and history rows under one MVCC snapshot, including when
     // no runtime owner is available during recovery.
+    let load_catalog = cached
+        .as_ref()
+        .is_none_or(|catalog| catalog.resource() != target.resource());
     let row = sql_query(
         "WITH image AS MATERIALIZED (SELECT public.hubuum_application_control_read() AS control),
               pins AS (SELECT CASE WHEN octet_length((material #> '{archive,location}')::text) <= 1024
@@ -40,7 +76,8 @@ pub(in crate::backend) async fn read_on(
                   FROM hubuum_control.history_archive_reclaimed_pins
                   WHERE resource=CAST($1::text AS uuid) AND version=CAST($2::text AS uuid) LIMIT $5
               )
-         SELECT c.generation, c.material::text AS catalog, c.packed,
+         SELECT c.generation, CASE WHEN $7 THEN c.material::text END AS catalog,
+                CASE WHEN $7 THEN c.packed END AS packed,
                 COALESCE((SELECT jsonb_agg(location) FROM pins),'[]'::jsonb) AS locations,
                 COALESCE((SELECT jsonb_agg(jsonb_build_object(
                     'identity', jsonb_build_object('artifact',artifact,'attempt',attempt,
@@ -61,30 +98,34 @@ pub(in crate::backend) async fn read_on(
     .bind::<BigInt, _>(fence.revision())
     .bind::<Integer, _>((HISTORY_ARCHIVE_MAX_CAPTURES + 1) as i32)
     .bind::<Integer, _>((HistoryPublicationRegistry::MAX_OWNERS + 1) as i32)
+    .bind::<Bool, _>(load_catalog)
     .get_result::<Pins>(connection)
     .await.optional()?
     .ok_or_else(|| PostgresStorageError::conflict("Archive pin observation fence changed"))?;
-    let catalog = match (
-        row.generation,
-        row.catalog.as_deref(),
-        row.packed.as_deref(),
-    ) {
-        (None, None, None) => HistoryArchiveCatalog::empty(target.resource()),
-        (Some(generation), material, packed) => {
-            let catalog = catalog::decode_catalog(target.resource(), material, packed)?;
-            if catalog.generation().value() != generation {
+    if load_catalog {
+        let catalog = match (
+            row.generation,
+            row.catalog.as_deref(),
+            row.packed.as_deref(),
+        ) {
+            (None, None, None) => HistoryArchiveCatalog::empty(target.resource()),
+            (Some(_), material, packed) => {
+                catalog::decode_catalog(target.resource(), material, packed)?
+            }
+            _ => {
                 return Err(PostgresStorageError::database(
-                    "Archive catalog generation mismatch",
+                    "Missing archive catalog generation",
                 ));
             }
-            catalog
-        }
-        _ => {
-            return Err(PostgresStorageError::database(
-                "Missing archive catalog generation",
-            ));
-        }
-    };
+        };
+        *cached = Some(catalog);
+    }
+    let catalog = cached.as_ref().expect("catalog loaded for this resource");
+    if catalog.generation().value() != row.generation.unwrap_or(0) {
+        return Err(PostgresStorageError::database(
+            "Archive catalog generation mismatch",
+        ));
+    }
     let locations = |value| {
         serde_json::from_value::<Vec<ArtifactReference>>(value).map_err(|error| {
             PostgresStorageError::invalid_persisted_value("archive pin location", error)
@@ -102,7 +143,7 @@ pub(in crate::backend) async fn read_on(
     Ok(HistoryArchiveCopyHistory::from_sources(
         target,
         fence,
-        &catalog,
+        catalog,
         locations(row.locations)?,
         locations(row.reclaimed)?,
         pending,

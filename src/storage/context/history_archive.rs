@@ -6,13 +6,31 @@ use hubuum_storage_core::{
     HistoryArchiveCleanupRequest, HistoryArchiveCleanupSettlement, HistoryArchiveCopyHistory,
     HistoryArchiveDescriptor, HistoryArchiveExecutionPermit, HistoryArchiveHandoffSettlement,
     HistoryArchiveHandoffStatus, HistoryArchiveLiveHandoff, HistoryArchivePublicationClaim,
-    HistoryArchivePublicationRequest, HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint,
-    StorageRecordIdentity,
+    HistoryArchivePublicationRequest, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
+    HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint, StorageRecordIdentity,
 };
 use uuid::Uuid;
 
 #[async_trait]
 impl HistoryArchiveStorage for StorageHandle {
+    async fn history_archive_rewrite_inventory(
+        &self,
+        targets: &HistoryArchiveRewriteTargets,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "history_archive_rewrite_inventory",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .history_archive_rewrite_inventory(targets, fence)
+                    .await)
+            },
+        )
+        .await
+    }
+
     async fn history_archive_copy_history(
         &self,
         target: StorageRecordIdentity,

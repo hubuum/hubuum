@@ -872,6 +872,7 @@ pub(crate) fn task_from_storage(task: StorageTask) -> Result<TaskRecord, ApiErro
     let scope = task.scope_snapshot();
     let progress = task.progress();
     Ok(TaskRecord {
+        identity: task.identity(),
         discovery_metadata: task.metadata().cloned(),
         discovery_state: task.discovery_state().clone(),
         discovery_authorized: true,

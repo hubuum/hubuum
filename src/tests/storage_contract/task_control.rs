@@ -1479,6 +1479,50 @@ async fn produced_output_discovery_survives_artifact_purge(#[case] kind: Storage
     }
 }
 
+#[rstest]
+#[case::same_identity(true)]
+#[case::different_identity(false)]
+#[actix_web::test]
+async fn task_identity_search_returns_only_its_retained_generation(#[case] same_identity: bool) {
+    use hubuum_domain::TaskIdentity;
+    use hubuum_storage_core::StorageTaskSearch;
+    let _permit = postgres_permit().await;
+    for environment in available_backend_environments() {
+        let fixture = Fixture::new(environment, StorageTaskKind::Export).await;
+        let identity = fixture.task.identity().expect("fresh task identity");
+        let filter = if same_identity {
+            identity
+        } else {
+            TaskIdentity::generate()
+        };
+        let query = StorageTaskListQuery::new(
+            Some(fixture.user.principal_id),
+            None,
+            None,
+            QueryOptions::new(vec![], vec![], Some(1), None, true).unwrap(),
+        )
+        .searching(StorageTaskSearch::default().with_identity(Some(filter)));
+        let (rows, total) = fixture
+            .backend
+            .list_tasks(query)
+            .await
+            .unwrap()
+            .into_parts();
+        assert_eq!(total, Some(i64::from(same_identity)));
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.id(), row.identity()))
+                .collect::<Vec<_>>(),
+            if same_identity {
+                vec![(fixture.task.id(), Some(identity))]
+            } else {
+                vec![]
+            }
+        );
+        fixture.cleanup().await;
+    }
+}
+
 #[actix_web::test]
 async fn postgres_task_discovery_projection_has_a_fixed_query_budget() {
     use hubuum_storage_core::{StorageTaskMetadata, TaskMetadataDetails};
