@@ -97,6 +97,16 @@ for authorization_path in src/tasks/import_authorization.rs src/tests/permission
   assert_flag "$authorization_output" treetop_conformance true
 done
 
+for archive_input in src/api/v1/handlers/archive_queries.rs src/models/lifecycle_capabilities.rs \
+  src/services/history/archive/output.rs src/services/history/archive/submission.rs \
+  crates/hubuum-storage-core/src/history_archive.rs crates/hubuum-storage-core/src/history_archive/task.rs \
+  crates/hubuum-storage-core/src/backup_snapshot.rs crates/hubuum-domain/src/logical_identity.rs; do
+  archive_output="$(bash "$classifier" "$archive_input")"
+  assert_flag "$archive_output" openapi true
+  assert_flag "$archive_output" rust true
+done
+assert_flag "$(bash "$classifier" src/api/v1/handlers/archive_queries.rs)" treetop_conformance true
+
 for policy_input in src/models/history_lifecycle.rs src/api/v1/handlers/history_lifecycle.rs \
   crates/hubuum-storage-core/src/history_lifecycle.rs crates/hubuum-storage-core/src/history_lifecycle/policy.rs \
   crates/hubuum-storage-core/src/history_lifecycle/authorization.rs \

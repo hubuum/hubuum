@@ -1,8 +1,8 @@
-//! Inactive public-path, collection-only query service. A caller must already
-//! own a registered Legacy runtime; this module never advertises online expiry.
+//! Collection archive queries preserve their registered execution and historical scope.
 mod output;
 mod submission;
 mod worker;
+pub(crate) use output::{ArchiveDownloadBody, ArchiveTaskDocument};
 pub use output::{ArchiveTaskDownload, StagedArchiveTaskResult};
 pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
 pub(crate) use worker::execute_task;

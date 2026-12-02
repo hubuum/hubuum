@@ -9,6 +9,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Clients can submit exact-version and as-of collection queries to
+  `POST /api/v1/archive-queries`, poll the returned task, and download its
+  verified JSON result in a later authorized session. Lifecycle discovery
+  reports transport and credential support. Production AWS retrieval is disabled.
 - **Breaking (REST clients with closed task-kind enums):** the task vocabulary adds `archive_query`.
   Regenerate clients from OpenAPI or add `archive_query` to task response and
   event-subscription filter enums before upgrading.
@@ -37,6 +41,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the original coverage and read budget across sessions. Handle the new
   `StorageTaskCompletionPayload::ArchiveQuery` variant by publishing the
   verified result and its terminal task event in one lease-fenced transaction.
+  Results include the catalog generation captured at submission.
   Start the configured result retention window when publication succeeds.
   Implement `history_archive_task_result` to reopen that result for its original
   principal in a later authorized session, including after the staging pin expires.

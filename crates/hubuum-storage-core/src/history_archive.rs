@@ -1,5 +1,5 @@
 //! Collection-only archive query snapshots. These catalog values are not lifecycle
-//! authorization proofs. Public task/API activation and source retirement are off.
+//! authorization proofs. Source retirement requires independent evidence.
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -80,6 +80,7 @@ impl HistoryArchiveCatalogGeneration {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum HistoryArchivePoint {
     Exact { version: VersionIdentity },
     AsOf { at: DateTime<Utc> },
@@ -87,6 +88,7 @@ pub enum HistoryArchivePoint {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HistoryArchiveSelection {
     family: StorageBackupHistorySection,
     resource: ResourceIdentity,
@@ -373,6 +375,7 @@ impl HistoryArchiveDescriptor {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum HistoryArchiveCoverageState {
     Complete,
     Unavailable,

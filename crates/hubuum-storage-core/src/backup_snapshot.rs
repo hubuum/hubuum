@@ -97,6 +97,7 @@ backup_sections! {
 
 backup_sections! {
     /// Stable logical history sections in Hubuum's versioned backup format.
+    #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
     StorageBackupHistorySection {
         CollectionHistory => "collection_history",
         ClassHistory => "class_history",

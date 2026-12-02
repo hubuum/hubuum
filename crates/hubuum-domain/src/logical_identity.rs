@@ -26,6 +26,8 @@ macro_rules! logical_identity {
         #[derive(
             Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize,
         )]
+        #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+        #[cfg_attr(feature = "openapi", schema(value_type = String, format = Uuid))]
         #[serde(try_from = "String", into = "String")]
         pub struct $name([u8; 16]);
 

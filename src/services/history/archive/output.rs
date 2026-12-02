@@ -10,21 +10,25 @@ use hubuum_storage_core::{
     history_archive_encoded_bytes,
 };
 use serde::Serialize;
+use utoipa::ToSchema;
 
 // The source row has already been bounded, but the public envelope adds clocks,
 // version and selection. Reserve the complete encoded document before writing.
 const RESULT_BYTES: usize = HISTORY_ARCHIVE_ROW_BYTES + 4096;
 
-#[derive(Serialize)]
-struct ArchiveTaskDocument<'a> {
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ArchiveTaskDocument<'a> {
     capture_id: Uuid,
     selection: &'a HistoryArchiveSelection,
+    /// Absent from documents produced before captured generations were included.
+    #[schema(required = false, value_type = i64, minimum = 0)]
+    catalog_generation: HistoryArchiveCatalogGeneration,
     captured_at: DateTime<Utc>,
     coverage: HistoryArchiveCoverageState,
     row: Option<ArchiveCollectionVersion>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 struct ArchiveCollectionVersion {
     version: VersionIdentity,
     valid_from: DateTime<Utc>,
@@ -40,6 +44,7 @@ impl ArchiveTaskDocument<'_> {
         let document = ArchiveTaskDocument {
             capture_id: capture.id(),
             selection: capture.selection(),
+            catalog_generation: capture.generation(),
             captured_at: capture.captured_at(),
             coverage: prepared.coverage,
             row: prepared.row.as_ref().map(|row| ArchiveCollectionVersion {
@@ -263,21 +268,19 @@ impl HistoryArchiveResult {
 
 /// Bounded, verified JSON held with its admitted reader through delivery.
 pub struct ArchiveTaskDownload {
-    bytes: Vec<u8>,
-    ready_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    body: ArchiveDownloadBody,
     _owner: HistoryArchiveExecutionOwner,
 }
 
 impl ArchiveTaskDownload {
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+        &self.body.bytes
     }
     pub fn ready_at(&self) -> DateTime<Utc> {
-        self.ready_at
+        self.body.ready_at
     }
     pub fn expires_at(&self) -> DateTime<Utc> {
-        self.expires_at
+        self.body.expires_at
     }
 
     pub async fn read<S: AuthzSubject + ?Sized>(
@@ -287,10 +290,35 @@ impl ArchiveTaskDownload {
         task: TaskIdentity,
         owner: HistoryArchiveExecutionOwner,
     ) -> Result<Self, ApiError> {
+        let body =
+            ArchiveDownloadBody::read(context, subject, scopes, task, owner.permit()).await?;
+        Ok(Self {
+            body,
+            _owner: owner,
+        })
+    }
+}
+
+/// The calling HTTP supervisor retains the original archive owner until the
+/// response producer and physical connection driver both confirm completion.
+pub(crate) struct ArchiveDownloadBody {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) digest: [u8; 32],
+    pub(crate) ready_at: DateTime<Utc>,
+    pub(crate) expires_at: DateTime<Utc>,
+}
+
+impl ArchiveDownloadBody {
+    pub(crate) async fn read<S: AuthzSubject + ?Sized>(
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        task: TaskIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Self, ApiError> {
         let storage = storage_handle(context);
-        let permit = owner.permit();
         let active = permit.reenter_scope(&storage.current_execution_scope())?;
-        let (bytes, result) = storage
+        storage
             .run_in_scope(active, async {
                 let actor = principal(context, subject).await?;
                 let lookup = || storage.history_archive_task_result(task, actor, permit);
@@ -337,14 +365,13 @@ impl ArchiveTaskDownload {
                     bytes.extend_from_slice(&block);
                 }
                 check().await?;
-                Ok::<_, ApiError>((bytes, result))
+                Ok(Self {
+                    bytes,
+                    digest: *reader.manifest().stream_digest(),
+                    ready_at: result.ready_at(),
+                    expires_at: result.expires_at(),
+                })
             })
-            .await?;
-        Ok(Self {
-            bytes,
-            ready_at: result.ready_at(),
-            expires_at: result.expires_at(),
-            _owner: owner,
-        })
+            .await
     }
 }

@@ -411,8 +411,17 @@ pub struct TaskLinks {
     pub import_results: Option<String>,
     pub export: Option<String>,
     pub export_output: Option<String>,
+    /// Stable result URL for a visible archive query. Download rechecks source authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_output: Option<String>,
     pub backup: Option<String>,
     pub backup_output: Option<String>,
+}
+
+impl TaskLinks {
+    pub(crate) fn archive_output(identity: TaskIdentity) -> String {
+        format!("/api/v1/archive-queries/{identity}/output")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -1440,6 +1449,10 @@ impl TaskRecord {
                 import_results: import_results.clone(),
                 export: export_url,
                 export_output: export_output_url.filter(|_| self.discovery_authorized),
+                archive_output: self
+                    .identity
+                    .filter(|_| kind == TaskKind::ArchiveQuery && self.discovery_authorized)
+                    .map(TaskLinks::archive_output),
                 backup: (kind == TaskKind::Backup).then(|| format!("/api/v1/backups/{}", self.id)),
                 backup_output: (kind == TaskKind::Backup)
                     .then(|| format!("/api/v1/backups/{}/output", self.id)),

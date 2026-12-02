@@ -11,6 +11,7 @@ use hubuum_task_core::IdempotencyKey;
 /// state are captured by storage, never accepted from the request payload.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HistoryArchiveTaskQuery {
     collection_id: CollectionId,
     point: HistoryArchivePoint,

@@ -1,11 +1,45 @@
-# Collection history archive read foundation
+# Collection history archive reads
 
-This internal service slice of [#514](https://github.com/hubuum/hubuum/issues/514)
-persists catalogs and query captures in both complete storage adapters. It builds
-on the retained [segment format](performance/history_segment_prototype.md).
-The standard worker handles admitted collection archive tasks. Public submission
-and download routes, primary-copy retirement, production AWS cold retrieval and
-predicate search are still pending.
+The archive query API retrieves a single collection version by UUID or as of a
+timestamp. The standard worker reads the captured primary row or a verified
+[archive segment](performance/history_segment_prototype.md). Production AWS
+retrieval is disabled. Timeline and predicate search remain pending.
+
+## Submit and download a query
+
+Check `GET /api/v1/config/lifecycle` for the modes available to the current
+credential and connection. Submit up to 4096 bytes of JSON to
+`POST /api/v1/archive-queries` with a bearer token and an `Idempotency-Key`.
+For example, this selects the collection version effective at midnight UTC.
+
+```json
+{"collection_id":12,"point":{"kind":"as_of","at":"2026-12-01T00:00:00Z"}}
+```
+
+For an exact version, use `{"kind":"exact","version":"<version UUID>"}` as the
+point. A successful submission returns HTTP 202 with `id` and `task_identity`.
+Poll the task URL in `Location`. The `Link` header gives the download URL,
+`/api/v1/archive-queries/{task_identity}/output`. After signing in again, list
+`GET /api/v1/tasks?kind=archive_query` and follow `links.archive_output`
+on the visible task. An authorized retry with
+the same key and query returns the original task. A changed query can return
+409 after the server checks access to the original.
+
+Once the task succeeds, an authorized session of the submitting principal
+can download its complete JSON document. Inspect `coverage` even when the
+HTTP response succeeds. The document includes the selection, capture time and
+UUID, and the selected row when available. New results also identify the
+catalog generation captured at submission. `Content-Digest` contains the
+base64-encoded SHA-256 of the entire body. The server sends identity encoding,
+disables caching and serves complete documents for range requests. Read
+`X-Hubuum-Result-Ready-At` and `X-Hubuum-Result-Expires-At` for the UTC
+download window. An unavailable result returns 404.
+
+Submission and download require an HTTP/1 connection on which the server
+can confirm that its response has drained. The server closes that connection
+after each archive response. On supported listeners, budget one additional
+socket descriptor per connection for this check. Windows listeners and multiplexed connections currently
+report these modes as unsupported.
 
 ## Supported mode
 
@@ -61,8 +95,7 @@ An unenrolled task reports `Preparing` during source preparation. A verified
 segment read spends the original capture's budget. Cancelling the task or
 revoking collection access prevents delivery even after preparation. Task
 cancellation also releases that task's provider subscriptions. Another request
-for the same block keeps its subscription and the shared physical charge. The
-public submission route is still pending.
+for the same block keeps its subscription and the shared physical charge.
 
 The standard worker processes directly readable sources in its first claim.
 When the provider is still preparing a copy, storage rechecks the original
@@ -76,7 +109,7 @@ original archive task to the queue.
 
 A worker holding the task lease can stage the prepared result in the primary
 artifact store. It reserves space before encoding the collection's public fields,
-selected version, validity interval and coverage. An empty or unavailable result
+original catalog generation, selected version, validity interval and coverage. An empty or unavailable result
 has a null row and retains its specific coverage. The worker seals the artifact,
 reads its blocks back to verify the digest, then rechecks access to the captured
 source. Staging uses the input deadline. Publication checks the original source
@@ -127,8 +160,7 @@ outcomes. Once every attached block is readable, the service reserves 16 MiB
 from the capture's 64-MiB cumulative read budget and reads the pinned segment.
 It verifies the archive identity, interval and payload and repeats the authority
 and availability checks before returning a row. The earliest temporary-copy
-deadline and the capture's original expiry bound this read. The public task
-workflow and download endpoint still require integration.
+deadline and the capture's original expiry bound this read.
 
 ## PostgreSQL catalog upgrade
 

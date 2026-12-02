@@ -1,3 +1,4 @@
+pub(crate) mod archive_queries;
 pub mod backups;
 pub mod classes;
 pub mod client_config;

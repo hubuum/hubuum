@@ -2418,6 +2418,334 @@
         ]
       }
     },
+    "/api/v1/archive-queries": {
+      "post": {
+        "tags": [
+          "history"
+        ],
+        "summary": "Post Api V1 Archive Queries",
+        "description": "Auto-generated documentation for POST /api/v1/archive-queries.",
+        "operationId": "postApiV1ArchiveQueries",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Required stable key for this principal and query.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryArchiveTaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Original or newly accepted collection archive task",
+            "headers": {
+              "Link": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Result URL keyed by stable task UUID"
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Authorized task status URL"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveTaskReference"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query or missing idempotency key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient collection or task authority",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Collection or original request unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Key reused or the reviewed selection changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Recognized submission with expired task details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetailsExpiredResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Query body exceeds 4096 bytes Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Admission capacity exhausted Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Archive execution, transport, or recovery authority unavailable Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/archive-queries/{task_identity}/output": {
+      "get": {
+        "tags": [
+          "history"
+        ],
+        "summary": "Get Api V1 Archive Queries By Task Identity Output",
+        "description": "Auto-generated documentation for GET /api/v1/archive-queries/{task_identity}/output.",
+        "operationId": "getApiV1ArchiveQueriesByTaskIdentityOutput",
+        "parameters": [
+          {
+            "name": "task_identity",
+            "in": "path",
+            "description": "Stable UUID from archive submission or task discovery",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TaskIdentity"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Complete verified JSON document for the original selection",
+            "headers": {
+              "Content-Digest": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "SHA-256 of the complete response body"
+              },
+              "Content-Length": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "description": "Number of bytes in the identity-encoded document"
+              },
+              "X-Hubuum-Result-Expires-At": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "UTC expiry"
+              },
+              "X-Hubuum-Result-Ready-At": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "UTC publication time"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveTaskDocument"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Current or captured collection authority is insufficient",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown, pending, expired or otherwise unavailable result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request capacity exhausted Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Stored result failed integrity verification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Execution or transport unavailable Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -29191,7 +29519,7 @@
           {
             "name": "output_state",
             "in": "query",
-            "description": "available, expired, not_produced or unknown; exports and backups",
+            "description": "available, expired, not_produced or unknown for exports, backups, schema profiles and archive queries",
             "required": false,
             "schema": {
               "type": "string"
@@ -29200,7 +29528,7 @@
           {
             "name": "kind",
             "in": "query",
-            "description": "Comma-separated task kinds (import|export|backup|reindex|remote_call|schema_validation; schema tasks require administrator access)",
+            "description": "Comma-separated task kinds, including archive_query. Schema validation tasks require administrator access.",
             "required": false,
             "schema": {
               "type": "string"
@@ -29912,6 +30240,33 @@
           "disabled"
         ]
       },
+      "ArchiveCollectionVersion": {
+        "type": "object",
+        "required": [
+          "version",
+          "valid_from",
+          "collection"
+        ],
+        "properties": {
+          "collection": {
+            "$ref": "#/components/schemas/Collection"
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "valid_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "version": {
+            "$ref": "#/components/schemas/VersionIdentity"
+          }
+        }
+      },
       "ArchiveQueryModes": {
         "type": "object",
         "description": "Public archived-history query modes. Ordinary hot-history routes are independent.",
@@ -29933,6 +30288,63 @@
           },
           "timeline": {
             "$ref": "#/components/schemas/LifecycleAvailability"
+          }
+        }
+      },
+      "ArchiveTaskDocument": {
+        "type": "object",
+        "required": [
+          "capture_id",
+          "selection",
+          "captured_at",
+          "coverage"
+        ],
+        "properties": {
+          "capture_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "captured_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "catalog_generation": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Absent from documents produced before captured generations were included.",
+            "minimum": 0
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/HistoryArchiveCoverageState"
+          },
+          "row": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArchiveCollectionVersion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "selection": {
+            "$ref": "#/components/schemas/HistoryArchiveSelection"
+          }
+        }
+      },
+      "ArchiveTaskReference": {
+        "type": "object",
+        "description": "Stable identifiers released only after checking the admitted task's original source.",
+        "required": [
+          "id",
+          "task_identity"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/TaskID"
+          },
+          "task_identity": {
+            "$ref": "#/components/schemas/TaskIdentity"
           }
         }
       },
@@ -34621,6 +35033,96 @@
           },
           "deleted_age_seconds": {
             "$ref": "#/components/schemas/HistoryRetentionSeconds"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoryArchiveCoverageState": {
+        "type": "string",
+        "enum": [
+          "complete",
+          "unavailable",
+          "expired",
+          "corrupt",
+          "dependency_incomplete",
+          "budget_limited",
+          "unsupported"
+        ]
+      },
+      "HistoryArchivePoint": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "version",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "exact"
+                ]
+              },
+              "version": {
+                "$ref": "#/components/schemas/VersionIdentity"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "at",
+              "kind"
+            ],
+            "properties": {
+              "at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "as_of"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "HistoryArchiveSelection": {
+        "type": "object",
+        "required": [
+          "family",
+          "resource",
+          "point"
+        ],
+        "properties": {
+          "family": {
+            "$ref": "#/components/schemas/StorageBackupHistorySection"
+          },
+          "point": {
+            "$ref": "#/components/schemas/HistoryArchivePoint"
+          },
+          "resource": {
+            "$ref": "#/components/schemas/ResourceIdentity"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoryArchiveTaskQuery": {
+        "type": "object",
+        "description": "Original collection and point submitted by the caller. Provider and catalog\nstate are captured by storage, never accepted from the request payload.",
+        "required": [
+          "collection_id",
+          "point"
+        ],
+        "properties": {
+          "collection_id": {
+            "$ref": "#/components/schemas/CollectionID"
+          },
+          "point": {
+            "$ref": "#/components/schemas/HistoryArchivePoint"
           }
         },
         "additionalProperties": false
@@ -43572,6 +44074,11 @@
         "description": "Validated positive resource id.",
         "minimum": 1
       },
+      "ResourceIdentity": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Immutable identity of one resource incarnation."
+      },
       "ResourceRevision": {
         "type": "integer",
         "format": "int64",
@@ -46077,6 +46584,28 @@
         },
         "additionalProperties": false
       },
+      "StorageBackupHistorySection": {
+        "type": "string",
+        "description": "Stable logical history sections in Hubuum's versioned backup format.",
+        "enum": [
+          "CollectionHistory",
+          "ClassHistory",
+          "ClassSchemaHistory",
+          "ComputedFieldHistory",
+          "ClassRelationHistory",
+          "ObjectHistory",
+          "ObjectRelationHistory",
+          "ExportTemplateHistory",
+          "RemoteTargetHistory",
+          "TerminalTasks",
+          "ImportResults",
+          "ExportArtifacts",
+          "ExportOutputs",
+          "RemoteCallResults",
+          "AuditEvents",
+          "TerminalEventDeliveries"
+        ]
+      },
       "StorageIdentityHistoryKind": {
         "type": "string",
         "description": "Families retaining immutable historical versions.",
@@ -47585,6 +48114,11 @@
         "description": "Validated positive task id.",
         "minimum": 1
       },
+      "TaskIdentity": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Task identity retained independently of task details or execution leases."
+      },
       "TaskKind": {
         "type": "string",
         "enum": [
@@ -47644,6 +48178,13 @@
           "events"
         ],
         "properties": {
+          "archive_output": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stable result URL for a visible archive query. Download rechecks source authority."
+          },
           "backup": {
             "type": [
               "string",
@@ -49250,6 +49791,11 @@
             "format": "date-time"
           }
         }
+      },
+      "VersionIdentity": {
+        "type": "string",
+        "format": "uuid",
+        "description": "Immutable identity of one historical version; closure preserves it."
       }
     },
     "securitySchemes": {

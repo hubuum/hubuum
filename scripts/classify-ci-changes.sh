@@ -71,6 +71,10 @@ for path in "$@"; do
     src/api/openapi.rs | src/api/openapi/* | src/api/response.rs | \
       src/models/task.rs | src/models/task/* | src/api/handlers/meta.rs | \
       src/models/history_lifecycle.rs | src/api/v1/handlers/history_lifecycle.rs | \
+      src/api/v1/handlers/archive_queries.rs | src/models/lifecycle_capabilities.rs | \
+      src/services/history/archive/output.rs | src/services/history/archive/submission.rs | \
+      crates/hubuum-storage-core/src/history_archive.rs | crates/hubuum-storage-core/src/history_archive/task.rs | \
+      crates/hubuum-storage-core/src/backup_snapshot.rs | crates/hubuum-domain/src/logical_identity.rs | \
       crates/hubuum-storage-core/src/history_lifecycle.rs | crates/hubuum-storage-core/src/history_lifecycle/* | \
       crates/hubuum-storage-core/src/record_identity.rs | crates/hubuum-storage-core/src/logical_identity.rs | \
       crates/hubuum-storage-core/src/api_request_admission.rs | src/middlewares/api_request_admission.rs | \
@@ -101,6 +105,7 @@ for path in "$@"; do
       src/models/permissions.rs | src/models/token.rs | \
       src/models/token_scope.rs | src/models/unified_search.rs | \
       src/api/v1/handlers/search.rs | src/api/v1/handlers/tasks.rs | src/api/v1/handlers/tasks/* | \
+      src/api/v1/handlers/archive_queries.rs | \
       src/api/v1/handlers/classes/history_population.rs | src/api/v1/handlers/classes/history_name.rs | src/services/history/name.rs | \
       src/tests/storage_contract/history_computed.rs | src/api/v1/handlers/classes/history_computed.rs | \
       src/tests/storage_contract/history_relations.rs | src/api/v1/handlers/classes/history_relations.rs | \

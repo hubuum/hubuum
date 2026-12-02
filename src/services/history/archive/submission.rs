@@ -14,8 +14,10 @@ use crate::services::tasks::{
 use crate::tasks::request_hash;
 
 /// Stable identifiers released only after checking the admitted task's original source.
+#[derive(serde::Serialize, utoipa::ToSchema)]
 pub struct ArchiveTaskReference {
     id: TaskId,
+    #[serde(rename = "task_identity")]
     identity: TaskIdentity,
 }
 
@@ -48,8 +50,19 @@ impl ArchiveTaskSubmission {
         scopes: Option<&TokenScope>,
         owner: &HistoryArchiveExecutionOwner,
     ) -> Result<ArchiveTaskReference, ApiError> {
+        self.submit_with_permit(context, subject, token_id, scopes, owner.permit())
+            .await
+    }
+
+    pub(crate) async fn submit_with_permit<S: AuthzSubject + ?Sized>(
+        self,
+        context: &AppContext,
+        subject: &S,
+        token_id: TokenId,
+        scopes: Option<&TokenScope>,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<ArchiveTaskReference, ApiError> {
         let storage = storage_handle(context);
-        let permit = owner.permit();
         let scope = permit.reenter_scope(&storage.current_execution_scope())?;
         storage
             .run_in_scope(scope, async {

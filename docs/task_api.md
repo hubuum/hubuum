@@ -42,6 +42,7 @@ Enabled task kinds:
 - `remote_call`
 - `schema_validation`
 - `schema_profiling`
+- `archive_query`
 
 The closed task vocabulary also includes `history_expiry` for the gated history
 lifecycle foundation. Production workers do not claim it, and no public or
@@ -52,6 +53,7 @@ Public task-producing endpoints today:
 - `POST /api/v1/classes/{class_id}/schema/profiles` ([profiling options and reports](schema_profiling.md))
 - `POST /api/v1/imports`
 - `POST /api/v1/exports`
+- `POST /api/v1/archive-queries` ([collection archive queries](history_archive_reads.md))
 - `POST /api/v1/backups`
 - `POST /api/v1/remote-targets/{target_id}/invoke`
 - `POST /api/v1/classes/{class_id}/computed-fields/rebuild`
@@ -68,10 +70,9 @@ Public task-producing endpoints today:
 - `cancelled`
 
 `waiting` is a durable, nonterminal state with no execution lease. Its original
-execution deadline continues to apply. The initial storage foundation supports
-private checkpoints for export, backup, and gated history expiry work; current built-in producers do
-not enter this state, and there is no public wait/resume endpoint or provider
-integration. Checkpoint contents and wake tokens are never part of task responses.
+execution deadline continues to apply. An archive worker can enter this state
+while a provider prepares the captured source. The scheduler resumes the same
+task when its wait is due. Checkpoint contents and wake tokens stay private.
 See [durable waiting](task_admission.md#durable-waiting-foundation).
 
 Terminal statuses:
@@ -432,7 +433,7 @@ Additional task filters:
 | `export_has_warnings`, `export_truncated` | Known boolean outcomes |
 | `import_dry_run`, `import_atomicity`, `import_collision_policy`, `import_permission_policy`, `import_has_failed_items` | Retained effective options and known terminal outcome |
 | `backup_include_history` | Effective backup history option |
-| `output_state` | `available`, `expired`, `not_produced`, `unknown`; exports/backups only |
+| `output_state` | `available`, `expired`, `not_produced`, or `unknown` for exports, backups, schema profiles, and archive queries |
 
 Task-specific filters imply applicable kinds. Conflicting kind restrictions return
 `400`. Boolean predicates match known values only. Output expiry uses one instant

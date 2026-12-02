@@ -39,12 +39,17 @@ pub(crate) struct LifecycleCapabilities {
 }
 
 impl LifecycleCapabilities {
-    pub(crate) fn for_authenticated_session() -> Self {
+    pub(crate) fn for_authenticated_session(archive_reads: bool) -> Self {
+        let archive = if archive_reads {
+            LifecycleAvailability::Available
+        } else {
+            LifecycleAvailability::Unsupported
+        };
         Self {
             task_discovery: LifecycleAvailability::Available,
             archive_queries: ArchiveQueryModes {
-                exact_version: LifecycleAvailability::Unsupported,
-                as_of: LifecycleAvailability::Unsupported,
+                exact_version: archive,
+                as_of: archive,
                 timeline: LifecycleAvailability::Unsupported,
                 predicate: LifecycleAvailability::Unsupported,
             },

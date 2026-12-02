@@ -73,15 +73,15 @@ Call `GET /api/v1/config/lifecycle` with the credential that will perform the
 operation. The server returns HTTP 401 for an unauthenticated request and marks
 responses `Cache-Control: no-store`. Each operation checks permission again.
 
-A scoped administrator and an ordinary authenticated user both receive the
-following response.
+A credential with collection-read scope on a supported HTTP/1 connection can
+receive the following response.
 
 ```json
 {
   "task_discovery": "available",
   "archive_queries": {
-    "exact_version": "unsupported",
-    "as_of": "unsupported",
+    "exact_version": "available",
+    "as_of": "available",
     "timeline": "unsupported",
     "predicate": "unsupported"
   }
@@ -91,7 +91,10 @@ following response.
 `task_discovery` describes access to the caller's visible tasks, including
 lookup by stable UUID after signing in again. See [task discovery across
 sessions](task_api.md#return-to-an-export-from-another-session). The archive
-query modes describe public requests for retained archive data. Existing
+query modes describe public requests for retained archive data. Exact and
+as-of queries require transport support and collection-read scope. The server
+checks access to the selected collection and its history on each request.
+See [collection history archive reads](history_archive_reads.md). Existing
 hot-history routes have their own access rules.
 
 Unscoped runtime administrators also receive `erasure_receipt`. Unscoped human
@@ -104,7 +107,7 @@ cold retrieval mode. The current cold retrieval mode is `disabled`.
 | `available` | The operation is supported and its required settings are present. The operation checks authority, capacity and service health when called. |
 | `disabled` | The selected runtime or provider mode disables the operation. |
 | `unconfigured` | The operation requires configuration, such as independent recovery storage. |
-| `unsupported` | The server has no public implementation of this operation. |
+| `unsupported` | The operation is unavailable on this connection or to this credential, or the server has no public implementation. |
 | Field omitted | This credential receives no information about the capability. |
 
 Refresh discovery after signing in, switching credentials, or changing policy or

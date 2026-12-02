@@ -731,6 +731,47 @@ async fn standard_worker_publishes_the_reviewed_archive_without_provider_wait(
 }
 
 #[actix_web::test]
+async fn downloaded_archive_result_reports_its_original_catalog_generation() {
+    use crate::services::archive::ArchiveTaskDownload;
+
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let task = reviewed_result_task(ctx, row.identity().version()).await;
+        let stable = task.identity().unwrap();
+        let original = pin(ctx, stable).await.generation();
+        ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
+        let latest = ctx
+            .with_archive(
+                ctx.storage
+                    .history_archive_catalog(ctx.resource, &ctx.archive_permit),
+            )
+            .await
+            .unwrap();
+        assert_ne!(latest.generation(), original);
+
+        let runtime = ctx.storage.register_runtime().await.unwrap();
+        let worker =
+            task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
+        let result = process_archive_request(ctx, &worker, &task).await;
+        assert_eq!(
+            result.status(),
+            StorageTaskStatus::Succeeded,
+            "summary: {:?}",
+            result.summary()
+        );
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+        let (session, runtime, owner) = replacement_reader(ctx).await;
+        let download = ArchiveTaskDownload::read(&session, &ctx.subject, None, stable, owner)
+            .await
+            .unwrap();
+        let document: serde_json::Value = serde_json::from_slice(download.bytes()).unwrap();
+        assert_eq!(document["catalog_generation"], json!(original));
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[actix_web::test]
 async fn replacement_worker_finishes_the_same_archive_after_lease_loss() {
     with_overflow_backend(async |ctx| {
         let source = ctx.closed().await.identity();
