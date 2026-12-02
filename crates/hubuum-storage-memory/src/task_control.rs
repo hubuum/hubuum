@@ -19,7 +19,7 @@ impl MemoryStorage {
         }
         if task.status.is_terminal() || task.control.cancellation().is_some() {
             return Ok(StorageTaskCancellationOutcome::new(
-                task.projection()?,
+                state.projected_task(request.task_id())?,
                 StorageTaskCancellationChange::Unchanged,
             ));
         }
@@ -54,7 +54,7 @@ impl MemoryStorage {
                 state.finish_stopped_task(request.task_id(), now, Some(request.event_context()))?;
             return Ok(StorageTaskCancellationOutcome::new(task, change));
         }
-        let projection = task.projection()?;
+        let projection = state.projected_task(request.task_id())?;
         state.append_task_event_record_with_context(request.task_id(),
             StorageTaskEventInput::new("cancel_requested", "Task cancellation requested")
                 .with_data(Some(serde_json::json!({"reason": "cancel_requested", "cancel_requested_by": request.event_context().actor_user_id()}))),
@@ -447,7 +447,7 @@ impl MemoryState {
         task.checkpoint = None;
         task.wait_token = None;
         task.lease_expires_at = None;
-        let projection = task.projection()?;
+        let projection = self.projected_task(id)?;
         self.append_task_event_record_with_context(id, StorageTaskEventInput::new(status.as_str(), summary).with_data(Some(serde_json::json!({
             "reason": reason.as_str(), "cancel_requested_by": cancellation.as_ref().and_then(StorageTaskCancellation::requested_by),
             "processed_items": counts.processed(), "success_items": counts.succeeded(), "failed_items": counts.failed(),

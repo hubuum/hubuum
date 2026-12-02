@@ -67,7 +67,7 @@ pub(super) fn recover_on(
                 "Retained history task identity changed kind",
             ));
         }
-        let stored = task.projection()?;
+        let stored = state.identified_task_projection(task)?;
         if stored.status().is_terminal() && stored.status() != StorageTaskStatus::Succeeded {
             continue;
         }
@@ -192,5 +192,5 @@ pub(super) fn create_on(
         ))
     });
     state.append_task_event_record_with_context(id, payload.admission_event(), actor.as_ref())?;
-    state.tasks.get(&id.id()).expect("new task").projection()
+    state.projected_task(id)
 }

@@ -391,6 +391,10 @@ application-facing history of work, not the worker lease state machine.
 Task pages must honor the carrier's `excluded_kind` before counting or applying
 pagination. Generic schema task reports require unscoped administrator access;
 initiator attribution and ordinary task ownership do not grant report access.
+Return the task's known logical UUID in `StorageTask::identity` from the same
+record as the integer ID and status. Legacy unresolved correspondence yields
+`None`. Apply `StorageTaskSearch::identity` during selection, including for
+the total count, under the same visibility and retention rules as the task page.
 Projected total, processed, succeeded, failed, and attempt counters are
 nonnegative. Projected creation, update, start, finish, redaction, and deletion
 timestamps must form a non-reversed chronology. An adapter reports violations

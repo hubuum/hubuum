@@ -1,6 +1,9 @@
 //! Shared PostgreSQL task projections used by queue and worker operations.
 
 use chrono::NaiveDateTime;
+use diesel::dsl::sql;
+use diesel::expression::SqlLiteral;
+use diesel::sql_types::{Nullable, Text};
 use diesel::{Queryable, Selectable};
 use hubuum_domain::{PrincipalId, TaskId, TokenId};
 use hubuum_events_core::TraceLink;
@@ -15,10 +18,16 @@ use uuid::Uuid;
 
 use crate::PostgresStorageError;
 
+pub(super) fn identity_expression() -> SqlLiteral<Nullable<Text>> {
+    sql("tasks.logical_identity #>> '{subject,identity,identity}'")
+}
+
 #[derive(Clone, Queryable, Selectable, diesel::QueryableByName)]
 #[diesel(table_name = crate::schema::tasks)]
 pub(crate) struct TaskRow {
     pub(super) id: i32,
+    #[diesel(select_expression = identity_expression(), select_expression_type = SqlLiteral<Nullable<Text>>, sql_type = Nullable<Text>)]
+    stable_identity: Option<String>,
     pub(super) kind: String,
     pub(super) status: String,
     pub(super) submitted_by: Option<i32>,
@@ -139,7 +148,15 @@ impl TaskRow {
         .attempt_count(self.attempt_count)
         .initiator_principal_id(self.initiator_user_id.map(PrincipalId::new).transpose()?)
         .trace_link(trace_link);
-        crate::validate_persisted("task projection", task.try_build())
+        let identity = self
+            .stable_identity
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|error| {
+                PostgresStorageError::invalid_persisted_value("task identity", error)
+            })?;
+        Ok(crate::validate_persisted("task projection", task.try_build())?.with_identity(identity))
     }
 
     pub(crate) fn trace_link(&self) -> Result<Option<TraceLink>, PostgresStorageError> {
@@ -262,6 +279,7 @@ mod tests {
         let now = chrono::Utc::now().naive_utc();
         TaskRow {
             id: 1,
+            stable_identity: None,
             kind: StorageTaskKind::Import.as_str().to_string(),
             status: StorageTaskStatus::Queued.as_str().to_string(),
             submitted_by: None,

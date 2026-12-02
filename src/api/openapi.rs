@@ -110,6 +110,7 @@ use utoipa::{Modify, OpenApi};
         probes::healthz,
         probes::readyz,
         client_config::get_client_config,
+        client_config::get_lifecycle_capabilities,
         history_lifecycle::policies,
         history_lifecycle::inspect,
         history_lifecycle::accounting,

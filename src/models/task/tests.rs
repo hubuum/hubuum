@@ -137,6 +137,7 @@ fn task_id_deserialize_routes_through_new() {
 fn task_record_debug_redacts_request_and_scope_material() {
     let timestamp = test_timestamp();
     let task = TaskRecord {
+        identity: None,
         discovery_metadata: None,
         discovery_state: Default::default(),
         discovery_authorized: true,
@@ -190,6 +191,7 @@ fn task_record_debug_redacts_request_and_scope_material() {
 fn export_task_details_include_persisted_phase_timings() {
     let timestamp = test_timestamp();
     let task = TaskRecord {
+        identity: None,
         discovery_metadata: None,
         discovery_state: Default::default(),
         discovery_authorized: true,

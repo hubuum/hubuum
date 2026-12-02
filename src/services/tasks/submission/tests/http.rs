@@ -279,7 +279,10 @@ async fn protected_retry_precedes_approval_and_mutable_dependency_reads(
     let body: Value = actix_test::read_body_json(response).await;
     assert_eq!(status, expected, "{body}");
     match retry {
-        Retry::Retained => assert_eq!(body["id"], task_id),
+        Retry::Retained => {
+            assert_eq!(body["id"], task_id);
+            assert_eq!(body["task_identity"], json!(identity));
+        }
         Retry::Expired => assert_eq!(body["task_identity"], json!(identity)),
         Retry::Changed => {
             let fixture: Value = serde_json::from_str(include_str!(

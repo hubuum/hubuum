@@ -9,6 +9,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Task submissions and discovery responses include the stable `task_identity`
+  UUID when known. A later session can look up the original task using
+  `GET /api/v1/tasks?task_identity=UUID` under its current permissions.
+
+- Authenticated clients can use `GET /api/v1/config/lifecycle` to discover task
+  and archived-history capabilities. Unscoped administrators can also discover
+  receipt access. Human administrators see the history policy actions, enforced
+  review limits and archive configuration for the responding replica.
+
 - Unscoped runtime administrators can look up offline erasure receipts by
   intent UUID at `GET /api/v1/lifecycle-receipts/{receipt_uuid}`. The response
   reports independent recovery protection, declared copy obligations and

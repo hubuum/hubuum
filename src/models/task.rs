@@ -18,6 +18,7 @@ use crate::traits::SelfAccessors;
 use crate::traits::accessors::{IdAccessor, InstanceAdapter};
 use crate::traits::{CursorPaginated, CursorValue};
 
+use hubuum_domain::TaskIdentity;
 pub use hubuum_domain::TaskKind;
 
 pub(crate) fn task_kind_from_db(value: &str) -> Result<TaskKind, ApiError> {
@@ -211,6 +212,7 @@ pub use hubuum_domain::TaskId as TaskID;
 
 #[derive(Clone)]
 pub struct TaskRecord {
+    pub(crate) identity: Option<TaskIdentity>,
     pub(crate) discovery_metadata: Option<hubuum_storage_core::StorageTaskMetadata>,
     pub(crate) discovery_state: hubuum_storage_core::StorageTaskDiscoveryState,
     pub(crate) discovery_authorized: bool,
@@ -1183,6 +1185,10 @@ pub enum TaskRemoteSideEffectState {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub struct TaskResponse {
+    /// Stable UUID captured for this task. Omitted when the correspondence is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = Uuid)]
+    pub task_identity: Option<TaskIdentity>,
     pub remote_side_effect_state: Option<TaskRemoteSideEffectState>,
     pub cancel_requested_at: Option<NaiveDateTime>,
     pub cancel_requested_by: Option<i32>,
@@ -1379,6 +1385,7 @@ impl TaskRecord {
             }
         });
         Ok(TaskResponse {
+            task_identity: self.identity,
             remote_side_effect_state,
             cancel_requested_at: self
                 .control

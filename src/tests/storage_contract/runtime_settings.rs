@@ -1396,5 +1396,6 @@ async fn group_state_exposes_requested_and_effective_values_separately(#[case] w
     assert_eq!(state["constrained_by_ceiling"], true);
 }
 
+mod lifecycle_discovery;
 mod operational_policy;
 mod replica_paging;

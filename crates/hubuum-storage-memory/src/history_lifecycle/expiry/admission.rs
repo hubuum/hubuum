@@ -102,7 +102,7 @@ pub(super) fn active_on(
                     .cloned()
             });
         if stored_key.as_ref() == Some(&key) {
-            let stored = task.projection()?;
+            let stored = state.identified_task_projection(task)?;
             let payload = HistoryExpiryTaskPayload::decode(
                 stored
                     .request_payload()

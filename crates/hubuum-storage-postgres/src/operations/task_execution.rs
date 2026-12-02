@@ -163,7 +163,8 @@ pub async fn claim_next_task(
                  lease_token=$4, \
                  lease_expires_at=(clock_timestamp() AT TIME ZONE 'UTC')+$3*interval '1 millisecond', \
                  attempt_count=task.attempt_count+1, updated_at=statement_timestamp() AT TIME ZONE 'UTC' \
-                 FROM candidate WHERE task.id=candidate.id RETURNING task.*",
+                 FROM candidate WHERE task.id=candidate.id RETURNING task.*,
+                 task.logical_identity #>> '{subject,identity,identity}' AS stable_identity",
             )
             .bind::<SqlUuid, _>(worker)
             .bind::<Array<Text>, _>(supported)

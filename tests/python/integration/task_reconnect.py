@@ -4,6 +4,7 @@ import argparse
 from datetime import UTC, datetime, timedelta
 import secrets
 import time
+from uuid import UUID
 
 from integration.corpus import Api, Deployment, POSTGRES_IMAGE, require, wait_for
 
@@ -87,9 +88,14 @@ def verify(deployment, next_day=False):
     reader, new_session = sign_in(restarted.base, name, password)
     require(new_session != first_session, "Expected an independent login")
     discovered = reader.get("/api/v1/tasks?kind=export&status=succeeded&limit=10")
-    require(any(item["id"] == task["id"] for item in discovered), "Completed export is missing")
+    identity = str(UUID(task["task_identity"]))
+    require(any(item["task_identity"] == identity for item in discovered), "Completed export is missing")
+    identity_query = f"/api/v1/tasks?task_identity={identity}&include_total=true"
+    exact = reader.get(identity_query)
+    require([(item["id"], item["task_identity"]) for item in exact] == [(task["id"], identity)],
+            "Stable lookup returned a different task after login")
     details = reader.get(task["links"]["task"])
-    require(details["id"] == task["id"] and details["status"] == "succeeded", "Wrong durable task")
+    require(details["task_identity"] == identity and details["status"] == "succeeded", "Wrong durable task")
     finished = datetime.fromisoformat(details["finished_at"])
     readable_until = datetime.fromisoformat(details["details"]["export"]["output_expires_at"])
     require(readable_until - finished > timedelta(hours=24), "Output lacks its next-day window")
@@ -104,6 +110,7 @@ def verify(deployment, next_day=False):
 
     outsider, _ = sign_in(restarted.base, other_name, other_password)
     visible = outsider.get("/api/v1/tasks?kind=export&status=succeeded&limit=10")
+    require(outsider.get(identity_query) == [], "Stable lookup exposed another principal's task")
     require(all(item["id"] != task["id"] for item in visible), "Another owner discovered the task")
     outsider.request("GET", details["links"]["export_output"], expected=(403, 404))
 

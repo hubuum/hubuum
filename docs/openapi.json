@@ -17246,6 +17246,53 @@
         }
       }
     },
+    "/api/v1/config/lifecycle": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Get Api V1 Config Lifecycle",
+        "description": "Auto-generated documentation for GET /api/v1/config/lifecycle.",
+        "operationId": "getApiV1ConfigLifecycle",
+        "responses": {
+          "200": {
+            "description": "Lifecycle operations visible to this credential on the responding replica",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LifecycleCapabilities"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authorization or application control unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/event-deliveries": {
       "get": {
         "tags": [
@@ -28935,6 +28982,16 @@
         "operationId": "getApiV1Tasks",
         "parameters": [
           {
+            "name": "task_identity",
+            "in": "query",
+            "description": "Exact immutable task UUID, subject to current visibility and retention",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
             "name": "class_id",
             "in": "query",
             "description": "Explicit target class",
@@ -29854,6 +29911,30 @@
         "enum": [
           "disabled"
         ]
+      },
+      "ArchiveQueryModes": {
+        "type": "object",
+        "description": "Public archived-history query modes. Ordinary hot-history routes are independent.",
+        "required": [
+          "exact_version",
+          "as_of",
+          "timeline",
+          "predicate"
+        ],
+        "properties": {
+          "as_of": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "exact_version": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "predicate": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "timeline": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          }
+        }
       },
       "ArtifactOptions": {
         "type": "object",
@@ -35278,6 +35359,71 @@
         "type": "string",
         "pattern": "^(0|[1-9][0-9]*)$"
       },
+      "HistoryManagementCapabilities": {
+        "type": "object",
+        "required": [
+          "list_policies",
+          "inspect",
+          "preview_policy",
+          "apply_policy",
+          "manage_holds",
+          "size_accounting",
+          "run_hot_expiry",
+          "max_request_bytes",
+          "max_preview_rows",
+          "max_preview_samples",
+          "preview_lifetime_seconds",
+          "warm_filesystem_configured",
+          "cold_retrieval"
+        ],
+        "properties": {
+          "apply_policy": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "cold_retrieval": {
+            "$ref": "#/components/schemas/ArchiveColdRetrieval"
+          },
+          "inspect": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "list_policies": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "manage_holds": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "max_preview_rows": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_preview_samples": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_request_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "preview_lifetime_seconds": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "preview_policy": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "run_hot_expiry": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "size_accounting": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "warm_filesystem_configured": {
+            "type": "boolean",
+            "description": "Whether this replica has a registered warm filesystem reader."
+          }
+        }
+      },
       "HistoryMarker": {
         "type": "object",
         "description": "Metadata used to navigate history without downloading object data or class schemas.",
@@ -39379,6 +39525,52 @@
           "version_uuid": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "LifecycleAvailability": {
+        "type": "string",
+        "enum": [
+          "available",
+          "disabled",
+          "unconfigured",
+          "unsupported"
+        ]
+      },
+      "LifecycleCapabilities": {
+        "type": "object",
+        "required": [
+          "task_discovery",
+          "archive_queries"
+        ],
+        "properties": {
+          "archive_queries": {
+            "$ref": "#/components/schemas/ArchiveQueryModes"
+          },
+          "erasure_receipt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LifecycleAvailability",
+                "description": "Present only for unscoped runtime administrators."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "history_management": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HistoryManagementCapabilities",
+                "description": "Deployment information visible to unscoped human administrators."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "task_discovery": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
           }
         }
       },
@@ -47793,6 +47985,14 @@
               "string",
               "null"
             ]
+          },
+          "task_identity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Stable UUID captured for this task. Omitted when the correspondence is unknown."
           },
           "terminal_reason": {
             "type": [

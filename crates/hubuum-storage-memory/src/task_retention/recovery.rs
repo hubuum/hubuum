@@ -33,7 +33,7 @@ impl MemoryState {
                 }
             }
             output.push(TaskLegacyReceiptCandidate::new(
-                task.projection()?,
+                task.projection()?.with_identity(Some(identity)),
                 identity,
                 self.legacy_owner(task.id)?,
             ));

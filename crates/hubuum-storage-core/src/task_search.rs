@@ -1,6 +1,6 @@
 //! Validated task discovery predicates shared by every storage adapter.
 use chrono::{DateTime, Utc};
-use hubuum_domain::PrincipalId;
+use hubuum_domain::{PrincipalId, TaskIdentity};
 use hubuum_query::QueryOptions;
 use hubuum_task_core::TaskStopReason;
 use std::fmt;
@@ -48,6 +48,7 @@ impl TaskTimeRange {
 /// AND-combined predicates; members of either lifecycle set combine with OR.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StorageTaskSearch {
+    identity: Option<TaskIdentity>,
     discovery: Option<crate::TaskDiscoverySearch>,
     kinds: Option<Vec<StorageTaskKind>>,
     statuses: Option<Vec<StorageTaskStatus>>,
@@ -60,6 +61,17 @@ pub struct StorageTaskSearch {
 }
 
 impl StorageTaskSearch {
+    #[must_use]
+    pub const fn with_identity(mut self, identity: Option<TaskIdentity>) -> Self {
+        self.identity = identity;
+        self
+    }
+
+    #[must_use]
+    pub const fn identity(&self) -> Option<TaskIdentity> {
+        self.identity
+    }
+
     pub fn discovering(
         mut self,
         discovery: crate::TaskDiscoverySearch,
@@ -197,7 +209,9 @@ impl StorageTaskSearch {
     }
     #[must_use]
     pub fn matches(&self, task: &StorageTask) -> bool {
-        self.discovery.as_ref().is_none_or(|d| d.matches(task))
+        self.identity
+            .is_none_or(|value| task.identity() == Some(value))
+            && self.discovery.as_ref().is_none_or(|d| d.matches(task))
             && self.kinds().is_none_or(|v| v.contains(&task.kind()))
             && self.statuses().is_none_or(|v| v.contains(&task.status()))
             && self.created.matches(Some(task.created_at()))

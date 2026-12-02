@@ -528,7 +528,7 @@ fn task_for_expiry(
     if let Some(reason) = task.control.stop_reason(Utc::now()) {
         return Err(StorageError::task_stopped(reason));
     }
-    task.projection()
+    state.identified_task_projection(task)
 }
 
 /// All source slices are ordered by immutable positions at insertion or restore.

@@ -3,7 +3,8 @@ use std::fmt;
 
 use chrono::{DateTime, Utc};
 use hubuum_domain::{
-    GroupId, ImportTaskResultId, PrincipalId, RemoteTargetId, ResourceId, TaskId, TokenId,
+    GroupId, ImportTaskResultId, PrincipalId, RemoteTargetId, ResourceId, TaskId, TaskIdentity,
+    TokenId,
 };
 use hubuum_events_core::{EventContext, EventSequence, TraceLink};
 use hubuum_query::QueryOptions;
@@ -411,6 +412,7 @@ impl StorageTaskCreateRequestBuilder {
 #[derive(Clone, PartialEq)]
 pub struct StorageTask {
     id: TaskId,
+    identity: Option<TaskIdentity>,
     kind: StorageTaskKind,
     status: StorageTaskStatus,
     submitted_by: Option<PrincipalId>,
@@ -438,6 +440,18 @@ pub struct StorageTask {
 }
 
 impl StorageTask {
+    /// Stable correspondence captured from the same task as this projection.
+    #[must_use]
+    pub const fn identity(&self) -> Option<TaskIdentity> {
+        self.identity
+    }
+
+    #[must_use]
+    pub const fn with_identity(mut self, identity: Option<TaskIdentity>) -> Self {
+        self.identity = identity;
+        self
+    }
+
     #[must_use]
     pub const fn discovery_state(&self) -> &crate::StorageTaskDiscoveryState {
         &self.discovery_state
@@ -462,6 +476,7 @@ impl StorageTask {
         StorageTaskBuilder {
             task: Self {
                 id,
+                identity: None,
                 kind,
                 status,
                 submitted_by: None,

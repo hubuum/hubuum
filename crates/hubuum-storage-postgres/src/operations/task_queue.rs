@@ -736,6 +736,9 @@ fn build_task_query(
     let mut query = stored::tasks
         .filter(sql::<Bool>("public.hubuum_task_details_visible(tasks.id)"))
         .into_boxed();
+    if let Some(identity) = search.identity() {
+        query = query.filter(super::task_rows::identity_expression().eq(identity.to_string()));
+    }
     if let Some(submitted_by) = submitted_by {
         query = query.filter(stored::submitted_by.eq(Some(submitted_by)));
     }
