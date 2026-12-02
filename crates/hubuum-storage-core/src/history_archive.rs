@@ -617,6 +617,7 @@ pub struct HistoryArchiveCaptureRequest {
     generation: HistoryArchiveCatalogGeneration,
     available_until: DateTime<Utc>,
     retained_read: bool,
+    reviewed_source: Option<task::ReviewedArchiveSource>,
 }
 impl HistoryArchiveCaptureRequest {
     pub const fn new(
@@ -631,6 +632,7 @@ impl HistoryArchiveCaptureRequest {
             generation,
             available_until,
             retained_read: false,
+            reviewed_source: None,
         }
     }
     /// A retained query can reconstruct an already verified closed primary from
@@ -942,6 +944,15 @@ impl HistoryArchiveCapture {
                 (None, None, HistoryArchiveCoverageState::Unavailable)
             }
         };
+        if request
+            .reviewed_source
+            .as_ref()
+            .is_some_and(|source| source.authorization != authorization)
+        {
+            return Err(StorageError::conflict(
+                "Historical archive task source changed after authorization",
+            ));
+        }
         if hot.as_ref().is_some_and(|primary| {
             let (start, end) = primary.interval();
             !request
@@ -1323,6 +1334,22 @@ pub use retrieval::{
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {
+    /// Look up the original task before consulting the mutable catalog. Return only
+    /// the candidate identity needed to check visibility or complete receipt processing.
+    async fn lookup_history_archive_submission(
+        &self,
+        key: &HistoryArchiveSubmissionKey,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveKeyResolution, StorageError>;
+
+    /// Project only the historical collection identity and permission attributes before
+    /// task admission. No queue entry, receipt, source pin or read reservation is created.
+    async fn review_history_archive_task(
+        &self,
+        request: HistoryArchiveCaptureRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveTaskReview, StorageError>;
+
     /// Resolve submission retries before creating any capture. Commit the new
     /// task, original source pin and its reservation in the same transaction.
     async fn admit_history_archive_task(
@@ -1486,4 +1513,7 @@ mod cleanup;
 pub use cleanup::*;
 
 mod task;
-pub use task::{HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery};
+pub use task::{
+    HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveSubmissionKey,
+    HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery, HistoryArchiveTaskReview,
+};

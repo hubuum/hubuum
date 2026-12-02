@@ -17,7 +17,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   worker processes together for the new `archive_query` task kind. The
   archive retrieval migration copies the installation's export limits and
   scheduler weight into this ordinary task class. Complete adapters must
-  implement `admit_history_archive_task` and commit a fresh keyed task and its
+  implement `lookup_history_archive_submission` to resolve the original task
+  under the active key policy. A changed archive query can receive a key conflict
+  only while the caller can still read the original task and version. Implement
+  `review_history_archive_task` to return the selected version and
+  collection permission attributes. Pass the execution permit to
+  `HistoryArchiveTaskAdmission::into_parts` and reject a changed source during
+  admission. Implement `admit_history_archive_task` and commit a fresh keyed task and its
   original collection snapshot together. If staging is full, reclaim a bounded
   batch of expired pins and allow the caller to retry with the same key. Store
   the task ID with its source pin. Supply the SHA-256 digest of the canonical

@@ -3,7 +3,9 @@ use crate::{
     StorageCapturedIdentity, StorageIdentityResourceKind, StorageTaskCreateRequest,
     StorageTaskKind, TaskExplicitTarget, TaskMetadataDetails, TaskOutputMetadata,
 };
-use hubuum_domain::{IdentityReference, canonical_json_sha256};
+use crate::{TaskReceipt, TaskReceiptActivation, TaskReceiptBinding, TaskSubmissionLookup};
+use hubuum_domain::{IdentityReference, PrincipalId, TaskIdentity, canonical_json_sha256};
+use hubuum_task_core::IdempotencyKey;
 
 /// Original collection and point submitted by the caller. Provider and catalog
 /// state are captured by storage, never accepted from the request payload.
@@ -42,6 +44,173 @@ impl HistoryArchiveTaskQuery {
     }
     pub const fn point(&self) -> &HistoryArchivePoint {
         &self.point
+    }
+}
+
+/// Select the installation's active key namespace. This lookup never admits or activates a task.
+pub struct HistoryArchiveSubmissionKey {
+    principal: PrincipalId,
+    key: IdempotencyKey,
+    digest: String,
+    binding: Option<TaskReceiptBinding>,
+}
+
+pub enum HistoryArchiveKeySource<'a> {
+    Legacy {
+        principal: PrincipalId,
+        key: &'a IdempotencyKey,
+        digest: &'a str,
+    },
+    Protected(&'a TaskSubmissionLookup),
+}
+
+/// A retained identity still requires authorization through its pinned archive source.
+/// Receipt processing owns activation, expiry and handling of unverifiable older submissions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoryArchiveKeyResolution {
+    Fresh,
+    MatchingLegacy(TaskIdentity),
+    Changed(TaskIdentity),
+    Unavailable,
+    ResolveReceipt,
+}
+
+impl HistoryArchiveSubmissionKey {
+    pub fn new(
+        principal: PrincipalId,
+        key: IdempotencyKey,
+        query: &HistoryArchiveTaskQuery,
+        binding: Option<TaskReceiptBinding>,
+    ) -> Result<Self, StorageError> {
+        let payload =
+            serde_json::to_value(query).map_err(|_| invalid("Cannot encode archive query"))?;
+        let digest =
+            canonical_json_sha256(&payload).map_err(|_| invalid("Cannot hash archive query"))?;
+        if binding
+            .as_ref()
+            .is_some_and(|value| value.lookup().kind() != StorageTaskKind::ArchiveQuery)
+        {
+            return Err(invalid("Archive query requires an archive receipt binding"));
+        }
+        Ok(Self {
+            principal,
+            key,
+            digest,
+            binding,
+        })
+    }
+
+    pub fn source(
+        &self,
+        activation: &TaskReceiptActivation,
+    ) -> Result<HistoryArchiveKeySource<'_>, StorageError> {
+        match activation {
+            TaskReceiptActivation::Disabled => Ok(HistoryArchiveKeySource::Legacy {
+                principal: self.principal,
+                key: &self.key,
+                digest: &self.digest,
+            }),
+            TaskReceiptActivation::Backfilling { .. } => Err(StorageError::unavailable(
+                "Protected task receipt backfill is incomplete",
+            )),
+            TaskReceiptActivation::Protected { key_fingerprint } => self
+                .binding
+                .as_ref()
+                .filter(|binding| binding.key_fingerprint() == key_fingerprint)
+                .map(|binding| HistoryArchiveKeySource::Protected(binding.lookup()))
+                .ok_or_else(|| {
+                    StorageError::unavailable(
+                        "Archive submission requires the active receipt signing key",
+                    )
+                }),
+        }
+    }
+}
+
+impl HistoryArchiveKeyResolution {
+    pub fn from_legacy(task: TaskIdentity, matches_digest: bool) -> Self {
+        if matches_digest {
+            Self::MatchingLegacy(task)
+        } else {
+            Self::Changed(task)
+        }
+    }
+
+    pub fn from_receipt(
+        lookup: &TaskSubmissionLookup,
+        receipt: Option<&TaskReceipt>,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let Some(receipt) = receipt else {
+            return Self::Fresh;
+        };
+        if receipt.reference().submission() != lookup.identity() {
+            return Self::Unavailable;
+        }
+        if receipt.expires_at().is_some_and(|until| until <= now) {
+            return Self::ResolveReceipt;
+        }
+        if receipt.kind() != StorageTaskKind::ArchiveQuery {
+            return Self::Unavailable;
+        }
+        if lookup.can_compare(receipt.fingerprint())
+            && !lookup.matches(receipt.kind(), receipt.fingerprint())
+        {
+            return Self::Changed(receipt.reference().task());
+        }
+        Self::ResolveReceipt
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ReviewedArchiveSource {
+    pub(super) authorization: Option<HistoryArchiveAuthorization>,
+    pub(super) execution: HistoryArchiveExecutionBinding,
+}
+
+/// Historical authorization facts for one selection under the original archive execution.
+/// Review exposes neither the row nor a provider location and reserves no task or source pin.
+pub struct HistoryArchiveTaskReview {
+    request: HistoryArchiveCaptureRequest,
+    source: ReviewedArchiveSource,
+}
+
+impl HistoryArchiveTaskReview {
+    /// Complete adapters supply the source observed by their bounded primary lookup.
+    pub fn from_observation(
+        request: HistoryArchiveCaptureRequest,
+        authorization: Option<HistoryArchiveAuthorization>,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Self, StorageError> {
+        if request.selection().family() != StorageBackupHistorySection::CollectionHistory
+            || authorization.as_ref().is_some_and(|facts| {
+                facts.identity().resource() != request.selection().resource()
+                    || matches!(request.selection().point(), HistoryArchivePoint::Exact { version } if *version != facts.identity().version())
+            })
+        {
+            return Err(invalid("Archive task review differs from the selected collection history"));
+        }
+        Ok(Self {
+            request,
+            source: ReviewedArchiveSource {
+                authorization,
+                execution: permit.binding(),
+            },
+        })
+    }
+
+    pub fn authorization(&self) -> Option<&HistoryArchiveAuthorization> {
+        self.source.authorization.as_ref()
+    }
+
+    /// Admit only the selection and historical facts checked by the caller.
+    pub fn into_admission(
+        self,
+        submission: StorageTaskCreateRequest,
+    ) -> Result<HistoryArchiveTaskAdmission, StorageError> {
+        let mut request = self.request;
+        request.reviewed_source = Some(self.source);
+        HistoryArchiveTaskAdmission::new(submission, request)
     }
 }
 
@@ -85,8 +254,23 @@ impl HistoryArchiveTaskAdmission {
         })
     }
 
-    pub fn into_parts(self) -> (StorageTaskCreateRequest, HistoryArchiveCaptureRequest) {
-        (self.submission, self.capture)
+    /// Complete adapters verify the original review owner before resolving the key or
+    /// creating a task. A retry under a new execution must obtain its own review.
+    pub fn into_parts(
+        self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(StorageTaskCreateRequest, HistoryArchiveCaptureRequest), StorageError> {
+        if self
+            .capture
+            .reviewed_source
+            .as_ref()
+            .is_some_and(|source| source.execution != permit.binding())
+        {
+            return Err(StorageError::unavailable(
+                "Historical task review belongs to another archive execution",
+            ));
+        }
+        Ok((self.submission, self.capture))
     }
 }
 

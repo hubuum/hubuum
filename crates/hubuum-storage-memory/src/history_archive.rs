@@ -2,12 +2,16 @@ use super::*;
 use hubuum_storage_core::artifacts::ArtifactReference;
 use hubuum_storage_core::{
     HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
-    HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState, TaskExplicitTarget,
+    HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState, HistoryArchiveTaskReview,
+    TaskExplicitTarget,
 };
 use hubuum_storage_core::{
     HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
     HistoryArchiveLiveHandoff, HistoryArchiveRecoveryAttempt, HistoryArchiveRetainedHandoff,
     HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
+};
+use hubuum_storage_core::{
+    HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveSubmissionKey,
 };
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
@@ -209,16 +213,26 @@ fn expiry_pending(state: &MemoryState, resource: ResourceIdentity) -> bool {
         })
 }
 
-fn select(
-    state: &MemoryState,
+enum SelectedPrimary<'a> {
+    Row {
+        entry: &'a MemoryHistoryEntry,
+        collection: &'a StorageCollection,
+        facts: HistoryArchiveAuthorization,
+    },
+    CompleteEmpty,
+    Unavailable,
+}
+
+fn select_primary<'a>(
+    state: &'a MemoryState,
     selection: &HistoryArchiveSelection,
     examined: &mut usize,
-) -> Result<HistoryArchiveInput, StorageError> {
+) -> Result<SelectedPrimary<'a>, StorageError> {
     if expiry_pending(state, selection.resource()) {
-        return Ok(HistoryArchiveInput::Unavailable);
+        return Ok(SelectedPrimary::Unavailable);
     }
     if selection.family() != StorageBackupHistorySection::CollectionHistory {
-        return Ok(HistoryArchiveInput::Unavailable);
+        return Ok(SelectedPrimary::Unavailable);
     }
     let mut created_at = None;
     for collection in state.collections.values() {
@@ -244,7 +258,7 @@ fn select(
         }
     }
     let Some(created_at) = created_at else {
-        return Ok(HistoryArchiveInput::Unavailable);
+        return Ok(SelectedPrimary::Unavailable);
     };
     let mut selected = None;
     for entry in &state.history {
@@ -275,21 +289,14 @@ fn select(
             continue;
         };
         let facts = HistoryArchiveAuthorization::new(collection.id(), identity, collection.name())?;
-        let input = if collection.name().len() + collection.description().len()
-            > HISTORY_ARCHIVE_ROW_BYTES
+        if selected
+            .replace(SelectedPrimary::Row {
+                entry,
+                collection,
+                facts,
+            })
+            .is_some()
         {
-            HistoryArchiveInput::BudgetLimited(facts)
-        } else {
-            match row(entry) {
-                Ok(Some(row)) => HistoryArchiveInput::Available(row),
-                Ok(None) => HistoryArchiveInput::Unavailable,
-                Err(error) if error.kind() == StorageErrorKind::InputTooLarge => {
-                    HistoryArchiveInput::BudgetLimited(facts)
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        if selected.replace(input).is_some() {
             return Err(StorageError::backend_failure(
                 "Ambiguous collection history intervals",
             ));
@@ -297,11 +304,41 @@ fn select(
     }
     Ok(selected.unwrap_or_else(|| {
         if matches!(selection.point(),HistoryArchivePoint::AsOf{at} if *at<created_at) {
-            HistoryArchiveInput::CompleteEmpty
+            SelectedPrimary::CompleteEmpty
         } else {
-            HistoryArchiveInput::Unavailable
+            SelectedPrimary::Unavailable
         }
     }))
+}
+
+fn select(
+    state: &MemoryState,
+    selection: &HistoryArchiveSelection,
+    examined: &mut usize,
+) -> Result<HistoryArchiveInput, StorageError> {
+    Ok(match select_primary(state, selection, examined)? {
+        SelectedPrimary::Row {
+            entry,
+            collection,
+            facts,
+        } => {
+            if collection.name().len() + collection.description().len() > HISTORY_ARCHIVE_ROW_BYTES
+            {
+                HistoryArchiveInput::BudgetLimited(facts)
+            } else {
+                match row(entry) {
+                    Ok(Some(row)) => HistoryArchiveInput::Available(row),
+                    Ok(None) => HistoryArchiveInput::Unavailable,
+                    Err(error) if error.kind() == StorageErrorKind::InputTooLarge => {
+                        HistoryArchiveInput::BudgetLimited(facts)
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        SelectedPrimary::CompleteEmpty => HistoryArchiveInput::CompleteEmpty,
+        SelectedPrimary::Unavailable => HistoryArchiveInput::Unavailable,
+    })
 }
 
 pub(super) fn copy_history(
@@ -510,6 +547,58 @@ impl MemoryState {
 
 #[async_trait]
 impl HistoryArchiveStorage for MemoryStorage {
+    async fn lookup_history_archive_submission(
+        &self,
+        key: &HistoryArchiveSubmissionKey,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveKeyResolution, StorageError> {
+        let state = self.state.read_history_archive(permit).await?;
+        entry(&state, permit)?;
+        let result = match key.source(state.task_control.activation())? {
+            HistoryArchiveKeySource::Legacy {
+                principal,
+                key,
+                digest,
+            } => {
+                let Some(task) = state.tasks.values().find(|task| {
+                    task.submitted_by == Some(principal)
+                        && task.idempotency_key.as_deref() == Some(key.as_str())
+                }) else {
+                    return Ok(HistoryArchiveKeyResolution::Fresh);
+                };
+                if task.kind != StorageTaskKind::ArchiveQuery {
+                    return Ok(HistoryArchiveKeyResolution::Unavailable);
+                }
+                HistoryArchiveKeyResolution::from_legacy(
+                    state.task_identity(task.id)?,
+                    task.request_hash.as_deref() == Some(digest),
+                )
+            }
+            HistoryArchiveKeySource::Protected(lookup) => {
+                HistoryArchiveKeyResolution::from_receipt(
+                    lookup,
+                    state.task_control.receipt(lookup.identity()),
+                    Utc::now(),
+                )
+            }
+        };
+        Ok(result)
+    }
+
+    async fn review_history_archive_task(
+        &self,
+        request: HistoryArchiveCaptureRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveTaskReview, StorageError> {
+        let state = self.state.read_history_archive(permit).await?;
+        entry(&state, permit)?;
+        let facts = match select_primary(&state, request.selection(), &mut 0)? {
+            SelectedPrimary::Row { facts, .. } => Some(facts),
+            SelectedPrimary::CompleteEmpty | SelectedPrimary::Unavailable => None,
+        };
+        HistoryArchiveTaskReview::from_observation(request, facts, permit)
+    }
+
     async fn admit_history_archive_task(
         &self,
         admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
@@ -518,7 +607,7 @@ impl HistoryArchiveStorage for MemoryStorage {
         let mut guard = self.state.write_history_archive(permit).await?;
         entry(&guard, permit)?;
         let mut state = guard.clone();
-        let (task, capture) = admission.into_parts();
+        let (task, capture) = admission.into_parts(permit)?;
         match state.create_task_on(task, Some((capture, permit))) {
             Ok(outcome) => {
                 *guard = state;

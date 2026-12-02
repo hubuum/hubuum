@@ -1779,9 +1779,12 @@ impl MemoryState {
                     .identified_task_projection(existing)
                     .map(StorageTaskSubmissionOutcome::DuplicateAvailable);
             }
-            return Err(StorageError::conflict(
-                "Idempotency-Key is already in use for a different task submission",
-            ));
+            let message = "Idempotency-Key is already in use for a different task submission";
+            return Err(if request.kind() == StorageTaskKind::ArchiveQuery {
+                StorageError::idempotency_conflict(message)
+            } else {
+                StorageError::conflict(message)
+            });
         }
         let id = TaskId::new(self.task_ids.allocate()?)
             .map_err(|error| StorageError::internal(error.to_string()))?;

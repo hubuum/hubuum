@@ -1,5 +1,8 @@
 //! Inactive public-path, collection-only query service. A caller must already
 //! own a registered Legacy runtime; this module never advertises online expiry.
+mod submission;
+pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
+
 #[cfg(unix)]
 mod publication;
 #[cfg(unix)]
@@ -245,6 +248,22 @@ async fn principal<S: AuthzSubject + ?Sized>(
         )),
     }
 }
+async fn collection_resource(
+    storage: &StorageHandle,
+    collection: CollectionId,
+) -> Result<ResourceIdentity, ApiError> {
+    storage
+        .resolve_logical_identity(StorageIdentityTarget::Resource {
+            kind: StorageIdentityResourceKind::Collection,
+            id: ResourceId::from(collection),
+        })
+        .await?
+        .subject()
+        .and_then(StorageIdentitySubject::record_identity)
+        .map(|id| id.resource())
+        .ok_or_else(|| ApiError::ServiceUnavailable("Collection identity unavailable".into()))
+}
+
 async fn authorize<S: AuthzSubject + ?Sized>(
     context: &AppContext,
     subject: &S,
@@ -367,19 +386,7 @@ impl HistoryArchiveQuery {
         storage
             .clone()
             .run_in_scope(scope, async move {
-                let evidence = storage
-                    .resolve_logical_identity(StorageIdentityTarget::Resource {
-                        kind: StorageIdentityResourceKind::Collection,
-                        id: ResourceId::from(request.collection),
-                    })
-                    .await?;
-                let resource = evidence
-                    .subject()
-                    .and_then(StorageIdentitySubject::record_identity)
-                    .ok_or_else(|| {
-                        ApiError::ServiceUnavailable("Collection identity unavailable".into())
-                    })?
-                    .resource();
+                let resource = collection_resource(&storage, request.collection).await?;
                 authorize(context, subject, scopes, request.collection, resource, None).await?;
                 let principal = principal(context, subject).await?;
                 let catalog = storage.history_archive_catalog(resource, &permit).await?;

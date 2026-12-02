@@ -37,9 +37,16 @@ well as retained catalog records or query pins.
 
 ## Archive tasks and upgrade
 
-The storage adapters can admit a keyed collection query to the task queue.
+The submission service checks the collection's current and historical permissions
+before placing a fresh keyed query on the task queue. Reviewing the historical
+version and name requires no payload read or source pin. If a concurrent write
+changes the selected version before admission, the caller can retry the same key.
 The task and the original source pin share a UUID and commit together. Retries
 return the existing task even after a later publication changes the catalog.
+Before reporting that a key was used for a different query, the service checks
+permission to read the original task and its original historical collection.
+A caller who has lost that permission receives the same unavailable response
+as a caller who cannot see the request.
 The query uses the ordinary task capacity pools with its own class limits.
 A replacement reader can prepare the same primary row or published segment after
 the admitting runtime exits. The original task must still permit execution and

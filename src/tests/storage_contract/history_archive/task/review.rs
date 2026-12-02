@@ -1,0 +1,364 @@
+use super::super::retrieval::task_reader_context;
+use super::*;
+use crate::services::archive::ArchiveTaskSubmission;
+use hubuum_domain::TokenId;
+
+async fn review(ctx: &TestContext, point: &HistoryArchivePoint) -> HistoryArchiveTaskReview {
+    let request = HistoryArchiveCaptureRequest::new(
+        ctx.principal,
+        HistoryArchiveSelection::new(
+            StorageBackupHistorySection::CollectionHistory,
+            ctx.resource,
+            point.clone(),
+        ),
+        HistoryArchiveCatalogGeneration::default(),
+        Utc::now() + TimeDelta::hours(1),
+    );
+    ctx.with_archive(
+        ctx.storage
+            .review_history_archive_task(request, &ctx.archive_permit),
+    )
+    .await
+    .unwrap()
+}
+
+async fn token(ctx: &TestContext) -> TokenId {
+    let bearer = uuid::Uuid::new_v4().to_string();
+    let digest = crate::models::Token::storage_hash_from_raw(&bearer);
+    ctx.storage
+        .create_token(StorageTokenCreate::new(
+            ctx.user.principal_id,
+            StorageTokenDigest::legacy_unidentified(&digest),
+            StorageTokenIssuancePolicy::try_new(24, 24).unwrap(),
+            EventContext::system(),
+        ))
+        .await
+        .unwrap()
+        .into_value()
+        .id()
+}
+
+fn reader_for_name(ctx: &TestContext, name: String) -> AppContext {
+    let group = ctx.fixture.owned_group.as_ref().unwrap().id().id();
+    let policy = Arc::new(MockTreetopBackend::new());
+    policy.add_task_read_rule(group, None);
+    policy.add_rule(MockAllowRule {
+        group_id: group,
+        action: crate::models::Permissions::ReadCollection,
+        resource_kind: ResourceKind::Collection,
+        resource_id: None,
+        attrs: ResourceFields {
+            collection_id: Some(ctx.fixture.collection.id().id()),
+            name: Some(name),
+            ..Default::default()
+        },
+    });
+    AppContext::new(storage_handle(&ctx.context), policy)
+}
+
+async fn rename(ctx: &TestContext, name: &str) {
+    ctx.storage
+        .collection_store()
+        .update_collection(
+            ctx.fixture.collection.id(),
+            StorageCollectionUpdate::new(Some(name.to_owned()), None),
+            &EventContext::system(),
+        )
+        .await
+        .unwrap()
+        .into_value();
+}
+
+#[actix_web::test]
+async fn changed_as_of_selection_rolls_back_the_key_before_admitting_a_task() {
+    with_overflow_backend(async |ctx| {
+        let point = HistoryArchivePoint::AsOf {
+            at: Utc::now() + TimeDelta::seconds(30),
+        };
+        let initial = review(ctx, &point).await;
+        let original = initial.authorization().unwrap().identity();
+        ctx.close().await;
+        let request = submission(ctx, &prefix("review_changed"), &point);
+        let rejected = ctx
+            .with_archive(ctx.storage.admit_history_archive_task(
+                initial.into_admission(request.clone()).unwrap(),
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.kind(), StorageErrorKind::Conflict);
+        let fresh = review(ctx, &point).await;
+        assert_ne!(fresh.authorization().unwrap().identity(), original);
+        let retried = ctx
+            .with_archive(ctx.storage.admit_history_archive_task(
+                fresh.into_admission(request).unwrap(),
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(
+            retried,
+            StorageTaskSubmissionOutcome::CreatedReady(_)
+        ));
+    })
+    .await;
+}
+
+#[actix_web::test]
+async fn archived_task_submission_returns_the_original_identity_to_a_new_session() {
+    with_overflow_backend(async |ctx| {
+        let context = task_reader_context(ctx, storage_handle(&ctx.context));
+        let owner = ctx.archive_work.as_ref().unwrap();
+        let first_token = token(ctx).await;
+        let second_token = token(ctx).await;
+        let point = HistoryArchivePoint::Exact {
+            version: ctx.closed().await.identity().version(),
+        };
+        let query = HistoryArchiveTaskQuery::new(ctx.fixture.collection.id(), point);
+        let key = IdempotencyKey::new(prefix("authorized_archive_query")).unwrap();
+        let submit = || ArchiveTaskSubmission::new(query.clone(), key.clone());
+        let original = submit()
+            .submit(&context, &ctx.subject, first_token, None, owner)
+            .await
+            .unwrap();
+        let (next, next_runtime, next_owner) = replacement_reader(ctx).await;
+        ctx.storage
+            .unregister_runtime(ctx.registration.take().unwrap())
+            .await
+            .unwrap();
+        let duplicate = submit()
+            .submit(&next, &ctx.subject, second_token, None, &next_owner)
+            .await
+            .unwrap();
+        assert_eq!(
+            (duplicate.id(), duplicate.identity()),
+            (original.id(), original.identity())
+        );
+        ctx.storage.unregister_runtime(next_runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[actix_web::test]
+async fn historical_policy_denial_leaves_the_archive_submission_key_available() {
+    with_overflow_backend(async |ctx| {
+        let previous = ctx.closed().await;
+        let name = prefix("current_archive_task_name");
+        rename(ctx, &name).await;
+        let context = reader_for_name(ctx, name);
+        let key = IdempotencyKey::new(prefix("archive_history_denied")).unwrap();
+        let denied_query = HistoryArchiveTaskQuery::new(
+            ctx.fixture.collection.id(),
+            HistoryArchivePoint::Exact {
+                version: previous.identity().version(),
+            },
+        );
+        let current_token = token(ctx).await;
+        let outcome = ArchiveTaskSubmission::new(denied_query, key.clone())
+            .submit(
+                &context,
+                &ctx.subject,
+                current_token,
+                None,
+                ctx.archive_work.as_ref().unwrap(),
+            )
+            .await;
+        assert!(matches!(outcome, Err(ApiError::Forbidden(_))));
+        // Changing the query also proves the denied submission did not consume the key.
+        let allowed = HistoryArchiveTaskQuery::new(
+            ctx.fixture.collection.id(),
+            HistoryArchivePoint::AsOf { at: Utc::now() },
+        );
+        ArchiveTaskSubmission::new(allowed, key)
+            .submit(
+                &context,
+                &ctx.subject,
+                current_token,
+                None,
+                ctx.archive_work.as_ref().unwrap(),
+            )
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+#[cfg(unix)]
+async fn enable_receipts(ctx: &TestContext) -> crate::services::deletion_recovery::tests::Fixture {
+    use crate::services::deletion_recovery::{
+        TaskRetentionAdminAction, administer_task_retention,
+        tests::{Fixture, after_repository_release},
+    };
+    let fixture = Fixture::with_storage(ctx.storage.clone()).await;
+    let options = fixture.options();
+    let preview = after_repository_release(|| {
+        administer_task_retention(&ctx.context, &options, TaskRetentionAdminAction::Preview)
+    })
+    .await
+    .unwrap();
+    let preview = serde_json::to_value(preview).unwrap();
+    let confirmation = preview["preview"]["confirmation"].as_str().unwrap();
+    after_repository_release(|| {
+        ctx.with_archive(administer_task_retention(
+            &ctx.context,
+            &options,
+            TaskRetentionAdminAction::Enable {
+                confirmation: confirmation.into(),
+            },
+        ))
+    })
+    .await
+    .unwrap();
+    fixture
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::legacy_original_visible(false, false)]
+#[case::legacy_original_hidden(false, true)]
+#[case::protected_original_visible(true, false)]
+#[case::protected_original_hidden(true, true)]
+#[actix_web::test]
+async fn changed_key_response_requires_visibility_of_the_original_version(
+    #[case] protected: bool,
+    #[case] hide_original: bool,
+) {
+    use crate::services::deletion_recovery::TaskReceiptService;
+    let check = async |ctx: &mut TestContext| {
+        let fixture = if protected {
+            Some(enable_receipts(ctx).await)
+        } else {
+            None
+        };
+        let original = ctx.closed().await;
+        let collection = ctx.fixture.collection.id();
+        let first = HistoryArchiveTaskQuery::new(
+            collection,
+            HistoryArchivePoint::Exact {
+                version: original.identity().version(),
+            },
+        );
+        let current_name = prefix("archive_key_current");
+        rename(ctx, &current_name).await;
+        let mut context = task_reader_context(ctx, storage_handle(&ctx.context));
+        let mut retry = if hide_original {
+            reader_for_name(ctx, current_name)
+        } else {
+            context.clone()
+        };
+        if let Some(fixture) = &fixture {
+            let service = TaskReceiptService::configured(&fixture.options())
+                .await
+                .unwrap();
+            context = context.with_task_receipts(service.clone());
+            retry = retry.with_task_receipts(service);
+        }
+        let token = token(ctx).await;
+        let owner = ctx.archive_work.as_ref().unwrap();
+        let key = IdempotencyKey::new(prefix("changed_archive_key")).unwrap();
+        let accepted = ArchiveTaskSubmission::new(first.clone(), key.clone())
+            .submit(&context, &ctx.subject, token, None, owner)
+            .await
+            .unwrap();
+        let changed =
+            HistoryArchiveTaskQuery::new(collection, HistoryArchivePoint::AsOf { at: Utc::now() });
+        let response = ArchiveTaskSubmission::new(changed, key.clone())
+            .submit(&retry, &ctx.subject, token, None, owner)
+            .await;
+        if hide_original {
+            assert!(matches!(response, Err(ApiError::NotFound(_))));
+        } else {
+            assert!(matches!(response, Err(ApiError::IdempotencyConflict)));
+        }
+        let again = ArchiveTaskSubmission::new(first, key)
+            .submit(&context, &ctx.subject, token, None, owner)
+            .await
+            .unwrap();
+        assert_eq!(again.identity(), accepted.identity());
+    };
+    if protected {
+        TestContext::run(StorageHandle::memory(), check).await;
+    } else {
+        with_overflow_backend(check).await;
+    }
+}
+
+#[actix_web::test]
+async fn reviewed_submission_cannot_change_its_archive_execution() {
+    with_overflow_backend(async |ctx| {
+        let point = HistoryArchivePoint::AsOf { at: Utc::now() };
+        let key = prefix("review_runtime");
+        let request = submission(ctx, &key, &point);
+        let reviewed = review(ctx, &point)
+            .await
+            .into_admission(request.clone())
+            .unwrap();
+        let (_, runtime, next) = replacement_reader(ctx).await;
+        let permit = next.permit();
+        let scope = permit
+            .reenter_scope(&ctx.storage.current_execution_scope())
+            .unwrap();
+        let error = ctx
+            .storage
+            .run_in_scope(
+                scope,
+                ctx.storage.admit_history_archive_task(reviewed, permit),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::Unavailable);
+        let fresh = review(ctx, &point).await.into_admission(request).unwrap();
+        let admitted = ctx
+            .with_archive(
+                ctx.storage
+                    .admit_history_archive_task(fresh, &ctx.archive_permit),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            admitted,
+            StorageTaskSubmissionOutcome::CreatedReady(_)
+        ));
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[actix_web::test]
+async fn fresh_archive_submission_activates_its_protected_receipt_before_replay() {
+    use crate::services::deletion_recovery::{TaskReceiptService, tests::after_repository_release};
+    TestContext::run(StorageHandle::memory(), async |ctx| {
+        let fixture = enable_receipts(ctx).await;
+        let options = fixture.options();
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        let context =
+            context.with_task_receipts(TaskReceiptService::configured(&options).await.unwrap());
+        let login = token(ctx).await;
+        let row = ctx.closed().await;
+        let query = HistoryArchiveTaskQuery::new(
+            ctx.fixture.collection.id(),
+            HistoryArchivePoint::Exact {
+                version: row.identity().version(),
+            },
+        );
+        let key = IdempotencyKey::new(prefix("protected_archive_query")).unwrap();
+        let submit = || {
+            ArchiveTaskSubmission::new(query.clone(), key.clone()).submit(
+                &context,
+                &ctx.subject,
+                login,
+                None,
+                &owner,
+            )
+        };
+        let original = after_repository_release(submit).await.unwrap();
+        let authority = ctx.storage.read_task_control().await.unwrap();
+        assert!(authority.receipt_for_task(original.identity()).is_some());
+        ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
+        let replay = after_repository_release(submit).await.unwrap();
+        assert_eq!(replay.identity(), original.identity());
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}

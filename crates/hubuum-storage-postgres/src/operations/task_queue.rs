@@ -428,9 +428,12 @@ pub(crate) async fn create_task_on(
             .optional()?
         {
             if existing.kind != kind.as_str() || existing.request_hash != new_task.request_hash {
-                return Err(PostgresStorageError::conflict(
-                    "Idempotency-Key is already in use for a different task submission",
-                ));
+                let message = "Idempotency-Key is already in use for a different task submission";
+                return Err(if kind == StorageTaskKind::ArchiveQuery {
+                    PostgresStorageError::idempotency_conflict(message)
+                } else {
+                    PostgresStorageError::conflict(message)
+                });
             }
             return Ok(StorageTaskSubmissionOutcome::DuplicateAvailable(
                 existing.into_storage()?,

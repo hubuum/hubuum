@@ -1088,7 +1088,7 @@ pub(super) async fn maintenance_is_normal(
         .map_err(PostgresStorageError::from)
 }
 
-pub(super) async fn database_now(
+pub(crate) async fn database_now(
     connection: &mut PostgresConnection,
 ) -> Result<NaiveDateTime, PostgresStorageError> {
     Ok(diesel::sql_query(DATABASE_UTC_NOW_QUERY)
