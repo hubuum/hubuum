@@ -1289,6 +1289,13 @@ directly readable, missing or corrupt block ends polling. Exhausting the poll
 budget retains the physical obligation for reconciliation. Every consumer read
 still requires its own authorization and manifest verification.
 
+Use `HistoryArchiveStorage::admit_history_archive_task` for an archive query.
+Resolve the keyed task submission before preparing a fresh capture. Compare
+the task's recorded submitter and collection UUIDs to the capture request,
+then store the source pin under the same task UUID in the same transaction.
+Ordinary task creation must reject this kind. A duplicate returns the original
+receipt or task even if the catalog generation has since advanced.
+
 `HistoryArchiveStorage::resume_history_archive_retrieval` accepts a capture UUID
 and the original principal under a newly admitted reader. Require an active
 subscription or a retained withdrawal, the original application and history fences,

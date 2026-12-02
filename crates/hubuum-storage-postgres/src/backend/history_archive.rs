@@ -376,6 +376,38 @@ async fn handoff_catalog_on(
     Ok(catalog)
 }
 
+pub(crate) async fn capture_on_admission(
+    connection: &mut PostgresConnection,
+    request: HistoryArchiveCaptureRequest,
+    task: Option<&StorageIdentityEvidence>,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<(HistoryArchiveCapture, bool), PostgresStorageError> {
+    let catalog = catalog::load(
+        connection,
+        request.selection().resource(),
+        true,
+        permit.application(),
+    )
+    .await?;
+    let projection = request.retained_primary_descriptor(&catalog);
+    let input = hot_on(connection, request.selection(), projection).await?;
+    let now = sql_query("SELECT clock_timestamp() AS recorded_at")
+        .get_result::<Clock>(connection)
+        .await?
+        .recorded_at;
+    let capture =
+        HistoryArchiveCapture::capture(request, &catalog, permit.application(), input, now)?
+            .bind_execution(permit)?;
+    let capture = match task {
+        Some(evidence) => capture.bind_task(evidence)?,
+        None => capture,
+    };
+    let saved = save_on(connection, &capture, None, permit.application()).await?;
+    // Capacity rejection must commit the bounded expired-pin cleanup
+    // so later admissions can reclaim the next batch.
+    Ok::<_, PostgresStorageError>((capture, saved))
+}
+
 impl PostgresStorage {
     fn require_archive_owner(
         &self,
@@ -397,6 +429,25 @@ impl PostgresStorage {
 }
 #[async_trait]
 impl HistoryArchiveStorage for PostgresStorage {
+    async fn admit_history_archive_task(
+        &self,
+        admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<hubuum_storage_core::StorageTaskSubmissionOutcome, StorageError> {
+        self.require_archive_owner(permit)?;
+        let (task, capture) = admission.into_parts();
+        self.runtime()
+            .with_history_archive_transaction(permit, async move |connection| {
+                crate::operations::task_queue::create_task_on(
+                    connection,
+                    task,
+                    Some((capture, permit)),
+                )
+                .await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
     async fn history_archive_rewrite_inventory(
         &self,
         targets: &HistoryArchiveRewriteTargets,
@@ -729,31 +780,7 @@ impl HistoryArchiveStorage for PostgresStorage {
         let (capture, saved) = self
             .runtime()
             .with_history_archive_transaction(permit, async move |connection| {
-                let catalog = catalog::load(
-                    connection,
-                    request.selection().resource(),
-                    true,
-                    permit.application(),
-                )
-                .await?;
-                let projection = request.retained_primary_descriptor(&catalog);
-                let input = hot_on(connection, request.selection(), projection).await?;
-                let now = sql_query("SELECT clock_timestamp() AS recorded_at")
-                    .get_result::<Clock>(connection)
-                    .await?
-                    .recorded_at;
-                let capture = HistoryArchiveCapture::capture(
-                    request,
-                    &catalog,
-                    permit.application(),
-                    input,
-                    now,
-                )?
-                .bind_execution(permit)?;
-                let saved = save_on(connection, &capture, None, permit.application()).await?;
-                // Capacity rejection must commit the bounded expired-pin cleanup
-                // so later admissions can reclaim the next batch.
-                Ok::<_, PostgresStorageError>((capture, saved))
+                capture_on_admission(connection, request, None, permit).await
             })
             .await
             .map_err(StorageError::from)?;

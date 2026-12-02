@@ -2046,6 +2046,7 @@
             "add_group_member",
             "admit_api_request",
             "admit_history_archive_execution",
+            "admit_history_archive_task",
             "admit_history_expiry",
             "admit_history_producer",
             "admit_history_publication",
@@ -2574,6 +2575,7 @@
             "add_group_member",
             "admit_api_request",
             "admit_history_archive_execution",
+            "admit_history_archive_task",
             "admit_history_expiry",
             "admit_history_producer",
             "admit_history_publication",
@@ -3037,7 +3039,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3088,7 +3091,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3123,7 +3127,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         }
       ],
@@ -3148,7 +3153,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3183,7 +3189,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3236,7 +3243,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3271,7 +3279,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         }
       ],
@@ -3296,7 +3305,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3399,7 +3409,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         }
       ],
@@ -3442,7 +3453,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3505,7 +3517,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {

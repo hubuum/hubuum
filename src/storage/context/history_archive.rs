@@ -16,6 +16,23 @@ use uuid::Uuid;
 
 #[async_trait]
 impl HistoryArchiveStorage for StorageHandle {
+    async fn admit_history_archive_task(
+        &self,
+        admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<hubuum_storage_core::StorageTaskSubmissionOutcome, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "admit_history_archive_task",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .admit_history_archive_task(admission, permit)
+                    .await)
+            },
+        )
+        .await
+    }
     async fn history_archive_rewrite_inventory(
         &self,
         targets: &HistoryArchiveRewriteTargets,

@@ -35,6 +35,22 @@ migration history to activate expiry. Rollback conservatively refuses any of the
 lifecycle control, expiry-membership or publication tables, even when empty, as
 well as retained catalog records or query pins.
 
+## Archive tasks and upgrade
+
+The storage adapters can admit a keyed collection query to the task queue.
+The task and the original source pin share a UUID and commit together. Retries
+return the existing task even after a later publication changes the catalog.
+The query uses the ordinary task capacity pools with its own class limits.
+Standard production workers do not yet advertise archive query execution.
+
+Stop API, worker and recovery processes before installing
+`2026-12-02-000001_archive_retrieval`. Back up the database and matching
+independent recovery state, run `hubuum-admin --migrate`, reconcile runtime
+grants, and deploy matching binaries. Earlier processes expect the eight-kind
+task policy. The new class inherits the existing export limits and scheduler
+weight. Downgrade requires drained archive-capable workers and settlement of
+retained archive tasks, accounting, receipts and physical retrieval obligations.
+
 ## Reopening an attached retrieval
 
 A retrieval subscription belongs to the logical principal and capture UUID.

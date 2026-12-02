@@ -9,6 +9,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Breaking task vocabulary and storage SDK 0.20 change.** Upgrade API and
+  worker processes together for the new `archive_query` task kind. The
+  archive retrieval migration copies the installation's export limits and
+  scheduler weight into this ordinary task class. Complete adapters must
+  implement `admit_history_archive_task` and commit a fresh keyed task and its
+  original collection snapshot together. Drain archive-capable workers and
+  resolve retained archive tasks, receipts and reservations before downgrade.
+
 - Operators can repeat `--archive-copy-target` with `hubuum-admin --control-status`
   to review up to 1,000 exact versions in one snapshot. The report
   gives each version's copy counts, pending publications and review fingerprint.

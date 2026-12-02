@@ -570,6 +570,7 @@ pub async fn fail_task(
         StorageTaskKind::SchemaProfiling
         | StorageTaskKind::Export
         | StorageTaskKind::Backup
+        | StorageTaskKind::ArchiveQuery
         | StorageTaskKind::RemoteCall => validated_counts(1, 0, 1)?,
         StorageTaskKind::HistoryExpiry => validated_counts(
             stored.processed_items,
@@ -1106,6 +1107,7 @@ async fn recovered_counts(
         StorageTaskKind::SchemaProfiling
         | StorageTaskKind::Export
         | StorageTaskKind::Backup
+        | StorageTaskKind::ArchiveQuery
         | StorageTaskKind::RemoteCall => validated_counts(1, 0, 1),
         StorageTaskKind::Reindex
         | StorageTaskKind::SchemaValidation

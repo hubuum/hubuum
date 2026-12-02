@@ -2815,6 +2815,14 @@ impl TaskArtifactStore for CompleteExternalAdapter {
 
 #[async_trait]
 impl HistoryArchiveStorage for CompleteExternalAdapter {
+    async fn admit_history_archive_task(
+        &self,
+        admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<StorageTaskSubmissionOutcome, StorageError> {
+        fixture_result()
+    }
+
     async fn history_archive_rewrite_inventory(
         &self,
         targets: &HistoryArchiveRewriteTargets,

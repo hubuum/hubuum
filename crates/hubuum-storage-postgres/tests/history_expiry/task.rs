@@ -664,13 +664,17 @@ async fn vocabulary_upgrade_preserves_every_existing_task_limit() {
         target.validate_connection(connection).await?;
         owner(connection).await?;
         connection.batch_execute("SAVEPOINT task_vocabulary_fixture").await?;
+        // Recreate the eight-kind state against which the earlier migration shipped.
+        let (_, archive_down) = include_str!("../../migrations/2026-12-02-000001_archive_retrieval/down.sql")
+            .split_once("-- Archive query task vocabulary.").unwrap();
+        connection.batch_execute(archive_down).await?;
         let existing = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM public.tasks WHERE kind='history_expiry') OR EXISTS(SELECT 1 FROM hubuum_control.task_accounting WHERE kind='history_expiry')) AS material").get_result::<Material>(connection).await?.material;
         assert_eq!(existing, Value::Bool(false), "vocabulary fixture must not erase retained work");
         connection.batch_execute(down).await?;
         connection.batch_execute("UPDATE hubuum_control.task_policy SET initialized=true,revision=revision+1,
             policy=jsonb_set(jsonb_set(jsonb_set(jsonb_set(policy,
                 '{deployment,executing}','3'),'{internal,outstanding}','71'),
-                '{kinds,0,principal_outstanding}','11'),'{scheduling,weights,0,weight}','7');
+                '{kinds,1,principal_outstanding}','11'),'{scheduling,weights,1,weight}','7');
             SELECT public.hubuum_validate_task_policy(policy) FROM hubuum_control.task_policy WHERE singleton").await?;
         let before = sql_query("SELECT jsonb_build_object('revision',revision,'policy',policy) AS material FROM hubuum_control.task_policy WHERE singleton").get_result::<Material>(connection).await?.material;
         connection.batch_execute(&up).await?;
@@ -682,6 +686,20 @@ async fn vocabulary_upgrade_preserves_every_existing_task_limit() {
         assert_eq!(after["revision"].as_i64(), before["revision"].as_i64().map(|revision| revision+1));
         assert_eq!(extra, serde_json::json!({"kind":"history_expiry","capacity":{"outstanding":64,"executing":1,"resident_bytes":67108864},"principal_outstanding":1}));
         assert_eq!(weight, serde_json::json!({"kind":"history_expiry","weight":1}));
+        let (_, archive_up) = include_str!("../../migrations/2026-12-02-000001_archive_retrieval/up.sql")
+            .split_once("-- Archive query task vocabulary.").unwrap();
+        connection.batch_execute(archive_up).await?;
+        let mut latest = sql_query("SELECT policy AS material FROM hubuum_control.task_policy WHERE singleton").get_result::<Material>(connection).await?.material;
+        let mut archive = latest["kinds"].as_array_mut().unwrap().pop().unwrap();
+        assert_eq!(archive["kind"], "archive_query");
+        archive["kind"] = serde_json::json!("export");
+        assert_eq!(archive, latest["kinds"][1]);
+        let archive_weight = latest["scheduling"]["weights"].as_array_mut().unwrap().pop().unwrap();
+        assert_eq!(archive_weight, serde_json::json!({"kind":"archive_query","weight":7}));
+        assert_eq!(latest, after["policy"]);
+        connection.batch_execute(archive_down).await?;
+        let restored = sql_query("SELECT policy AS material FROM hubuum_control.task_policy WHERE singleton").get_result::<Material>(connection).await?.material;
+        assert_eq!(restored, latest);
         connection.batch_execute("ROLLBACK TO SAVEPOINT task_vocabulary_fixture").await?;
         Ok::<_,PostgresStorageError>(())
     }).await.unwrap();

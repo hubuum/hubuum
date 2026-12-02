@@ -369,6 +369,9 @@ impl IdentityRecord for MemoryTaskRecord {
                     template_id,
                     ..
                 } => (None, None, *target, *template_id, None),
+                TaskMetadataDetails::ArchiveQuery { target, .. } => {
+                    (None, None, *target, None, None)
+                }
                 TaskMetadataDetails::RemoteCall {
                     target,
                     remote_target_id,

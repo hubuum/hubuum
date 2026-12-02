@@ -25,12 +25,12 @@ impl TaskWorkerId {
 
 /// Validated, nonempty set of task kinds supported by an execution slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TaskWorkerKinds(u8);
+pub struct TaskWorkerKinds(u16);
 
 impl TaskWorkerKinds {
-    pub const ALL: Self = Self(u8::MAX);
-    /// Enabled application kinds. Expiry execution remains behind its safety
-    /// gates and must not be advertised by production workers yet.
+    pub const ALL: Self = Self((1 << StorageTaskKind::ALL.len()) - 1);
+    /// Production workers currently execute the original seven task kinds.
+    /// History expiry and archive queries have separately qualified execution paths.
     pub const STANDARD: Self = Self(127);
 
     pub fn new(kinds: &[StorageTaskKind]) -> Result<Self, StorageValidationError> {
@@ -160,7 +160,7 @@ pub struct TaskSchedulingPolicy {
     internal_reserved_slots: u16,
     promotion_interval: u16,
     overdue_seconds: u32,
-    weights: [TaskKindWeight; 8],
+    weights: [TaskKindWeight; StorageTaskKind::ALL.len()],
 }
 
 #[derive(Deserialize)]
@@ -170,7 +170,7 @@ struct SchedulingWire {
     internal_reserved_slots: u16,
     promotion_interval: u16,
     overdue_seconds: u32,
-    weights: [TaskKindWeight; 8],
+    weights: [TaskKindWeight; StorageTaskKind::ALL.len()],
 }
 
 impl TryFrom<SchedulingWire> for TaskSchedulingPolicy {

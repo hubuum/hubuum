@@ -10,10 +10,11 @@ pub enum TaskKind {
     SchemaValidation,
     SchemaProfiling,
     HistoryExpiry,
+    ArchiveQuery,
 }
 
 impl TaskKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Import,
         Self::Export,
         Self::Backup,
@@ -22,6 +23,7 @@ impl TaskKind {
         Self::SchemaValidation,
         Self::SchemaProfiling,
         Self::HistoryExpiry,
+        Self::ArchiveQuery,
     ];
 
     #[must_use]
@@ -34,6 +36,7 @@ impl TaskKind {
             Self::SchemaValidation => "schema_validation",
             Self::SchemaProfiling => "schema_profiling",
             Self::RemoteCall => "remote_call",
+            Self::ArchiveQuery => "archive_query",
             Self::HistoryExpiry => "history_expiry",
         }
     }
@@ -48,6 +51,7 @@ impl TaskKind {
             "schema_validation" => Some(Self::SchemaValidation),
             "schema_profiling" => Some(Self::SchemaProfiling),
             "remote_call" => Some(Self::RemoteCall),
+            "archive_query" => Some(Self::ArchiveQuery),
             "history_expiry" => Some(Self::HistoryExpiry),
             _ => None,
         }

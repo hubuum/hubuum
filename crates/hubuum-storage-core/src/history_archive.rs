@@ -1317,6 +1317,14 @@ pub use retrieval::{
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {
+    /// Resolve submission retries before creating any capture. Commit the new
+    /// task, original source pin and its reservation in the same transaction.
+    async fn admit_history_archive_task(
+        &self,
+        admission: HistoryArchiveTaskAdmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<crate::StorageTaskSubmissionOutcome, StorageError>;
+
     /// Inspect, debit a read, or withdraw the principal’s subscription under a fresh reader.
     /// Serialize reads and idempotent withdrawal on the capture and retain shared physical work.
     async fn resume_history_archive_retrieval(
@@ -1470,3 +1478,6 @@ pub use artifact_intent::{HistoryArchiveEncodedArtifactIntent, HistoryArchivePub
 
 mod cleanup;
 pub use cleanup::*;
+
+mod task;
+pub use task::{HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery};

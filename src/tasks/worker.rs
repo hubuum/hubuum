@@ -1040,6 +1040,9 @@ async fn dispatch_claimed_task(
     );
 
     match task_kind {
+        TaskKind::ArchiveQuery => Err(ApiError::ServiceUnavailable(
+            "Archive query execution is unavailable on this worker".into(),
+        )),
         TaskKind::SchemaProfiling => {
             crate::services::schema_profiling::execute(context, task, &principal, scopes).await
         }

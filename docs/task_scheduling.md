@@ -41,8 +41,11 @@ check skips that comparison when no queued task is old enough. Both paths retain
 
 Each worker loop generates one `TaskWorkerId` for its single execution slot and
 reuses it on every claim request. A request advertises a validated nonempty set
-of supported kinds. Built-in workers support every kind. Registration and successful
-lease heartbeats renew availability using the backend clock and task lease duration.
+of supported kinds. Standard workers advertise the seven production task kinds.
+A dedicated history-expiry worker advertises that kind. Archive queries have a
+separate ordinary scheduling class reserved for a worker capable of executing
+their captured request. Registration and successful lease heartbeats renew
+availability using the backend clock and task lease duration.
 A worker must finish or lose its fenced claim before claiming again. Process
 restarts create fresh identities; expired registrations stop contributing capacity.
 

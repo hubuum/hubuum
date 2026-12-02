@@ -16,11 +16,12 @@ use hubuum_events_core::{
 };
 use hubuum_query::{CursorValue, FilterField, QueryOptions};
 use hubuum_storage_core::{
-    StorageBackupOutput, StorageBackupOutputSummary, StorageExportOutput,
-    StorageExportOutputSummary, StorageImportTaskResult, StoragePage, StorageTask,
-    StorageTaskAccess, StorageTaskChildListQuery, StorageTaskCreateRequest, StorageTaskDurations,
-    StorageTaskEvent, StorageTaskKind, StorageTaskListQuery, StorageTaskOutputLookup,
-    StorageTaskSearch, StorageTaskStatus, StorageTaskSubmissionOutcome, TaskReceiptActivation,
+    HistoryArchiveCaptureRequest, HistoryArchiveExecutionPermit, StorageBackupOutput,
+    StorageBackupOutputSummary, StorageExportOutput, StorageExportOutputSummary,
+    StorageImportTaskResult, StoragePage, StorageTask, StorageTaskAccess,
+    StorageTaskChildListQuery, StorageTaskCreateRequest, StorageTaskDurations, StorageTaskEvent,
+    StorageTaskKind, StorageTaskListQuery, StorageTaskOutputLookup, StorageTaskSearch,
+    StorageTaskStatus, StorageTaskSubmissionOutcome, TaskReceiptActivation,
     TaskSubmissionResolution,
 };
 use serde_json::{Value, json};
@@ -348,128 +349,147 @@ pub async fn create_task(
     runtime: &PostgresRuntime,
     request: StorageTaskCreateRequest,
 ) -> Result<StorageTaskSubmissionOutcome, PostgresStorageError> {
+    if request.kind() == StorageTaskKind::ArchiveQuery {
+        return Err(PostgresStorageError::invalid_input(
+            "Archive query admission requires an original source capture",
+        ));
+    }
+    runtime
+        .with_transaction(async move |connection| create_task_on(connection, request, None).await)
+        .await
+}
+
+pub(crate) async fn create_task_on(
+    connection: &mut PostgresConnection,
+    request: StorageTaskCreateRequest,
+    archive: Option<(HistoryArchiveCaptureRequest, &HistoryArchiveExecutionPermit)>,
+) -> Result<StorageTaskSubmissionOutcome, PostgresStorageError> {
     let mut new_task = NewTaskRow::from_request(&request)?;
     let submitted_by = request.submitted_by().id();
     let kind = request.kind();
-    runtime
-        .with_transaction(async move |connection| {
-            let header = super::task_retention::lock_on(connection).await?;
-            let protected = header.activation.is_protected();
-            if !matches!(header.activation, TaskReceiptActivation::Disabled) {
-                if let Some(binding) = request.receipt_binding() {
-                    if header.activation.key_fingerprint() != Some(binding.key_fingerprint()) {
-                        return Err(PostgresStorageError::unavailable(
-                            "Task control signing key does not match",
-                        ));
-                    }
-                    match super::task_retention::resolve_on(connection, &header, binding.lookup())
-                        .await?
-                    {
-                        TaskSubmissionResolution::Fresh => {}
-                        TaskSubmissionResolution::PendingProtection(ticket) => {
-                            return Ok(StorageTaskSubmissionOutcome::DuplicatePendingProtection(
-                                ticket,
-                            ));
-                        }
-                        TaskSubmissionResolution::Available(task) => {
-                            return Ok(StorageTaskSubmissionOutcome::DuplicateAvailable(*task));
-                        }
-                        TaskSubmissionResolution::DetailsExpired(receipt) => {
-                            return Ok(StorageTaskSubmissionOutcome::DuplicateDetailsExpired(
-                                receipt,
-                            ));
-                        }
-                        TaskSubmissionResolution::ExpiryProtectionRequired(receipt) => {
-                            return Ok(StorageTaskSubmissionOutcome::ExpiryProtectionRequired(
-                                receipt,
-                            ));
-                        }
-                        TaskSubmissionResolution::LegacyUnverifiable(receipt) => {
-                            return Ok(StorageTaskSubmissionOutcome::LegacyUnverifiable(receipt));
-                        }
-                        TaskSubmissionResolution::ProtectionDisabled => {
-                            return Err(PostgresStorageError::conflict(
-                                "Task receipt activation changed",
-                            ));
-                        }
-                    }
-                    new_task.idempotency_key = None;
-                } else if new_task.idempotency_key.is_some() {
-                    return Err(PostgresStorageError::unavailable(
-                        "Protected task submission requires a receipt binding",
+    let header = super::task_retention::lock_on(connection).await?;
+    let protected = header.activation.is_protected();
+    if !matches!(header.activation, TaskReceiptActivation::Disabled) {
+        if let Some(binding) = request.receipt_binding() {
+            if header.activation.key_fingerprint() != Some(binding.key_fingerprint()) {
+                return Err(PostgresStorageError::unavailable(
+                    "Task control signing key does not match",
+                ));
+            }
+            match super::task_retention::resolve_on(connection, &header, binding.lookup()).await? {
+                TaskSubmissionResolution::Fresh => {}
+                TaskSubmissionResolution::PendingProtection(ticket) => {
+                    return Ok(StorageTaskSubmissionOutcome::DuplicatePendingProtection(
+                        ticket,
+                    ));
+                }
+                TaskSubmissionResolution::Available(task) => {
+                    return Ok(StorageTaskSubmissionOutcome::DuplicateAvailable(*task));
+                }
+                TaskSubmissionResolution::DetailsExpired(receipt) => {
+                    return Ok(StorageTaskSubmissionOutcome::DuplicateDetailsExpired(
+                        receipt,
+                    ));
+                }
+                TaskSubmissionResolution::ExpiryProtectionRequired(receipt) => {
+                    return Ok(StorageTaskSubmissionOutcome::ExpiryProtectionRequired(
+                        receipt,
+                    ));
+                }
+                TaskSubmissionResolution::LegacyUnverifiable(receipt) => {
+                    return Ok(StorageTaskSubmissionOutcome::LegacyUnverifiable(receipt));
+                }
+                TaskSubmissionResolution::ProtectionDisabled => {
+                    return Err(PostgresStorageError::conflict(
+                        "Task receipt activation changed",
                     ));
                 }
             }
-            diesel::sql_query("SELECT public.hubuum_task_capacity_lock()")
-                .execute(connection)
-                .await?;
-            // A concurrent matching submission may have committed while this
-            // transaction waited. Reading it must not consume the approval again.
-            if let Some(key) = new_task.idempotency_key.as_deref() {
-                use crate::schema::tasks::dsl as stored;
-                if let Some(existing) = stored::tasks
-                    .filter(stored::submitted_by.eq(Some(submitted_by)))
-                    .filter(stored::idempotency_key.eq(key))
-                    .select(TaskRow::as_select())
-                    .first::<TaskRow>(connection)
-                    .await
-                    .optional()?
-                {
-                    if existing.kind != kind.as_str()
-                        || existing.request_hash != new_task.request_hash
-                    {
-                        return Err(PostgresStorageError::conflict(
-                            "Idempotency-Key is already in use for a different task submission",
-                        ));
-                    }
-                    return Ok(StorageTaskSubmissionOutcome::DuplicateAvailable(
-                        existing.into_storage()?,
-                    ));
-                }
+            new_task.idempotency_key = None;
+        } else if new_task.idempotency_key.is_some() {
+            return Err(PostgresStorageError::unavailable(
+                "Protected task submission requires a receipt binding",
+            ));
+        }
+    }
+    diesel::sql_query("SELECT public.hubuum_task_capacity_lock()")
+        .execute(connection)
+        .await?;
+    // A concurrent matching submission may have committed while this
+    // transaction waited. Reading it must not consume the approval again.
+    if let Some(key) = new_task.idempotency_key.as_deref() {
+        use crate::schema::tasks::dsl as stored;
+        if let Some(existing) = stored::tasks
+            .filter(stored::submitted_by.eq(Some(submitted_by)))
+            .filter(stored::idempotency_key.eq(key))
+            .select(TaskRow::as_select())
+            .first::<TaskRow>(connection)
+            .await
+            .optional()?
+        {
+            if existing.kind != kind.as_str() || existing.request_hash != new_task.request_hash {
+                return Err(PostgresStorageError::conflict(
+                    "Idempotency-Key is already in use for a different task submission",
+                ));
             }
-            use crate::schema::tasks::dsl as stored;
-            let task = diesel::insert_into(stored::tasks)
-                .values(new_task)
-                .returning(TaskRow::as_returning())
-                .get_result::<TaskRow>(connection)
-                .await?;
-            if let Some(approval) = request.approval() {
-                if kind != hubuum_storage_core::StorageTaskKind::Import
-                    || approval.claim().actor_id() != request.submitted_by()
-                {
-                    return Err(PostgresStorageError::reauthentication_required());
-                }
-                super::credential_approval::consume(
-                    connection,
-                    Some(approval.claim()),
-                    hubuum_storage_core::StorageCredentialOperation::ImportCredentials,
-                    None,
-                    &approval
-                        .context()
-                        .clone()
-                        .with_task_id(TaskId::new(task.id)?),
-                )
-                .await?;
-            }
-            if let Some(invocation) = request.remote_invocation() {
-                super::task_retention::capture_invocation_on(connection, task.id, invocation)
-                    .await?;
-            }
-            if protected && let Some(binding) = request.receipt_binding() {
-                let ticket =
-                    super::task_retention::record_admission_on(connection, &header, &task, binding)
-                        .await?;
-                Ok(StorageTaskSubmissionOutcome::PendingProtection(ticket))
-            } else {
-                emit_queued_on(connection, &task).await?;
-                super::task_retention::emit_invocation_on(connection, task.id).await?;
-                log_task_queued(&task);
-                Ok(StorageTaskSubmissionOutcome::CreatedReady(
-                    task.into_storage()?,
-                ))
-            }
-        })
-        .await
+            return Ok(StorageTaskSubmissionOutcome::DuplicateAvailable(
+                existing.into_storage()?,
+            ));
+        }
+    }
+    use crate::schema::tasks::dsl as stored;
+    let task = diesel::insert_into(stored::tasks)
+        .values(new_task)
+        .returning(TaskRow::as_returning())
+        .get_result::<TaskRow>(connection)
+        .await?;
+    if let Some((capture, permit)) = archive {
+        let evidence =
+            super::task_retention::task_identity_evidence_on(connection, task.id).await?;
+        let (capture, saved) = crate::backend::history_archive::capture_on_admission(
+            connection,
+            capture,
+            Some(&evidence),
+            permit,
+        )
+        .await?;
+        if !saved {
+            return Err(capture.staging_budget_error().into());
+        }
+    }
+    if let Some(approval) = request.approval() {
+        if kind != hubuum_storage_core::StorageTaskKind::Import
+            || approval.claim().actor_id() != request.submitted_by()
+        {
+            return Err(PostgresStorageError::reauthentication_required());
+        }
+        super::credential_approval::consume(
+            connection,
+            Some(approval.claim()),
+            hubuum_storage_core::StorageCredentialOperation::ImportCredentials,
+            None,
+            &approval
+                .context()
+                .clone()
+                .with_task_id(TaskId::new(task.id)?),
+        )
+        .await?;
+    }
+    if let Some(invocation) = request.remote_invocation() {
+        super::task_retention::capture_invocation_on(connection, task.id, invocation).await?;
+    }
+    if protected && let Some(binding) = request.receipt_binding() {
+        let ticket =
+            super::task_retention::record_admission_on(connection, &header, &task, binding).await?;
+        Ok(StorageTaskSubmissionOutcome::PendingProtection(ticket))
+    } else {
+        emit_queued_on(connection, &task).await?;
+        super::task_retention::emit_invocation_on(connection, task.id).await?;
+        log_task_queued(&task);
+        Ok(StorageTaskSubmissionOutcome::CreatedReady(
+            task.into_storage()?,
+        ))
+    }
 }
 
 pub async fn get_task_access(

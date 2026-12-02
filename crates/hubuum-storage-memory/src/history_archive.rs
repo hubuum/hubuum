@@ -77,6 +77,88 @@ impl MemoryHistoryArchive {
     }
 }
 
+pub(super) fn capture_on_admission(
+    state: &mut MemoryState,
+    request: HistoryArchiveCaptureRequest,
+    task: Option<&StorageIdentityEvidence>,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<HistoryArchiveCapture, StorageError> {
+    entry(state, permit)?;
+    let resource = request.selection().resource();
+    let catalog = state
+        .history_archive
+        .catalogs
+        .get(&resource)
+        .cloned()
+        .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
+    let input = select(state, request.selection(), &mut 0)?;
+    let now = Utc::now();
+    let capture =
+        HistoryArchiveCapture::capture(request, &catalog, permit.application(), input, now)?
+            .bind_execution(permit)?;
+    let capture = match task {
+        Some(evidence) => capture.bind_task(evidence)?,
+        None => capture,
+    };
+    let expired: Vec<_> = state
+        .history_archive
+        .captures
+        .iter()
+        .filter(|(id, c)| {
+            c.available_until() <= now
+                && !state
+                    .history_archive
+                    .claims
+                    .values()
+                    .any(|claim| claim.manifest().capture() == **id)
+        })
+        .take(16)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in expired {
+        if let Some(old) = state.history_archive.captures.remove(&id) {
+            state.history_archive.retrievals.reclaim(id);
+            if let Some(descriptor) = old.archive() {
+                let identity = descriptor.identity();
+                state
+                    .history_archive
+                    .historical
+                    .entry((identity.resource(), identity.version()))
+                    .or_default()
+                    .insert(descriptor.location().clone());
+            }
+            state.history_archive.staging_bytes -= state
+                .history_archive
+                .capture_reservations
+                .remove(&old.id())
+                .expect("capture reservation");
+        }
+    }
+    let bytes = state.history_archive.staging_bytes;
+    let capture_bytes =
+        history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
+    if state.history_archive.captures.len() >= HISTORY_ARCHIVE_MAX_CAPTURES
+        || bytes + capture_bytes > HISTORY_ARCHIVE_STAGING_BYTES
+    {
+        return Err(capture.staging_budget_error());
+    }
+    if state.history_archive.captures.contains_key(&capture.id()) {
+        return Err(StorageError::conflict(
+            "Archive capture identity already exists",
+        ));
+    }
+    state.history_archive.staging_bytes += capture_bytes;
+    state
+        .history_archive
+        .capture_reservations
+        .insert(capture.id(), capture_bytes);
+    state
+        .history_archive
+        .captures
+        .insert(capture.id(), capture.clone());
+    Ok(capture)
+}
+
 fn entry(state: &MemoryState, permit: &HistoryArchiveExecutionPermit) -> Result<(), StorageError> {
     let owner = permit.application().owner().ok_or_else(|| {
         StorageError::unavailable("Archive reads require their original registered runtime")
@@ -412,6 +494,19 @@ fn verify_handoff_source(
 
 #[async_trait]
 impl HistoryArchiveStorage for MemoryStorage {
+    async fn admit_history_archive_task(
+        &self,
+        admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<StorageTaskSubmissionOutcome, StorageError> {
+        let mut guard = self.state.write_history_archive(permit).await?;
+        entry(&guard, permit)?;
+        let mut state = guard.clone();
+        let (task, capture) = admission.into_parts();
+        let outcome = state.create_task_on(task, Some((capture, permit)))?;
+        *guard = state;
+        Ok(outcome)
+    }
     async fn history_archive_rewrite_inventory(
         &self,
         targets: &HistoryArchiveRewriteTargets,
@@ -934,71 +1029,7 @@ impl HistoryArchiveStorage for MemoryStorage {
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<HistoryArchiveCapture, StorageError> {
         let mut state = self.state.write_history_archive(permit).await?;
-        entry(&state, permit)?;
-        let resource = request.selection().resource();
-        let catalog = state
-            .history_archive
-            .catalogs
-            .get(&resource)
-            .cloned()
-            .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
-        let input = select(&state, request.selection(), &mut 0)?;
-        let now = Utc::now();
-        let capture =
-            HistoryArchiveCapture::capture(request, &catalog, permit.application(), input, now)?
-                .bind_execution(permit)?;
-        let expired: Vec<_> = state
-            .history_archive
-            .captures
-            .iter()
-            .filter(|(id, c)| {
-                c.available_until() <= now
-                    && !state
-                        .history_archive
-                        .claims
-                        .values()
-                        .any(|claim| claim.manifest().capture() == **id)
-            })
-            .take(16)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in expired {
-            if let Some(old) = state.history_archive.captures.remove(&id) {
-                state.history_archive.retrievals.reclaim(id);
-                if let Some(descriptor) = old.archive() {
-                    let identity = descriptor.identity();
-                    state
-                        .history_archive
-                        .historical
-                        .entry((identity.resource(), identity.version()))
-                        .or_default()
-                        .insert(descriptor.location().clone());
-                }
-                state.history_archive.staging_bytes -= state
-                    .history_archive
-                    .capture_reservations
-                    .remove(&old.id())
-                    .expect("capture reservation");
-            }
-        }
-        let bytes = state.history_archive.staging_bytes;
-        let capture_bytes =
-            history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
-        if state.history_archive.captures.len() >= HISTORY_ARCHIVE_MAX_CAPTURES
-            || bytes + capture_bytes > HISTORY_ARCHIVE_STAGING_BYTES
-        {
-            return Err(capture.staging_budget_error());
-        }
-        state.history_archive.staging_bytes += capture_bytes;
-        state
-            .history_archive
-            .capture_reservations
-            .insert(capture.id(), capture_bytes);
-        state
-            .history_archive
-            .captures
-            .insert(capture.id(), capture.clone());
-        Ok(capture)
+        capture_on_admission(&mut state, request, None, permit)
     }
     async fn history_archive_capture(
         &self,

@@ -527,6 +527,13 @@ required.
 
 `HistoryArchiveStorage::publish_history_archive` installs immutable descriptors
 under a catalog generation check after confirming retained primary versions.
+`HistoryArchiveStorage::admit_history_archive_task` uses the existing receipt
+and capacity transaction. A fresh submission records the task's logical
+principal and collection, pins the catalog selection with its task UUID, and
+emits the queued event or pending protection ticket atomically. Replays return
+the original submission outcome. A capture failure rolls back the task, its
+charge, the key and any queued event.
+
 `HistoryArchiveStorage::capture_history_archive` persists bounded hot input and
 selected-location pins under the same catalog scope lock. Both use short
 transactions after original application/deletion and registered Legacy-owner
