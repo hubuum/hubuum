@@ -3,13 +3,13 @@
 This internal service slice of [#514](https://github.com/hubuum/hubuum/issues/514)
 persists catalogs and query captures in both complete storage adapters. It builds
 on the retained [segment format](performance/history_segment_prototype.md).
-Public archive tasks/routes and primary-copy retirement remain disabled. There
-is no archive movement, cold provider or predicate search.
+Public archive tasks/routes, primary-copy retirement, production AWS cold
+retrieval and predicate search remain disabled.
 
 ## Supported mode
 
-Every catalog, capture and result entry requires an original application/deletion
-permit and its live registered runtime owner. A missing, retired, mismatched
+Catalog reads, initial captures and reads through the submitting handle require
+their original application/deletion permit and live registered runtime owner. A missing, retired, mismatched
 or stale owner fails closed. Captures preserve their original application image,
 deletion revision, runtime owner, stable principal/resource/version identities,
 catalog generation and deadline across segment I/O. They never refresh an old
@@ -34,6 +34,61 @@ complete production transport or online-expiry acceptance. Never edit shipped
 migration history to activate expiry. Rollback conservatively refuses any of the
 lifecycle control, expiry-membership or publication tables, even when empty, as
 well as retained catalog records or query pins.
+
+## Archive tasks and upgrade
+
+The storage adapters can admit a keyed collection query to the task queue.
+The task and the original source pin share a UUID and commit together. Retries
+return the existing task even after a later publication changes the catalog.
+The query uses the ordinary task capacity pools with its own class limits.
+A replacement reader can prepare the same primary row or published segment after
+the admitting runtime exits. The original task must still permit execution and
+access to its output. The reader checks current task-read permission, the
+submitting and current token scopes, and the collection's current identity and
+permissions. A captured row also requires historical permission.
+A query before collection creation keeps its complete empty result. An unknown
+exact version keeps its unavailable coverage.
+
+An unenrolled task reports `Preparing` during source preparation. A verified
+segment read spends the original capture's budget. Cancelling the task or
+revoking collection access prevents delivery even after preparation. Task
+cancellation also releases that task's provider subscriptions. Another request
+for the same block keeps its subscription and the shared physical charge. The
+public submission route and standard production worker are still pending.
+
+Stop API, worker and recovery processes before installing
+`2026-12-02-000001_archive_retrieval`. Back up the database and matching
+independent recovery state, run `hubuum-admin --migrate`, reconcile runtime
+grants, and deploy matching binaries. Earlier processes expect the eight-kind
+task policy. The new class inherits the existing export limits and scheduler
+weight. Downgrade requires drained archive-capable workers and settlement of
+retained archive tasks, accounting, receipts and physical retrieval obligations.
+
+## Reopening an attached retrieval
+
+A retrieval subscription belongs to the logical principal and capture UUID.
+A newly registered reader can use that UUID after the original handle is gone.
+It checks the original application image, deletion and history revisions,
+active subscription, and source availability. The service checks both current
+and captured collection permissions before disclosing progress or cancelling
+the request. An authorized new login can repeat cancellation after losing the
+reply and inspect the withdrawn state until the capture is reclaimed. Other
+consumers keep their subscriptions. A different principal sees the same response
+as for an unknown UUID. A pending or withdrawn subscription also fences reads
+through the original handle, including a row prepared before cancellation.
+
+Polling status returns the capture UUID, admission time, request expiry and
+the observed source state. A readable source reports the earlier of request
+expiry and temporary-copy expiry. Polling spends no read budget, even after
+the source becomes readable.
+
+Pending, missing, corrupt and expired temporary copies have distinct internal
+outcomes. Once every attached block is readable, the service reserves 16 MiB
+from the capture's 64-MiB cumulative read budget and reads the pinned segment.
+It verifies the archive identity, interval and payload and repeats the authority
+and availability checks before returning a row. The earliest temporary-copy
+deadline and the capture's original expiry bound this read. The public task
+workflow and a guaranteed post-ready download window still require integration.
 
 ## PostgreSQL catalog upgrade
 
@@ -192,8 +247,10 @@ catalog changes never renew it. PostgreSQL observes expiry using its own clock.
 Expired capture staging is reaped in bounded admission work; a reaped or unknown
 handle fails access with the existing gone/unavailable operation error. This is
 not the later durable task-discovery or post-ready availability-window contract.
-PostgreSQL commits each bounded cleanup batch even when admission still lacks
-capacity, so later attempts can reclaim further expired captures.
+A rejected task submission releases up to 16 expired, unclaimed captures and
+leaves its idempotency key available. A retry can reclaim the next batch. Each
+removed capture releases its own staging and consumer slots. Shared physical
+retrieval charges remain until the provider obligation is settled.
 
 ## Staging a claimed filesystem copy
 

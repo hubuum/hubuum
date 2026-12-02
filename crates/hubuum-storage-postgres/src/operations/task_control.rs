@@ -544,7 +544,9 @@ pub(super) async fn finish_stopped_on(
                 diesel::sql_query("UPDATE remote_call_results SET error=$2, side_effect_state=CASE WHEN response_status IS NULL THEN 'possibly_sent' ELSE 'response_received' END WHERE task_id=$1")
                     .bind::<Integer,_>(row.id).bind::<Text,_>(&summary).execute(connection).await?;
             }
-            StorageTaskKind::Import | StorageTaskKind::HistoryExpiry => {}
+            StorageTaskKind::Import
+            | StorageTaskKind::ArchiveQuery
+            | StorageTaskKind::HistoryExpiry => {}
         }
     }
     if kind == StorageTaskKind::Import && unattempted > 0 {

@@ -93,12 +93,7 @@ pub(crate) async fn task_identity_on(
     connection: &mut PostgresConnection,
     task_id: i32,
 ) -> Result<TaskIdentity, PostgresStorageError> {
-    let row =
-        diesel::sql_query("SELECT logical_identity AS material FROM public.tasks WHERE id=$1")
-            .bind::<Integer, _>(task_id)
-            .get_result::<MaterialRow>(connection)
-            .await?;
-    let evidence: StorageIdentityEvidence = decode(row.material)?;
+    let evidence = task_identity_evidence_on(connection, task_id).await?;
     match evidence.subject() {
         Some(StorageIdentitySubject::Task {
             identity: IdentityReference::Known { identity },
@@ -107,6 +102,18 @@ pub(crate) async fn task_identity_on(
             "Task retention requires a known stable task identity",
         )),
     }
+}
+
+pub(crate) async fn task_identity_evidence_on(
+    connection: &mut PostgresConnection,
+    task_id: i32,
+) -> Result<StorageIdentityEvidence, PostgresStorageError> {
+    let row =
+        diesel::sql_query("SELECT logical_identity AS material FROM public.tasks WHERE id=$1")
+            .bind::<Integer, _>(task_id)
+            .get_result::<MaterialRow>(connection)
+            .await?;
+    decode(row.material)
 }
 
 pub(crate) async fn receipt_on(

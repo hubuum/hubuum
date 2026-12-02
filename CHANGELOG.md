@@ -9,6 +9,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Breaking (REST clients with closed task-kind enums):** the task vocabulary adds `archive_query`.
+  Regenerate clients from OpenAPI or add `archive_query` to task response and
+  event-subscription filter enums before upgrading.
+
+- **Breaking task vocabulary and storage SDK 0.20 change.** Upgrade API and
+  worker processes together for the new `archive_query` task kind. The
+  archive retrieval migration copies the installation's export limits and
+  scheduler weight into this ordinary task class. Complete adapters must
+  implement `admit_history_archive_task` and commit a fresh keyed task and its
+  original collection snapshot together. If staging is full, reclaim a bounded
+  batch of expired pins and allow the caller to retry with the same key. Store
+  the task ID with its source pin. Supply the SHA-256 digest of the canonical
+  query JSON. Receipt activation can then recognize a matching retained query
+  and reject reuse of its key for another collection or point.
+  On reader replacement, validate the retained task and pass its collection to
+  `HistoryArchiveRetrievalSnapshot::from_task`. Direct preparation preserves
+  the original coverage and read budget across sessions. Drain archive-capable workers and
+  resolve retained archive tasks, receipts and reservations before downgrade.
+
 - Operators can repeat `--archive-copy-target` with `hubuum-admin --control-status`
   to review up to 1,000 exact versions in one snapshot. The report
   gives each version's copy counts, pending publications and review fingerprint.
@@ -21,6 +40,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   and archived-history capabilities. Unscoped administrators can also discover
   receipt access. Human administrators see the history policy actions, enforced
   review limits and archive configuration for the responding replica.
+
+- **Breaking storage SDK 0.20 change.** Complete adapters must implement
+  `reserve_history_archive_retrieval` and `withdraw_history_archive_retrieval`
+  to share one physical attempt across authorized consumers and detach each
+  consumer independently on withdrawal or capture expiry. Workers use
+  `claim_history_archive_retrieval_poll` and
+  `record_history_archive_retrieval_observation` to resume provider checks
+  after restart and retain the provider's temporary-copy deadline. Implement
+  `resume_history_archive_retrieval` so a newly authorized reader can reopen
+  a subscription within its original read budget and source lifetime. Handle
+  fresh-session `Withdraw` and retain the owner's `Withdrawn` state for retries
+  until capture reclamation. Fence prepared reads after cancellation. Apply migration
+  `2026-12-02-000001_archive_retrieval` and refresh runtime grants before
+  deploying the matching server. Downgrade requires resolving outstanding
+  physical retrieval obligations. AWS cold retrieval remains disabled.
 
 - Unscoped runtime administrators can look up offline erasure receipts by
   intent UUID at `GET /api/v1/lifecycle-receipts/{receipt_uuid}`. The response
@@ -638,6 +672,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [0.7 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-06-to-07).
 
 ### Fixed
+
+- Version-pinned S3 artifact reads now reject a response whose object-version
+  header is missing or differs from the requested version. Readers also reject
+  a published S3 block index whose lengths or digests differ from the retained
+  manifest.
 
 - The single-host updater checks Caddy's published HTTP and HTTPS ports from
   the host before rolling a running deployment and before reporting success.

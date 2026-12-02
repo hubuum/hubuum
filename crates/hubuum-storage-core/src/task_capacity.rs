@@ -210,7 +210,7 @@ pub struct TaskAdmissionPolicy {
     principal: TaskScopeCapacity,
     collection: TaskScopeCapacity,
     internal: TaskScopeCapacity,
-    kinds: [TaskKindCapacity; 8],
+    kinds: [TaskKindCapacity; StorageTaskKind::ALL.len()],
     cumulative_input_bytes_per_task: TaskByteLimit,
 }
 
@@ -222,7 +222,7 @@ struct PolicyWire {
     principal: TaskScopeCapacity,
     collection: TaskScopeCapacity,
     internal: TaskScopeCapacity,
-    kinds: [TaskKindCapacity; 8],
+    kinds: [TaskKindCapacity; StorageTaskKind::ALL.len()],
     cumulative_input_bytes_per_task: TaskByteLimit,
 }
 

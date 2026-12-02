@@ -47588,7 +47588,8 @@
           "remote_call",
           "schema_validation",
           "schema_profiling",
-          "history_expiry"
+          "history_expiry",
+          "archive_query"
         ]
       },
       "TaskKindCapacity": {

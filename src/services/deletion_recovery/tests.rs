@@ -3,7 +3,7 @@ use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hubuum_storage_core::{
     DeletionControlCapture, DeletionSubject, HistoryPublicationKind, OperationalStateStorage,
@@ -50,7 +50,7 @@ impl Fixture {
             .unwrap()
     }
 
-    fn options(&self) -> ControlRecoveryOptions {
+    pub(crate) fn options(&self) -> ControlRecoveryOptions {
         serde_json::from_value(serde_json::json!({
             "directory": self.directory,
             "key": self.key,
@@ -92,9 +92,29 @@ impl Drop for Fixture {
     }
 }
 
+pub(super) fn after_lock_release<T>(mut operation: impl FnMut() -> Result<T, ApiError>) -> T {
+    // A concurrent template-worker fork can briefly inherit the open file
+    // description. CLOEXEC closes that copy at exec, so dropping our guard
+    // promises eventual release rather than an immediate successful flock.
+    // Keep held-lock assertions strict and retry only this transient
+    // busy result after the owner has finished.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match operation() {
+            Err(ApiError::ServiceUnavailable(message))
+                if message == "Control repository is busy; retry without bypassing protection"
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
+
 // Use only after the owning operation or child has positively finished. A
 // concurrent fork may briefly retain its CLOEXEC lock descriptor until exec,
-// as covered by repository::tests::after_lock_release. Recovery must still
+// as covered by after_lock_release. Recovery must still
 // acquire both real locks; live-owner rejection and missing proof stay strict.
 pub(crate) async fn after_repository_release<T, F, Fut>(mut operation: F) -> Result<T, ApiError>
 where

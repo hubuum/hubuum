@@ -10,6 +10,7 @@ use diesel_async::SimpleAsyncConnection;
 use rstest::rstest;
 
 mod descriptions;
+mod retrieval;
 
 #[rstest]
 #[case::retained_collection("collection", true, false)]
@@ -239,7 +240,8 @@ async fn rejected_admission_commits_cleanup_before_the_next_attempt() {
     // Exposure fixtures share this database under the same unit-test lock.
     // Other test binaries run sequentially and receive it back without our pins.
     let migration_url = integration_test_restore_migration_database_url();
-    IsolatedRestoreTarget::new(&migration_url, &integration_test_database_url()).unwrap();
+    let target =
+        IsolatedRestoreTarget::new(&migration_url, &integration_test_database_url()).unwrap();
     let pool = |database_url| {
         let settings = PostgresPoolSettings::builder(database_url)
             .max_size(2)
@@ -273,21 +275,16 @@ async fn rejected_admission_commits_cleanup_before_the_next_attempt() {
             .get_result::<InsertedIdentity>(connection).await?;
         let evidence: StorageIdentityEvidence = decode(&material.material)?;
         let identity = evidence.subject().and_then(StorageIdentitySubject::record_identity).unwrap();
-        // Exercise the real 1 GiB limit using charged metadata fixtures, without
-        // allocating a GiB of irrelevant payloads. Table/counter charges agree.
-        let empty = sql_query("SELECT captures=0 AND bytes=0 AS allowed FROM hubuum_control.history_archive_capture_capacity WHERE id=1 FOR UPDATE")
-            .get_result::<Allowed>(connection).await?;
-        assert!(empty.allowed, "The isolated capacity fixture must start empty");
-        sql_query("INSERT INTO hubuum_control.history_archive_captures(id,principal,expires_at,material,bytes) SELECT gen_random_uuid(),$1,clock_timestamp()+interval '24 hours',jsonb_build_object('runtime',$2::text),CASE WHEN n=256 THEN 4194304-32768 ELSE 4194304 END FROM generate_series(1,256) n")
-            .bind::<SqlUuid, _>(Uuid::new_v4()).bind::<Text, _>(registration.owner().id().to_string())
-            .execute(connection).await?;
-        sql_query("INSERT INTO hubuum_control.history_archive_captures(id,principal,expires_at,material,bytes) SELECT gen_random_uuid(),$1,clock_timestamp()-interval '1 hour',jsonb_build_object('runtime',$2::text),1024 FROM generate_series(1,32)")
-            .bind::<SqlUuid, _>(Uuid::new_v4()).bind::<Text, _>(registration.owner().id().to_string())
-            .execute(connection).await?;
-        sql_query("UPDATE hubuum_control.history_archive_capture_capacity SET captures=(SELECT count(*) FROM hubuum_control.history_archive_captures),bytes=(SELECT sum(bytes) FROM hubuum_control.history_archive_captures) WHERE id=1")
-            .execute(connection).await?;
         Ok::<_, PostgresStorageError>(identity)
     }).await.unwrap();
+    crate::test_support::fill_isolated_archive_staging(
+        &admin,
+        &target,
+        registration.owner().id(),
+        identity.resource(),
+    )
+    .await
+    .unwrap();
     let request = HistoryArchiveCaptureRequest::new(
         PrincipalIdentity::generate(),
         HistoryArchiveSelection::new(

@@ -551,6 +551,37 @@
         "e85b56ad1875",
         "ed115ed42983"
       ]
+    },
+    {
+      "id": "v0.0.23-archive-query-task-kind",
+      "baseline": "v0.0.23",
+      "expires": "2027-01-31",
+      "reason": "Durable collection archive requests use a distinct task kind. Task representations and event-subscription filters share this closed enum.",
+      "migration": "Regenerate clients from OpenAPI or add `archive_query` to task response and event-subscription filter enums before upgrading.",
+      "changelog_entry": "**Breaking (REST clients with closed task-kind enums):** the task vocabulary adds `archive_query`.",
+      "fingerprints": [
+        "24d86483df8c",
+        "2d302af23208",
+        "2e0736440e2b",
+        "31f91c8fe18c",
+        "4949eeeaac48",
+        "552a7b0ec62e",
+        "5ad22603611d",
+        "5bb29f4ad724",
+        "72f562b88436",
+        "889b9e263c2f",
+        "8bd073ab80a8",
+        "9a4ee4471f9f",
+        "ad2430411ce8",
+        "b04ece995b0d",
+        "b760db9eaf74",
+        "b96d2b19927d",
+        "d488082235bb",
+        "e07066163cb3",
+        "e207c4f0c06d",
+        "ec408e7caf84",
+        "ff3930710cd9"
+      ]
     }
   ]
 }

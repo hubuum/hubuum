@@ -1548,6 +1548,64 @@ impl IsolatedRestoreTarget {
     }
 }
 
+/// Fill the isolated capture ledger with charged metadata. Two 16-pin batches
+/// have different, ordered charges: the first frees just 16 bytes (too little
+/// for even an empty capture), the second frees another 64 KiB.
+pub async fn fill_isolated_archive_staging(
+    pool: &PostgresPool,
+    target: &IsolatedRestoreTarget,
+    runtime: uuid::Uuid,
+    resource: hubuum_domain::ResourceIdentity,
+) -> Result<(), PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct Capacity {
+        #[diesel(sql_type = Text)]
+        database: String,
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        live_bytes: i64,
+        #[diesel(sql_type = Integer)]
+        free_slots: i32,
+    }
+    crate::with_transaction(pool, async |connection| {
+        if database_role_tests_enabled() {
+            diesel::sql_query("SELECT set_config('role', $1, true)")
+                .bind::<Text, _>(integration_test_database_roles().owner().as_str()).execute(connection).await?;
+        }
+        const BATCH: i32 = 16;
+        const SECOND_CHARGE: i32 = 4096;
+        let expired_bytes = i64::from(BATCH * (1 + SECOND_CHARGE));
+        let capacity = diesel::sql_query("SELECT current_database() AS database,1073741824-bytes-$1 AS live_bytes,1024-captures AS free_slots FROM hubuum_control.history_archive_capture_capacity WHERE id=1 FOR UPDATE")
+            .bind::<diesel::sql_types::BigInt, _>(expired_bytes)
+            .get_result::<Capacity>(connection).await?;
+        target.validate_connected_database(&capacity.database)?;
+        const CHARGE: i64 = 4 * 1024 * 1024;
+        let live_pins = (capacity.live_bytes + CHARGE - 1) / CHARGE;
+        if capacity.live_bytes <= 0 || live_pins + i64::from(2 * BATCH) > i64::from(capacity.free_slots) {
+            return Err(PostgresStorageError::invalid_input("Archive staging fixture requires room for its charged pins"));
+        }
+        let material = serde_json::json!({"runtime":runtime,"selection":{"resource":resource}});
+        diesel::sql_query("INSERT INTO hubuum_control.history_archive_captures(id,principal,expires_at,material,bytes)
+            SELECT gen_random_uuid(),gen_random_uuid(),clock_timestamp()+interval '24 hours',$1,
+                LEAST($2-n*$3,$3) FROM generate_series(0::bigint,$4-1) n")
+            .bind::<diesel::sql_types::Jsonb, _>(&material)
+            .bind::<diesel::sql_types::BigInt, _>(capacity.live_bytes)
+            .bind::<diesel::sql_types::BigInt, _>(CHARGE)
+            .bind::<diesel::sql_types::BigInt, _>(live_pins).execute(connection).await?;
+        diesel::sql_query("INSERT INTO hubuum_control.history_archive_captures(id,principal,expires_at,material,bytes)
+            SELECT gen_random_uuid(),gen_random_uuid(),
+                CASE WHEN n <= $2 THEN '-infinity'::timestamptz ELSE 'epoch'::timestamptz END,$1,
+                CASE WHEN n <= $2 THEN 1 ELSE $3 END FROM generate_series(1,2*$2) n")
+            .bind::<diesel::sql_types::Jsonb, _>(&material)
+            .bind::<Integer, _>(BATCH)
+            .bind::<Integer, _>(SECOND_CHARGE).execute(connection).await?;
+        diesel::sql_query("UPDATE hubuum_control.history_archive_capture_capacity SET captures=captures+$1,bytes=bytes+$2 WHERE id=1")
+            .bind::<Integer, _>(live_pins as i32 + 2 * BATCH)
+            .bind::<diesel::sql_types::BigInt, _>(capacity.live_bytes + expired_bytes)
+            .execute(connection).await?;
+        Ok::<_, PostgresStorageError>(())
+    }).await
+}
+
 /// Remove only pins owned by one completed isolated archive fixture and balance
 /// their exact capacity charges. Never available in normal production builds.
 pub async fn delete_isolated_history_archive_captures(
@@ -1570,9 +1628,30 @@ pub async fn delete_isolated_history_archive_captures(
             diesel::sql_query("SELECT set_config('role', $1, true)")
                 .bind::<Text, _>(roles.owner().as_str()).execute(connection).await?;
         }
+        diesel::sql_query("SELECT id FROM hubuum_control.archive_retrieval_capacity WHERE id=1 FOR UPDATE")
+            .execute(connection).await?;
+        let runtime = runtime.to_string();
+        let resource_id = uuid::Uuid::from_bytes(*resource.as_bytes()).to_string();
+        let removed = diesel::sql_query("DELETE FROM hubuum_control.archive_retrieval_consumers r
+            USING hubuum_control.history_archive_captures c WHERE c.id=r.capture_id
+            AND c.material->>'runtime'=$1 AND c.material #>> '{selection,resource}'=$2")
+            .bind::<Text,_>(&runtime).bind::<Text,_>(&resource_id).execute(connection).await?;
+        // A withdrawn fixture still owns its generated publication even after
+        // the last consumer link is gone. Other live consumers keep the charge.
+        diesel::sql_query("WITH retired AS (DELETE FROM hubuum_control.archive_retrieval_attempts a
+            WHERE EXISTS (SELECT 1 FROM hubuum_control.history_archive_captures c
+                WHERE c.material->>'runtime'=$1 AND c.material #>> '{selection,resource}'=$2
+                AND c.material #> '{archive,location}'=a.location)
+            AND NOT EXISTS (SELECT 1 FROM hubuum_control.archive_retrieval_consumers c WHERE c.attempt_id=a.id)
+            RETURNING block_bytes)
+            UPDATE hubuum_control.archive_retrieval_capacity SET consumers=consumers-$3,
+                attempts=attempts-(SELECT count(*) FROM retired),
+                reserved_bytes=reserved_bytes-(SELECT COALESCE(sum(block_bytes),0) FROM retired) WHERE id=1")
+            .bind::<Text,_>(&runtime).bind::<Text,_>(&resource_id)
+            .bind::<Integer,_>(removed as i32).execute(connection).await?;
         diesel::sql_query("WITH removed AS (DELETE FROM hubuum_control.history_archive_captures WHERE material->>'runtime'=$1 AND material #>> '{selection,resource}'=$2 RETURNING bytes) UPDATE hubuum_control.history_archive_capture_capacity SET captures=captures-(SELECT count(*)::integer FROM removed), bytes=bytes-(SELECT COALESCE(sum(bytes),0) FROM removed) WHERE id=1")
-            .bind::<Text, _>(runtime.to_string())
-            .bind::<Text, _>(uuid::Uuid::from_bytes(*resource.as_bytes()).to_string())
+            .bind::<Text, _>(&runtime)
+            .bind::<Text, _>(&resource_id)
             .execute(connection).await?;
         // Each isolated fixture creates its own resource. Reclaiming its query
         // rows also retained their physical references in the operator journal.

@@ -1,9 +1,13 @@
-use hubuum_storage_core::{StorageTask, TaskFingerprint, TaskMetadataDetails};
+use hubuum_storage_core::{
+    HistoryArchiveTaskQuery, StorageTask, TaskFingerprint, TaskMetadataDetails,
+};
 
 use crate::errors::ApiError;
 use crate::models::{RemoteTargetInvokeRequest, StoredRemoteCallTaskPayload, TaskKind};
 use crate::services::deletion_recovery::TaskReceiptService;
 use crate::tasks::request_hash;
+
+pub(crate) const ARCHIVE_QUERY_OPERATION: &str = "archive_queries.create";
 
 #[derive(Clone, Copy)]
 pub(crate) enum TaskSubmissionOperation {
@@ -53,6 +57,18 @@ pub(crate) fn legacy_task_fingerprint(
     };
     match task.kind() {
         TaskKind::HistoryExpiry => Ok(TaskFingerprint::LegacyUnverifiable),
+        TaskKind::ArchiveQuery => {
+            let Some(payload) = task.request_payload() else {
+                return Ok(TaskFingerprint::LegacyUnverifiable);
+            };
+            let Ok(query) = HistoryArchiveTaskQuery::from_stored_payload(payload, Some(digest))
+            else {
+                return Ok(TaskFingerprint::LegacyUnverifiable);
+            };
+            service
+                .fingerprint(task.kind(), ARCHIVE_QUERY_OPERATION, &query)
+                .map(TaskFingerprint::CanonicalV1)
+        }
         TaskKind::Import | TaskKind::Backup | TaskKind::SchemaProfiling => service
             .legacy_fingerprint(task.kind(), digest)
             .map(TaskFingerprint::LegacyV1),

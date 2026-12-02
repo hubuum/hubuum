@@ -135,7 +135,9 @@ done
 
 for checkpoint_input in \
   crates/hubuum-storage-postgres/migrations/2026-12-01-000001_archive_history_and_erasure/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-12-01-000001_archive_history_and_erasure/down.sql; do
+  crates/hubuum-storage-postgres/migrations/2026-12-01-000001_archive_history_and_erasure/down.sql \
+  crates/hubuum-storage-postgres/migrations/2026-12-02-000001_archive_retrieval/up.sql \
+  crates/hubuum-storage-postgres/migrations/2026-12-02-000001_archive_retrieval/down.sql; do
   checkpoint_output="$(bash "$classifier" "$checkpoint_input")"
   assert_flag "$checkpoint_output" rust true
   assert_flag "$checkpoint_output" container true
@@ -223,9 +225,12 @@ done
 
 s3_benchmark_output="$(bash "$classifier" crates/hubuum-artifacts/benches/s3_artifact_storage_criterion.rs)"
 assert_flag "$s3_benchmark_output" benchmarks true
-s3_fixture_output="$(bash "$classifier" tests/python/integration/s3_artifacts.py)"
-assert_flag "$s3_fixture_output" code true
-assert_flag "$s3_fixture_output" container true
+for s3_fixture in tests/python/integration/s3_artifacts.py tests/python/support/s3_retrieval.py; do
+  s3_fixture_output="$(bash "$classifier" "$s3_fixture")"
+  assert_flag "$s3_fixture_output" code true
+  assert_flag "$s3_fixture_output" rust true
+  assert_flag "$s3_fixture_output" container true
+done
 
 artifact_restore_output="$(bash "$classifier" src/tests/storage_contract/artifacts.rs tests/restore_contract/artifacts.rs)"
 assert_flag "$artifact_restore_output" code true

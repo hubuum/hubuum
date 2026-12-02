@@ -2046,6 +2046,7 @@
             "add_group_member",
             "admit_api_request",
             "admit_history_archive_execution",
+            "admit_history_archive_task",
             "admit_history_expiry",
             "admit_history_producer",
             "admit_history_publication",
@@ -2086,6 +2087,7 @@
             "claim_event_delivery_batch",
             "claim_event_retention_batch",
             "claim_history_archive_publication",
+            "claim_history_archive_retrieval_poll",
             "claim_next_task",
             "cleanup",
             "cleanup_batch",
@@ -2342,6 +2344,7 @@
             "reapply_task_retention",
             "record_claimed_import_results",
             "record_credential_creation",
+            "record_history_archive_retrieval_observation",
             "record_import_results",
             "record_remote_target_invocation",
             "recover_application_control",
@@ -2369,6 +2372,7 @@
             "request_schema_work",
             "request_task_cancellation",
             "reserve_history_archive_read",
+            "reserve_history_archive_retrieval",
             "reset_local_password",
             "resolve_class",
             "resolve_class_names",
@@ -2381,6 +2385,7 @@
             "resolve_logical_identity",
             "resolve_object",
             "resolve_object_relation",
+            "resume_history_archive_retrieval",
             "resume_maintenance_without_restore",
             "resume_task",
             "resume_terminal_restore",
@@ -2435,7 +2440,8 @@
             "validate_object_create",
             "validate_object_update",
             "wait_task",
-            "with_transaction"
+            "with_transaction",
+            "withdraw_history_archive_retrieval"
           ]
         },
         {
@@ -2569,6 +2575,7 @@
             "add_group_member",
             "admit_api_request",
             "admit_history_archive_execution",
+            "admit_history_archive_task",
             "admit_history_expiry",
             "admit_history_producer",
             "admit_history_publication",
@@ -2609,6 +2616,7 @@
             "claim_event_delivery_batch",
             "claim_event_retention_batch",
             "claim_history_archive_publication",
+            "claim_history_archive_retrieval_poll",
             "claim_next_task",
             "cleanup",
             "cleanup_batch",
@@ -2865,6 +2873,7 @@
             "reapply_task_retention",
             "record_claimed_import_results",
             "record_credential_creation",
+            "record_history_archive_retrieval_observation",
             "record_import_results",
             "record_remote_target_invocation",
             "recover_application_control",
@@ -2892,6 +2901,7 @@
             "request_schema_work",
             "request_task_cancellation",
             "reserve_history_archive_read",
+            "reserve_history_archive_retrieval",
             "reset_local_password",
             "resolve_class",
             "resolve_class_names",
@@ -2904,6 +2914,7 @@
             "resolve_logical_identity",
             "resolve_object",
             "resolve_object_relation",
+            "resume_history_archive_retrieval",
             "resume_maintenance_without_restore",
             "resume_task",
             "resume_terminal_restore",
@@ -2958,7 +2969,8 @@
             "validate_object_create",
             "validate_object_update",
             "wait_task",
-            "with_transaction"
+            "with_transaction",
+            "withdraw_history_archive_retrieval"
           ]
         },
         {
@@ -3027,7 +3039,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3078,7 +3091,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3113,7 +3127,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         }
       ],
@@ -3138,7 +3153,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3173,7 +3189,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3226,7 +3243,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3261,7 +3279,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         }
       ],
@@ -3286,7 +3305,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3389,7 +3409,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         }
       ],
@@ -3432,7 +3453,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -3495,7 +3517,8 @@
             "remote_call",
             "schema_validation",
             "schema_profiling",
-            "history_expiry"
+            "history_expiry",
+            "archive_query"
           ]
         },
         {
@@ -7324,6 +7347,24 @@
     },
     {
       "name": "HUBUUM_TEST_S3_ENDPOINT",
+      "owner": "operations",
+      "exposure": "sensitive_metadata",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "test"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "process",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_TEST_S3_RETRIEVAL_ENDPOINT",
       "owner": "operations",
       "exposure": "sensitive_metadata",
       "value_kind": "string",

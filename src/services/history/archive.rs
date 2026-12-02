@@ -8,6 +8,7 @@ pub use publication::{ClaimedFilesystemHistory, SealedFilesystemHistory};
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 
+use hubuum_artifacts::ArtifactResult;
 use hubuum_artifacts::{ArtifactError, ArtifactReference, ArtifactStore, DestinationId};
 use hubuum_budget::ByteLimit;
 use hubuum_domain::{CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity};
@@ -15,11 +16,17 @@ use hubuum_storage_core::{
     AuthorizationDataStorage, ExecutionStorage, HistoryArchiveAuthorization, HistoryArchiveCapture,
     HistoryArchiveCaptureRequest, HistoryArchiveCatalogGeneration, HistoryArchiveCoverageState,
     HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit, HistoryArchivePoint,
+    HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock, HistoryArchiveRetrievalRequest,
     HistoryArchiveRow, HistoryArchiveSelection, HistoryArchiveStorage, HistoryLifecycleStorage,
     LogicalIdentityStorage, StorageAuthorizationResource, StorageAuthorizationResourceKey,
-    StorageAuthorizationResourcesQuery, StorageBackupHistorySection, StorageErrorKind,
-    StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
+    StorageAuthorizationResourcesQuery, StorageBackupHistorySection, StorageError,
+    StorageErrorKind, StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
     StorageRecordIdentity,
+};
+use hubuum_storage_core::{
+    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
+    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
+    HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState,
 };
 use tracing::{Instrument, instrument::WithSubscriber};
 use uuid::Uuid;
@@ -29,11 +36,89 @@ use super::segments::{RetainedHistorySegment, SegmentScope};
 use crate::config::artifacts::HistoryArchiveFilesystem;
 use crate::errors::ApiError;
 use crate::models::{HistoryAuthorizationSnapshot, Permissions, TokenScope};
-use crate::permissions::AppContext;
+use crate::permissions::{AppContext, ResourceRef};
+use crate::services::tasks::load_authorized_task;
 use crate::storage::{StorageHandle, storage_handle};
 use crate::traits::AuthzSubject;
 
-const ATTEMPT_BYTES: usize = 16 * 1024 * 1024;
+/// Authorized status at the time of inspection. No pinned row or provider
+/// ticket leaves the service through this projection.
+pub struct HistoryArchiveRetrievalStatus {
+    capture_id: Uuid,
+    captured_at: DateTime<Utc>,
+    request_expires_at: DateTime<Utc>,
+    source_readable_until: Option<DateTime<Utc>>,
+    state: HistoryArchiveRetrievalState,
+}
+
+impl HistoryArchiveRetrievalStatus {
+    fn from_snapshot(snapshot: &HistoryArchiveRetrievalSnapshot) -> Self {
+        let capture = snapshot.capture();
+        Self {
+            capture_id: capture.id(),
+            captured_at: capture.captured_at(),
+            request_expires_at: capture.available_until(),
+            source_readable_until: snapshot.readable_until(),
+            state: snapshot.state(),
+        }
+    }
+
+    pub const fn capture_id(&self) -> Uuid {
+        self.capture_id
+    }
+    pub const fn captured_at(&self) -> DateTime<Utc> {
+        self.captured_at
+    }
+    pub const fn request_expires_at(&self) -> DateTime<Utc> {
+        self.request_expires_at
+    }
+    /// The current source and temporary-copy cutoffs. A result still requires a verified read.
+    pub const fn source_readable_until(&self) -> Option<DateTime<Utc>> {
+        self.source_readable_until
+    }
+    pub const fn state(&self) -> HistoryArchiveRetrievalState {
+        self.state
+    }
+}
+
+/// The observation describes attached blocks. A completed read carries the
+/// verified row and requires a final authorization before projecting it.
+pub enum HistoryArchiveResumption {
+    Observed {
+        status: HistoryArchiveRetrievalStatus,
+        owner: Box<HistoryArchiveExecutionOwner>,
+    },
+    Read(Box<HistoryArchiveResult>),
+}
+
+/// Run one observation under the current worker's archive execution. The lease
+/// transaction commits before provider I/O and settlement checks ownership again.
+pub async fn reconcile_archive_retrieval(
+    storage: &StorageHandle,
+    permit: &HistoryArchiveExecutionPermit,
+    observe: impl AsyncFnOnce(
+        &HistoryArchiveRetrievalPoll,
+    ) -> ArtifactResult<HistoryArchiveRetrievalObservation>,
+) -> Result<Option<HistoryArchiveRetrievalObservation>, ApiError> {
+    let scope = permit.reenter_scope(&storage.current_execution_scope())?;
+    storage
+        .run_in_scope(scope, async {
+            let Some(poll) = storage.claim_history_archive_retrieval_poll(permit).await? else {
+                return Ok(None);
+            };
+            let observed = match observe(&poll).await {
+                Ok(observation) => observation,
+                Err(ArtifactError::NotFound) => HistoryArchiveRetrievalObservation::Missing,
+                Err(ArtifactError::Corrupt(_)) => HistoryArchiveRetrievalObservation::Corrupt,
+                Err(_) => HistoryArchiveRetrievalObservation::Unavailable,
+            };
+            storage
+                .record_history_archive_retrieval_observation(&poll, observed, permit)
+                .await?;
+            Ok(Some(observed))
+        })
+        .await
+}
 
 /// Reader selection for immutable archive references captured by this process.
 #[derive(Clone)]
@@ -108,6 +193,26 @@ pub struct HistoryArchiveBudgetLimited {
     _owner: HistoryArchiveExecutionOwner,
 }
 
+#[derive(Clone, Copy)]
+enum ArchiveReadWindow {
+    Direct(DateTime<Utc>),
+    Retrieved(DateTime<Utc>),
+}
+impl ArchiveReadWindow {
+    fn until(self) -> DateTime<Utc> {
+        match self {
+            Self::Direct(until) | Self::Retrieved(until) => until,
+        }
+    }
+    fn permits(self, source: &HistoryArchiveRetrievalSnapshot, now: DateTime<Utc>) -> bool {
+        let current = match self {
+            Self::Direct(_) => source.preparation_until(),
+            Self::Retrieved(_) => source.readable_until(),
+        };
+        current.is_some_and(|until| until >= self.until()) && now < self.until()
+    }
+}
+
 /// Opaque request handle: neither the captured payload nor coverage can be read
 /// without a fresh configured authorization and original-fence check.
 pub struct HistoryArchiveQuery {
@@ -119,6 +224,7 @@ pub struct HistoryArchiveQuery {
     owner: HistoryArchiveExecutionOwner,
     storage: StorageHandle,
     archive_reader: Option<Arc<dyn ArtifactStore>>,
+    read_window: Option<ArchiveReadWindow>,
 }
 
 async fn principal<S: AuthzSubject + ?Sized>(
@@ -194,6 +300,43 @@ async fn authorize<S: AuthzSubject + ?Sized>(
         .await?;
     }
     Ok(())
+}
+
+async fn authorize_capture<S: AuthzSubject + ?Sized>(
+    context: &AppContext,
+    subject: &S,
+    scopes: Option<&TokenScope>,
+    collection: CollectionId,
+    capture: &HistoryArchiveCapture,
+) -> Result<(), ApiError> {
+    if let Some(task_id) = capture.task_id() {
+        let task = load_authorized_task(context, subject, task_id, scopes).await?;
+        if task
+            .identity
+            .is_none_or(|identity| identity.as_bytes() != capture.id().as_bytes())
+        {
+            return Err(ApiError::NotFound("History request unavailable".into()));
+        }
+        if task.submitted_token_scoped {
+            let original = TokenScope::from_snapshot_json(&task.submitted_token_scopes)?;
+            if !original.allows_permissions(&[Permissions::ReadCollection])
+                || !original.allows_resource(&ResourceRef::collection(collection.id()))
+            {
+                return Err(ApiError::Forbidden(
+                    "Submitting token cannot read this collection".into(),
+                ));
+            }
+        }
+    }
+    authorize(
+        context,
+        subject,
+        scopes,
+        collection,
+        capture.selection().resource(),
+        capture.authorization(),
+    )
+    .await
 }
 
 impl HistoryArchiveQuery {
@@ -318,6 +461,7 @@ impl HistoryArchiveQuery {
                     permit: permit.clone(),
                     owner,
                     storage: storage.clone(),
+                    read_window: None,
                     archive_reader: capture.archive().map(|descriptor| {
                         context
                             .history_archive_readers()
@@ -331,6 +475,205 @@ impl HistoryArchiveQuery {
             })
             .await
     }
+    /// Poll progress without starting a segment read or charging its work, even
+    /// when every attached provider block has become readable.
+    pub async fn retrieval_status<S: AuthzSubject + ?Sized>(
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        id: Uuid,
+        owner: &HistoryArchiveExecutionOwner,
+    ) -> Result<HistoryArchiveRetrievalStatus, ApiError> {
+        let snapshot = Self::authorized_retrieval(
+            context,
+            subject,
+            scopes,
+            id,
+            owner.permit(),
+            HistoryArchiveRetrievalAccess::Inspect,
+        )
+        .await?;
+        Ok(HistoryArchiveRetrievalStatus::from_snapshot(&snapshot))
+    }
+
+    /// Read the same principal-owned enrollment with a newly admitted execution.
+    /// Current and captured authorization both run before exposing even progress.
+    pub async fn resume_retrieval<S: AuthzSubject + ?Sized>(
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        id: Uuid,
+        owner: HistoryArchiveExecutionOwner,
+    ) -> Result<HistoryArchiveResumption, ApiError> {
+        let storage = storage_handle(context);
+        let permit = owner.permit().clone();
+        let snapshot = Self::authorized_retrieval(
+            context,
+            subject,
+            scopes,
+            id,
+            &permit,
+            HistoryArchiveRetrievalAccess::Inspect,
+        )
+        .await?;
+        let status = HistoryArchiveRetrievalStatus::from_snapshot(&snapshot);
+        let Some(horizon) = snapshot.preparation_until() else {
+            return Ok(HistoryArchiveResumption::Observed {
+                status,
+                owner: Box::new(owner),
+            });
+        };
+        let capture = snapshot.capture();
+        let query = Self {
+            id,
+            principal: capture.principal(),
+            collection: snapshot.collection(),
+            resource: capture.selection().resource(),
+            permit,
+            owner,
+            storage,
+            read_window: Some(
+                if snapshot.state() == HistoryArchiveRetrievalState::Preparing {
+                    ArchiveReadWindow::Direct(horizon)
+                } else {
+                    ArchiveReadWindow::Retrieved(horizon)
+                },
+            ),
+            archive_reader: capture.archive().map(|descriptor| {
+                context
+                    .history_archive_readers()
+                    .for_reference(descriptor.location())
+            }),
+        };
+        Ok(HistoryArchiveResumption::Read(Box::new(
+            query.execute(context, subject, scopes).await?,
+        )))
+    }
+
+    /// Cancel only this principal's subscription using a current registered execution.
+    /// Acknowledging the same cancellation again does not refund a second slot.
+    pub async fn cancel_retrieval<S: AuthzSubject + ?Sized>(
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        id: Uuid,
+        owner: &HistoryArchiveExecutionOwner,
+    ) -> Result<(), ApiError> {
+        let snapshot = Self::authorized_retrieval(
+            context,
+            subject,
+            scopes,
+            id,
+            owner.permit(),
+            HistoryArchiveRetrievalAccess::Withdraw,
+        )
+        .await?;
+        if snapshot.state() != HistoryArchiveRetrievalState::Withdrawn {
+            return Err(ApiError::ServiceUnavailable(
+                "Archive withdrawal was not confirmed".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn authorized_retrieval<S: AuthzSubject + ?Sized>(
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        id: Uuid,
+        permit: &HistoryArchiveExecutionPermit,
+        access: HistoryArchiveRetrievalAccess,
+    ) -> Result<HistoryArchiveRetrievalSnapshot, ApiError> {
+        let storage = storage_handle(context);
+        let scope = permit.reenter_scope(&storage.current_execution_scope())?;
+        storage
+            .run_in_scope(scope, async {
+                let actor = principal(context, subject).await?;
+                let absent = || ApiError::NotFound("History request unavailable".into());
+                let lookup =
+                    |mode| storage.resume_history_archive_retrieval(id, actor, mode, permit);
+                let observed = lookup(HistoryArchiveRetrievalAccess::Inspect)
+                    .await?
+                    .ok_or_else(absent)?;
+                authorize_capture(
+                    context,
+                    subject,
+                    scopes,
+                    observed.collection(),
+                    observed.capture(),
+                )
+                .await?;
+                if access == HistoryArchiveRetrievalAccess::Withdraw
+                    && observed.capture().task_id().is_some()
+                {
+                    return Err(ApiError::Conflict(
+                        "Cancel this archive query through its task".into(),
+                    ));
+                }
+                if principal(context, subject).await? != actor {
+                    return Err(absent());
+                }
+                lookup(access).await?.ok_or_else(absent)
+            })
+            .await
+    }
+
+    /// A caller can subscribe or withdraw after its original query was created,
+    /// including after that query prepared a row. Consult the same durable
+    /// subscription before issuing work and again before releasing the row.
+    async fn bind_current_subscription(
+        &mut self,
+        capture: &HistoryArchiveCapture,
+    ) -> Result<(), ApiError> {
+        if self.read_window.is_some()
+            || capture.archive().is_none()
+            || capture.coverage(Utc::now()) != HistoryArchiveCoverageState::Complete
+        {
+            return Ok(());
+        }
+        if let Some(subscription) = self
+            .storage
+            .resume_history_archive_retrieval(
+                self.id,
+                self.principal,
+                HistoryArchiveRetrievalAccess::Inspect,
+                &self.permit,
+            )
+            .await?
+        {
+            let until = subscription.readable_until().ok_or_else(|| {
+                if subscription.state() == HistoryArchiveRetrievalState::Withdrawn {
+                    ApiError::NotFound("History request unavailable".into())
+                } else {
+                    ApiError::ServiceUnavailable("Archive retrieval is not readable".into())
+                }
+            })?;
+            self.read_window = Some(ArchiveReadWindow::Retrieved(until));
+        }
+        Ok(())
+    }
+
+    async fn resumed_capture(
+        &self,
+        access: HistoryArchiveRetrievalAccess,
+        window: ArchiveReadWindow,
+    ) -> Result<HistoryArchiveCapture, StorageError> {
+        let snapshot: HistoryArchiveRetrievalSnapshot = self
+            .storage
+            .resume_history_archive_retrieval(self.id, self.principal, access, &self.permit)
+            .await?
+            .ok_or_else(|| StorageError::not_found("History request unavailable"))?;
+        if snapshot.state() == HistoryArchiveRetrievalState::Withdrawn {
+            return Err(StorageError::not_found("History request unavailable"));
+        }
+        if window.permits(&snapshot, Utc::now()) {
+            return Ok(snapshot.into_capture());
+        }
+        Err(StorageError::unavailable(
+            "Archive retrieval availability changed",
+        ))
+    }
+
     async fn checked<S: AuthzSubject + ?Sized>(
         &self,
         context: &AppContext,
@@ -343,25 +686,69 @@ impl HistoryArchiveQuery {
             return Err(ApiError::NotFound("History request unavailable".into()));
         }
         let capture = self.load_capture().await?;
-        authorize(
-            context,
-            subject,
-            scopes,
-            self.collection,
-            self.resource,
-            capture.authorization(),
-        )
-        .await?;
+        if capture.selection().resource() != self.resource {
+            return Err(ApiError::NotFound("History request unavailable".into()));
+        }
+        authorize_capture(context, subject, scopes, self.collection, &capture).await?;
         // Recheck the same permit after external policy work, including the
         // adapter's current expiry observation, before exposing any projection.
         self.load_capture().await
     }
     async fn load_capture(&self) -> Result<HistoryArchiveCapture, ApiError> {
+        if let Some(window) = self.read_window {
+            return Ok(self
+                .resumed_capture(HistoryArchiveRetrievalAccess::Inspect, window)
+                .await?);
+        }
         self.storage
             .history_archive_capture(self.id, self.principal, &self.permit)
             .await?
             .ok_or_else(|| ApiError::Gone("History request expired or unavailable".into()))
     }
+    /// Attach this authorized capture to the shared provider obligation before dispatch.
+    pub async fn reserve_retrieval<S: AuthzSubject + ?Sized>(
+        &self,
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        block: HistoryArchiveRetrievalBlock,
+    ) -> Result<HistoryArchiveRetrievalAdmission, ApiError> {
+        let scope = self
+            .permit
+            .reenter_scope(&self.storage.current_execution_scope())?;
+        self.storage
+            .run_in_scope(scope, async {
+                let capture = self.checked(context, subject, scopes).await?;
+                let request = HistoryArchiveRetrievalRequest::for_capture(&capture, block)?;
+                Ok(self
+                    .storage
+                    .reserve_history_archive_retrieval(&request, &self.permit)
+                    .await?)
+            })
+            .await
+    }
+
+    /// Withdraw this capture from every shared provider block it requested.
+    pub async fn withdraw_retrieval<S: AuthzSubject + ?Sized>(
+        &self,
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+    ) -> Result<(), ApiError> {
+        let scope = self
+            .permit
+            .reenter_scope(&self.storage.current_execution_scope())?;
+        self.storage
+            .run_in_scope(scope, async {
+                self.checked(context, subject, scopes).await?;
+                self.storage
+                    .withdraw_history_archive_retrieval(self.id, self.principal, &self.permit)
+                    .await?;
+                Ok(())
+            })
+            .await
+    }
+
     pub async fn execute<S: AuthzSubject + ?Sized>(
         self,
         context: &AppContext,
@@ -405,27 +792,32 @@ impl HistoryArchiveQuery {
     }
 
     async fn execute_in_scope(
-        self,
+        mut self,
         context: &AppContext,
         subject: &crate::models::PrincipalID,
         scopes: Option<&TokenScope>,
     ) -> Result<PreparedArchiveRead, ApiError> {
         let mut capture = self.checked(context, subject, scopes).await?;
+        self.bind_current_subscription(&capture).await?;
         let mut coverage = capture.coverage(Utc::now());
         let mut row = None;
         let mut charged = 0;
         if coverage == HistoryArchiveCoverageState::Complete {
             if capture.archive().is_some() {
-                capture = match self
-                    .storage
-                    .reserve_history_archive_read(
-                        self.id,
-                        self.principal,
-                        ATTEMPT_BYTES as u64,
-                        &self.permit,
-                    )
-                    .await
-                {
+                let reservation = if let Some(window) = self.read_window {
+                    self.resumed_capture(HistoryArchiveRetrievalAccess::ReserveRead, window)
+                        .await
+                } else {
+                    self.storage
+                        .reserve_history_archive_read(
+                            self.id,
+                            self.principal,
+                            ATTEMPT_BYTES as u64,
+                            &self.permit,
+                        )
+                        .await
+                };
+                capture = match reservation {
                     Ok(capture) => capture,
                     Err(error)
                         if error.kind() == StorageErrorKind::InputTooLarge
@@ -583,7 +975,7 @@ impl HistoryArchiveResult {
         subject: &S,
         scopes: Option<&TokenScope>,
     ) -> Result<HistoryArchiveView, ApiError> {
-        let prepared = self.prepared;
+        let mut prepared = self.prepared;
         let task_joined = self.task_joined;
         let storage = prepared.query.storage.clone();
         let scope = prepared
@@ -593,13 +985,28 @@ impl HistoryArchiveResult {
         storage
             .run_in_scope(scope, async move {
                 let capture = prepared.query.checked(context, subject, scopes).await?;
-                let expired = capture.coverage(Utc::now()) == HistoryArchiveCoverageState::Expired;
+                prepared.query.bind_current_subscription(&capture).await?;
+                let now = Utc::now();
+                let expired = capture.coverage(now) == HistoryArchiveCoverageState::Expired;
+                if !expired
+                    && prepared
+                        .query
+                        .read_window
+                        .is_some_and(|window| now >= window.until())
+                {
+                    return Err(ApiError::Gone(
+                        "Archive retrieval availability expired".into(),
+                    ));
+                }
                 Ok(HistoryArchiveView {
                     capture_id: capture.id(),
                     scope: capture.selection().clone(),
                     generation: capture.generation(),
                     captured_at: capture.captured_at(),
-                    available_until: capture.available_until(),
+                    available_until: prepared
+                        .query
+                        .read_window
+                        .map_or(capture.available_until(), ArchiveReadWindow::until),
                     coverage: if expired {
                         HistoryArchiveCoverageState::Expired
                     } else {

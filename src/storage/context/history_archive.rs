@@ -6,13 +6,33 @@ use hubuum_storage_core::{
     HistoryArchiveCleanupRequest, HistoryArchiveCleanupSettlement, HistoryArchiveCopyHistory,
     HistoryArchiveDescriptor, HistoryArchiveExecutionPermit, HistoryArchiveHandoffSettlement,
     HistoryArchiveHandoffStatus, HistoryArchiveLiveHandoff, HistoryArchivePublicationClaim,
-    HistoryArchivePublicationRequest, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
+    HistoryArchivePublicationRequest, HistoryArchiveRetrievalAdmission,
+    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
+    HistoryArchiveRetrievalRequest, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
     HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint, StorageRecordIdentity,
 };
+use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
 use uuid::Uuid;
 
 #[async_trait]
 impl HistoryArchiveStorage for StorageHandle {
+    async fn admit_history_archive_task(
+        &self,
+        admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<hubuum_storage_core::StorageTaskSubmissionOutcome, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "admit_history_archive_task",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .admit_history_archive_task(admission, permit)
+                    .await)
+            },
+        )
+        .await
+    }
     async fn history_archive_rewrite_inventory(
         &self,
         targets: &HistoryArchiveRewriteTargets,
@@ -25,6 +45,99 @@ impl HistoryArchiveStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .history_archive_rewrite_inventory(targets, fence)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn resume_history_archive_retrieval(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        access: HistoryArchiveRetrievalAccess,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalSnapshot>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "resume_history_archive_retrieval",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .resume_history_archive_retrieval(id, principal, access, permit)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn claim_history_archive_retrieval_poll(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "claim_history_archive_retrieval_poll",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .claim_history_archive_retrieval_poll(permit)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn record_history_archive_retrieval_observation(
+        &self,
+        poll: &HistoryArchiveRetrievalPoll,
+        observation: HistoryArchiveRetrievalObservation,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "record_history_archive_retrieval_observation",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .record_history_archive_retrieval_observation(poll, observation, permit)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn withdraw_history_archive_retrieval(
+        &self,
+        capture: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "withdraw_history_archive_retrieval",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .withdraw_history_archive_retrieval(capture, principal, permit)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn reserve_history_archive_retrieval(
+        &self,
+        request: &HistoryArchiveRetrievalRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveRetrievalAdmission, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "reserve_history_archive_retrieval",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .reserve_history_archive_retrieval(request, permit)
                     .await)
             },
         )

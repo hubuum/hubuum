@@ -519,6 +519,7 @@ pub fn persisted_test_task_request(
     submitted_by: i32,
 ) -> Result<hubuum_storage_postgres::test_support::TestTaskCreate, ApiError> {
     let kind = match kind {
+        crate::models::TaskKind::ArchiveQuery => hubuum_storage_core::StorageTaskKind::ArchiveQuery,
         crate::models::TaskKind::HistoryExpiry => {
             hubuum_storage_core::StorageTaskKind::HistoryExpiry
         }

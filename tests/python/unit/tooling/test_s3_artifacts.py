@@ -163,9 +163,12 @@ class S3FixtureTests(unittest.TestCase):
     def test_fixture_closes_on_acceptance_failure(self):
         instance = mock.Mock()
         instance.run.side_effect = RuntimeError("acceptance failed")
-        with mock.patch.object(fixture, "verified_binary"), mock.patch.object(fixture, "Fixture", return_value=instance):
+        with mock.patch.object(fixture, "verified_binary"), \
+                mock.patch.object(fixture, "Fixture", return_value=instance), \
+                mock.patch.object(fixture, "scripted_endpoint") as endpoint:
             with self.assertRaisesRegex(RuntimeError, "acceptance failed"):
                 fixture.main([])
+        endpoint.return_value.__exit__.assert_called_once()
         instance.close.assert_called_once_with()
 
     @unittest.skipUnless(os.name == "posix", "native MinIO fixtures require POSIX")

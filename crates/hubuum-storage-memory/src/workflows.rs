@@ -262,170 +262,14 @@ impl TaskQueueStorage for MemoryStorage {
         &self,
         request: StorageTaskCreateRequest,
     ) -> Result<StorageTaskSubmissionOutcome, StorageError> {
-        let mut guard = self.state.write().await?;
-        let mut state = guard.clone();
-        if !state.principals.contains_key(&request.submitted_by().id()) {
-            return Err(StorageError::not_found(format!(
-                "Principal {} was not found",
-                request.submitted_by().id()
-            )));
-        }
-        let idempotency_key = request.idempotency_key().map(|key| key.as_str().to_owned());
-        let protected = idempotency_key.is_some()
-            && !matches!(
-                state.task_control.activation(),
-                TaskReceiptActivation::Disabled
-            );
-        if protected {
-            state.validate_receipt_binding(&request)?;
-            let lookup = request
-                .receipt_binding()
-                .expect("validated receipt binding")
-                .lookup();
-            match state.receipt_lookup(lookup)? {
-                TaskSubmissionResolution::Fresh => {}
-                TaskSubmissionResolution::PendingProtection(ticket) => {
-                    return Ok(StorageTaskSubmissionOutcome::DuplicatePendingProtection(
-                        ticket,
-                    ));
-                }
-                TaskSubmissionResolution::Available(task) => {
-                    return Ok(StorageTaskSubmissionOutcome::DuplicateAvailable(*task));
-                }
-                TaskSubmissionResolution::DetailsExpired(receipt) => {
-                    return Ok(StorageTaskSubmissionOutcome::DuplicateDetailsExpired(
-                        receipt,
-                    ));
-                }
-                TaskSubmissionResolution::ExpiryProtectionRequired(receipt) => {
-                    return Ok(StorageTaskSubmissionOutcome::ExpiryProtectionRequired(
-                        receipt,
-                    ));
-                }
-                TaskSubmissionResolution::LegacyUnverifiable(receipt) => {
-                    return Ok(StorageTaskSubmissionOutcome::LegacyUnverifiable(receipt));
-                }
-                TaskSubmissionResolution::ProtectionDisabled => {
-                    return Err(StorageError::internal(
-                        "Receipt activation changed under the state lock",
-                    ));
-                }
-            }
-        }
-        if let Some(key) = idempotency_key.as_deref()
-            && !protected
-            && let Some(existing) = state.tasks.values().find(|task| {
-                task.submitted_by == Some(request.submitted_by())
-                    && task.idempotency_key.as_deref() == Some(key)
-            })
-        {
-            if existing.kind == request.kind()
-                && existing.request_hash.as_deref() == request.request_hash()
-            {
-                return state
-                    .identified_task_projection(existing)
-                    .map(StorageTaskSubmissionOutcome::DuplicateAvailable);
-            }
-            return Err(StorageError::conflict(
-                "Idempotency-Key is already in use for a different task submission",
+        if request.kind() == StorageTaskKind::ArchiveQuery {
+            return Err(StorageError::invalid_input(
+                "Archive query admission requires an original source capture",
             ));
         }
-        let id = TaskId::new(state.task_ids.allocate()?)
-            .map_err(|error| StorageError::internal(error.to_string()))?;
-        let now = Utc::now();
-        let record = MemoryTaskRecord {
-            checkpoint: None,
-            wait_token: None,
-            control: StorageTaskControl::new(request.kind()),
-            id,
-            kind: request.kind(),
-            status: StorageTaskStatus::Queued,
-            submitted_by: Some(request.submitted_by()),
-            idempotency_key,
-            request_hash: request.request_hash().map(ToOwned::to_owned),
-            request_payload: Some(request.request_payload().clone()),
-            metadata: request.metadata().cloned(),
-            summary: None,
-            progress: StorageTaskProgress::try_new(request.total_items(), 0, 0, 0)
-                .map_err(invalid_contract_value)?,
-            scope_snapshot: request.scope_snapshot().clone(),
-            request_redacted_at: None,
-            started_at: None,
-            finished_at: None,
-            deleted_at: None,
-            deleted_by: None,
-            created_at: now,
-            updated_at: now,
-            lease_expires_at: None,
-            attempt_count: 0,
-            initiator_principal_id: Some(request.submitted_by()),
-            trace_link: request.trace_link().cloned(),
-            claim_token: None,
-            execution_fence: None,
-            receipt_admission: None,
-            retention_policy: None,
-            details_expires_at: None,
-            recovery_unavailable: false,
-            invocation: request
-                .remote_invocation()
-                .map(|invocation| state.capture_task_invocation(invocation))
-                .transpose()?,
-        };
-        state.store_task(id.id(), record)?;
-        let task = state.projected_task(id)?;
-        let outcome = if protected {
-            let receipt = TaskReceipt::admit(
-                TaskReceiptAdmission::new(
-                    request
-                        .receipt_binding()
-                        .expect("protected binding")
-                        .lookup()
-                        .clone(),
-                    state.task_identity(id)?,
-                    state.application_control.fence().incarnation(),
-                    now,
-                )
-                .map_err(invalid_contract_value)?,
-                state.task_control.policy(),
-                state
-                    .task_control
-                    .revision()
-                    .next()
-                    .map_err(invalid_contract_value)?,
-            )
-            .map_err(invalid_contract_value)?;
-            let ticket = receipt.ticket().clone();
-            state.task_control = state
-                .task_control
-                .with_receipt(receipt)
-                .map_err(invalid_contract_value)?;
-            state
-                .tasks
-                .get_mut(&id.id())
-                .expect("created task")
-                .receipt_admission = Some(crate::task_retention::MemoryTaskAdmission {
-                ticket: ticket.clone(),
-                activated: None,
-                emit_admission_event: true,
-            });
-            StorageTaskSubmissionOutcome::PendingProtection(ticket)
-        } else {
-            state.emit_task_admission(id)?;
-            StorageTaskSubmissionOutcome::CreatedReady(task)
-        };
-        if let Some(approval) = request.approval() {
-            if request.kind() != StorageTaskKind::Import
-                || approval.claim().actor_id() != request.submitted_by()
-            {
-                return Err(StorageError::reauthentication_required());
-            }
-            state.consume_credential_claim(
-                Some(approval.claim()),
-                StorageCredentialOperation::ImportCredentials,
-                None,
-                &approval.context().clone().with_task_id(id),
-            )?;
-        }
+        let mut guard = self.state.write().await?;
+        let mut state = guard.clone();
+        let outcome = state.create_task_on(request, None)?;
         *guard = state;
         Ok(outcome)
     }
@@ -1868,6 +1712,185 @@ impl ExportTemplateStorage for MemoryStorage {
 }
 
 impl MemoryState {
+    pub(super) fn create_task_on(
+        &mut self,
+        request: StorageTaskCreateRequest,
+        archive: Option<(HistoryArchiveCaptureRequest, &HistoryArchiveExecutionPermit)>,
+    ) -> Result<StorageTaskSubmissionOutcome, StorageError> {
+        if !self.principals.contains_key(&request.submitted_by().id()) {
+            return Err(StorageError::not_found(format!(
+                "Principal {} was not found",
+                request.submitted_by().id()
+            )));
+        }
+        let idempotency_key = request.idempotency_key().map(|key| key.as_str().to_owned());
+        let protected = idempotency_key.is_some()
+            && !matches!(
+                self.task_control.activation(),
+                TaskReceiptActivation::Disabled
+            );
+        if protected {
+            self.validate_receipt_binding(&request)?;
+            let lookup = request
+                .receipt_binding()
+                .expect("validated receipt binding")
+                .lookup();
+            match self.receipt_lookup(lookup)? {
+                TaskSubmissionResolution::Fresh => {}
+                TaskSubmissionResolution::PendingProtection(ticket) => {
+                    return Ok(StorageTaskSubmissionOutcome::DuplicatePendingProtection(
+                        ticket,
+                    ));
+                }
+                TaskSubmissionResolution::Available(task) => {
+                    return Ok(StorageTaskSubmissionOutcome::DuplicateAvailable(*task));
+                }
+                TaskSubmissionResolution::DetailsExpired(receipt) => {
+                    return Ok(StorageTaskSubmissionOutcome::DuplicateDetailsExpired(
+                        receipt,
+                    ));
+                }
+                TaskSubmissionResolution::ExpiryProtectionRequired(receipt) => {
+                    return Ok(StorageTaskSubmissionOutcome::ExpiryProtectionRequired(
+                        receipt,
+                    ));
+                }
+                TaskSubmissionResolution::LegacyUnverifiable(receipt) => {
+                    return Ok(StorageTaskSubmissionOutcome::LegacyUnverifiable(receipt));
+                }
+                TaskSubmissionResolution::ProtectionDisabled => {
+                    return Err(StorageError::internal(
+                        "Receipt activation changed under the state lock",
+                    ));
+                }
+            }
+        }
+        if let Some(key) = idempotency_key.as_deref()
+            && !protected
+            && let Some(existing) = self.tasks.values().find(|task| {
+                task.submitted_by == Some(request.submitted_by())
+                    && task.idempotency_key.as_deref() == Some(key)
+            })
+        {
+            if existing.kind == request.kind()
+                && existing.request_hash.as_deref() == request.request_hash()
+            {
+                return self
+                    .identified_task_projection(existing)
+                    .map(StorageTaskSubmissionOutcome::DuplicateAvailable);
+            }
+            return Err(StorageError::conflict(
+                "Idempotency-Key is already in use for a different task submission",
+            ));
+        }
+        let id = TaskId::new(self.task_ids.allocate()?)
+            .map_err(|error| StorageError::internal(error.to_string()))?;
+        let now = Utc::now();
+        let record = MemoryTaskRecord {
+            checkpoint: None,
+            wait_token: None,
+            control: StorageTaskControl::new(request.kind()),
+            id,
+            kind: request.kind(),
+            status: StorageTaskStatus::Queued,
+            submitted_by: Some(request.submitted_by()),
+            idempotency_key,
+            request_hash: request.request_hash().map(ToOwned::to_owned),
+            request_payload: Some(request.request_payload().clone()),
+            metadata: request.metadata().cloned(),
+            summary: None,
+            progress: StorageTaskProgress::try_new(request.total_items(), 0, 0, 0)
+                .map_err(invalid_contract_value)?,
+            scope_snapshot: request.scope_snapshot().clone(),
+            request_redacted_at: None,
+            started_at: None,
+            finished_at: None,
+            deleted_at: None,
+            deleted_by: None,
+            created_at: now,
+            updated_at: now,
+            lease_expires_at: None,
+            attempt_count: 0,
+            initiator_principal_id: Some(request.submitted_by()),
+            trace_link: request.trace_link().cloned(),
+            claim_token: None,
+            execution_fence: None,
+            receipt_admission: None,
+            retention_policy: None,
+            details_expires_at: None,
+            recovery_unavailable: false,
+            invocation: request
+                .remote_invocation()
+                .map(|invocation| self.capture_task_invocation(invocation))
+                .transpose()?,
+        };
+        self.store_task(id.id(), record)?;
+        if let Some((capture, permit)) = archive {
+            let evidence = self
+                .logical_identities
+                .record(StorageIdentityTarget::Task(id))?;
+            super::history_archive::capture_on_admission(
+                self,
+                capture,
+                Some((id, &evidence)),
+                permit,
+            )?;
+        }
+        let task = self.projected_task(id)?;
+        let outcome = if protected {
+            let receipt = TaskReceipt::admit(
+                TaskReceiptAdmission::new(
+                    request
+                        .receipt_binding()
+                        .expect("protected binding")
+                        .lookup()
+                        .clone(),
+                    self.task_identity(id)?,
+                    self.application_control.fence().incarnation(),
+                    now,
+                )
+                .map_err(invalid_contract_value)?,
+                self.task_control.policy(),
+                self.task_control
+                    .revision()
+                    .next()
+                    .map_err(invalid_contract_value)?,
+            )
+            .map_err(invalid_contract_value)?;
+            let ticket = receipt.ticket().clone();
+            self.task_control = self
+                .task_control
+                .with_receipt(receipt)
+                .map_err(invalid_contract_value)?;
+            self.tasks
+                .get_mut(&id.id())
+                .expect("created task")
+                .receipt_admission = Some(crate::task_retention::MemoryTaskAdmission {
+                ticket: ticket.clone(),
+                activated: None,
+                emit_admission_event: true,
+            });
+            StorageTaskSubmissionOutcome::PendingProtection(ticket)
+        } else {
+            self.emit_task_admission(id)?;
+            StorageTaskSubmissionOutcome::CreatedReady(task)
+        };
+        if let Some(approval) = request.approval() {
+            if request.kind() != StorageTaskKind::Import
+                || approval.claim().actor_id() != request.submitted_by()
+            {
+                return Err(StorageError::reauthentication_required());
+            }
+            self.consume_credential_claim(
+                Some(approval.claim()),
+                StorageCredentialOperation::ImportCredentials,
+                None,
+                &approval.context().clone().with_task_id(id),
+            )?;
+        }
+        Ok(outcome)
+    }
+
     pub(super) fn projected_task(&self, id: TaskId) -> Result<StorageTask, StorageError> {
         let task = self
             .tasks

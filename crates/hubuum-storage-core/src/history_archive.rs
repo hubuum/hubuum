@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use hubuum_budget::{ByteLimit, LimitedWriter};
 use hubuum_domain::{
-    CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity, ResourceRevision,
+    CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity, ResourceRevision, TaskId,
     VersionIdentity,
 };
 use serde::{Deserialize, Serialize};
@@ -807,6 +807,8 @@ impl VerifiedPrimary {
 #[serde(try_from = "CaptureInput")]
 pub struct HistoryArchiveCapture {
     id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_id: Option<TaskId>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -826,6 +828,8 @@ pub struct HistoryArchiveCapture {
 #[serde(deny_unknown_fields)]
 struct CaptureInput {
     id: Uuid,
+    #[serde(default)]
+    task_id: Option<TaskId>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -846,6 +850,7 @@ impl TryFrom<CaptureInput> for HistoryArchiveCapture {
     fn try_from(raw: CaptureInput) -> Result<Self, Self::Error> {
         let capture = Self {
             id: raw.id,
+            task_id: raw.task_id,
             principal: raw.principal,
             selection: raw.selection,
             generation: raw.generation,
@@ -1032,6 +1037,7 @@ impl HistoryArchiveCapture {
         };
         let capture = Self {
             id: Uuid::new_v4(),
+            task_id: None,
             principal: request.principal,
             selection: request.selection,
             generation: catalog.generation,
@@ -1306,9 +1312,65 @@ mod rewrite_inventory;
 pub use rewrite_inventory::{
     HistoryArchiveInventoryScan, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
 };
+mod retrieval;
+pub use retrieval::{
+    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
+    HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalBlock,
+    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
+    HistoryArchiveRetrievalRequest, HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalSource,
+    HistoryArchiveRetrievalState,
+};
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {
+    /// Resolve submission retries before creating any capture. Commit the new
+    /// task, original source pin and its reservation in the same transaction.
+    async fn admit_history_archive_task(
+        &self,
+        admission: HistoryArchiveTaskAdmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<crate::StorageTaskSubmissionOutcome, StorageError>;
+
+    /// Inspect, debit a read, or withdraw the principal’s subscription under a fresh reader.
+    /// Serialize reads and idempotent withdrawal on the capture and retain shared physical work.
+    async fn resume_history_archive_retrieval(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        access: HistoryArchiveRetrievalAccess,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalSnapshot>, StorageError>;
+
+    /// Lease one due physical observation under a current archive worker.
+    async fn claim_history_archive_retrieval_poll(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError>;
+
+    /// Commit exact-version metadata only while this worker still owns the lease.
+    async fn record_history_archive_retrieval_observation(
+        &self,
+        poll: &HistoryArchiveRetrievalPoll,
+        observation: HistoryArchiveRetrievalObservation,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError>;
+
+    /// Detach every consumer of this capture and fence subsequent attachments.
+    /// Physical attempts and bytes survive until provider reconciliation.
+    async fn withdraw_history_archive_retrieval(
+        &self,
+        capture: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError>;
+
+    /// Reserve a provider block once across live, independently admitted captures.
+    async fn reserve_history_archive_retrieval(
+        &self,
+        request: &HistoryArchiveRetrievalRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveRetrievalAdmission, StorageError>;
+
     /// Observe the catalog generation, current location, retained pins and displacements,
     /// and pending producer claims for one exact version in a single operator snapshot
     /// under the supplied application fence.
@@ -1422,3 +1484,6 @@ pub use artifact_intent::{HistoryArchiveEncodedArtifactIntent, HistoryArchivePub
 
 mod cleanup;
 pub use cleanup::*;
+
+mod task;
+pub use task::{HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery};

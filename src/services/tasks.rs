@@ -850,6 +850,7 @@ fn task_kind_to_storage(kind: TaskKind) -> StorageTaskKind {
         TaskKind::SchemaValidation => StorageTaskKind::SchemaValidation,
         TaskKind::SchemaProfiling => StorageTaskKind::SchemaProfiling,
         TaskKind::HistoryExpiry => StorageTaskKind::HistoryExpiry,
+        TaskKind::ArchiveQuery => StorageTaskKind::ArchiveQuery,
     }
 }
 

@@ -2100,6 +2100,11 @@ mod allocation;
 mod claim_crash;
 
 #[cfg(feature = "integration-test-support")]
+mod retrieval;
+#[cfg(feature = "integration-test-support")]
+mod task;
+
+#[cfg(feature = "integration-test-support")]
 mod read_traffic;
 
 #[cfg(unix)]

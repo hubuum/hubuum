@@ -1813,6 +1813,7 @@ fn compatibility_completion_payload(kind: StorageTaskKind) -> StorageTaskComplet
     let output_expires_at =
         chrono::Utc::now() + chrono::Duration::try_hours(1).expect("valid duration");
     match kind {
+        StorageTaskKind::ArchiveQuery => panic!("archive requests require their captured output"),
         StorageTaskKind::HistoryExpiry => StorageTaskCompletionPayload::HistoryExpiry,
         StorageTaskKind::Import => StorageTaskCompletionPayload::Import,
         StorageTaskKind::Reindex => StorageTaskCompletionPayload::Reindex,

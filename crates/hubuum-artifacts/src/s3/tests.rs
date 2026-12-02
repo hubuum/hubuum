@@ -5,6 +5,7 @@ use crate::{
 };
 use aws_sdk_s3::types::{ObjectLockLegalHold, ObjectLockLegalHoldStatus, VersioningConfiguration};
 use rstest::rstest;
+mod live_retrieval;
 
 fn builder() -> S3ConfigBuilder {
     S3Config::builder(Destination::new(DestinationId::generate(), "unit-s3").unwrap())
@@ -341,6 +342,157 @@ async fn live_stale_conditional_state_cannot_reverse_abort() {
         store.save(&state, Some(&etag)).await,
         Err(ArtifactError::Conflict(_))
     ));
+}
+
+#[tokio::test]
+#[ignore = "requires pinned TLS S3 fixture"]
+async fn live_overwritten_block_reads_its_original_object_version() {
+    let store = fixture().await;
+    let manifest = sealed(&store, b"original!").await;
+    let reference = store
+        .publish(&verify(&store, &manifest).await.unwrap())
+        .await
+        .unwrap();
+    let state = store.load(manifest.identity()).await.unwrap().0;
+    let first = &state.blocks[0];
+    let admitted = store.published_retrieval(&reference).await.unwrap();
+    let bindings: Vec<_> = admitted
+        .blocks()
+        .map(|block| block.physical_identity())
+        .collect();
+    let directory = tempfile::tempdir().unwrap();
+    for (ordinal, block) in admitted.blocks().enumerate() {
+        std::fs::write(
+            directory.path().join(ordinal.to_string()),
+            block.ticket().encode().unwrap(),
+        )
+        .unwrap();
+    }
+    let replacement = store
+        .client
+        .put_object()
+        .bucket(&store.config.bucket)
+        .key(&first.key)
+        .body(ByteStream::from_static(b"replaced"))
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(replacement.version_id().unwrap(), first.version);
+    lifecycle("restart").await;
+    let reader = S3ArtifactStore::connect(fixture_config(
+        store.destination().clone(),
+        &store.config.bucket,
+        true,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        reader.published_manifest(&reference).await.unwrap(),
+        manifest.encode()
+    );
+    verify(&reader, &manifest).await.unwrap();
+    let reopened = reader.published_retrieval(&reference).await.unwrap();
+    assert_eq!(
+        reopened
+            .blocks()
+            .map(|block| block.physical_identity())
+            .collect::<Vec<_>>(),
+        bindings
+    );
+    let mut content = Vec::new();
+    for ordinal in 0..bindings.len() {
+        let encoded = std::fs::read(directory.path().join(ordinal.to_string())).unwrap();
+        let ticket = S3RetrievalTicket::decode(&encoded).unwrap();
+        let block = reopened.resume(&ticket).unwrap();
+        assert_eq!(
+            block.observe().await.unwrap(),
+            S3BlockAvailability::DirectlyReadable
+        );
+        content.extend(block.read_verified().await.unwrap());
+    }
+    assert_eq!(content, b"original!");
+}
+
+#[tokio::test]
+#[ignore = "requires pinned TLS S3 fixture"]
+async fn live_stored_ticket_rejects_a_rebound_version_with_identical_bytes() {
+    let store = fixture().await;
+    let manifest = sealed(&store, b"original").await;
+    let reference = verify_and_publish(&store, &manifest).await.unwrap();
+    let original = store.published_retrieval(&reference).await.unwrap();
+    let original_block = original.blocks().next().unwrap();
+    let ticket = S3RetrievalTicket::decode(&original_block.ticket().encode().unwrap()).unwrap();
+    let (mut state, etag) = store.load(reference.identity()).await.unwrap();
+    let block = &mut state.blocks[0];
+    let replacement = store
+        .client
+        .put_object()
+        .bucket(&store.config.bucket)
+        .key(&block.key)
+        .body(ByteStream::from_static(b"original"))
+        .send()
+        .await
+        .unwrap();
+    block.version = replacement.version_id().unwrap().to_owned();
+    store.save(&state, Some(&etag)).await.unwrap();
+    let rebound = store.published_retrieval(&reference).await.unwrap();
+    assert_ne!(
+        original_block.physical_identity(),
+        rebound.blocks().next().unwrap().physical_identity()
+    );
+    assert!(matches!(
+        rebound.resume(&ticket),
+        Err(ArtifactError::Conflict(_))
+    ));
+}
+
+enum IndexChange {
+    Length,
+    Digest,
+    Outside,
+    InvalidSuffix,
+    Missing,
+}
+
+#[rstest]
+#[case::different_length(IndexChange::Length)]
+#[case::different_digest(IndexChange::Digest)]
+#[case::outside_publication(IndexChange::Outside)]
+#[case::invalid_suffix(IndexChange::InvalidSuffix)]
+#[case::missing_block(IndexChange::Missing)]
+#[tokio::test]
+#[ignore = "requires pinned TLS S3 fixture"]
+async fn live_retrieval_rejects_a_changed_publication_index(#[case] change: IndexChange) {
+    let store = fixture().await;
+    let manifest = sealed(&store, b"original!").await;
+    let reference = verify_and_publish(&store, &manifest).await.unwrap();
+    let (mut state, etag) = store.load(reference.identity()).await.unwrap();
+    match change {
+        IndexChange::Length => state.blocks[0].bytes -= 1,
+        IndexChange::Digest => state.blocks[0].sha256 = [0; 32],
+        IndexChange::Outside => state.blocks[0].key = "other/private-key".into(),
+        IndexChange::InvalidSuffix => state.blocks[0].key.push_str("/other"),
+        IndexChange::Missing => {
+            state.blocks.pop();
+        }
+    }
+    store.save(&state, Some(&etag)).await.unwrap();
+    assert!(matches!(
+        store.published_retrieval(&reference).await,
+        Err(ArtifactError::Corrupt(_))
+    ));
+}
+
+#[rstest]
+#[case::matching(Some("v1"), true)]
+#[case::newer(Some("v2"), false)]
+#[case::missing(None, false)]
+#[case::null_version(Some("null"), false)]
+fn exact_object_read_requires_the_returned_version(
+    #[case] observed: Option<&str>,
+    #[case] valid: bool,
+) {
+    assert_eq!(require_version("v1", observed).is_ok(), valid);
 }
 
 #[tokio::test]

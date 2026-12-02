@@ -1,11 +1,21 @@
 use super::*;
 use hubuum_storage_core::artifacts::ArtifactReference;
 use hubuum_storage_core::{
+    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
+    HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState, TaskExplicitTarget,
+};
+use hubuum_storage_core::{
     HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
     HistoryArchiveLiveHandoff, HistoryArchiveRecoveryAttempt, HistoryArchiveRetainedHandoff,
     HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
 };
+use hubuum_storage_core::{
+    HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
+    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
+    HistoryArchiveRetrievalRequest,
+};
 use serde_json::json;
+mod retrieval;
 
 #[derive(Clone)]
 pub(super) struct RetainedPublication {
@@ -30,6 +40,7 @@ pub(super) struct MemoryHistoryArchive {
     historical: BTreeMap<(ResourceIdentity, VersionIdentity), BTreeSet<ArtifactReference>>,
     staging_bytes: usize,
     capture_reservations: BTreeMap<Uuid, usize>,
+    retrievals: retrieval::Reservations,
 }
 
 impl MemoryHistoryArchive {
@@ -64,6 +75,88 @@ impl MemoryHistoryArchive {
             .expect("fixture capture")
             .reserved_read_bytes()
     }
+}
+
+pub(super) fn capture_on_admission(
+    state: &mut MemoryState,
+    request: HistoryArchiveCaptureRequest,
+    task: Option<(TaskId, &StorageIdentityEvidence)>,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<HistoryArchiveCapture, StorageError> {
+    entry(state, permit)?;
+    let resource = request.selection().resource();
+    let catalog = state
+        .history_archive
+        .catalogs
+        .get(&resource)
+        .cloned()
+        .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
+    let input = select(state, request.selection(), &mut 0)?;
+    let now = Utc::now();
+    let capture =
+        HistoryArchiveCapture::capture(request, &catalog, permit.application(), input, now)?
+            .bind_execution(permit)?;
+    let capture = match task {
+        Some((id, evidence)) => capture.bind_task(id, evidence)?,
+        None => capture,
+    };
+    let expired: Vec<_> = state
+        .history_archive
+        .captures
+        .iter()
+        .filter(|(id, c)| {
+            c.available_until() <= now
+                && !state
+                    .history_archive
+                    .claims
+                    .values()
+                    .any(|claim| claim.manifest().capture() == **id)
+        })
+        .take(16)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in expired {
+        if let Some(old) = state.history_archive.captures.remove(&id) {
+            state.history_archive.retrievals.reclaim(id);
+            if let Some(descriptor) = old.archive() {
+                let identity = descriptor.identity();
+                state
+                    .history_archive
+                    .historical
+                    .entry((identity.resource(), identity.version()))
+                    .or_default()
+                    .insert(descriptor.location().clone());
+            }
+            state.history_archive.staging_bytes -= state
+                .history_archive
+                .capture_reservations
+                .remove(&old.id())
+                .expect("capture reservation");
+        }
+    }
+    let bytes = state.history_archive.staging_bytes;
+    let capture_bytes =
+        history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
+    if state.history_archive.captures.len() >= HISTORY_ARCHIVE_MAX_CAPTURES
+        || bytes + capture_bytes > HISTORY_ARCHIVE_STAGING_BYTES
+    {
+        return Err(capture.staging_budget_error());
+    }
+    if state.history_archive.captures.contains_key(&capture.id()) {
+        return Err(StorageError::conflict(
+            "Archive capture identity already exists",
+        ));
+    }
+    state.history_archive.staging_bytes += capture_bytes;
+    state
+        .history_archive
+        .capture_reservations
+        .insert(capture.id(), capture_bytes);
+    state
+        .history_archive
+        .captures
+        .insert(capture.id(), capture.clone());
+    Ok(capture)
 }
 
 fn entry(state: &MemoryState, permit: &HistoryArchiveExecutionPermit) -> Result<(), StorageError> {
@@ -399,8 +492,48 @@ fn verify_handoff_source(
     Ok(())
 }
 
+impl MemoryState {
+    pub(super) fn withdraw_cancelled_archive_task(&mut self, id: TaskId) {
+        if let Ok(identity) = self.task_identity(id) {
+            let capture = Uuid::from_bytes(*identity.as_bytes());
+            if self
+                .history_archive
+                .captures
+                .get(&capture)
+                .is_some_and(|pin| pin.task_id() == Some(id))
+            {
+                self.history_archive.retrievals.withdraw(capture);
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl HistoryArchiveStorage for MemoryStorage {
+    async fn admit_history_archive_task(
+        &self,
+        admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<StorageTaskSubmissionOutcome, StorageError> {
+        let mut guard = self.state.write_history_archive(permit).await?;
+        entry(&guard, permit)?;
+        let mut state = guard.clone();
+        let (task, capture) = admission.into_parts();
+        match state.create_task_on(task, Some((capture, permit))) {
+            Ok(outcome) => {
+                *guard = state;
+                Ok(outcome)
+            }
+            Err(error) => {
+                // A staging rejection is issued after bounded expiry cleanup and
+                // before inserting the new pin. Commit only that archive state.
+                if error.history_archive_budget_evidence().is_some() {
+                    guard.history_archive = state.history_archive;
+                }
+                Err(error)
+            }
+        }
+    }
     async fn history_archive_rewrite_inventory(
         &self,
         targets: &HistoryArchiveRewriteTargets,
@@ -412,6 +545,173 @@ impl HistoryArchiveStorage for MemoryStorage {
             scan.record(copy_history(&state, target, fence)?)?;
         }
         scan.finish()
+    }
+
+    async fn resume_history_archive_retrieval(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        access: HistoryArchiveRetrievalAccess,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalSnapshot>, StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        let archive = &state.history_archive;
+        let Some(capture) = archive
+            .captures
+            .get(&id)
+            .filter(|c| c.principal() == principal)
+        else {
+            return Ok(None);
+        };
+        let now = Utc::now();
+        let task_collection = if let Some(task_id) = capture.task_id() {
+            let Some(task) = state.tasks.get(&task_id.id()).filter(|task| {
+                task.kind == StorageTaskKind::ArchiveQuery
+                    && task.deleted_at.is_none()
+                    && task.control.cancellation().is_none()
+                    && !matches!(
+                        task.status,
+                        StorageTaskStatus::Cancelled | StorageTaskStatus::Failed
+                    )
+                    && state.task_outputs_visible(task_id)
+                    && state.task_admission_claimable(task)
+            }) else {
+                return Ok(None);
+            };
+            let evidence = state
+                .logical_identities
+                .record(StorageIdentityTarget::Task(task_id))?;
+            if !capture.matches_task(task_id, &evidence) {
+                return Ok(None);
+            }
+            let Some(TaskExplicitTarget::Collection { collection_id }) =
+                task.metadata.as_ref().and_then(|m| m.details().target())
+            else {
+                return Ok(None);
+            };
+            Some(collection_id)
+        } else {
+            None
+        };
+        let enrolled =
+            archive
+                .retrievals
+                .subscription_state(capture, permit.application().fence(), now)?;
+        let Some(readiness) =
+            enrolled.or(task_collection.map(|_| HistoryArchiveRetrievalState::Preparing))
+        else {
+            return Ok(None);
+        };
+        if expiry_pending(&state, capture.selection().resource()) {
+            return Err(StorageError::unavailable("Archive source unavailable"));
+        }
+        let capture = state
+            .history_archive
+            .captures
+            .get_mut(&id)
+            .expect("capture under lock");
+        let readiness = if access == HistoryArchiveRetrievalAccess::Withdraw {
+            HistoryArchiveRetrievalState::Withdrawn
+        } else {
+            readiness
+        };
+        let snapshot = |capture: &HistoryArchiveCapture| match task_collection {
+            Some(collection) => HistoryArchiveRetrievalSnapshot::from_task(
+                capture.clone(),
+                id,
+                principal,
+                collection,
+                readiness,
+                permit,
+                now,
+            ),
+            None => HistoryArchiveRetrievalSnapshot::from_subscription(
+                capture.clone(),
+                id,
+                principal,
+                readiness,
+                permit,
+                now,
+            ),
+        };
+        let observed = snapshot(capture)?;
+        if access == HistoryArchiveRetrievalAccess::Withdraw {
+            state.history_archive.retrievals.withdraw(id);
+        } else if access == HistoryArchiveRetrievalAccess::ReserveRead
+            && observed.preparation_until().is_some()
+            && capture.archive().is_some()
+            && capture.coverage(now) == HistoryArchiveCoverageState::Complete
+        {
+            capture.reserve(HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as u64, now)?;
+            return Ok(Some(snapshot(capture)?));
+        }
+        Ok(Some(observed))
+    }
+
+    async fn claim_history_archive_retrieval_poll(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        state.history_archive.retrievals.claim(permit, Utc::now())
+    }
+    async fn record_history_archive_retrieval_observation(
+        &self,
+        poll: &HistoryArchiveRetrievalPoll,
+        observation: HistoryArchiveRetrievalObservation,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        state
+            .history_archive
+            .retrievals
+            .record(poll, observation, permit, Utc::now())
+    }
+    async fn withdraw_history_archive_retrieval(
+        &self,
+        capture: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        let original = state
+            .history_archive
+            .captures
+            .get(&capture)
+            .filter(|original| original.principal() == principal)
+            .ok_or_else(|| StorageError::not_found("Archive retrieval capture unavailable"))?;
+        original.validate_execution(permit)?;
+        state.history_archive.retrievals.withdraw(capture);
+        Ok(())
+    }
+
+    async fn reserve_history_archive_retrieval(
+        &self,
+        request: &HistoryArchiveRetrievalRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveRetrievalAdmission, StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        let capture = state
+            .history_archive
+            .captures
+            .get(&request.capture())
+            .filter(|capture| capture.principal() == request.principal())
+            .ok_or_else(|| StorageError::not_found("Archive retrieval capture unavailable"))?;
+        request.validate_capture(capture, permit, Utc::now())?;
+        if expiry_pending(&state, capture.selection().resource()) {
+            return Err(StorageError::conflict(
+                "Archive retrieval admission changed",
+            ));
+        }
+        state
+            .history_archive
+            .retrievals
+            .reserve(request, permit.application().fence())
     }
 
     async fn history_archive_copy_history(
@@ -789,70 +1089,7 @@ impl HistoryArchiveStorage for MemoryStorage {
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<HistoryArchiveCapture, StorageError> {
         let mut state = self.state.write_history_archive(permit).await?;
-        entry(&state, permit)?;
-        let resource = request.selection().resource();
-        let catalog = state
-            .history_archive
-            .catalogs
-            .get(&resource)
-            .cloned()
-            .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
-        let input = select(&state, request.selection(), &mut 0)?;
-        let now = Utc::now();
-        let capture =
-            HistoryArchiveCapture::capture(request, &catalog, permit.application(), input, now)?
-                .bind_execution(permit)?;
-        let expired: Vec<_> = state
-            .history_archive
-            .captures
-            .iter()
-            .filter(|(id, c)| {
-                c.available_until() <= now
-                    && !state
-                        .history_archive
-                        .claims
-                        .values()
-                        .any(|claim| claim.manifest().capture() == **id)
-            })
-            .take(16)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in expired {
-            if let Some(old) = state.history_archive.captures.remove(&id) {
-                if let Some(descriptor) = old.archive() {
-                    let identity = descriptor.identity();
-                    state
-                        .history_archive
-                        .historical
-                        .entry((identity.resource(), identity.version()))
-                        .or_default()
-                        .insert(descriptor.location().clone());
-                }
-                state.history_archive.staging_bytes -= state
-                    .history_archive
-                    .capture_reservations
-                    .remove(&old.id())
-                    .expect("capture reservation");
-            }
-        }
-        let bytes = state.history_archive.staging_bytes;
-        let capture_bytes =
-            history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
-        if state.history_archive.captures.len() >= HISTORY_ARCHIVE_MAX_CAPTURES
-            || bytes + capture_bytes > HISTORY_ARCHIVE_STAGING_BYTES
-        {
-            return Err(capture.staging_budget_error());
-        }
-        state.history_archive.staging_bytes += capture_bytes;
-        state
-            .history_archive
-            .capture_reservations
-            .insert(capture.id(), capture_bytes);
-        state
-            .history_archive
-            .captures
-            .insert(capture.id(), capture.clone());
-        Ok(capture)
+        capture_on_admission(&mut state, request, None, permit)
     }
     async fn history_archive_capture(
         &self,
@@ -893,5 +1130,149 @@ impl HistoryArchiveStorage for MemoryStorage {
         capture.validate_execution(permit)?;
         capture.reserve(bytes, Utc::now())?;
         Ok(capture.clone())
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use chrono::Duration;
+    use hubuum_storage_core::{
+        HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery, TaskOutputMetadata,
+    };
+    use hubuum_task_core::IdempotencyKey;
+
+    #[tokio::test]
+    async fn rejected_archive_task_commits_only_expired_staging_and_can_retry() {
+        let storage = MemoryStorage::new();
+        let actor = PrincipalId::new(1).unwrap();
+        let collection = storage
+            .create_collection(
+                StorageCollectionCreate::new(
+                    "archive staging",
+                    "x".repeat(24 * 1024),
+                    GroupId::new(1).unwrap(),
+                    None,
+                ),
+                &EventContext::system(),
+            )
+            .await
+            .unwrap()
+            .into_value()
+            .id();
+        let Some(StorageIdentitySubject::Principal { identity }) = storage
+            .resolve_logical_identity(StorageIdentityTarget::Principal(actor))
+            .await
+            .unwrap()
+            .subject()
+        else {
+            panic!("seeded actor must have a stable principal identity");
+        };
+        let principal = identity.known_identity().unwrap();
+        let resource = storage
+            .resolve_logical_identity(StorageIdentityTarget::Resource {
+                kind: StorageIdentityResourceKind::Collection,
+                id: collection.into(),
+            })
+            .await
+            .unwrap()
+            .subject()
+            .and_then(StorageIdentitySubject::record_identity)
+            .unwrap()
+            .resource();
+        let registration = storage.register_runtime().await.unwrap();
+        let application = storage
+            .capture_application_execution(Some(registration.owner()))
+            .await
+            .unwrap();
+        let owner = storage
+            .run_in_scope(
+                StorageExecutionScope::default().with_application_access(application.clone()),
+                storage.admit_history_archive_execution(),
+            )
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let point = HistoryArchivePoint::AsOf { at: now };
+        let selection = HistoryArchiveSelection::new(
+            StorageBackupHistorySection::CollectionHistory,
+            resource,
+            point.clone(),
+        );
+        let catalog = HistoryArchiveCatalog::empty(resource);
+        let request = |when| {
+            HistoryArchiveCaptureRequest::new(
+                principal,
+                selection.clone(),
+                catalog.generation(),
+                when + Duration::hours(1),
+            )
+        };
+        // Represent the actual 1-GiB quota with fixture charges, avoiding a GiB of payloads.
+        {
+            let mut state = storage.state.write_control().await;
+            let archive = &mut state.history_archive;
+            let live = std::iter::repeat_n((now, 4 * 1024 * 1024), 255)
+                .chain([(now, 4 * 1024 * 1024 - 32 * 1024)]);
+            let expired = std::iter::repeat_n((now - Duration::hours(2), 1024), 32);
+            for (when, bytes) in live.chain(expired) {
+                let pin = HistoryArchiveCapture::capture(
+                    request(when),
+                    &catalog,
+                    &application,
+                    HistoryArchiveInput::Unavailable,
+                    when,
+                )
+                .unwrap();
+                archive.capture_reservations.insert(pin.id(), bytes);
+                archive.staging_bytes += bytes;
+                archive.captures.insert(pin.id(), pin);
+            }
+            assert_eq!(archive.staging_bytes, HISTORY_ARCHIVE_STAGING_BYTES);
+        }
+        let payload =
+            serde_json::to_value(HistoryArchiveTaskQuery::new(collection, point)).unwrap();
+        let digest = hubuum_domain::canonical_json_sha256(&payload).unwrap();
+        let submission =
+            StorageTaskCreateRequest::builder(StorageTaskKind::ArchiveQuery, actor, payload, 1)
+                .idempotency_key(Some(IdempotencyKey::new("retry-staging").unwrap()))
+                .request_hash(Some(digest))
+                .metadata(Some(
+                    StorageTaskMetadata::new(TaskMetadataDetails::ArchiveQuery {
+                        target: Some(TaskExplicitTarget::Collection {
+                            collection_id: collection,
+                        }),
+                        output: TaskOutputMetadata::NotProduced,
+                    })
+                    .unwrap(),
+                ))
+                .try_build()
+                .unwrap();
+        let submit = || {
+            storage.run_in_scope(
+                owner.permit().execution_scope().clone(),
+                storage.admit_history_archive_task(
+                    HistoryArchiveTaskAdmission::new(submission.clone(), request(now)).unwrap(),
+                    owner.permit(),
+                ),
+            )
+        };
+        let error = submit().await.unwrap_err();
+        assert!(
+            error.history_archive_budget_evidence().is_some(),
+            "{error:?}"
+        );
+        let state = storage.state.read_control().await;
+        assert!(state.tasks.is_empty());
+        assert_eq!(state.history_archive.captures.len(), 272);
+        assert_eq!(
+            state.history_archive.staging_bytes,
+            HISTORY_ARCHIVE_STAGING_BYTES - 16 * 1024
+        );
+        drop(state);
+        assert!(matches!(
+            submit().await.unwrap(),
+            StorageTaskSubmissionOutcome::CreatedReady(_)
+        ));
     }
 }

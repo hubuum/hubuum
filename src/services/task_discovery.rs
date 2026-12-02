@@ -9,6 +9,9 @@ pub(super) fn capture(
     payload: &Value,
 ) -> Result<StorageTaskMetadata, ApiError> {
     let data = match kind {
+        StorageTaskKind::ArchiveQuery => {
+            json!({"kind":"archive_query","target":{"type":"collection","collection_id":payload["collection_id"]},"output":{"state":"not_produced"}})
+        }
         StorageTaskKind::HistoryExpiry => json!({"kind":"history_expiry"}),
         StorageTaskKind::Import => json!({
             "kind": "import", "dry_run": payload["dry_run"].as_bool().unwrap_or(false),

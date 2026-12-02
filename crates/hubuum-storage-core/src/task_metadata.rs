@@ -117,6 +117,11 @@ impl TaskOutputMetadata {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TaskMetadataDetails {
+    ArchiveQuery {
+        target: Option<TaskExplicitTarget>,
+        #[serde(default)]
+        output: TaskOutputMetadata,
+    },
     HistoryExpiry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recovery_batch: Option<uuid::Uuid>,
@@ -170,6 +175,7 @@ impl TaskMetadataDetails {
     #[must_use]
     pub const fn kind(&self) -> StorageTaskKind {
         match self {
+            Self::ArchiveQuery { .. } => StorageTaskKind::ArchiveQuery,
             Self::HistoryExpiry { .. } => StorageTaskKind::HistoryExpiry,
             Self::Import { .. } => StorageTaskKind::Import,
             Self::Export { .. } => StorageTaskKind::Export,
@@ -188,14 +194,17 @@ impl TaskMetadataDetails {
             | Self::Reindex { class_id, .. } => {
                 class_id.map(|class_id| TaskExplicitTarget::Class { class_id })
             }
-            Self::Export { target, .. } | Self::RemoteCall { target, .. } => *target,
+            Self::ArchiveQuery { target, .. }
+            | Self::Export { target, .. }
+            | Self::RemoteCall { target, .. } => *target,
             _ => None,
         }
     }
     #[must_use]
     pub const fn output(&self) -> Option<&TaskOutputMetadata> {
         match self {
-            Self::SchemaProfiling { output, .. }
+            Self::ArchiveQuery { output, .. }
+            | Self::SchemaProfiling { output, .. }
             | Self::Export { output, .. }
             | Self::Backup { output, .. } => Some(output),
             _ => None,
@@ -267,6 +276,10 @@ impl StorageTaskMetadata {
                 class_id: None,
                 computation_revision: None,
             },
+            StorageTaskKind::ArchiveQuery => TaskMetadataDetails::ArchiveQuery {
+                target: None,
+                output: TaskOutputMetadata::Unknown,
+            },
             StorageTaskKind::HistoryExpiry => TaskMetadataDetails::HistoryExpiry {
                 recovery_batch: None,
                 admission_scope: None,
@@ -281,6 +294,12 @@ impl StorageTaskMetadata {
 
     pub fn new(data: TaskMetadataDetails) -> Result<Self, StorageValidationError> {
         match &data {
+            TaskMetadataDetails::ArchiveQuery {
+                target: Some(target),
+                ..
+            } if !matches!(target, TaskExplicitTarget::Collection { .. }) => {
+                return Err(invalid("Archive query target must be a collection"));
+            }
             TaskMetadataDetails::HistoryExpiry {
                 recovery_batch: Some(batch),
                 ..

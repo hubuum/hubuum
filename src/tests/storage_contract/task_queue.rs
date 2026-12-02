@@ -253,6 +253,7 @@ async fn every_available_storage_backend_supplies_enabled_task_state_machines() 
                 | StorageTaskKind::Reindex
                 | StorageTaskKind::RemoteCall
                 | StorageTaskKind::SchemaValidation
+                | StorageTaskKind::ArchiveQuery
                 | StorageTaskKind::HistoryExpiry => {}
             }
         }
@@ -329,7 +330,11 @@ async fn every_available_storage_backend_supplies_enabled_task_state_machines() 
             .expect("the rejected completion claim should remain valid");
 
         let mut failure_fixture_ids = Vec::new();
-        for task_kind in StorageTaskKind::ALL {
+        // Archive tasks require an atomic source capture, exercised by history_archive::task.
+        for task_kind in StorageTaskKind::ALL
+            .into_iter()
+            .filter(|kind| *kind != StorageTaskKind::ArchiveQuery)
+        {
             let task = backend
                 .create_task(
                     StorageTaskCreateRequest::builder(
