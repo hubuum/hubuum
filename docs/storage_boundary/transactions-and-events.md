@@ -563,8 +563,12 @@ A worker that loses its lease cannot overwrite a newer observation. The
 physical reservation survives withdrawal and polling-budget exhaustion.
 
 `HistoryArchiveStorage::resume_history_archive_retrieval` selects the principal's
-active attachment under a newly registered reader. It checks the capture's source
-and history fences, withdrawal, and the earliest observed temporary-copy cutoff.
+attachment or retained withdrawal under a newly registered reader. It checks the
+capture's source and history fences and the earliest observed temporary-copy
+cutoff. A fresh-session withdrawal locks the same capture, releases its consumer
+slots once, and preserves other captures, the physical attempt and its bytes.
+Repeated cancellation returns the retained withdrawn state. Prepared data requires
+an active subscription at release.
 A readable request reserves 16 MiB against its original cumulative budget before
 issuing a segment read. A status inspection consumes no provider-read budget.
 

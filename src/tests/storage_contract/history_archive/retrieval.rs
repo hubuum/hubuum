@@ -605,7 +605,7 @@ async fn resumed_consumer_observes_pending_or_unreadable_blocks_without_issuing_
 }
 
 #[actix_web::test]
-async fn withdrawn_consumer_cannot_reopen_its_shared_version() {
+async fn withdrawn_consumer_observes_cancellation_without_reading_shared_bytes() {
     with_overflow_backend(async |ctx| {
         let (source, point) = published(ctx).await;
         let query = ctx.query(point).await;
@@ -621,7 +621,12 @@ async fn withdrawn_consumer_cannot_reopen_its_shared_version() {
         assert!(matches!(
             HistoryArchiveQuery::resume_retrieval(&context, &ctx.subject, None, query.id(), owner)
                 .await,
-            Err(ApiError::NotFound(_))
+            Ok(
+                crate::services::archive::HistoryArchiveResumption::Observed {
+                    state: HistoryArchiveRetrievalState::Withdrawn,
+                    ..
+                }
+            )
         ));
         ctx.storage.unregister_runtime(runtime).await.unwrap();
     })
@@ -763,6 +768,234 @@ async fn prepared_resumed_bytes_require_live_access_before_release(#[case] withd
             (true, Err(ApiError::NotFound(_))) | (false, Err(ApiError::Forbidden(_)))
         ));
         ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[actix_web::test]
+async fn a_new_login_can_repeat_cancellation_without_disturbing_a_shared_consumer() {
+    use crate::services::archive::HistoryArchiveResumption;
+    with_overflow_backend(async |ctx| {
+        let (source, point) = published(ctx).await;
+        let first = ctx.query(point.clone()).await;
+        let other = owner_user(&ctx.storage, &ctx.fixture).await;
+        let other_subject = ctx
+            .storage
+            .get_authentication_identity(other.principal_id)
+            .await
+            .unwrap()
+            .into_parts()
+            .0;
+        let HistoryArchiveAdmission::Captured(second) = HistoryArchiveQuery::capture(
+            &ctx.context,
+            &other_subject,
+            None,
+            HistoryArchiveRequest::collection(
+                ctx.fixture.collection.id(),
+                point,
+                Utc::now() + TimeDelta::days(1),
+            ),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a second consumer");
+        };
+        let binding = block(&source, b"shared-cancel");
+        let attempt = first
+            .reserve_retrieval(&ctx.context, &ctx.subject, None, binding.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            second
+                .reserve_retrieval(&ctx.context, &other_subject, None, binding)
+                .await
+                .unwrap(),
+            HistoryArchiveRetrievalAdmission::Joined(attempt.id())
+        );
+        let first_id = first.id();
+        let second_id = second.id();
+        drop((first, second));
+        ctx.storage
+            .unregister_runtime(ctx.registration.take().unwrap())
+            .await
+            .unwrap();
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        let user = ctx
+            .storage
+            .get_authentication_identity(ctx.user.principal_id)
+            .await
+            .unwrap()
+            .into_parts()
+            .0;
+        let cancel =
+            || HistoryArchiveQuery::cancel_retrieval(&context, &user, None, first_id, &owner);
+        let (first_reply, retry) = tokio::join!(cancel(), cancel());
+        first_reply.unwrap();
+        retry.unwrap();
+        let storage = storage_handle(&context);
+        let permit = owner.permit();
+        let cancelled = storage
+            .run_in_scope(
+                permit
+                    .reenter_scope(&storage.current_execution_scope())
+                    .unwrap(),
+                storage.resume_history_archive_retrieval(
+                    first_id,
+                    ctx.principal,
+                    HistoryArchiveRetrievalAccess::Inspect,
+                    permit,
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cancelled.state(), HistoryArchiveRetrievalState::Withdrawn);
+        assert_eq!(cancelled.capture().reserved_read_bytes(), 0);
+        let observed =
+            crate::services::archive::reconcile_archive_retrieval(&storage, permit, async |poll| {
+                assert_eq!(poll.attempt(), attempt.id());
+                Ok(HistoryArchiveRetrievalObservation::Direct)
+            })
+            .await
+            .unwrap();
+        assert_eq!(observed, Some(HistoryArchiveRetrievalObservation::Direct));
+        let HistoryArchiveResumption::Read(read) =
+            HistoryArchiveQuery::resume_retrieval(&context, &other_subject, None, second_id, owner)
+                .await
+                .unwrap()
+        else {
+            panic!("surviving consumer lost its retrieval");
+        };
+        assert_eq!(
+            read.access(&context, &other_subject, None)
+                .await
+                .unwrap()
+                .row()
+                .unwrap()
+                .collection()
+                .id(),
+            ctx.fixture.collection.id()
+        );
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+        delete_backend_user(&ctx.storage, other).await;
+    })
+    .await;
+}
+
+#[rstest]
+#[case::different_owner(false)]
+#[case::permission_revoked(true)]
+#[actix_web::test]
+async fn an_unauthorized_new_login_cannot_detach_a_pending_retrieval(#[case] revoked: bool) {
+    with_overflow_backend(async |ctx| {
+        let (source, point) = published(ctx).await;
+        let query = ctx.query(point).await;
+        query
+            .reserve_retrieval(
+                &ctx.context,
+                &ctx.subject,
+                None,
+                block(&source, b"unchanged"),
+            )
+            .await
+            .unwrap();
+        let other = owner_user(&ctx.storage, &ctx.fixture).await;
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        let actor = if revoked {
+            context.replace_permission_backend(Arc::new(MockTreetopBackend::new()));
+            ctx.user.principal_id
+        } else {
+            other.principal_id
+        };
+        let subject = ctx
+            .storage
+            .get_authentication_identity(actor)
+            .await
+            .unwrap()
+            .into_parts()
+            .0;
+        let result =
+            HistoryArchiveQuery::cancel_retrieval(&context, &subject, None, query.id(), &owner)
+                .await;
+        assert!(matches!(
+            (revoked, result),
+            (true, Err(ApiError::Forbidden(_))) | (false, Err(ApiError::NotFound(_)))
+        ));
+        let original = ctx
+            .with_archive(ctx.storage.resume_history_archive_retrieval(
+                query.id(),
+                ctx.principal,
+                HistoryArchiveRetrievalAccess::Inspect,
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(original.state(), HistoryArchiveRetrievalState::Waiting);
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+        delete_backend_user(&ctx.storage, other).await;
+    })
+    .await;
+}
+
+#[actix_web::test]
+async fn cancelling_from_a_new_login_fences_a_prepared_original_read() {
+    with_overflow_backend(async |ctx| {
+        let (source, point) = published(ctx).await;
+        let query = ctx.query(point).await;
+        let id = query.id();
+        query
+            .reserve_retrieval(
+                &ctx.context,
+                &ctx.subject,
+                None,
+                block(&source, b"prepared"),
+            )
+            .await
+            .unwrap();
+        record_for_consumer(ctx, HistoryArchiveRetrievalObservation::Direct).await;
+        let read = query
+            .execute(&ctx.context, &ctx.subject, None)
+            .await
+            .unwrap();
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        HistoryArchiveQuery::cancel_retrieval(&context, &ctx.subject, None, id, &owner)
+            .await
+            .unwrap();
+        assert!(matches!(
+            read.access(&ctx.context, &ctx.subject, None).await,
+            Err(ApiError::NotFound(_))
+        ));
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[actix_web::test]
+async fn the_original_handle_waits_for_its_pending_provider_without_reserving_a_read() {
+    with_overflow_backend(async |ctx| {
+        let (source, point) = published(ctx).await;
+        let query = ctx.query(point).await;
+        let id = query.id();
+        query
+            .reserve_retrieval(&ctx.context, &ctx.subject, None, block(&source, b"pending"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            query.execute(&ctx.context, &ctx.subject, None).await,
+            Err(ApiError::ServiceUnavailable(_))
+        ));
+        let pending = ctx
+            .with_archive(ctx.storage.resume_history_archive_retrieval(
+                id,
+                ctx.principal,
+                HistoryArchiveRetrievalAccess::Inspect,
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.capture().reserved_read_bytes(), 0);
     })
     .await;
 }

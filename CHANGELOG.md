@@ -30,7 +30,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `record_history_archive_retrieval_observation` to resume provider checks
   after restart and retain the provider's temporary-copy deadline. Implement
   `resume_history_archive_retrieval` so a newly authorized reader can reopen
-  an active subscription within its original read budget and source lifetime. Apply migration
+  a subscription within its original read budget and source lifetime. Handle
+  fresh-session `Withdraw` and retain the owner's `Withdrawn` state for retries
+  until capture reclamation. Fence prepared reads after cancellation. Apply migration
   `2026-12-02-000001_archive_retrieval` and refresh runtime grants before
   deploying the matching server. Downgrade requires resolving outstanding
   physical retrieval obligations. AWS cold retrieval remains disabled.

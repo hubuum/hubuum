@@ -446,7 +446,7 @@ impl HistoryArchiveStorage for MemoryStorage {
         let Some(readiness) =
             archive
                 .retrievals
-                .attached_state(capture, permit.application().fence(), now)?
+                .subscription_state(capture, permit.application().fence(), now)?
         else {
             return Ok(None);
         };
@@ -458,7 +458,12 @@ impl HistoryArchiveStorage for MemoryStorage {
             .captures
             .get_mut(&id)
             .expect("capture under lock");
-        let mut snapshot = HistoryArchiveRetrievalSnapshot::from_attached_capture(
+        let readiness = if access == HistoryArchiveRetrievalAccess::Withdraw {
+            HistoryArchiveRetrievalState::Withdrawn
+        } else {
+            readiness
+        };
+        let mut snapshot = HistoryArchiveRetrievalSnapshot::from_subscription(
             capture.clone(),
             id,
             principal,
@@ -466,6 +471,10 @@ impl HistoryArchiveStorage for MemoryStorage {
             permit,
             now,
         )?;
+        if access == HistoryArchiveRetrievalAccess::Withdraw {
+            state.history_archive.retrievals.withdraw(id);
+            return Ok(Some(snapshot));
+        }
         if access == HistoryArchiveRetrievalAccess::ReserveRead
             && matches!(
                 snapshot.state(),
@@ -473,7 +482,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             )
         {
             capture.reserve(HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as u64, now)?;
-            snapshot = HistoryArchiveRetrievalSnapshot::from_attached_capture(
+            snapshot = HistoryArchiveRetrievalSnapshot::from_subscription(
                 capture.clone(),
                 id,
                 principal,

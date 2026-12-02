@@ -243,16 +243,22 @@ REVOKE ALL ON FUNCTION public.hubuum_history_archive_record_retrieval_observatio
 CREATE FUNCTION public.hubuum_history_archive_resume_retrieval(
     parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
     image uuid, deletion bigint, history bigint, generation bigint, deadline timestamptz,
-    capture uuid, actor uuid, reserve_read boolean)
-RETURNS TABLE(material jsonb, observations jsonb, observed_at timestamptz, budget_limited boolean)
+    capture uuid, actor uuid, access_mode text)
+RETURNS TABLE(material jsonb, observations jsonb, observed_at timestamptz, budget_limited boolean, withdrawn boolean)
 LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $resume$
 DECLARE original jsonb; cutoff timestamptz; can_read boolean; bindings_match boolean; consumed bigint; checked_at timestamptz;
 BEGIN
     IF hubuum_control.archive_retrieval_poll_worker(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
         RAISE EXCEPTION 'Archive reader is unavailable' USING ERRCODE='55000';
     END IF;
-    SELECT c.material,c.expires_at INTO original,cutoff FROM hubuum_control.history_archive_captures c
-        WHERE c.id=capture AND c.principal=actor AND NOT c.retrieval_withdrawn FOR UPDATE;
+    IF access_mode NOT IN ('inspect','reserve_read','withdraw') THEN
+        RAISE EXCEPTION 'Invalid archive retrieval access mode' USING ERRCODE='22023';
+    END IF;
+    SELECT c.material,c.expires_at,c.retrieval_withdrawn INTO original,cutoff,withdrawn
+        FROM hubuum_control.history_archive_captures c
+        WHERE c.id=capture AND c.principal=actor AND (c.retrieval_withdrawn OR EXISTS (
+            SELECT 1 FROM hubuum_control.archive_retrieval_consumers sub WHERE sub.capture_id=c.id))
+        FOR UPDATE OF c;
     IF NOT FOUND THEN RETURN; END IF;
     checked_at := clock_timestamp();
     IF deadline <= checked_at OR (original #>> '{fence,incarnation}')::uuid IS DISTINCT FROM image
@@ -261,6 +267,14 @@ BEGIN
         OR (original #>> '{execution,generation}')::bigint IS DISTINCT FROM generation
         OR public.hubuum_history_archive_resource_available((original #>> '{selection,resource}')::uuid) IS NOT TRUE THEN
         RAISE EXCEPTION 'Archive source unavailable' USING ERRCODE='55000';
+    END IF;
+    observed_at := checked_at;
+    material := original;
+    budget_limited := false;
+    IF withdrawn THEN
+        observations := '[]'::jsonb;
+        RETURN NEXT;
+        RETURN;
     END IF;
     -- At most two groups per observation kind, regardless of block count.
     SELECT jsonb_agg(jsonb_build_object('kind',g.kind,'until',g.until,'exhausted',g.exhausted)),
@@ -277,10 +291,11 @@ BEGIN
         ) g;
     IF observations IS NULL THEN RETURN; END IF;
     IF bindings_match IS NOT TRUE THEN RAISE EXCEPTION 'Archive retrieval subscription changed' USING ERRCODE='55000'; END IF;
-    observed_at := checked_at;
-    material := original;
-    budget_limited := false;
-    IF reserve_read AND can_read AND checked_at<cutoff THEN
+    IF access_mode='withdraw' THEN
+        UPDATE hubuum_control.history_archive_captures SET retrieval_withdrawn=true WHERE id=capture;
+        withdrawn := true;
+        observations := '[]'::jsonb;
+    ELSIF access_mode='reserve_read' AND can_read AND checked_at<cutoff THEN
         consumed := (original->>'reserved_read_bytes')::bigint;
         IF consumed+16777216>67108864 THEN budget_limited := true;
         ELSE
@@ -291,4 +306,4 @@ BEGIN
     END IF;
     RETURN NEXT;
 END $resume$;
-REVOKE ALL ON FUNCTION public.hubuum_history_archive_resume_retrieval(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.hubuum_history_archive_resume_retrieval(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,text) FROM PUBLIC;

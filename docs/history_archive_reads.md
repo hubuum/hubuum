@@ -41,9 +41,12 @@ A retrieval subscription belongs to the logical principal and capture UUID.
 A newly registered reader can use that UUID after the original handle is gone.
 It checks the original application image, deletion and history revisions,
 active subscription, and source availability. The service checks both current
-and captured collection permissions before disclosing progress. Withdrawal
-removes the subscription. A different principal sees the same response as for
-an unknown UUID.
+and captured collection permissions before disclosing progress or cancelling
+the request. An authorized new login can repeat cancellation after losing the
+reply and inspect the withdrawn state until the capture is reclaimed. Other
+consumers keep their subscriptions. A different principal sees the same response
+as for an unknown UUID. A pending or withdrawn subscription also fences reads
+through the original handle, including a row prepared before cancellation.
 
 Pending, missing, corrupt and expired temporary copies have distinct internal
 outcomes. Once every attached block is readable, the service reserves 16 MiB

@@ -15,6 +15,8 @@ use super::{
 pub enum HistoryArchiveRetrievalAccess {
     Inspect,
     ReserveRead,
+    /// Detach this consumer and retain its cancellation until capture reclamation.
+    Withdraw,
 }
 
 pub const HISTORY_ARCHIVE_READ_ATTEMPT_BYTES: usize = 16 * 1024 * 1024;
@@ -23,13 +25,17 @@ pub const HISTORY_ARCHIVE_READ_ATTEMPT_BYTES: usize = 16 * 1024 * 1024;
 /// still requires an integrity-checked segment read before a row exists.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HistoryArchiveRetrievalState {
-    Readable { until: Option<DateTime<Utc>> },
+    Readable {
+        until: Option<DateTime<Utc>>,
+    },
     Waiting,
     Unavailable,
     TemporaryCopyExpired,
     Missing,
     Corrupt,
     SourceExpired,
+    /// The owner withdrew its subscription to every shared block.
+    Withdrawn,
 }
 
 impl HistoryArchiveRetrievalState {
@@ -54,6 +60,7 @@ impl HistoryArchiveRetrievalState {
     pub fn combine(self, other: Self) -> Self {
         use HistoryArchiveRetrievalState::*;
         match (self, other) {
+            (Withdrawn, _) | (_, Withdrawn) => Withdrawn,
             (SourceExpired, _) | (_, SourceExpired) => SourceExpired,
             (Corrupt, _) | (_, Corrupt) => Corrupt,
             (Missing, _) | (_, Missing) => Missing,
@@ -73,9 +80,9 @@ pub struct HistoryArchiveRetrievalSnapshot {
 }
 
 impl HistoryArchiveRetrievalSnapshot {
-    /// The adapter has verified live attachment to every reported block and a
+    /// The adapter verified the subscription or its retained withdrawal under a
     /// current registered reader. The original producer binding is immutable.
-    pub fn from_attached_capture(
+    pub fn from_subscription(
         capture: HistoryArchiveCapture,
         id: Uuid,
         principal: PrincipalIdentity,
@@ -101,11 +108,12 @@ impl HistoryArchiveRetrievalSnapshot {
                 "Original archive retrieval is unavailable",
             ));
         }
-        let state = if now >= capture.available_until {
-            HistoryArchiveRetrievalState::SourceExpired
-        } else {
-            state
-        };
+        let state =
+            if state != HistoryArchiveRetrievalState::Withdrawn && now >= capture.available_until {
+                HistoryArchiveRetrievalState::SourceExpired
+            } else {
+                state
+            };
         Ok(Self { capture, state })
     }
     pub fn authorization(&self) -> &HistoryArchiveAuthorization {
@@ -118,6 +126,14 @@ impl HistoryArchiveRetrievalSnapshot {
     }
     pub fn into_capture(self) -> HistoryArchiveCapture {
         self.capture
+    }
+    /// The latest permitted exposure across all blocks and the original source.
+    pub fn readable_until(&self) -> Option<DateTime<Utc>> {
+        let HistoryArchiveRetrievalState::Readable { until } = self.state else {
+            return None;
+        };
+        let source = self.capture.available_until();
+        Some(until.map_or(source, |copy| copy.min(source)))
     }
     pub const fn state(&self) -> HistoryArchiveRetrievalState {
         self.state

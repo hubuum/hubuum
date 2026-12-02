@@ -189,6 +189,8 @@ struct Resumed {
     observed_at: DateTime<Utc>,
     #[diesel(sql_type = Bool)]
     budget_limited: bool,
+    #[diesel(sql_type = Bool)]
+    withdrawn: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -239,7 +241,11 @@ pub(super) async fn resume(
     storage.runtime().with_history_archive_transaction(permit, async |connection| {
         let row = poll_worker!(sql_query("SELECT * FROM public.hubuum_history_archive_resume_retrieval($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13,$14)"), permit)
             .bind::<SqlUuid,_>(id).bind::<SqlUuid,_>(Uuid::from_bytes(*principal.as_bytes()))
-            .bind::<Bool,_>(access == HistoryArchiveRetrievalAccess::ReserveRead)
+            .bind::<Text,_>(match access {
+                HistoryArchiveRetrievalAccess::Inspect => "inspect",
+                HistoryArchiveRetrievalAccess::ReserveRead => "reserve_read",
+                HistoryArchiveRetrievalAccess::Withdraw => "withdraw",
+            })
             .get_result::<Resumed>(connection).await.optional()?;
         let Some(row) = row else { return Ok(None); };
         if row.budget_limited {
@@ -247,13 +253,18 @@ pub(super) async fn resume(
         }
         let groups: Vec<ObservedBlocks> = serde_json::from_value(row.observations)
             .map_err(|e| PostgresStorageError::invalid_persisted_value("retrieval observations", e))?;
-        if groups.is_empty() || groups.len() > 16 {
+        if row.withdrawn != groups.is_empty() || groups.len() > 16 {
             return Err(PostgresStorageError::unavailable("Invalid retrieval observation groups"));
         }
-        let mut state = HistoryArchiveRetrievalState::Readable { until: None };
-        for group in groups { state = state.combine(group.state(row.observed_at)?); }
+        let state = if row.withdrawn {
+            HistoryArchiveRetrievalState::Withdrawn
+        } else {
+            groups.into_iter().try_fold(HistoryArchiveRetrievalState::Readable { until: None }, |state, group| {
+                group.state(row.observed_at).map(|observed| state.combine(observed))
+            })?
+        };
         let capture = serde_json::from_value(row.material)
             .map_err(|e| PostgresStorageError::invalid_persisted_value("retrieval capture", e))?;
-        Ok(Some(HistoryArchiveRetrievalSnapshot::from_attached_capture(capture, id, principal, state, permit, row.observed_at)?))
+        Ok(Some(HistoryArchiveRetrievalSnapshot::from_subscription(capture, id, principal, state, permit, row.observed_at)?))
     }).await.map_err(StorageError::from)
 }

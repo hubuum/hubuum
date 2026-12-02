@@ -1291,11 +1291,14 @@ still requires its own authorization and manifest verification.
 
 `HistoryArchiveStorage::resume_history_archive_retrieval` accepts a capture UUID
 and the original principal under a newly admitted reader. Require an active
-subscription, the original application and history fences, and an available
-source. Aggregate the consumer's attached blocks and preserve the earliest
-temporary deadline. Withdrawn and foreign captures have the same absent
-outcome. Reserve each resumed read against the original 64-MiB cumulative
-budget. A stored readiness observation grants no access to a payload. The
+subscription or a retained withdrawal, the original application and history fences,
+and an available source. Aggregate the consumer's attached blocks and preserve
+the earliest temporary deadline. The owner can inspect a withdrawn subscription
+until the capture is reclaimed. Foreign captures return the same absent outcome
+as unknown IDs. Serialize the `Withdraw` access mode with reads and enrollment.
+Return `Withdrawn` on success and on an authorized retry. Retain shared physical
+work and release only this capture's consumer slots. Reserve each resumed read
+against the original 64-MiB cumulative budget. A stored readiness observation grants no access to a payload. The
 application checks current and historical authorization and verifies the pinned
 segment before returning a row.
 

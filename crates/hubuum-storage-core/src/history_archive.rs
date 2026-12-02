@@ -1317,8 +1317,8 @@ pub use retrieval::{
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {
-    /// Inspect a still-attached, principal-owned retrieval under a fresh reader.
-    /// Charge any issued read against the original capture in this transaction.
+    /// Inspect, debit a read, or withdraw the principal’s subscription under a fresh reader.
+    /// Serialize reads and idempotent withdrawal on the capture and retain shared physical work.
     async fn resume_history_archive_retrieval(
         &self,
         id: Uuid,
