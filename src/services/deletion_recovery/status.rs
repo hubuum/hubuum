@@ -69,6 +69,7 @@ struct ArchiveCopyInventory {
     currently_catalogued: bool,
     recorded_locations: usize,
     pending_publications: usize,
+    retained_result_copies: usize,
     inventory_fingerprint: ArchiveInventoryFingerprint,
 }
 
@@ -81,6 +82,7 @@ impl From<HistoryArchiveCopyHistory> for ArchiveCopyInventory {
             currently_catalogued: history.current_location().is_some(),
             recorded_locations: history.locations().len(),
             pending_publications: history.pending_publications().len(),
+            retained_result_copies: history.result_copies().len(),
             inventory_fingerprint: history.inventory_fingerprint(),
         }
     }

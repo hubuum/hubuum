@@ -45,6 +45,8 @@ diesel::table! {
         cleanup_after -> Nullable<Timestamptz>,
         reserved_bytes -> Int8,
         output_expires_at -> Timestamptz,
+        archive_resource -> Nullable<Uuid>,
+        archive_version -> Nullable<Uuid>,
     }
 }
 

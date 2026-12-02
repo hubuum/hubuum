@@ -387,7 +387,8 @@ pub(super) fn copy_history(
         .values()
         .filter(|claim| claim.manifest().identity() == target)
         .map(|claim| claim.request.inventory_commitment());
-    HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)
+    HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)?
+        .with_result_copies(state.artifacts.result_copies_for(target))
 }
 
 fn require_archive_recovery(
@@ -540,6 +541,37 @@ fn verify_handoff_source(
 }
 
 impl MemoryState {
+    pub(super) fn archive_result_source(
+        &self,
+        id: TaskId,
+        task: TaskIdentity,
+    ) -> Result<(ResourceIdentity, Option<VersionIdentity>), StorageError> {
+        let evidence = self
+            .logical_identities
+            .record(StorageIdentityTarget::Task(id))?;
+        let pin = self
+            .history_archive
+            .captures
+            .get(&Uuid::from_bytes(*task.as_bytes()))
+            .filter(|pin| {
+                pin.matches_task(id, &evidence)
+                    && pin.available_until() > Utc::now()
+                    && !self.history_archive.retrievals.is_withdrawn(pin.id())
+                    && !expiry_pending(self, pin.selection().resource())
+            })
+            .ok_or_else(|| {
+                StorageError::conflict("Archive result requires its available original source pin")
+            })?;
+        let version = pin
+            .authorization()
+            .map(|facts| facts.identity().version())
+            .or(match *pin.selection().point() {
+                HistoryArchivePoint::Exact { version } => Some(version),
+                HistoryArchivePoint::AsOf { .. } => None,
+            });
+        Ok((pin.selection().resource(), version))
+    }
+
     pub(super) fn withdraw_cancelled_archive_task(&mut self, id: TaskId) {
         if let Ok(identity) = self.task_identity(id) {
             let capture = Uuid::from_bytes(*identity.as_bytes());

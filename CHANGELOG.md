@@ -105,7 +105,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   publication count and a fingerprint for detecting changes while reviewing
   erasure scope. A reserved or interrupted write remains visible until its
   claim settles, including writes without a catalog entry. An unsettled write
-  blocks archive rewrite planning for its exact version.
+  blocks archive rewrite planning for its exact version. The report also
+  counts derived archive task results from reservation through physical cleanup.
+  A retained result blocks reviewed hot-only deletion and archive rewrite
+  planning for the source version. Before downgrading the archive task result
+  migration, drain workers and clean up their retained results.
 
 - **Breaking storage SDK 0.20 change.** Pass the target version’s fenced copy
   history to `HistoryArchiveCleanupClaim::from_retained`. Upgrade recovery tools
