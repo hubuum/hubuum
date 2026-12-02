@@ -9,6 +9,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Administrators can review collection movement to a registered filesystem
+  archive separately from final expiry. Inspection and policy previews report
+  the exact matching versions, their closure times and policy revisions, and
+  counts for unavailable accounting or destinations. Omitting `warm_archive`
+  preserves an existing movement rule. **Breaking for mixed-version deployments
+  that enable warm policies.** Upgrade API servers, workers and recovery tools
+  together before setting it. Older readers reject an explicit movement rule.
 - Administrators reviewing an exact archive version with `hubuum-admin --control-status`
   can see whether the producer or recovery settled the filesystem handoff, which
   lifecycle revisions it used, and whether the verified destination is still catalogued.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::artifacts::DestinationId;
 use crate::{StorageIdentityEvidence, StorageIdentityResourceKind};
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -74,6 +75,41 @@ impl HistoryLifecycleScanResult {
             complete,
             unresolved_identities,
         })
+    }
+    /// Inspect both tiers against the same captured candidates and original holds.
+    pub fn review(
+        &self,
+        key: HistoryPolicyKey,
+        catalog: &HistoryPolicyCatalog,
+        authority: &HistoryLifecycleAuthority,
+        now: DateTime<Utc>,
+        configured: Option<DestinationId>,
+    ) -> Result<HistoryPreviewImpact, StorageValidationError> {
+        let mut warm = (key.family() == StorageIdentityHistoryKind::Collection
+            && catalog
+                .records()
+                .iter()
+                .any(|r| r.proposal().warm_archive().is_some()))
+        .then(HistoryWarmArchiveImpact::default);
+        let mut eligible = 0;
+        let mut samples = Vec::new();
+        for candidate in self.candidates() {
+            let decision = candidate.inspect(catalog, now, authority.holds(candidate, now), &[])?;
+            eligible += u32::from(decision.eligible());
+            if let Some(warm) = &mut warm {
+                warm.observe(candidate, &decision, catalog, now, configured)?;
+            }
+            if samples.len() < HistoryPreviewImpact::MAX_SAMPLES {
+                samples.push(decision);
+            }
+        }
+        let coverage = if self.complete() {
+            HistoryPreviewCoverage::Complete
+        } else {
+            HistoryPreviewCoverage::Bounded
+        };
+        HistoryPreviewImpact::new(coverage, self.scanned(), eligible, samples)?
+            .with_warm_archive(warm)
     }
     pub fn candidates(&self) -> &[HistoryExpiryCandidate] {
         &self.candidates

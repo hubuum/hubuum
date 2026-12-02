@@ -165,6 +165,39 @@ impl HistoryPolicyCatalog {
         self.0.push(record.bind_review(review)?);
         Ok(self)
     }
+    /// Resolve the original collection closure against only explicit warm-tier edits.
+    /// An explicit inherit clears this scope, while an omitted edit preserves it.
+    pub fn warm_archive_at(
+        &self,
+        collection: ResourceIdentity,
+        anchor: HistoryRetentionAnchor,
+    ) -> Option<(&HistoryPolicyRecord, &HistoryWarmArchiveBinding)> {
+        for scope in [
+            HistoryPolicyScope::Collection {
+                identity: collection,
+            },
+            HistoryPolicyScope::Deployment,
+        ] {
+            let latest = self
+                .0
+                .iter()
+                .rev()
+                .filter(|record| {
+                    let key = record.proposal().key();
+                    key.family() == StorageIdentityHistoryKind::Collection
+                        && key.scope() == scope
+                        && record.governs(anchor)
+                })
+                .find_map(|record| Some((record, record.proposal().warm_archive()?)));
+            if let Some((record, binding)) = latest
+                && !matches!(binding, HistoryWarmArchiveBinding::Inherit {})
+            {
+                return Some((record, binding));
+            }
+        }
+        None
+    }
+
     pub fn resolve(
         &self,
         family: StorageIdentityHistoryKind,
@@ -308,32 +341,17 @@ impl HistoryEffectivePolicy {
                     decision.blocker = Some(HistoryExpiryBlocker::ProtectedMinimum);
                 } else {
                     let age_due = decision.deadline.is_some_and(|at| at <= now);
-                    let needs_size = match trigger {
-                        HistoryExpiryTrigger::Age { .. } => false,
-                        HistoryExpiryTrigger::LogicalSize { .. } => true,
-                        HistoryExpiryTrigger::AgeOrSize { .. } => !age_due,
-                        HistoryExpiryTrigger::AgeAndSize { .. } => age_due,
+                    let size_due = size
+                        .filter(|pressure| self.source.as_ref() == Some(pressure.policy()))
+                        .zip(trigger.size())
+                        .map(|(pressure, rule)| {
+                            pressure.reclaiming() && pressure.measured_bytes() > rule.lower()
+                        });
+                    decision.blocker = match trigger.due(age_due, size_due) {
+                        Some(true) => None,
+                        Some(false) => Some(HistoryExpiryBlocker::TriggerNotReached),
+                        None => Some(HistoryExpiryBlocker::AccountingUnavailable),
                     };
-                    let size_due = if let Some(rule) = trigger.size().filter(|_| needs_size) {
-                        let Some(pressure) =
-                            size.filter(|pressure| self.source.as_ref() == Some(pressure.policy()))
-                        else {
-                            decision.blocker = Some(HistoryExpiryBlocker::AccountingUnavailable);
-                            return Ok(decision);
-                        };
-                        pressure.reclaiming() && pressure.measured_bytes() > rule.lower()
-                    } else {
-                        false
-                    };
-                    let due = match trigger {
-                        HistoryExpiryTrigger::Age { .. } => age_due,
-                        HistoryExpiryTrigger::LogicalSize { .. } => size_due,
-                        HistoryExpiryTrigger::AgeOrSize { .. } => age_due || size_due,
-                        HistoryExpiryTrigger::AgeAndSize { .. } => age_due && size_due,
-                    };
-                    if !due {
-                        decision.blocker = Some(HistoryExpiryBlocker::TriggerNotReached);
-                    }
                 }
             }
         }

@@ -156,6 +156,12 @@ impl HistoryArchiveReaders {
         Ok(())
     }
 
+    pub(crate) fn filesystem_destination(&self) -> Option<DestinationId> {
+        self.filesystem
+            .as_ref()
+            .map(|(destination, _)| *destination)
+    }
+
     pub fn for_reference(&self, reference: &ArtifactReference) -> Arc<dyn ArtifactStore> {
         if let Some((id, store)) = &self.filesystem
             && *id == reference.identity().destination()

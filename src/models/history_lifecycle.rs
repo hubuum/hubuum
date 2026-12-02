@@ -3,17 +3,16 @@
 use chrono::{DateTime, Utc};
 use hubuum_domain::{ResourceId, ResourceIdentity};
 use hubuum_storage_core::{
-    HistoryAuthorityRevision, HistoryExpiryCancellation, HistoryExpiryDecision,
-    HistoryExpiryInputBytes, HistoryExpiryIntent, HistoryExpiryManifest, HistoryExpiryOrigin,
-    HistoryExpiryReadSpan, HistoryExpiryRemovalReceipt, HistoryExpirySizeAuthorization,
-    HistoryHoldRevision, HistoryLifecycleOperationEvidence, HistoryLifecycleScan,
-    HistoryPolicyAction, HistoryPolicyApplication, HistoryPolicyApplyRequest, HistoryPolicyBinding,
-    HistoryPolicyChange, HistoryPolicyKey, HistoryPolicyRecord, HistoryPolicyReference,
-    HistoryPolicyReviewEvidence, HistoryPolicyReviewReference, HistoryPolicyRevision,
-    HistoryPolicyScope, HistoryPreviewCoverage, HistoryRetentionAnchor, HistoryReviewFence,
-    HistoryScopeAttribution, HistorySizeTransition, LogicalIdentityStorage,
-    StorageIdentityHistoryKind, StorageIdentityResourceKind, StorageIdentityTarget,
-    StorageRecordIdentity,
+    HistoryAuthorityRevision, HistoryExpiryCancellation, HistoryExpiryInputBytes,
+    HistoryExpiryIntent, HistoryExpiryManifest, HistoryExpiryOrigin, HistoryExpiryReadSpan,
+    HistoryExpiryRemovalReceipt, HistoryExpirySizeAuthorization, HistoryHoldRevision,
+    HistoryLifecycleOperationEvidence, HistoryLifecycleScan, HistoryPolicyAction,
+    HistoryPolicyApplication, HistoryPolicyApplyRequest, HistoryPolicyBinding, HistoryPolicyChange,
+    HistoryPolicyKey, HistoryPolicyRecord, HistoryPolicyReference, HistoryPolicyReviewEvidence,
+    HistoryPolicyReviewReference, HistoryPolicyRevision, HistoryPolicyScope, HistoryPreviewImpact,
+    HistoryRetentionAnchor, HistoryReviewFence, HistoryScopeAttribution, HistorySizeTransition,
+    HistoryWarmArchiveBinding, LogicalIdentityStorage, StorageIdentityHistoryKind,
+    StorageIdentityResourceKind, StorageIdentityTarget, StorageRecordIdentity,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -99,6 +98,13 @@ pub struct HistoryPolicyChangeRequest {
     scope: HistoryPolicyScopeRequest,
     expected_policy_revision: HistoryPolicyRevision,
     binding: HistoryPolicyBinding,
+    #[serde(
+        default,
+        deserialize_with = "present_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(nullable = false)]
+    warm_archive: Option<HistoryWarmArchiveBinding>,
     application: HistoryPolicyApplication,
 }
 impl HistoryPolicyChangeRequest {
@@ -107,13 +113,26 @@ impl HistoryPolicyChangeRequest {
         let scope = self.scope.resolve(context).await?;
         let key = HistoryPolicyKey::new(self.family, scope)
             .map_err(|error| ApiError::BadRequest(error.to_string()))?;
-        HistoryPolicyChange::new(
+        let change = HistoryPolicyChange::new(
             key,
             self.expected_policy_revision,
             self.binding,
             self.application,
         )
-        .map_err(|error| ApiError::BadRequest(error.to_string()))
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+        let Some(binding) = self.warm_archive else {
+            return Ok(change);
+        };
+        if let HistoryWarmArchiveBinding::Archive { destination, .. } = &binding
+            && context.history_archive_readers().filesystem_destination() != Some(*destination)
+        {
+            return Err(ApiError::BadRequest(
+                "Warm archive policy requires a configured filesystem destination".into(),
+            ));
+        }
+        change
+            .with_warm_archive(binding)
+            .map_err(|error| ApiError::BadRequest(error.to_string()))
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
@@ -186,11 +205,9 @@ pub struct HistoryPolicyPage {
 pub struct HistoryLifecycleInspection {
     pub inspected_at: DateTime<Utc>,
     pub authority_revision: HistoryAuthorityRevision,
-    pub coverage: HistoryPreviewCoverage,
-    pub scanned: String,
     pub unresolved_identities: String,
-    pub eligible_observed: String,
-    pub samples: Vec<HistoryExpiryDecision>,
+    #[serde(flatten)]
+    pub impact: HistoryPreviewImpact,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]

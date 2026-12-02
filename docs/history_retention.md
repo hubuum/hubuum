@@ -38,6 +38,42 @@ upper threshold. Timestamps use valid RFC 3339 UTC with `Z` or `+00:00`. Preview
 hold clocks come from the adapter, using PostgreSQL time for database-backed
 history. Application-host clock skew does not move these cutovers.
 
+## Reviewing a collection's warm archive destination
+
+Collection policies accept an optional `warm_archive` member alongside the final
+expiry `binding`. The following rule selects a registered filesystem destination
+seven days after a retained version closes. Use the UUID configured for that
+destination on the server.
+
+```json
+{
+  "kind": "archive",
+  "destination": "cf74e5d4-c2c2-434f-8ef3-4414b90c8d6f",
+  "trigger": { "kind": "age", "age_seconds": "604800" }
+}
+```
+
+Omitting `warm_archive` preserves the last explicit movement rule governing the
+original closure at that scope. Use `{"kind":"inherit"}` to consult the deployment
+rule or `{"kind":"keep_hot"}` to keep the collection's versions in hot storage.
+The same prospective or reviewed retrospective application range governs edits
+to both bindings. Upgrade API servers, workers and recovery tools together
+before applying the first explicit warm archive rule. Older control readers
+reject the new field.
+
+Collection inspection and preview report `warm_archive.eligible_observed` and up
+to 16 matching exact versions when the catalog contains a movement rule. Each
+sample includes the original closure, policy revision, trigger and destination.
+The top-level eligibility count continues to describe final expiry. Open versions,
+deletion markers, unresolved ownership, holds, retained dependencies and versions
+already due for final expiry are excluded from movement samples.
+`accounting_unavailable` counts records whose movement or continued retention
+depends on a complete size measurement. `destination_unavailable` counts due
+records whose destination is unavailable on the inspecting server. Issuing or
+applying a review records the policy. Source retirement requires the worker to
+recheck active readers, current policy and holds, and the verified catalogued
+copy in its own transaction.
+
 ## Scope and original clocks
 
 Policy keys select a history family and deployment, collection or class scope.
