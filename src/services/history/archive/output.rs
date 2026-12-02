@@ -84,7 +84,8 @@ impl StagedArchiveTaskResult {
     }
 
     /// Reauthorize the prepared document immediately before the lease-fenced
-    /// commit. The supervisor retains the source reader until its driver joins.
+    /// commit. Release the reader only after its producer joined and the output
+    /// driver confirmed publication or accepted cleanup of the staging attempt.
     pub async fn publish<S: AuthzSubject + ?Sized>(
         mut self,
         context: &AppContext,
@@ -92,7 +93,7 @@ impl StagedArchiveTaskResult {
         scopes: Option<&TokenScope>,
         task: &ClaimedTask,
         retention_seconds: u64,
-    ) -> Result<(TaskStatus, HistoryArchiveResult), ApiError> {
+    ) -> Result<TaskStatus, ApiError> {
         let query = &self.result.prepared.query;
         let storage = query.storage.clone();
         let completion = async {
@@ -134,11 +135,24 @@ impl StagedArchiveTaskResult {
                 .await
         }
         .await;
-        let status = self
-            .output
-            .finish(&mut self.publication, completion)
+        let owner = self.result.prepared.query.owner;
+        let joined = self.result.task_joined.confirm(&owner);
+        drop(self.result.prepared.row);
+        let driver = async {
+            let status = self.output.finish(&mut self.publication, completion).await;
+            self.publication.confirm_output()?;
+            Ok(status)
+        };
+        let (completed, status) = owner
+            .after_drained_with_evidence(driver, std::future::ready(joined))
             .await?;
-        Ok((status, self.result))
+        storage
+            .settle_history_producer(completed.producer())
+            .await?;
+        storage
+            .settle_history_publication(completed.into_publication())
+            .await?;
+        status
     }
 }
 

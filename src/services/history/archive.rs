@@ -25,10 +25,10 @@ use hubuum_storage_core::{
     HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit, HistoryArchivePoint,
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock, HistoryArchiveRetrievalRequest,
     HistoryArchiveRow, HistoryArchiveSelection, HistoryArchiveStorage, HistoryLifecycleStorage,
-    LogicalIdentityStorage, StorageAuthorizationResource, StorageAuthorizationResourceKey,
-    StorageAuthorizationResourcesQuery, StorageBackupHistorySection, StorageError,
-    StorageErrorKind, StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
-    StorageRecordIdentity,
+    HistoryProducerContext, LogicalIdentityStorage, StorageAuthorizationResource,
+    StorageAuthorizationResourceKey, StorageAuthorizationResourcesQuery,
+    StorageBackupHistorySection, StorageError, StorageErrorKind, StorageIdentityResourceKind,
+    StorageIdentitySubject, StorageIdentityTarget, StorageRecordIdentity,
 };
 use hubuum_storage_core::{
     HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as ATTEMPT_BYTES,
@@ -838,9 +838,10 @@ impl HistoryArchiveQuery {
         let prepared = tokio::spawn(work).await.map_err(|_| {
             ApiError::ServiceUnavailable("Archive read task completion unavailable".into())
         })??;
+        let task_joined = ArchiveReadTaskJoined(prepared.query.permit.producer().clone());
         Ok(HistoryArchiveResult {
             prepared,
-            task_joined: ArchiveReadTaskJoined,
+            task_joined,
         })
     }
 
@@ -966,7 +967,18 @@ impl HistoryArchiveQuery {
 
 // This receipt proves this application task joined, not remote provider or
 // transport quiescence. It cannot retire an owner or release byte accounting.
-struct ArchiveReadTaskJoined;
+struct ArchiveReadTaskJoined(HistoryProducerContext);
+
+impl ArchiveReadTaskJoined {
+    fn confirm(self, owner: &HistoryArchiveExecutionOwner) -> Result<(), StorageError> {
+        if &self.0 != owner.permit().producer() {
+            return Err(StorageError::unavailable(
+                "Joined archive reader does not own this execution",
+            ));
+        }
+        Ok(())
+    }
+}
 
 pub struct HistoryArchiveResult {
     prepared: PreparedArchiveRead,

@@ -536,6 +536,25 @@ async fn recognized_archive_retry_after_detail_purge_checks_the_original_version
     .await;
 }
 
+async fn reviewed_result_task(ctx: &TestContext, version: VersionIdentity) -> StorageTask {
+    let point = HistoryArchivePoint::Exact { version };
+    let admission = review(ctx, &point)
+        .await
+        .into_admission(submission(ctx, &prefix("publish_archive_result"), &point))
+        .unwrap();
+    let StorageTaskSubmissionOutcome::CreatedReady(task) = ctx
+        .with_archive(
+            ctx.storage
+                .admit_history_archive_task(admission, &ctx.archive_permit),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new reviewed task")
+    };
+    task
+}
+
 #[rstest]
 #[case::retained(false)]
 #[case::withdrawn(true)]
@@ -543,26 +562,19 @@ async fn recognized_archive_retry_after_detail_purge_checks_the_original_version
 async fn archive_result_publication_requires_its_live_subscription(#[case] withdrawn: bool) {
     with_overflow_backend(async |ctx| {
         let source = ctx.closed().await.identity();
-        let point = HistoryArchivePoint::Exact {
-            version: source.version(),
-        };
-        let admission = review(ctx, &point)
-            .await
-            .into_admission(submission(ctx, &prefix("publish_archive_result"), &point))
-            .unwrap();
-        let StorageTaskSubmissionOutcome::CreatedReady(task) = ctx
-            .with_archive(
-                ctx.storage
-                    .admit_history_archive_task(admission, &ctx.archive_permit),
-            )
-            .await
-            .unwrap()
-        else {
-            panic!("expected a new reviewed task")
-        };
+        let task = reviewed_result_task(ctx, source.version()).await;
         let id = uuid::Uuid::from_bytes(*task.identity().unwrap().as_bytes());
         let claimed = claim_archive_task(ctx, &task).await;
         let (context, runtime, owner) = replacement_reader(ctx).await;
+        let reader = owner.permit().clone();
+        let worker_storage = storage_handle(&context);
+        let inspect = || {
+            worker_storage.run_in_scope(
+                reader.execution_scope().clone(),
+                worker_storage.history_archive_catalog(ctx.resource, &reader),
+            )
+        };
+        inspect().await.unwrap();
         let HistoryArchiveResumption::Read(read) =
             HistoryArchiveQuery::resume_retrieval(&context, &ctx.subject, None, id, owner)
                 .await
@@ -590,6 +602,10 @@ async fn archive_result_publication_requires_its_live_subscription(#[case] withd
             .publish(&context, &ctx.subject, None, &claimed, 172_800)
             .await;
         let after = Utc::now();
+        assert!(
+            inspect().await.is_err(),
+            "the completed reader still owns its publication"
+        );
         let (stored, _) = ctx
             .storage
             .get_task_access(task.id())
@@ -605,7 +621,7 @@ async fn archive_result_publication_requires_its_live_subscription(#[case] withd
             assert!(!stored.discovery_state().output_present());
             assert!(store.published_manifest(&reference).await.is_err());
         } else {
-            let (status, _source) = published.unwrap();
+            let status = published.unwrap();
             assert_eq!(status, crate::models::TaskStatus::Succeeded);
             assert_eq!(stored.status(), StorageTaskStatus::Succeeded);
             let TaskOutputMetadata::Produced { expires_at } = output else {
@@ -632,6 +648,74 @@ async fn archive_result_publication_requires_its_live_subscription(#[case] withd
                     .contains(&reference.identity().artifact())
             );
         }
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[actix_web::test]
+async fn archive_finalization_rollback_keeps_its_unpublished_copy_in_erasure_inventory() {
+    let runtime_url = crate::test_support::archive_test_runtime_database_url();
+    with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime_url, async |ctx| {
+        let source = ctx.closed().await.identity();
+        let task = reviewed_result_task(ctx, source.version()).await;
+        let claimed = claim_archive_task(ctx, &task).await;
+        let stable = task.identity().unwrap();
+        let (worker, runtime, owner) = replacement_reader(ctx).await;
+        let HistoryArchiveResumption::Read(read) = HistoryArchiveQuery::resume_retrieval(
+            &worker,
+            &ctx.subject,
+            None,
+            uuid::Uuid::from_bytes(*stable.as_bytes()),
+            owner,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected the reviewed source")
+        };
+        let staged = read
+            .stage_task_result(&worker, &ctx.subject, None, &claimed)
+            .await
+            .unwrap();
+        let reference = staged.sealed_result().reference();
+        let failure = PostgresFaultController::failing(PostgresFaultPoint::TaskFinalizeAfterEvent);
+        let outcome = failure
+            .run(staged.publish(&worker, &ctx.subject, None, &claimed, 172_800))
+            .await;
+        let error = outcome.expect_err("the injected failure must roll back the task");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            failure.wait_until_reached(),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            panic!("publication failed before reaching the terminal event: {error}")
+        });
+        let result = ctx
+            .with_archive(ctx.storage.history_archive_task_result(
+                stable,
+                ctx.principal,
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        assert!(result.is_none());
+        assert!(
+            ctx.storage
+                .artifact_store()
+                .published_manifest(&reference)
+                .await
+                .is_err()
+        );
+        let copies = pin_operator(ctx)
+            .history_archive_copy_history(source, ctx.permit.fence())
+            .await
+            .unwrap();
+        assert!(
+            copies
+                .result_copies()
+                .contains(&reference.identity().artifact())
+        );
         ctx.storage.unregister_runtime(runtime).await.unwrap();
     })
     .await;
@@ -700,7 +784,7 @@ async fn published_archive_result_is_bound_to_its_principal_after_input_expiry()
             .await
             .unwrap();
         let reference = staged.sealed_result().reference();
-        let (status, _read) = staged
+        let status = staged
             .publish(&worker, &ctx.subject, None, &claimed, 48 * 3600)
             .await
             .unwrap();

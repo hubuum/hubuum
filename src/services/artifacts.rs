@@ -13,7 +13,7 @@ use hubuum_artifacts::{
     ArtifactReservation, Destination, DestinationId, TaskArtifactCleanup, TaskArtifactStore,
 };
 use hubuum_storage_core::{
-    HistoryLifecycleStorage, HistoryPublicationKind, HistoryPublicationOwner,
+    HistoryLifecycleStorage, HistoryPublicationKind, HistoryPublicationOwner, StorageError,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -79,18 +79,24 @@ impl TaskPublication {
         self.scope.clone()
     }
 
+    pub(crate) fn confirm_output(&self) -> Result<(), StorageError> {
+        if self.pending {
+            Err(StorageError::unavailable(
+                "Task publication cleanup remains unconfirmed",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     pub(crate) async fn settle(
         mut self,
         result: Result<TaskStatus, ApiError>,
     ) -> Result<TaskStatus, ApiError> {
         if let Some((owner, mut completion)) = self.owner.take() {
-            if self.pending {
+            if let Err(error) = self.confirm_output() {
                 tracing::warn!("Task publication retains an unconfirmed output driver");
-                return result.and_then(|_| {
-                    Err(ApiError::ServiceUnavailable(
-                        "Task publication cleanup remains unconfirmed".into(),
-                    ))
-                });
+                return result.and(Err(error.into()));
             }
             // Every stage producer has been joined and its spool released;
             // TaskOutput confirmed either final publication or awaited abort.
