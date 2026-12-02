@@ -149,7 +149,7 @@
     },
     {
       "migration": "crates/hubuum-storage-postgres/migrations/2026-12-02-000001_archive_retrieval/up.sql",
-      "sha256": "62e7de9045487148796f1f62eda63ae664fa529389b0fbf28314258ac6f83c27",
+      "sha256": "17da4c174cc2de528bcef3b12be0b6e45d6ad02de73a59e71a63c20f6d76c41c",
       "reason": "The closed task policy gains the archive_query class. The accounting constraint accepts all previous kinds plus this one, and the wait constraint retains all existing lease, checkpoint and byte checks. Existing policy settings are preserved. Earlier readers expect eight kinds and cannot decode this revision.",
       "upgrade_action": "Stop API, worker and recovery processes, back up the database and matching recovery state, migrate and reconcile runtime grants, then deploy matching binaries. Drain archive-capable workers and resolve retained archive tasks, receipts and physical retrieval obligations before downgrading. See docs/history_archive_reads.md.",
       "drop_constraints": {

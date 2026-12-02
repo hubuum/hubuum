@@ -119,7 +119,7 @@ impl ClaimedPoll {
     }
 }
 
-macro_rules! poll_worker {
+macro_rules! archive_execution {
     ($query:expr, $permit:expr) => {{
         let producer = $permit.producer();
         let epoch = producer.parent().epoch();
@@ -142,13 +142,24 @@ macro_rules! poll_worker {
     }};
 }
 
+pub(super) async fn reclaim_expired_captures(
+    storage: &PostgresStorage,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<(), StorageError> {
+    storage.runtime().with_history_archive_transaction(permit, async |connection| {
+        archive_execution!(sql_query("SELECT public.hubuum_history_archive_reclaim_expired_captures($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz))"), permit)
+            .execute(connection).await?;
+        Ok::<_, PostgresStorageError>(())
+    }).await.map_err(StorageError::from)
+}
+
 pub(super) async fn claim(
     storage: &PostgresStorage,
     permit: &HistoryArchiveExecutionPermit,
 ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
     storage.require_archive_owner(permit)?;
     storage.runtime().with_history_archive_transaction(permit, async |connection| {
-        poll_worker!(sql_query("SELECT * FROM public.hubuum_history_archive_claim_retrieval_poll($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz))"), permit)
+        archive_execution!(sql_query("SELECT * FROM public.hubuum_history_archive_claim_retrieval_poll($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz))"), permit)
             .get_result::<ClaimedPoll>(connection).await.optional()?.map(ClaimedPoll::into_poll).transpose()
     }).await.map_err(StorageError::from)
 }
@@ -161,7 +172,7 @@ pub(super) async fn record(
 ) -> Result<(), StorageError> {
     storage.require_archive_owner(permit)?;
     storage.runtime().with_history_archive_transaction(permit, async |connection| {
-        let recorded = poll_worker!(sql_query("SELECT public.hubuum_history_archive_record_retrieval_observation($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13,$14,$15,$16,$17,$18,$19,$20) AS allowed"), permit)
+        let recorded = archive_execution!(sql_query("SELECT public.hubuum_history_archive_record_retrieval_observation($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13,$14,$15,$16,$17,$18,$19,$20) AS allowed"), permit)
             .bind::<SqlUuid,_>(poll.attempt())
             .bind::<SqlUuid,_>(poll.lease_token())
             .bind::<Binary,_>(poll.physical_identity().as_slice())
@@ -241,7 +252,7 @@ pub(super) async fn resume(
 ) -> Result<Option<HistoryArchiveRetrievalSnapshot>, StorageError> {
     storage.require_archive_owner(permit)?;
     storage.runtime().with_history_archive_transaction(permit, async |connection| {
-        let row = poll_worker!(sql_query("SELECT * FROM public.hubuum_history_archive_resume_retrieval($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13,$14)"), permit)
+        let row = archive_execution!(sql_query("SELECT * FROM public.hubuum_history_archive_resume_retrieval($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13,$14)"), permit)
             .bind::<SqlUuid,_>(id).bind::<SqlUuid,_>(Uuid::from_bytes(*principal.as_bytes()))
             .bind::<Text,_>(match access {
                 HistoryArchiveRetrievalAccess::Inspect => "inspect",

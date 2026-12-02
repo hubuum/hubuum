@@ -436,7 +436,8 @@ impl HistoryArchiveStorage for PostgresStorage {
     ) -> Result<hubuum_storage_core::StorageTaskSubmissionOutcome, StorageError> {
         self.require_archive_owner(permit)?;
         let (task, capture) = admission.into_parts();
-        self.runtime()
+        let outcome = self
+            .runtime()
             .with_history_archive_transaction(permit, async move |connection| {
                 crate::operations::task_queue::create_task_on(
                     connection,
@@ -446,7 +447,15 @@ impl HistoryArchiveStorage for PostgresStorage {
                 .await
             })
             .await
-            .map_err(StorageError::from)
+            .map_err(StorageError::from);
+        if let Err(error) = &outcome
+            && error.history_archive_budget_evidence().is_some()
+        {
+            // The rejected transaction rolled back both the task and expiry
+            // cleanup. Reclaim one batch under a fresh execution fence.
+            retrieval::reclaim_expired_captures(self, permit).await?;
+        }
+        outcome
     }
     async fn history_archive_rewrite_inventory(
         &self,

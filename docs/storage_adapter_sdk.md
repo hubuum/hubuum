@@ -1294,7 +1294,10 @@ Resolve the keyed task submission before preparing a fresh capture. Compare
 the task's recorded submitter and collection UUIDs to the capture request,
 then store the source pin under the same task UUID in the same transaction.
 Ordinary task creation must reject this kind. A duplicate returns the original
-receipt or task even if the catalog generation has since advanced.
+receipt or task even if the catalog generation has since advanced. A staging
+capacity rejection rolls back the new task, receipt and key. Commit bounded
+reclamation of up to 16 expired, unclaimed captures so retries can make
+progress. Preserve shared physical retrieval reservations.
 
 `HistoryArchiveStorage::resume_history_archive_retrieval` accepts a capture UUID
 and the original principal under a newly admitted reader. Require an active

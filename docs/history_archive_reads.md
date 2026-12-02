@@ -247,8 +247,10 @@ catalog changes never renew it. PostgreSQL observes expiry using its own clock.
 Expired capture staging is reaped in bounded admission work; a reaped or unknown
 handle fails access with the existing gone/unavailable operation error. This is
 not the later durable task-discovery or post-ready availability-window contract.
-PostgreSQL commits each bounded cleanup batch even when admission still lacks
-capacity, so later attempts can reclaim further expired captures.
+A rejected task submission releases up to 16 expired, unclaimed captures and
+leaves its idempotency key available. A retry can reclaim the next batch. Each
+removed capture releases its own staging and consumer slots. Shared physical
+retrieval charges remain until the provider obligation is settled.
 
 ## Staging a claimed filesystem copy
 

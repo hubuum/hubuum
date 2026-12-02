@@ -203,6 +203,30 @@ BEGIN
 END $worker$;
 REVOKE ALL ON FUNCTION hubuum_control.archive_retrieval_poll_worker(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint) FROM PUBLIC;
 
+-- A rejected archive task rolls back its queue row and source pin together.
+-- Commit the same bounded expiry cleanup separately so the next caller can progress.
+CREATE FUNCTION public.hubuum_history_archive_reclaim_expired_captures(
+    parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
+    image uuid, deletion bigint, history bigint, generation bigint, deadline timestamptz)
+RETURNS void LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $reclaim$
+BEGIN
+    IF hubuum_control.archive_retrieval_poll_worker(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Archive execution unavailable' USING ERRCODE='55000';
+    END IF;
+    PERFORM 1 FROM hubuum_control.history_archive_capture_capacity WHERE id=1 FOR UPDATE;
+    IF deadline <= clock_timestamp() THEN RAISE EXCEPTION 'Archive execution expired' USING ERRCODE='55000'; END IF;
+    WITH expired AS (
+        SELECT id FROM hubuum_control.history_archive_captures
+        WHERE expires_at <= clock_timestamp() AND NOT publication_claimed ORDER BY expires_at,id LIMIT 16 FOR UPDATE
+    ), removed AS (
+        DELETE FROM hubuum_control.history_archive_captures c USING expired WHERE c.id=expired.id RETURNING c.bytes
+    )
+    UPDATE hubuum_control.history_archive_capture_capacity
+        SET captures=captures-(SELECT count(*)::integer FROM removed),
+            bytes=bytes-(SELECT COALESCE(sum(bytes),0) FROM removed) WHERE id=1;
+END $reclaim$;
+REVOKE ALL ON FUNCTION public.hubuum_history_archive_reclaim_expired_captures(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz) FROM PUBLIC;
+
 CREATE FUNCTION public.hubuum_history_archive_claim_retrieval_poll(
     parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
     image uuid, deletion bigint, history bigint, generation bigint, deadline timestamptz)

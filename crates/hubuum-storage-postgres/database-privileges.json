@@ -95,6 +95,7 @@
     "hubuum_history_archive_capture_save",
     "hubuum_history_archive_reserve_retrieval",
     "hubuum_history_archive_resume_retrieval",
+    "hubuum_history_archive_reclaim_expired_captures",
     "hubuum_history_archive_claim_retrieval_poll",
     "hubuum_history_archive_record_retrieval_observation",
     "hubuum_history_archive_withdraw_retrieval",

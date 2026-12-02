@@ -176,6 +176,67 @@ async fn failed_archive_task_capture_does_not_consume_the_key_or_admit_work(
 }
 
 #[actix_web::test]
+async fn postgres_archive_task_retry_reclaims_expired_staging_without_consuming_its_key() {
+    use hubuum_storage_postgres::test_support::{
+        IsolatedRestoreTarget, fill_isolated_archive_staging,
+    };
+    let runtime = crate::test_support::archive_test_runtime_database_url();
+    let migration = crate::test_support::archive_test_migration_database_url();
+    let target = IsolatedRestoreTarget::new(
+        &migration,
+        &hubuum_storage_postgres::test_support::integration_test_database_url(),
+    )
+    .unwrap();
+    let pool = crate::test_support::postgres_test_pool(&migration, 2);
+    with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime, async |ctx| {
+        let collection = ctx.fixture.collection.id();
+        ctx.storage
+            .collection_store()
+            .update_collection(
+                collection,
+                StorageCollectionUpdate::new(None, Some("x".repeat(24 * 1024))),
+                &EventContext::system(),
+            )
+            .await
+            .unwrap();
+        let point = HistoryArchivePoint::AsOf { at: Utc::now() };
+        let request = submission(ctx, &prefix("archive_retry_pressure"), &point);
+        fill_isolated_archive_staging(
+            &pool,
+            &target,
+            ctx.permit.owner().unwrap().id(),
+            ctx.resource,
+        )
+        .await
+        .unwrap();
+        let submit = || {
+            ctx.with_archive(ctx.storage.admit_history_archive_task(
+                admission(
+                    ctx,
+                    request.clone(),
+                    point.clone(),
+                    HistoryArchiveCatalogGeneration::default(),
+                    ctx.principal,
+                ),
+                &ctx.archive_permit,
+            ))
+        };
+        let error = submit().await.unwrap_err();
+        assert!(
+            error.history_archive_budget_evidence().is_some(),
+            "{error:?}"
+        );
+        let StorageTaskSubmissionOutcome::CreatedReady(task) = submit().await.unwrap() else {
+            panic!("the rejected archive submission must leave its key available");
+        };
+        let captured = pin(ctx, task.identity().unwrap()).await;
+        assert_eq!(captured.task_id(), Some(task.id()));
+        assert_eq!(captured.selection().point(), &point);
+    })
+    .await;
+}
+
+#[actix_web::test]
 async fn ordinary_task_creation_rejects_an_unbound_archive_request() {
     with_overflow_backend(async |ctx| {
         let request = submission(
