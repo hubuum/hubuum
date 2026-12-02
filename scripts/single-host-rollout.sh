@@ -159,7 +159,84 @@ hubuum_roll_service() {
 }
 
 hubuum_caddy_is_running() {
-  [[ -n "$(hubuum_service_container_id caddy)" ]]
+  local container_id
+  container_id="$(hubuum_service_container_id caddy)"
+  [[ -n "$container_id" && "$("$ENGINE_PATH" inspect --format '{{.State.Running}}' "$container_id")" == true ]]
+}
+
+hubuum_probe_published_site() {
+  local host="$1" path="$2" phase="$3"
+  local response status service
+  local -a probe=(curl --disable --noproxy '*' --silent --show-error --max-time 5 --output /dev/null)
+
+  response="$("${probe[@]}" --resolve "$host:80:127.0.0.1" --write-out '%{http_code} %{redirect_url}' \
+    "http://$host$path")" || return 1
+  case "$response" in
+    30[12378]" https://$host$path"|30[12378]" https://$host:443$path") ;;
+    *)
+      echo "HTTP port 80 returned ${response%% *}; expected a redirect to https://$host$path" >&2
+      return 1
+      ;;
+  esac
+
+  response="$("${probe[@]}" --resolve "$host:443:127.0.0.1" --write-out '%{http_code} %{redirect_url}' \
+    "https://$host$path")" || return 1
+  status="${response%% *}"
+  if [[ "$path" == "/" ]]; then
+    service=hubuum-web
+    case "$response" in
+      2[0-9][0-9]" "*|30[12378]" "?*) return 0 ;;
+    esac
+  else
+    service=hubuum-api
+    if [[ "$status" == 200 ]]; then
+      return 0
+    fi
+  fi
+  # An interrupted upgrade may leave Caddy up with both replicas stopped.
+  # A gateway error still proves both published ports work before recovery.
+  if [[ "$phase" == before && ( "$status" == 502 || "$status" == 503 ) ]] &&
+     ! hubuum_service_is_healthy "$service" && ! hubuum_service_is_healthy "$service-standby"; then
+    echo "Caddy is reachable; continuing recovery of $service (HTTP $status)."
+    return 0
+  fi
+  echo "HTTPS port 443 returned unexpected HTTP $status for $host$path" >&2
+  return 1
+}
+
+hubuum_check_published_ports() {
+  local phase="$1" host path deadline container_id message
+  if [[ "$INSTALL_MODE" == all ]]; then
+    host="$(read_env_value WEB_FQDN || true)"
+    path=/
+  else
+    host="$(read_env_value API_FQDN || true)"
+    path=/healthz
+  fi
+  if [[ -z "$host" ]]; then
+    echo "ERROR: missing public hostname for $INSTALL_MODE mode in $ENV_FILE" >&2
+    return 1
+  fi
+  if ! command -v curl >/dev/null; then
+    echo "ERROR: published-port checks require curl on the host" >&2
+    return 1
+  fi
+  echo "Checking published ports 80 and 443 for $host $phase rollout..."
+  deadline=$((SECONDS + ${HUBUUM_ROLLOUT_CADDY_TIMEOUT_SECONDS:-180}))
+  while ! message="$(hubuum_probe_published_site "$host" "$path" "$phase" 2>&1)"; do
+    if (( SECONDS >= deadline )); then
+      echo "ERROR: Caddy published-port check failed $phase rollout for $host via 127.0.0.1." >&2
+      printf '%s\n' "$message" >&2
+      container_id="$(hubuum_service_container_id caddy)"
+      if [[ -n "$container_id" ]]; then
+        "$ENGINE_PATH" inspect --format 'Caddy IP: {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$container_id" >&2 || true
+        "$ENGINE_PATH" port "$container_id" >&2 || true
+      fi
+      return 1
+    fi
+    sleep 2
+  done
+  [[ -z "$message" ]] || printf '%s\n' "$message"
 }
 
 hubuum_caddy_has_container_dependencies() {
@@ -392,7 +469,7 @@ hubuum_roll_monitoring() {
   fi
 }
 
-hubuum_rollout() {
+hubuum_roll_services() {
   local migration_mode
   local application_containers
   local api_primary_recovered="false"
@@ -404,8 +481,6 @@ hubuum_rollout() {
   local -a primary_upstreams=()
   local -a recovered_upstreams=()
   local -a standby_upstreams=("hubuum-api-standby:${API_PORT}")
-
-  hubuum_validate_rollout_timeouts || return 1
 
   application_containers="$(hubuum_application_container_ids)" || return 1
   # The updater requires preflight even after compose down removed containers
@@ -510,5 +585,20 @@ hubuum_rollout() {
   fi
   if [[ "${#primary_upstreams[@]}" -gt 0 ]]; then
     hubuum_reload_caddy_and_wait_for_upstreams "${primary_upstreams[@]}"
+  fi
+}
+
+hubuum_rollout() {
+  local updating="${HUBUUM_ROLLOUT_REQUIRE_PREFLIGHT:-false}" status
+  hubuum_validate_rollout_timeouts || return 1
+  if [[ "$updating" == true ]] && hubuum_caddy_is_running; then
+    hubuum_check_published_ports before || return 1
+  fi
+  # Keep errexit active inside the rolling sequence.
+  hubuum_roll_services
+  status=$?
+  [[ "$status" == 0 ]] || return "$status"
+  if [[ "$updating" == true ]]; then
+    hubuum_check_published_ports after
   fi
 }
