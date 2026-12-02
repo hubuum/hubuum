@@ -408,7 +408,7 @@ pub(super) fn copy_history(
         .map(|(_, id)| &state.history_archive.handoff_records[id]);
     HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)?
         .with_result_copies(state.artifacts.result_copies_for(target))?
-        .with_settled_handoff(settled)
+        .with_settled_handoff(settled, None)
 }
 
 fn require_archive_recovery(

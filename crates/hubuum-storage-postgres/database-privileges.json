@@ -86,6 +86,7 @@
     "hubuum_archive_history_requires_legacy_runtime",
     "hubuum_archive_history_entry",
     "hubuum_history_archive_resource_available",
+    "hubuum_history_archive_retired_source",
     "hubuum_history_archive_catalog_read",
     "hubuum_history_archive_catalog_publish",
     "hubuum_history_archive_catalog_fetch",

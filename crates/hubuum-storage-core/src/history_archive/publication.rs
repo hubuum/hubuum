@@ -236,6 +236,50 @@ impl HistoryArchivePublicationManifest {
     pub(super) fn execution_matches_fence(&self, fence: ApplicationFence) -> bool {
         self.execution.valid_for(fence)
     }
+    fn matches_authorization(
+        &self,
+        facts: &HistoryArchiveAuthorization,
+    ) -> Result<bool, StorageError> {
+        let digest: [u8; 32] = Sha256::digest(history_archive_encoded_bytes(facts, 4096)?).into();
+        Ok(facts.identity() == self.identity && digest == self.authorization_digest)
+    }
+
+    pub(super) fn verify_source(
+        &self,
+        row: &HistoryArchiveRow,
+        facts: &HistoryArchiveAuthorization,
+    ) -> Result<(), StorageError> {
+        let bytes = history_archive_encoded_bytes(row, HISTORY_ARCHIVE_ROW_BYTES)?;
+        if row.identity() != self.identity
+            || row.valid_from() != self.valid_from
+            || row.valid_to() != Some(self.valid_to)
+            || bytes.len() as u64 != self.source_bytes
+            || <[u8; 32]>::from(Sha256::digest(bytes)) != self.source_digest
+            || !self.matches_authorization(facts)?
+        {
+            return Err(StorageError::conflict(
+                "Archive retirement differs from its original source",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn source_receipt(
+        &self,
+        generation: HistoryArchiveCatalogGeneration,
+        digest: [u8; 32],
+    ) -> HistoryArchiveSourceReceipt {
+        HistoryArchiveSourceReceipt {
+            publication: self.publication_id(),
+            identity: self.identity,
+            valid_from: self.valid_from,
+            valid_to: self.valid_to,
+            generation,
+            location: ArtifactReference::from_catalog(self.location.clone(), digest),
+            authorization_digest: self.authorization_digest,
+        }
+    }
+
     pub const fn publication_id(&self) -> Uuid {
         self.execution.parent
     }

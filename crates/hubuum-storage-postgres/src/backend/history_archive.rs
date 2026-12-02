@@ -10,11 +10,12 @@ use chrono::{DateTime, Utc};
 use diesel::sql_types::{
     BigInt, Binary, Bool, Integer, Jsonb, Nullable, Text, Timestamptz, Uuid as SqlUuid,
 };
-use diesel::{QueryableByName, sql_query};
+use diesel::{OptionalExtension, QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId, TaskIdentity};
 use hubuum_storage_core::{
-    HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
+    HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveRetiredPrimary,
+    HistoryArchiveRetiredSource, HistoryArchiveSubmissionKey,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -203,6 +204,43 @@ async fn hot_on(
         )),
     }
 }
+async fn retired_source_on(
+    connection: &mut PostgresConnection,
+    request: &HistoryArchiveCaptureRequest,
+    catalog: &HistoryArchiveCatalog,
+    permit: &StorageExecutionPermit,
+) -> Result<Option<HistoryArchiveRetiredPrimary>, PostgresStorageError> {
+    let Some(member) = request.retained_member(catalog) else {
+        return Ok(None);
+    };
+    #[derive(QueryableByName)]
+    struct Retired {
+        #[diesel(sql_type=Jsonb)]
+        source: Value,
+        #[diesel(sql_type=Jsonb)]
+        handoff: Value,
+    }
+    let id = member.identity();
+    let result = fenced!(
+        sql_query("SELECT source, handoff FROM public.hubuum_history_archive_retired_source($1,$2,$3,$4,$5,$6)")
+            .bind::<SqlUuid,_>(Uuid::from_bytes(*id.resource().as_bytes()))
+            .bind::<SqlUuid,_>(Uuid::from_bytes(*id.version().as_bytes())),
+        permit
+    ).get_result::<Retired>(connection).await.optional()?;
+    result
+        .map(|row| {
+            let source: HistoryArchiveRetiredSource =
+                serde_json::from_value(row.source).map_err(|e| {
+                    PostgresStorageError::invalid_persisted_value("retired archive source", e)
+                })?;
+            let handoff = serde_json::from_value(row.handoff).map_err(|e| {
+                PostgresStorageError::invalid_persisted_value("archive source handoff", e)
+            })?;
+            Ok(source.observe(&handoff, catalog, request.selection(), permit)?)
+        })
+        .transpose()
+}
+
 async fn capture_on(
     connection: &mut PostgresConnection,
     id: Uuid,
@@ -420,7 +458,13 @@ pub(crate) async fn capture_on_admission(
     )
     .await?;
     let projection = request.retained_primary_descriptor(&catalog);
-    let input = hot_on(connection, request.selection(), projection).await?;
+    let mut input = hot_on(connection, request.selection(), projection).await?;
+    if matches!(input, HistoryArchiveInput::Unavailable)
+        && let Some(source) =
+            retired_source_on(connection, &request, &catalog, permit.application()).await?
+    {
+        input = HistoryArchiveInput::RetiredPrimary(source);
+    }
     let now = sql_query("SELECT clock_timestamp() AS recorded_at")
         .get_result::<Clock>(connection)
         .await?
@@ -496,10 +540,25 @@ impl HistoryArchiveStorage for PostgresStorage {
                         "Ambiguous collection history intervals",
                     ));
                 }
+                let request = request.for_retained_read();
+                let original = if let Some(facts) = facts.pop() {
+                    Some(facts)
+                } else if rows.known_empty {
+                    None
+                } else {
+                    let catalog = catalog::load(
+                        connection,
+                        request.selection().resource(),
+                        false,
+                        permit.application(),
+                    )
+                    .await?;
+                    retired_source_on(connection, &request, &catalog, permit.application())
+                        .await?
+                        .map(|source| source.authorization().clone())
+                };
                 Ok::<_, PostgresStorageError>(HistoryArchiveTaskReview::from_observation(
-                    request,
-                    facts.pop(),
-                    permit,
+                    request, original, permit,
                 )?)
             })
             .await

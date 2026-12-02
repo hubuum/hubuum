@@ -22,6 +22,8 @@ struct Pins {
     result_copies: Vec<Uuid>,
     #[diesel(sql_type=Nullable<Jsonb>)]
     settled_handoff: Option<Value>,
+    #[diesel(sql_type=Nullable<Timestamptz>)]
+    source_retired_at: Option<DateTime<Utc>>,
 }
 
 pub(in crate::backend) async fn read_on(
@@ -96,11 +98,15 @@ async fn read_target(
                 ARRAY(SELECT r.artifact_id FROM public.artifact_task_owners r
                       WHERE r.archive_resource=CAST($1::text AS uuid) AND r.archive_version=CAST($2::text AS uuid)
                       ORDER BY r.artifact_id LIMIT $5) AS result_copies,
-                (SELECT h.record FROM hubuum_control.history_archive_reconciled_handoffs h
-                  WHERE (h.record #>> '{manifest,identity,resource}')::uuid=CAST($1::text AS uuid)
-                    AND (h.record #>> '{manifest,identity,version}')::uuid=CAST($2::text AS uuid)
-                  ORDER BY (h.record->>'generation')::bigint DESC, h.publication_id DESC LIMIT 1) AS settled_handoff
+                latest.record AS settled_handoff, latest.retired_at AS source_retired_at
          FROM image LEFT JOIN hubuum_control.history_archive_catalogs c ON c.resource=CAST($1::text AS uuid)
+         LEFT JOIN LATERAL (
+             SELECT h.record, r.retired_at FROM hubuum_control.history_archive_reconciled_handoffs h
+             LEFT JOIN hubuum_control.history_archive_source_retirements r USING(publication_id)
+             WHERE (h.record #>> '{manifest,identity,resource}')::uuid=CAST($1::text AS uuid)
+               AND (h.record #>> '{manifest,identity,version}')::uuid=CAST($2::text AS uuid)
+             ORDER BY (h.record->>'generation')::bigint DESC, h.publication_id DESC LIMIT 1
+         ) latest ON true
          WHERE control->>'incarnation'=$3 AND (control->>'revision')::bigint=$4",
     )
     .bind::<Text, _>(Uuid::from_bytes(*target.resource().as_bytes()).to_string())
@@ -176,7 +182,7 @@ async fn read_target(
         pending,
     )?
     .with_result_copies(result_copies)?
-    .with_settled_handoff(settled.as_ref())?)
+    .with_settled_handoff(settled.as_ref(), row.source_retired_at)?)
 }
 
 pub(super) async fn record_displacements(

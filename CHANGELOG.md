@@ -16,6 +16,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   preserves an existing movement rule. **Breaking for mixed-version deployments
   that enable warm policies.** Upgrade API servers, workers and recovery tools
   together before setting it. Older readers reject an explicit movement rule.
+- Exact-version and as-of collection archive reads retain historical name-based
+  permissions after a verified hot-source retirement. A missing hot row without
+  a recorded retirement continues to report unavailable coverage.
 - Administrators reviewing an exact archive version with `hubuum-admin --control-status`
   can see whether the producer or recovery settled the filesystem handoff, which
   lifecycle revisions it used, and whether the verified destination is still catalogued.

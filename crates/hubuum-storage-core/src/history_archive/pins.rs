@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::str::FromStr;
@@ -176,9 +177,15 @@ impl HistoryArchiveCopyHistory {
     pub fn with_settled_handoff(
         mut self,
         record: Option<&HistoryArchiveHandoffRecord>,
+        source_retired_at: Option<DateTime<Utc>>,
     ) -> Result<Self, StorageError> {
+        if source_retired_at.is_some() && record.is_none() {
+            return Err(StorageError::conflict(
+                "Source retirement lacks a settled handoff",
+            ));
+        }
         self.settled_handoff = record
-            .map(|record| record.audit(self.target, self.current_location()))
+            .map(|record| record.audit(self.target, self.current_location(), source_retired_at))
             .transpose()?;
         Ok(self)
     }

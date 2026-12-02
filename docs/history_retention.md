@@ -74,6 +74,22 @@ applying a review records the policy. Source retirement requires the worker to
 recheck active readers, current policy and holds, and the verified catalogued
 copy in its own transaction.
 
+After a verified source retirement, collection archive reads use the original
+collection ID, name, and validity interval to authorize the historical version.
+PostgreSQL keeps this erasable projection separate from the handoff audit.
+PostgreSQL confirms the removal only when the same transaction stages that
+projection and deletes the matching closed hot row. The confirmation keeps
+the publication ID and removal time after erasure of the projection. An exact
+version control-status report exposes this time as `source_retired_at` on the
+settled handoff.
+A catalog entry alone cannot make a missing or restored row readable.
+
+The migration adds an exact-version lookup index on the handoff table. It waits
+up to two seconds for a lock and allows thirty seconds per statement. Apply it
+during a quiet period on installations with a large handoff history. A timeout
+rolls back the migration. Downgrade is available until the first confirmed source retirement. Later
+downgrades would discard the permanent removal evidence.
+
 ## Scope and original clocks
 
 Policy keys select a history family and deployment, collection or class scope.

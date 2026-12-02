@@ -418,8 +418,8 @@ pub enum HistoryArchiveCoverageState {
     Unsupported,
 }
 
-/// Catalog coverage is deliberately explicit: this slice requires retained hot
-/// primary copies. A catalog miss alone never proves a complete empty query.
+/// Coverage requires independent evidence of the original primary, either a
+/// hot row or its verified retirement. A catalog miss cannot prove an empty query.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum HistoryArchiveCatalogCoverage {
     PrimaryCopiesRequired,
@@ -657,6 +657,7 @@ impl HistoryArchiveAuthorization {
 /// Correlated source observations; an overflow retains only bounded auth facts.
 pub enum HistoryArchiveInput {
     ObservedPrimary(HistoryArchiveObservedPrimary),
+    RetiredPrimary(HistoryArchiveRetiredPrimary),
     CorruptPrimary(HistoryArchiveAuthorization),
     Available(HistoryArchiveRow),
     CompleteEmpty,
@@ -704,6 +705,15 @@ impl HistoryArchiveCaptureRequest {
         &self,
         catalog: &'a HistoryArchiveCatalog,
     ) -> Option<&'a HistoryArchiveDescriptor> {
+        self.retained_member(catalog)
+            .filter(|entry| entry.primary_commitment_v1.is_some())
+    }
+
+    /// The single supported member eligible for this retained read.
+    pub fn retained_member<'a>(
+        &self,
+        catalog: &'a HistoryArchiveCatalog,
+    ) -> Option<&'a HistoryArchiveDescriptor> {
         if !self.retained_read
             || self.generation != catalog.generation
             || self.selection.family != StorageBackupHistorySection::CollectionHistory
@@ -715,11 +725,8 @@ impl HistoryArchiveCaptureRequest {
             .iter()
             .filter(|entry| self.selection.covers_descriptor(entry));
         let entry = matches.next()?;
-        (matches.next().is_none()
-            && entry.primary_commitment_v1.is_some()
-            && entry.supported_format()
-            && entry.dependencies.is_empty())
-        .then_some(entry)
+        (matches.next().is_none() && entry.supported_format() && entry.dependencies.is_empty())
+            .then_some(entry)
     }
 
     pub const fn principal(&self) -> PrincipalIdentity {
@@ -984,6 +991,34 @@ impl HistoryArchiveCapture {
                 let facts = proof.authorization.clone();
                 (
                     Some(CapturedPrimary::Verified { proof }),
+                    Some(facts),
+                    HistoryArchiveCoverageState::Complete,
+                )
+            }
+            HistoryArchiveInput::RetiredPrimary(observed) => {
+                let (member, overlaps) = catalog.member_in_interval(
+                    observed.primary.authorization.identity(),
+                    observed.primary.valid_from,
+                    Some(observed.primary.valid_to),
+                );
+                if !request.retained_read
+                    || observed.image != permit.fence().incarnation()
+                    || observed.generation != request.generation
+                    || overlaps
+                    || member.is_none_or(|entry| {
+                        entry.location() != &observed.location
+                            || !observed.primary.matches(entry, &request.selection)
+                    })
+                {
+                    return Err(StorageError::conflict(
+                        "Retired primary does not cover this archive read",
+                    ));
+                }
+                let facts = observed.authorization().clone();
+                (
+                    Some(CapturedPrimary::Verified {
+                        proof: observed.primary,
+                    }),
                     Some(facts),
                     HistoryArchiveCoverageState::Complete,
                 )
@@ -1576,6 +1611,11 @@ pub use artifact_intent::{HistoryArchiveEncodedArtifactIntent, HistoryArchivePub
 
 mod cleanup;
 pub use cleanup::*;
+
+mod retirement;
+pub use retirement::{
+    HistoryArchiveRetiredPrimary, HistoryArchiveRetiredSource, HistoryArchiveSourceReceipt,
+};
 
 mod receipt;
 pub use receipt::HistoryArchiveReceiptScope;

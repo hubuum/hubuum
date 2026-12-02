@@ -28,6 +28,8 @@ use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+mod retired_source;
+
 #[tokio::test]
 #[ignore = "subprocess for a committed archive claim interrupted during file staging"]
 async fn archive_producer() {
@@ -96,6 +98,7 @@ async fn run_archive_producer(sealed: bool) {
 }
 
 struct ArchiveSource {
+    fixture: BackendObjectFixture,
     storage: StorageHandle,
     lifetime: RuntimeRecoveryLifetime,
     permit: HistoryArchiveExecutionPermit,
@@ -181,6 +184,7 @@ async fn archive_source(storage: StorageHandle, root: &Path) -> ArchiveSource {
     let destination = Destination::new(DestinationId::generate(), prefix("claim-crash")).unwrap();
     store.register_destination(&destination).await.unwrap();
     ArchiveSource {
+        fixture,
         storage,
         lifetime: isolation,
         permit: permit.clone(),
@@ -521,6 +525,7 @@ async fn assert_live_completion_rolls_back_and_replays(
             .bind::<sql_types::Uuid,_>(id).bind::<sql_types::Uuid,_>(capture).get_result::<Check>(connection).await.map_err(PostgresStorageError::from)
     }).await.unwrap();
     assert!(check.valid);
+    retired_source::read_after_hot_removal(&source, admin, &repaired, fixture).await;
 }
 
 async fn reconcile_committed_native_handoff(

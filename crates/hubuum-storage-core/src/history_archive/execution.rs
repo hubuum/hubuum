@@ -614,6 +614,86 @@ mod tests {
         HistoryArchiveExecutionOwner::from_admitted(parent, child, scope).unwrap()
     }
 
+    #[rstest::rstest]
+    #[case::original(None, true)]
+    #[case::historical_name(Some("/primary/authorization/name"), false)]
+    #[case::historical_id(Some("/primary/authorization/collection"), false)]
+    #[case::payload(Some("/primary/payload_digest"), false)]
+    #[case::closure(Some("/primary/valid_to"), false)]
+    #[case::restored_image(Some("/image"), false)]
+    #[case::other_publication(Some("/publication"), false)]
+    fn retired_source_rechecks_its_original_handoff(
+        #[case] change: Option<&str>,
+        #[case] readable: bool,
+    ) {
+        use crate::artifacts::{ArtifactIdentity, ArtifactReference, DestinationId};
+        use crate::{
+            HistoryArchiveCatalog, HistoryArchiveDescriptor, HistoryArchiveHandoffRecord,
+            HistoryArchivePublicationManifest, HistoryArchiveRetiredSource, RuntimeIsolationDomain,
+        };
+        use serde_json::json;
+        let (_, owner) = fixture();
+        let capture = publication_capture(&owner, true, false);
+        let row = capture.hot().unwrap();
+        let permit = owner.permit();
+        let location = ArtifactIdentity::new(DestinationId::generate());
+        let manifest = HistoryArchivePublicationManifest::from_capture(
+            &capture,
+            permit,
+            location.clone(),
+            capture.captured_at(),
+        )
+        .unwrap();
+        let descriptor = HistoryArchiveDescriptor::new(
+            row,
+            vec![],
+            1,
+            ArtifactReference::from_catalog(location, [1; 32]),
+        )
+        .unwrap();
+        let catalog = HistoryArchiveCatalog::empty(row.identity().resource());
+        let catalog = catalog
+            .publish(catalog.generation(), vec![descriptor])
+            .unwrap();
+        let handoff: HistoryArchiveHandoffRecord = serde_json::from_value(json!({
+            "manifest":manifest, "generation":catalog.generation(), "verified_digest":vec![1;32],
+            "intent_digest":vec![2;32],"live_producer":manifest.producer_id(),
+            "isolation":RuntimeIsolationDomain::new(Uuid::new_v4(),1,1).unwrap(), "reconciled_at":capture.captured_at()
+        })).unwrap();
+        let source = HistoryArchiveRetiredSource::from_primary(
+            row,
+            &handoff,
+            &catalog,
+            manifest.original_history(),
+        )
+        .unwrap();
+        let mut persisted = json!(source);
+        if let Some(path) = change {
+            let value = match path {
+                "/primary/authorization/name" => json!("a different collection name"),
+                "/primary/authorization/collection" => json!(91234),
+                "/primary/payload_digest" => json!(vec![9; 32]),
+                "/primary/valid_to" => {
+                    json!(row.valid_to().unwrap() + chrono::Duration::seconds(1))
+                }
+                _ => json!(Uuid::new_v4()),
+            };
+            *persisted.pointer_mut(path).unwrap() = value;
+        }
+        let saved: HistoryArchiveRetiredSource = serde_json::from_value(persisted).unwrap();
+        assert_eq!(
+            saved
+                .observe(
+                    &handoff.source_receipt().unwrap(),
+                    &catalog,
+                    capture.selection(),
+                    permit.application()
+                )
+                .is_ok(),
+            readable
+        );
+    }
+
     #[test]
     fn publication_execution_cutoff_is_fixed_across_reconstruction_and_expiry() {
         use crate::HistoryArchivePublicationManifest;
