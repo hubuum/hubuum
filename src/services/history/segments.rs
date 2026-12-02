@@ -17,6 +17,8 @@ use hubuum_artifacts::{
 use hubuum_budget::{BudgetExceeded, ByteBudget, ByteLimit, LimitedWriter};
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
 use hubuum_storage_core::StorageBackupHistorySection;
+#[cfg(unix)]
+use hubuum_storage_core::{HistoryArchiveFrame, StorageRecordIdentity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, from_slice, to_writer};
 
@@ -166,6 +168,15 @@ impl SegmentRecord {
     pub fn payload(&self) -> &Value {
         &self.payload
     }
+    #[cfg(unix)]
+    pub(crate) fn archive_frame(&self) -> HistoryArchiveFrame<'_> {
+        HistoryArchiveFrame::new(
+            StorageRecordIdentity::new(self.interval.resource(), self.interval.version()),
+            self.interval.valid_from()..self.interval.valid_to(),
+            &self.dependencies,
+            &self.payload,
+        )
+    }
     pub(super) fn into_parts(self) -> (VersionInterval, Vec<VersionIdentity>, Value) {
         (self.interval, self.dependencies, self.payload)
     }
@@ -246,7 +257,7 @@ fn write_segment<W: Write>(
 }
 
 #[cfg(unix)]
-pub(super) fn encode_claimed_record(
+pub(crate) fn encode_claimed_record(
     record: SegmentRecord,
     limit: ByteLimit,
 ) -> ArtifactResult<Vec<u8>> {
@@ -505,6 +516,27 @@ impl RetainedHistorySegment {
     }
     pub fn index_bytes(&self) -> usize {
         self.index_bytes
+    }
+
+    /// Original collection handoffs publish exactly one record in its own collection scope.
+    #[cfg(unix)]
+    pub(crate) async fn claimed_collection_member<S: ArtifactStore + ?Sized>(
+        &self,
+        store: &S,
+        identity: StorageRecordIdentity,
+        budget: &mut ByteBudget,
+    ) -> ArtifactResult<Option<SegmentRecord>> {
+        if self.record_count() != 1
+            || self.scope()
+                != &SegmentScope::new(
+                    StorageBackupHistorySection::CollectionHistory,
+                    identity.resource(),
+                )
+        {
+            return Ok(None);
+        }
+        self.exact(store, identity.resource(), identity.version(), budget)
+            .await
     }
 
     /// Read only the verified blocks intersecting a record. The supplied budget

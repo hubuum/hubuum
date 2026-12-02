@@ -487,6 +487,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking storage SDK change.** Archive handoff recovery now checks the decoded
+  collection version against the captured source before releasing the claim.
+  Update callers of `HistoryArchiveRetainedHandoff::after_readback` to supply
+  the decoded identity, interval, dependencies, and raw payload as a `HistoryArchiveFrame`.
+
 - Archive erasure planning now observes all selected versions in one storage
   snapshot, including when a publisher relocates a version during the scan.
   **Breaking storage SDK 0.20 change.** Custom adapters must implement

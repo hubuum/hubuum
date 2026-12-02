@@ -182,8 +182,7 @@ pub struct HistoryArchiveRetainedHandoff {
     attempt: HistoryArchiveRecoveryAttempt,
     committed_generation: HistoryArchiveCatalogGeneration,
     observed_generation: HistoryArchiveCatalogGeneration,
-    reference: ArtifactReference,
-    format_version: u16,
+    descriptor: HistoryArchiveDescriptor,
 }
 
 impl HistoryArchiveRetainedHandoff {
@@ -211,12 +210,8 @@ impl HistoryArchiveRetainedHandoff {
         else {
             return Err(conflict());
         };
-        let expected = HistoryArchiveDescriptor::new(
-            row,
-            Vec::new(),
-            descriptor.format_version(),
-            reference.clone(),
-        )?;
+        let expected =
+            HistoryArchiveDescriptor::new(row, Vec::new(), descriptor.format_version(), reference)?;
         if descriptor != &expected {
             return Err(conflict());
         }
@@ -224,8 +219,7 @@ impl HistoryArchiveRetainedHandoff {
             attempt,
             committed_generation,
             observed_generation: catalog.generation(),
-            reference,
-            format_version: descriptor.format_version(),
+            descriptor: expected,
         })
     }
 
@@ -233,7 +227,7 @@ impl HistoryArchiveRetainedHandoff {
         &self.attempt
     }
     pub fn reference(&self) -> &ArtifactReference {
-        &self.reference
+        self.descriptor.location()
     }
     pub const fn committed_generation(&self) -> HistoryArchiveCatalogGeneration {
         self.committed_generation
@@ -242,10 +236,12 @@ impl HistoryArchiveRetainedHandoff {
         self,
         evidence: &crate::artifacts::ArtifactPublicationReceipt,
         format_version: u16,
+        frame: &HistoryArchiveFrame<'_>,
     ) -> Result<HistoryArchiveHandoffSettlement, StorageError> {
         if self.attempt.encoded_intent() != evidence.encoded_intent()
-            || self.reference != *evidence.reference()
-            || self.format_version != format_version
+            || self.reference() != evidence.reference()
+            || self.descriptor.format_version() != format_version
+            || !self.descriptor.matches_frame(frame)?
         {
             return Err(StorageError::conflict(
                 "Published filesystem evidence differs from the recorded handoff",

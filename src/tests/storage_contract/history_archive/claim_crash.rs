@@ -1713,6 +1713,136 @@ async fn handoff_recovery_checks_the_member_after_a_later_catalog_publication(
     );
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ArchiveMemberMismatch {
+    Payload,
+    Interval,
+    Dependency,
+    Family,
+}
+
+#[rstest]
+#[case::changed_payload(ArchiveMemberMismatch::Payload)]
+#[case::shifted_interval(ArchiveMemberMismatch::Interval)]
+#[case::unexpected_dependency(ArchiveMemberMismatch::Dependency)]
+#[case::wrong_family(ArchiveMemberMismatch::Family)]
+#[tokio::test]
+async fn recovery_keeps_the_claim_when_the_published_member_differs_from_the_source(
+    #[case] mismatch: ArchiveMemberMismatch,
+) {
+    use crate::services::history::segments::encode_claimed_record;
+    use hubuum_artifacts::verify;
+
+    let (fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    let claim = attempt.claim();
+    let intent = ArtifactCreationIntent::decode(claim.request().intent().encoded()).unwrap();
+    let OwnedArtifactAdmission::Created(receipt) =
+        source.store.create_owned(&intent).await.unwrap()
+    else {
+        panic!("fresh claim");
+    };
+    let (scope, original) = original_record(&source);
+    let interval = original.interval();
+    let record = match mismatch {
+        ArchiveMemberMismatch::Payload => {
+            let mut changed = original.payload().clone();
+            changed["name"] = json!("different archived name");
+            SegmentRecord::new(scope, interval.clone(), changed)
+        }
+        ArchiveMemberMismatch::Interval => SegmentRecord::new(
+            scope,
+            VersionInterval::new(
+                interval.resource(),
+                interval.version(),
+                interval.valid_from(),
+                interval.valid_to() + TimeDelta::seconds(1),
+            )
+            .unwrap(),
+            original.payload().clone(),
+        ),
+        ArchiveMemberMismatch::Dependency => original
+            .with_dependencies(vec![VersionIdentity::generate()])
+            .unwrap(),
+        ArchiveMemberMismatch::Family => SegmentRecord::new(
+            SegmentScope::new(
+                StorageBackupHistorySection::ObjectHistory,
+                interval.resource(),
+            ),
+            interval.clone(),
+            original.payload().clone(),
+        ),
+    };
+    // Create a checkpoint through the adapter boundary. The provider and
+    // catalog agree on these bytes, but the decoded member differs from its source.
+    let bytes = encode_claimed_record(
+        record,
+        ByteLimit::new(intent.limits().artifact_bytes() as usize),
+    )
+    .unwrap();
+    let session = receipt.session(&source.store);
+    let mut writer = ArtifactWriter::new(&session, intent.identity().clone(), intent.limits())
+        .await
+        .unwrap();
+    writer.write(&bytes).await.unwrap();
+    let manifest = writer.seal().await.unwrap();
+    let verified = verify(&session, &manifest).await.unwrap();
+    let execution = source.permit.execution_scope();
+    source
+        .storage
+        .run_in_scope(
+            execution.clone(),
+            source
+                .storage
+                .checkpoint_verified_history_archive(claim.verified_checkpoint(&verified).unwrap()),
+        )
+        .await
+        .unwrap();
+    let reference = source
+        .store
+        .publish_owned(&receipt, &verified)
+        .await
+        .unwrap();
+    let handoff = HistoryArchiveCatalogHandoff::from_published(
+        claim,
+        &source.capture,
+        &verified,
+        &reference,
+        2,
+        Utc::now(),
+    )
+    .unwrap();
+    source
+        .storage
+        .run_in_scope(
+            execution.clone(),
+            source.storage.handoff_history_archive(handoff),
+        )
+        .await
+        .unwrap();
+    let id = claim.manifest().publication_id();
+    let provider = fixture.root.join("provider").canonicalize().unwrap();
+    source.lifetime.release();
+    let result = after_repository_release(|| {
+        recover_with_archive_cleanup(
+            &fixture.storage,
+            &fixture.directory,
+            &fixture.key,
+            Some((id, &provider)),
+        )
+    })
+    .await;
+    match mismatch {
+        ArchiveMemberMismatch::Family => {
+            assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
+            if message.contains("does not contain the claimed collection version")))
+        }
+        _ => assert!(matches!(result, Err(ApiError::Conflict(message))
+            if message.contains("differs from the recorded handoff"))),
+    }
+    assert_claim_blocks_release(&fixture).await;
+}
+
 #[tokio::test]
 async fn rotated_fence_preserves_a_published_handoff_after_physical_readback() {
     use hubuum_storage_core::{HistoryArchiveCleanupRequest, HistoryArchiveHandoffStatus};
@@ -1746,8 +1876,21 @@ async fn rotated_fence_preserves_a_published_handoff_after_physical_readback() {
         .verify_owned_publication(&intent, claim.reference())
         .await
         .unwrap();
+    let mut budget = ByteLimit::new(HISTORY_ARCHIVE_PUBLICATION_BYTES as usize).start();
+    let segment = RetainedHistorySegment::open(&source.store, claim.reference(), &mut budget)
+        .await
+        .unwrap();
+    let record = segment
+        .claimed_collection_member(
+            &source.store,
+            claim.attempt().manifest().identity(),
+            &mut budget,
+        )
+        .await
+        .unwrap()
+        .unwrap();
     let settlement = claim
-        .after_readback(&receipt, catalog.versions()[0].format_version())
+        .after_readback(&receipt, segment.format_version(), &record.archive_frame())
         .unwrap();
     drop(isolation);
     after_repository_release(recover_control).await.unwrap();

@@ -317,26 +317,21 @@ async fn reconcile_archive_cleanup(
                 .await
                 .map_err(|_| unavailable("Cannot reopen the catalogued history segment"))?;
             let identity = attempt.manifest().identity();
-            if segment.record_count() != 1
-                || segment
-                    .exact(
-                        &provider,
-                        identity.resource(),
-                        identity.version(),
-                        &mut budget,
+            let record = segment
+                .claimed_collection_member(&provider, identity, &mut budget)
+                .await
+                .map_err(|_| unavailable("Cannot read the catalogued history version"))?
+                .ok_or_else(|| {
+                    unavailable(
+                        "Published history segment does not contain the claimed collection version",
                     )
-                    .await
-                    .map_err(|_| unavailable("Cannot read the catalogued history version"))?
-                    .is_none()
-            {
-                return Err(unavailable(
-                    "Published history segment does not contain the claimed version",
-                ));
-            }
+                })?;
             storage
-                .settle_history_archive_handoff(
-                    handoff.after_readback(&proof, segment.format_version())?,
-                )
+                .settle_history_archive_handoff(handoff.after_readback(
+                    &proof,
+                    segment.format_version(),
+                    &record.archive_frame(),
+                )?)
                 .await?;
             return Ok(());
         }

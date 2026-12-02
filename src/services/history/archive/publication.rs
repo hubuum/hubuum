@@ -347,19 +347,16 @@ impl ClaimedFilesystemHistory {
                     .await
                     .map_err(artifact_error)?;
                 let identity = self.claim.manifest().identity();
-                if segment.record_count() != 1
-                    || segment.scope()
-                        != &SegmentScope::new(capture.selection().family(), identity.resource())
-                    || segment
-                        .exact(store, identity.resource(), identity.version(), &mut budget)
-                        .await
-                        .map_err(artifact_error)?
-                        .is_none()
-                {
-                    return Err(ApiError::Conflict(
-                        "Published archive cannot resolve the claimed version".into(),
-                    ));
-                }
+                let record = segment
+                    .claimed_collection_member(store, identity, &mut budget)
+                    .await
+                    .map_err(artifact_error)?
+                    .ok_or_else(|| {
+                        ApiError::Conflict(
+                            "Published archive cannot resolve the claimed collection version"
+                                .into(),
+                        )
+                    })?;
                 let handoff = HistoryArchiveCatalogHandoff::from_published(
                     &self.claim,
                     &capture,
@@ -368,6 +365,14 @@ impl ClaimedFilesystemHistory {
                     segment.format_version(),
                     Utc::now(),
                 )?;
+                if !handoff
+                    .descriptor()
+                    .matches_frame(&record.archive_frame())?
+                {
+                    return Err(ApiError::Conflict(
+                        "Published archive member differs from the captured history".into(),
+                    ));
+                }
                 let catalog = self.storage.handoff_history_archive(handoff).await?;
                 Ok(PublishedFilesystemHistory {
                     verified,

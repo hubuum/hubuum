@@ -256,7 +256,31 @@ impl std::fmt::Debug for HistoryArchiveRow {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A decoded archive member before row construction normalizes its payload.
+pub struct HistoryArchiveFrame<'a> {
+    identity: StorageRecordIdentity,
+    interval: Range<DateTime<Utc>>,
+    dependencies: &'a [VersionIdentity],
+    payload: &'a Value,
+}
+
+impl<'a> HistoryArchiveFrame<'a> {
+    pub fn new(
+        identity: StorageRecordIdentity,
+        interval: Range<DateTime<Utc>>,
+        dependencies: &'a [VersionIdentity],
+        payload: &'a Value,
+    ) -> Self {
+        Self {
+            identity,
+            interval,
+            dependencies,
+            payload,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "DescriptorInput")]
 pub struct HistoryArchiveDescriptor {
     identity: StorageRecordIdentity,
@@ -340,6 +364,14 @@ impl HistoryArchiveDescriptor {
             && self.valid_from == row.valid_from
             && Some(self.valid_to) == row.valid_to
             && self.matches_payload(&row.payload)?)
+    }
+
+    pub fn matches_frame(&self, frame: &HistoryArchiveFrame<'_>) -> Result<bool, StorageError> {
+        Ok(self.identity == frame.identity
+            && self.valid_from == frame.interval.start
+            && self.valid_to == frame.interval.end
+            && self.dependencies == frame.dependencies
+            && self.matches_payload(frame.payload)?)
     }
 
     fn matches_payload(&self, payload: &Value) -> Result<bool, StorageError> {
@@ -1130,11 +1162,12 @@ impl HistoryArchiveCapture {
             .as_ref()
             .ok_or_else(|| invalid("Missing pinned archive descriptor"))?;
         if self.coverage != HistoryArchiveCoverageState::Complete
-            || identity != descriptor.identity
-            || interval.start != descriptor.valid_from
-            || interval.end != descriptor.valid_to
-            || dependencies != descriptor.dependencies()
-            || !descriptor.matches_payload(&payload)?
+            || !descriptor.matches_frame(&HistoryArchiveFrame::new(
+                identity,
+                interval,
+                dependencies,
+                &payload,
+            ))?
         {
             return Err(invalid("Retained record differs from the pinned version"));
         }
