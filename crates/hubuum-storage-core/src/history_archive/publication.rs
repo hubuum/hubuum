@@ -453,7 +453,7 @@ impl<'a> HistoryArchiveCatalogHandoff<'a> {
         })
     }
 
-    /// A retry returns the current catalog while it retains the exact member from the recorded handoff.
+    /// A retry returns the current catalog while the original member remains unambiguous.
     pub fn catalog_after(
         &self,
         current: &HistoryArchiveCatalog,
@@ -465,13 +465,14 @@ impl<'a> HistoryArchiveCatalogHandoff<'a> {
             return Ok(current.clone());
         }
         if current.resource() != manifest.identity().resource()
-            || current
-                .versions()
-                .iter()
-                .any(|item| item.identity() == manifest.identity())
+            || current.member_in_interval(
+                self.descriptor.identity(),
+                self.descriptor.valid_from(),
+                Some(self.descriptor.valid_to()),
+            ) != (None, false)
         {
             return Err(StorageError::conflict(
-                "Claimed archive version already has a location or belongs to another resource",
+                "Claimed archive version has a conflicting resource, location or validity interval",
             ));
         }
         current.publish(manifest.generation(), vec![self.descriptor.clone()])
@@ -522,7 +523,11 @@ fn verify_committed_member(
     if catalog.resource() == manifest.identity().resource()
         && catalog.generation().value() >= recorded.value()
         && manifest.generation().value().checked_add(1) == Some(recorded.value())
-        && catalog.versions().iter().any(|member| member == descriptor)
+        && catalog.member_in_interval(
+            descriptor.identity(),
+            descriptor.valid_from(),
+            Some(descriptor.valid_to()),
+        ) == (Some(descriptor), false)
     {
         Ok(())
     } else {

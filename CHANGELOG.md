@@ -708,6 +708,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Filesystem archive transfers keep their original claim if another catalogued
+  version overlaps the version being handed off. Live retries and offline
+  recovery both require an unambiguous version before releasing the claim.
+
 - Version-pinned S3 artifact reads now reject a response whose object-version
   header is missing or differs from the requested version. Readers also reject
   a published S3 block index whose lengths or digests differ from the retained

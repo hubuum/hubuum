@@ -205,13 +205,14 @@ impl HistoryArchiveRetainedHandoff {
         {
             return Err(conflict());
         }
-        let descriptor = catalog
-            .versions()
-            .iter()
-            .find(|v| v.identity() == manifest.identity())
-            .ok_or_else(conflict)?;
+        let row = capture.hot().ok_or_else(conflict)?;
+        let (Some(descriptor), false) =
+            catalog.member_in_interval(row.identity(), row.valid_from(), row.valid_to())
+        else {
+            return Err(conflict());
+        };
         let expected = HistoryArchiveDescriptor::new(
-            capture.hot().ok_or_else(conflict)?,
+            row,
             Vec::new(),
             descriptor.format_version(),
             reference.clone(),

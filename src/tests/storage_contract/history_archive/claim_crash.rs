@@ -482,9 +482,20 @@ async fn assert_live_completion_rolls_back_and_replays(
         sql_query("DROP FUNCTION public.reject_live_archive_release() CASCADE").execute(connection).await?;
         Ok::<_,PostgresStorageError>(())
     }).await.unwrap();
-    // The original failed settlement kept the pin. A later legacy generation may
-    // complete it only while the original member is still present.
-    install_legacy_catalog_generation(admin, &source, &catalog).await;
+    // A later legacy catalog may retain the exact member but make its interval ambiguous.
+    let published = handoff_next_closed_version(&source, &catalog).await;
+    let legacy_successor = |previous: &HistoryArchiveCatalog, start| {
+        let mut legacy = serde_json::to_value(previous).unwrap();
+        legacy["generation"] = json!(previous.generation().value() + 1);
+        legacy["versions"][1]["valid_from"] = json!(start);
+        serde_json::from_value(legacy).unwrap()
+    };
+    let overlapping = legacy_successor(&published, published.versions()[0].valid_from());
+    store_legacy_catalog(admin, &source, &published, &overlapping).await;
+    assert!(matches!(drained.settle().await, Err(ApiError::Conflict(_))));
+    assert_eq!(retained_claim(admin, id).await.1, capture);
+    let repaired = legacy_successor(&overlapping, published.versions()[1].valid_from());
+    store_legacy_catalog(admin, &source, &overlapping, &repaired).await;
     drained.settle().await.unwrap();
     drained.settle().await.unwrap();
     let check=with_connection(admin,async |connection| {
@@ -809,8 +820,6 @@ async fn handoff_next_closed_version(
     published
 }
 
-// Seed the legacy JSON representation through the ordinary protected writer. All locations
-// are unchanged. The next filesystem producer must decode it before appending its version.
 async fn install_legacy_catalog_generation(
     admin: &PostgresPool,
     source: &ArchiveSource,
@@ -819,6 +828,17 @@ async fn install_legacy_catalog_generation(
     let next = previous
         .publish(previous.generation(), previous.versions().to_vec())
         .unwrap();
+    store_legacy_catalog(admin, source, previous, &next).await;
+    next
+}
+
+// Exercise the protected legacy JSON writer. Fixtures preserve all physical locations.
+async fn store_legacy_catalog(
+    admin: &PostgresPool,
+    source: &ArchiveSource,
+    previous: &HistoryArchiveCatalog,
+    next: &HistoryArchiveCatalog,
+) {
     let app = source.permit.application();
     let owner = app.owner().unwrap();
     let resource = Uuid::from_bytes(*previous.resource().as_bytes());
@@ -830,7 +850,7 @@ async fn install_legacy_catalog_generation(
     hubuum_storage_postgres::with_transaction(admin, async |conn| {
         let stored = sql_query("SELECT public.hubuum_history_archive_catalog_store($1,$2,$3,NULL,NULL,$4,$5,$6,$7) AS committed")
             .bind::<sql_types::Uuid,_>(resource).bind::<sql_types::BigInt,_>(previous.generation().value())
-            .bind::<sql_types::Jsonb,_>(serde_json::to_value(&next).unwrap())
+            .bind::<sql_types::Jsonb,_>(serde_json::to_value(next).unwrap())
             .bind::<sql_types::Uuid,_>(owner.id()).bind::<sql_types::Uuid,_>(owner.ownership_token())
             .bind::<sql_types::Uuid,_>(app.fence().incarnation()).bind::<sql_types::BigInt,_>(app.fence().revision())
             .get_result::<Outcome>(conn).await?;
@@ -843,7 +863,6 @@ async fn install_legacy_catalog_generation(
         assert!(accounted.committed);
         Ok::<_,PostgresStorageError>(())
     }).await.unwrap();
-    next
 }
 
 async fn recover_interrupted_claim(
@@ -1657,6 +1676,142 @@ async fn rotated_fence_preserves_a_published_handoff_after_physical_readback() {
             .await
             .is_ok()
     );
+}
+
+#[rstest]
+#[case::adjacent(false)]
+#[case::overlapping(true)]
+#[tokio::test]
+async fn first_archive_handoff_checks_the_existing_version_interval(#[case] overlap: bool) {
+    let (_fixture, mut source) = memory_source().await;
+    let selection = source.capture.selection().clone();
+    let empty = HistoryArchiveCatalog::empty(selection.resource());
+    let previous = handoff_next_closed_version(&source, &empty).await;
+    source.capture = source
+        .storage
+        .run_in_scope(
+            source.permit.execution_scope().clone(),
+            source.storage.capture_history_archive(
+                HistoryArchiveCaptureRequest::new(
+                    source.capture.principal(),
+                    selection,
+                    previous.generation(),
+                    source.capture.available_until(),
+                ),
+                &source.permit,
+            ),
+        )
+        .await
+        .unwrap();
+    let attempt = source.reserve().await;
+    let sealed = attempt.seal(&source.store).await.unwrap();
+    let published = attempt.handoff(&source.store).await.unwrap();
+    let member = published.versions().last().unwrap();
+    let handoff = HistoryArchiveCatalogHandoff::from_published(
+        sealed.claim(),
+        &source.capture,
+        sealed.artifact(),
+        member.location(),
+        member.format_version(),
+        Utc::now(),
+    )
+    .unwrap();
+    let mut legacy = serde_json::to_value(&previous).unwrap();
+    if overlap {
+        legacy["versions"][0]["valid_from"] = json!(member.valid_from());
+    }
+    let observed = serde_json::from_value(legacy).unwrap();
+    let result = handoff.catalog_after(&observed, None);
+    if overlap {
+        assert_eq!(result.unwrap_err().kind(), StorageErrorKind::Conflict);
+    } else {
+        assert_eq!(result.unwrap(), published);
+    }
+}
+
+#[rstest]
+#[case::adjacent_before(0, 1, true)]
+#[case::adjacent_after(3, 4, true)]
+#[case::starts_before(0, 2, false)]
+#[case::ends_after(2, 4, false)]
+#[case::same_interval(1, 3, false)]
+#[case::contains_original(0, 4, false)]
+#[case::inside_original(1, 2, false)]
+#[tokio::test]
+async fn archive_handoff_requires_unambiguous_coverage_of_the_whole_version(
+    #[case] from: usize,
+    #[case] to: usize,
+    #[case] queryable: bool,
+) {
+    let (fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    let sealed = attempt.seal(&source.store).await.unwrap();
+    let original = attempt.handoff(&source.store).await.unwrap();
+    let member = &original.versions()[0];
+    let start = member.valid_from();
+    let end = member.valid_to();
+    let middle = start + (end - start) / 2;
+    assert!(start < middle && middle < end);
+    let boundaries = [
+        start - TimeDelta::seconds(1),
+        start,
+        middle,
+        end,
+        end + TimeDelta::seconds(1),
+    ];
+
+    // Legacy catalogs can contain distinct versions with overlapping intervals. Include
+    // two neighbors so overlaps disjoint from the original member stay readable.
+    let neighbors = (0..2)
+        .map(|_| {
+            let mut stored = serde_json::to_value(member).unwrap();
+            stored["identity"]["version"] = json!(VersionIdentity::generate());
+            stored["valid_from"] = json!(boundaries[from]);
+            stored["valid_to"] = json!(boundaries[to]);
+            serde_json::from_value(stored).unwrap()
+        })
+        .collect();
+    let observed = original.publish(original.generation(), neighbors).unwrap();
+    let handoff = HistoryArchiveCatalogHandoff::from_published(
+        sealed.claim(),
+        &source.capture,
+        sealed.artifact(),
+        member.location(),
+        member.format_version(),
+        Utc::now(),
+    )
+    .unwrap();
+    let replay = handoff.catalog_after(&observed, Some(original.generation()));
+    assert_eq!(replay.is_ok(), queryable);
+
+    let id = source.permit.producer().parent().id();
+    source.lifetime.release();
+    after_repository_release(|| recover(&fixture.storage, &fixture.directory, &fixture.key))
+        .await
+        .unwrap();
+    let isolation = fixture.exclusive_isolation().await;
+    let fence = fixture
+        .storage
+        .read_application_control()
+        .await
+        .unwrap()
+        .fence();
+    let request = HistoryArchiveCleanupRequest::new(id, fence, isolation.domain()).unwrap();
+    let HistoryArchiveHandoffStatus::Published(retained) = fixture
+        .storage
+        .load_history_archive_handoff(&request)
+        .await
+        .unwrap()
+    else {
+        panic!("expected the original published claim");
+    };
+    let recovered = HistoryArchiveRetainedHandoff::from_catalog(
+        retained.attempt().clone(),
+        &source.capture,
+        original.generation(),
+        &observed,
+    );
+    assert_eq!(recovered.is_ok(), queryable);
 }
 
 #[tokio::test]

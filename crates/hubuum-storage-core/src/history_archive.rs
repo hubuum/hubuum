@@ -440,6 +440,25 @@ impl HistoryArchiveCatalog {
     pub fn versions(&self) -> &[HistoryArchiveDescriptor] {
         &self.versions
     }
+
+    /// Find the version and detect other members intersecting its entire half-open interval.
+    fn member_in_interval(
+        &self,
+        identity: StorageRecordIdentity,
+        start: DateTime<Utc>,
+        end: Option<DateTime<Utc>>,
+    ) -> (Option<&HistoryArchiveDescriptor>, bool) {
+        let mut member = None;
+        let mut overlap = false;
+        for entry in &self.versions {
+            if entry.identity == identity {
+                member = Some(entry);
+            } else if start < entry.valid_to && end.is_none_or(|end| entry.valid_from < end) {
+                overlap = true;
+            }
+        }
+        (member, overlap)
+    }
     pub fn validate(&self) -> Result<(), StorageError> {
         if self.versions.len() > HISTORY_ARCHIVE_MAX_VERSIONS {
             return Err(StorageError::input_too_large(
@@ -986,18 +1005,7 @@ impl HistoryArchiveCapture {
         // be filled by the older primary's payload.
         let (hot_descriptor, retained_overlap) = hot.as_ref().map_or((None, false), |primary| {
             let (start, end) = primary.interval();
-            let mut own = None;
-            let mut overlap = false;
-            // A second bounded catalog pass checks the source's whole original
-            // interval, including newer retained intervals that already ended.
-            for entry in &catalog.versions {
-                if entry.identity == primary.identity() {
-                    own = Some(entry);
-                } else if start < entry.valid_to && end.is_none_or(|end| entry.valid_from < end) {
-                    overlap = true;
-                }
-            }
-            (own, overlap)
+            catalog.member_in_interval(primary.identity(), start, end)
         });
         let retained_closure_gap = hot_descriptor.is_some_and(|entry| {
             matches!(request.selection.point, HistoryArchivePoint::AsOf { at }

@@ -445,9 +445,12 @@ version by identity before registering the file in the catalog. New captures
 can select that location once the catalog transaction commits. Existing captures
 retain their original inputs. If the transaction rolls back after the file was
 published, the live producer can retry with the same file and claim. After a
-lost commit response, a retry checks the original receipt and returns the current
-catalog if it still contains the verified copy. Moving that version to a different
-file makes the original producer's retry fail. The primary row and the producer's reservation stay in place through handoff.
+lost commit response, a retry checks that the current catalog still contains the
+verified copy and that no other version overlaps its validity interval. Two
+versions may meet at the instant one ends and the next begins. If the original
+version moves to another file or its interval becomes ambiguous, the producer
+retains its claim and the primary row stays available to recovery. Offline
+reconciliation applies the same interval check before releasing the claim.
 
 After handoff, a live transfer waits for its producer task to exit and the
 filesystem driver to verify the complete published copy. The original claim records
