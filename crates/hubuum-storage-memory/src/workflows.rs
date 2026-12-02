@@ -847,7 +847,13 @@ impl TaskExecutionStorage for MemoryStorage {
                 | StorageTaskCompletionPayload::SchemaValidation
         );
         let (lease, status, summary, counts, started_at) = update.into_parts();
-        let mut guard = self.state.write().await?;
+        let publishes_archive = matches!(payload, StorageTaskCompletionPayload::ArchiveQuery(_));
+        let mut guard = match &payload {
+            StorageTaskCompletionPayload::ArchiveQuery(output) => {
+                self.state.write_history_archive(output.permit()).await?
+            }
+            _ => self.state.write().await?,
+        };
         guard.ensure_task_lease_current(&lease)?;
         guard.require_task_details(lease.task_id())?;
         if produces_output {
@@ -904,6 +910,23 @@ impl TaskExecutionStorage for MemoryStorage {
             }
         }
         match payload {
+            StorageTaskCompletionPayload::ArchiveQuery(output) => {
+                if status.as_status() != StorageTaskStatus::Succeeded {
+                    return Err(StorageError::invalid_input(
+                        "Only a successful archive task can publish a result",
+                    ));
+                }
+                let expires = state.publish_archive_task_result(&lease, &output)?;
+                state
+                    .tasks
+                    .get_mut(&lease.task_id().id())
+                    .and_then(|t| t.metadata.as_mut())
+                    .ok_or_else(|| {
+                        StorageError::conflict("Archive task discovery metadata is unavailable")
+                    })?
+                    .record_archive_result(expires)
+                    .map_err(invalid_contract_value)?;
+            }
             StorageTaskCompletionPayload::Import
             | StorageTaskCompletionPayload::HistoryExpiry
             | StorageTaskCompletionPayload::Reindex
@@ -1047,6 +1070,18 @@ impl TaskExecutionStorage for MemoryStorage {
         let projection = state.projected_task(lease.task_id())?;
         state.task_capacity = state.task_accounting_snapshot()?;
         state.append_task_event_record(lease.task_id(), event)?;
+        if publishes_archive {
+            let original = guard
+                .tasks
+                .get(&lease.task_id().id())
+                .ok_or_else(invalid_task_lease)?;
+            if !original.lease_matches(&lease) || original.control.stop_reason(Utc::now()).is_some()
+            {
+                return Err(StorageError::conflict(
+                    "Archive execution stopped during publication",
+                ));
+            }
+        }
         *guard = state;
         Ok(projection)
     }
@@ -1933,7 +1968,12 @@ impl MemoryState {
             self.task_outputs_visible(task.id)
                 && (self.schema_profile_outputs.contains_key(&task.id.id())
                     || self.export_outputs.contains_key(&task.id.id())
-                    || self.backup_outputs.contains_key(&task.id.id())),
+                    || self.backup_outputs.contains_key(&task.id.id())
+                    || (task.kind == StorageTaskKind::ArchiveQuery
+                        && task.status == StorageTaskStatus::Succeeded
+                        && projection
+                            .identity()
+                            .is_some_and(|id| self.artifacts.has_archive_result(id)))),
         ));
         Ok(projection)
     }

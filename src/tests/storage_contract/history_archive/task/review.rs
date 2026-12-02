@@ -3,8 +3,8 @@ use super::*;
 use crate::services::archive::ArchiveTaskSubmission;
 use hubuum_domain::TokenId;
 
-async fn review(ctx: &TestContext, point: &HistoryArchivePoint) -> HistoryArchiveTaskReview {
-    let request = HistoryArchiveCaptureRequest::new(
+fn review_request(ctx: &TestContext, point: &HistoryArchivePoint) -> HistoryArchiveCaptureRequest {
+    HistoryArchiveCaptureRequest::new(
         ctx.principal,
         HistoryArchiveSelection::new(
             StorageBackupHistorySection::CollectionHistory,
@@ -13,10 +13,13 @@ async fn review(ctx: &TestContext, point: &HistoryArchivePoint) -> HistoryArchiv
         ),
         HistoryArchiveCatalogGeneration::default(),
         Utc::now() + TimeDelta::hours(1),
-    );
+    )
+}
+
+async fn review(ctx: &TestContext, point: &HistoryArchivePoint) -> HistoryArchiveTaskReview {
     ctx.with_archive(
         ctx.storage
-            .review_history_archive_task(request, &ctx.archive_permit),
+            .review_history_archive_task(review_request(ctx, point), &ctx.archive_permit),
     )
     .await
     .unwrap()
@@ -75,10 +78,30 @@ async fn changed_as_of_selection_rolls_back_the_key_before_admitting_a_task() {
         let point = HistoryArchivePoint::AsOf {
             at: Utc::now() + TimeDelta::seconds(30),
         };
-        let initial = review(ctx, &point).await;
+        let initial = ctx
+            .with_archive(
+                ctx.storage
+                    .review_history_archive_task(review_request(ctx, &point), &ctx.archive_permit),
+            )
+            .await
+            .unwrap();
         let original = initial.authorization().unwrap().identity();
         ctx.close().await;
-        let request = submission(ctx, &prefix("review_changed"), &point);
+        let key = prefix("review_changed");
+        let request = submission(ctx, &key, &point);
+        let original_key = HistoryArchiveSubmissionKey::new(
+            ctx.user.principal_id,
+            IdempotencyKey::new(key).unwrap(),
+            &HistoryArchiveTaskQuery::new(ctx.fixture.collection.id(), point.clone()),
+            None,
+        )
+        .unwrap();
+        let lookup = || {
+            ctx.with_archive(
+                ctx.storage
+                    .lookup_history_archive_submission(&original_key, &ctx.archive_permit),
+            )
+        };
         let rejected = ctx
             .with_archive(ctx.storage.admit_history_archive_task(
                 initial.into_admission(request.clone()).unwrap(),
@@ -87,6 +110,7 @@ async fn changed_as_of_selection_rolls_back_the_key_before_admitting_a_task() {
             .await
             .unwrap_err();
         assert_eq!(rejected.kind(), StorageErrorKind::Conflict);
+        assert_eq!(lookup().await.unwrap(), HistoryArchiveKeyResolution::Fresh);
         let fresh = review(ctx, &point).await;
         assert_ne!(fresh.authorization().unwrap().identity(), original);
         let retried = ctx
@@ -96,10 +120,13 @@ async fn changed_as_of_selection_rolls_back_the_key_before_admitting_a_task() {
             ))
             .await
             .unwrap();
-        assert!(matches!(
-            retried,
-            StorageTaskSubmissionOutcome::CreatedReady(_)
-        ));
+        let StorageTaskSubmissionOutcome::CreatedReady(task) = retried else {
+            panic!("expected a fresh archive task after re-review");
+        };
+        assert_eq!(
+            lookup().await.unwrap(),
+            HistoryArchiveKeyResolution::MatchingLegacy(task.identity().unwrap())
+        );
     })
     .await;
 }
@@ -504,6 +531,107 @@ async fn recognized_archive_retry_after_detail_purge_checks_the_original_version
                 .len(),
             1
         );
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[rstest]
+#[case::retained(false)]
+#[case::withdrawn(true)]
+#[actix_web::test]
+async fn archive_result_publication_requires_its_live_subscription(#[case] withdrawn: bool) {
+    with_overflow_backend(async |ctx| {
+        let source = ctx.closed().await.identity();
+        let point = HistoryArchivePoint::Exact {
+            version: source.version(),
+        };
+        let admission = review(ctx, &point)
+            .await
+            .into_admission(submission(ctx, &prefix("publish_archive_result"), &point))
+            .unwrap();
+        let StorageTaskSubmissionOutcome::CreatedReady(task) = ctx
+            .with_archive(
+                ctx.storage
+                    .admit_history_archive_task(admission, &ctx.archive_permit),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected a new reviewed task")
+        };
+        let id = uuid::Uuid::from_bytes(*task.identity().unwrap().as_bytes());
+        let claimed = claim_archive_task(ctx, &task).await;
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        let HistoryArchiveResumption::Read(read) =
+            HistoryArchiveQuery::resume_retrieval(&context, &ctx.subject, None, id, owner)
+                .await
+                .unwrap()
+        else {
+            panic!("expected the reviewed collection version")
+        };
+        let staged = read
+            .stage_task_result(&context, &ctx.subject, None, &claimed)
+            .await
+            .unwrap();
+        let reference = staged.sealed_result().reference();
+        let manifest = staged.sealed_result().manifest().encode();
+        if withdrawn {
+            ctx.with_archive(ctx.storage.withdraw_history_archive_retrieval(
+                id,
+                ctx.principal,
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        }
+        let before = Utc::now();
+        let published = staged
+            .publish(&context, &ctx.subject, None, &claimed, 172_800)
+            .await;
+        let after = Utc::now();
+        let (stored, _) = ctx
+            .storage
+            .get_task_access(task.id())
+            .await
+            .unwrap()
+            .into_parts();
+        let store = ctx.storage.artifact_store();
+        let output = stored.metadata().unwrap().details().output().unwrap();
+        if withdrawn {
+            assert!(published.is_err());
+            assert_ne!(stored.status(), StorageTaskStatus::Succeeded);
+            assert_eq!(output, &TaskOutputMetadata::NotProduced);
+            assert!(!stored.discovery_state().output_present());
+            assert!(store.published_manifest(&reference).await.is_err());
+        } else {
+            let (status, _source) = published.unwrap();
+            assert_eq!(status, crate::models::TaskStatus::Succeeded);
+            assert_eq!(stored.status(), StorageTaskStatus::Succeeded);
+            let TaskOutputMetadata::Produced { expires_at } = output else {
+                panic!("expected ready result expiry")
+            };
+            let retention = TimeDelta::hours(48);
+            assert!(
+                (before + retention - TimeDelta::microseconds(1)..=after + retention)
+                    .contains(expires_at)
+            );
+            assert!(stored.discovery_state().output_present());
+            store.cleanup().await.unwrap();
+            assert_eq!(
+                store.published_manifest(&reference).await.unwrap(),
+                manifest
+            );
+            let copies = pin_operator(ctx)
+                .history_archive_copy_history(source, ctx.permit.fence())
+                .await
+                .unwrap();
+            assert!(
+                copies
+                    .result_copies()
+                    .contains(&reference.identity().artifact())
+            );
+        }
         ctx.storage.unregister_runtime(runtime).await.unwrap();
     })
     .await;

@@ -84,6 +84,7 @@ use hubuum_storage_core::{
     HistoryArchiveRetrievalPoll, HistoryArchiveRetrievalRequest,
 };
 pub(super) use pins::read_on as read_copy_history_on;
+pub(crate) use retrieval::resume_on;
 
 fn decode<T: DeserializeOwned>(encoded: &str) -> Result<T, PostgresStorageError> {
     serde_json::from_str(encoded)

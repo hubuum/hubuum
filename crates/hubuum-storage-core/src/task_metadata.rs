@@ -431,6 +431,20 @@ impl StorageTaskMetadata {
         *output = TaskOutputMetadata::Produced { expires_at };
         Ok(())
     }
+    pub fn record_archive_result(
+        &mut self,
+        expires_at: DateTime<Utc>,
+    ) -> Result<(), StorageValidationError> {
+        let TaskMetadataDetails::ArchiveQuery {
+            target: Some(TaskExplicitTarget::Collection { .. }),
+            output,
+        } = &mut self.data
+        else {
+            return Err(invalid("Archive result requires its submitted collection"));
+        };
+        *output = TaskOutputMetadata::Produced { expires_at };
+        Ok(())
+    }
 }
 
 /// Lightweight retained-work and artifact presence, loaded together for a page.

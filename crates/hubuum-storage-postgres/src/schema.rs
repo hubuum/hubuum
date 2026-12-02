@@ -47,6 +47,8 @@ diesel::table! {
         output_expires_at -> Timestamptz,
         archive_resource -> Nullable<Uuid>,
         archive_version -> Nullable<Uuid>,
+        archive_ready_at -> Nullable<Timestamptz>,
+        archive_scope -> Nullable<Jsonb>,
     }
 }
 

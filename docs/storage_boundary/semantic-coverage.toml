@@ -526,8 +526,8 @@ scenarios = ["src/tests/storage_contract/imports.rs::every_available_storage_bac
 
 [enums.StorageTaskCompletionPayload]
 source = "crates/hubuum-storage-core/src/task_execution.rs"
-variants = ["Import", "Reindex", "Export", "Backup", "RemoteCall", "SchemaValidation", "SchemaProfiling", "HistoryExpiry"]
-scenarios = ["crates/hubuum-storage-core/src/task_execution.rs::task_completion_payload_determines_task_kind", "src/tests/storage_contract/task_queue.rs::every_available_storage_backend_supplies_enabled_task_state_machines"]
+variants = ["Import", "Reindex", "Export", "Backup", "RemoteCall", "SchemaValidation", "SchemaProfiling", "HistoryExpiry", "ArchiveQuery"]
+scenarios = ["crates/hubuum-storage-core/src/task_execution.rs::task_completion_payload_determines_task_kind", "src/tests/storage_contract/history_archive/task/review.rs::archive_result_publication_requires_its_live_subscription", "src/tests/storage_contract/task_queue.rs::every_available_storage_backend_supplies_enabled_task_state_machines"]
 
 [enums.StorageTaskActiveStatus]
 source = "crates/hubuum-storage-core/src/task_execution.rs"

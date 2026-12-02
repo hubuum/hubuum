@@ -3,12 +3,20 @@ SET LOCAL statement_timeout = '600s';
 
 -- Keep source identity on the physical reservation. It survives expiry of the
 -- input pin, task deletion and restore. Existing purge budgets charge the row.
-ALTER TABLE public.artifact_task_owners ADD COLUMN archive_resource uuid, ADD COLUMN archive_version uuid;
+ALTER TABLE public.artifact_task_owners ADD COLUMN archive_resource uuid, ADD COLUMN archive_version uuid,
+    ADD COLUMN archive_ready_at timestamptz, ADD COLUMN archive_scope jsonb;
 ALTER TABLE public.artifact_task_owners ADD CONSTRAINT archive_result_copy_source
-    CHECK (archive_version IS NULL OR archive_resource IS NOT NULL) NOT VALID;
+    CHECK ((archive_version IS NULL OR archive_resource IS NOT NULL)
+       AND (archive_ready_at IS NULL) = (archive_scope IS NULL)
+       AND (archive_ready_at IS NULL OR
+           (archive_resource IS NOT NULL AND isfinite(archive_ready_at)
+            AND archive_ready_at < output_expires_at AND jsonb_typeof(archive_scope)='object'
+            AND octet_length(archive_scope::text) <= 256))) NOT VALID;
 ALTER TABLE public.artifact_task_owners VALIDATE CONSTRAINT archive_result_copy_source;
 CREATE INDEX archive_result_copies_source ON public.artifact_task_owners(archive_resource,archive_version,artifact_id)
     WHERE archive_resource IS NOT NULL; -- hubuum-compat: bounded-transactional-index
+CREATE UNIQUE INDEX archive_result_ready_task ON public.artifact_task_owners(task_identity)
+    WHERE archive_ready_at IS NOT NULL; -- hubuum-compat: bounded-transactional-index
 
 -- Upgrade any unsettled attempts produced by an earlier worker. Integer task
 -- identifiers alone cannot identify a source after logical replacement.
@@ -31,6 +39,8 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $bind$
 BEGIN
     NEW.archive_resource := NULL;
     NEW.archive_version := NULL;
+    NEW.archive_ready_at := NULL;
+    NEW.archive_scope := NULL;
     IF EXISTS (SELECT 1 FROM hubuum_control.task_accounting a WHERE a.task_identity=NEW.task_identity AND a.kind='archive_query') THEN
         SELECT (c.material #>> '{selection,resource}')::uuid,
                COALESCE(c.material #>> '{authorization,identity,version}',c.material #>> '{selection,point,version}')::uuid
@@ -62,6 +72,22 @@ BEGIN
            IS DISTINCT FROM ROW(OLD.artifact_id,OLD.task_identity,OLD.task_id,OLD.lease_token,OLD.archive_resource,OLD.archive_version) THEN
             RAISE EXCEPTION 'Artifact task binding and archive source are immutable' USING ERRCODE='55000';
         END IF;
+        IF OLD.archive_ready_at IS NOT NULL AND NEW.output_expires_at IS DISTINCT FROM OLD.output_expires_at THEN
+            RAISE EXCEPTION 'Published archive result expiry is immutable' USING ERRCODE='55000';
+        END IF;
+        IF ROW(NEW.archive_ready_at,NEW.archive_scope) IS DISTINCT FROM ROW(OLD.archive_ready_at,OLD.archive_scope) THEN
+            IF OLD.archive_ready_at IS NOT NULL OR NEW.archive_ready_at IS NULL OR NOT EXISTS (
+                SELECT 1 FROM hubuum_control.history_archive_captures c
+                JOIN public.artifact_attempts a ON a.artifact_id=OLD.artifact_id AND a.state='published'
+                JOIN public.tasks t ON t.id=OLD.task_id AND t.lease_token=OLD.lease_token
+                WHERE c.id=OLD.task_identity AND c.material->'receipt_scope'=NEW.archive_scope
+                  AND c.expires_at>clock_timestamp() AND NOT c.retrieval_withdrawn
+                  AND public.hubuum_history_archive_resource_available(OLD.archive_resource)
+                  AND t.cancel_requested_at IS NULL AND t.lease_expires_at>clock_timestamp()
+                  AND (t.execution_deadline_at IS NULL OR t.execution_deadline_at>clock_timestamp())) THEN
+                RAISE EXCEPTION 'Archive result requires its live reviewed task and published bytes' USING ERRCODE='55000';
+            END IF;
+        END IF;
         RETURN NEW;
     END IF;
     IF OLD.archive_resource IS NOT NULL AND
@@ -72,5 +98,5 @@ BEGIN
     RETURN OLD;
 END $guard$;
 REVOKE ALL ON FUNCTION hubuum_control.guard_archive_result_copy() FROM PUBLIC;
-CREATE TRIGGER guard_archive_result_copy BEFORE UPDATE OF archive_resource,archive_version,artifact_id,task_identity,task_id,lease_token OR DELETE
+CREATE TRIGGER guard_archive_result_copy BEFORE UPDATE OF archive_resource,archive_version,artifact_id,task_identity,task_id,lease_token,archive_ready_at,archive_scope,output_expires_at OR DELETE
     ON public.artifact_task_owners FOR EACH ROW EXECUTE FUNCTION hubuum_control.guard_archive_result_copy();

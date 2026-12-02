@@ -68,8 +68,11 @@ artifact store. It reserves space before encoding the collection's public fields
 selected version, validity interval and coverage. An empty or unavailable result
 has a null row and retains its specific coverage. The worker seals the artifact,
 reads its blocks back to verify the digest, then rechecks access to the captured
-source. Staging uses the input deadline. The post-ready retention window starts
-only when a worker commits publication, which is still pending.
+source. Staging uses the input deadline. Publication checks the original source
+and worker lease again, then records the verified artifact, its expiry and the
+successful task event in one transaction. The result has its own retention
+window starting at publication. Its physical copy stays in the source version's
+erasure inventory until cleanup removes the bytes.
 
 Stop API, worker and recovery processes before installing
 `2026-12-02-000001_archive_retrieval`. Back up the database and matching
@@ -103,7 +106,7 @@ from the capture's 64-MiB cumulative read budget and reads the pinned segment.
 It verifies the archive identity, interval and payload and repeats the authority
 and availability checks before returning a row. The earliest temporary-copy
 deadline and the capture's original expiry bound this read. The public task
-workflow and a guaranteed post-ready download window still require integration.
+workflow and download endpoint still require integration.
 
 ## PostgreSQL catalog upgrade
 

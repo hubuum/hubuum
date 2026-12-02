@@ -34,7 +34,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   and reject reuse of its key for another collection or point.
   On reader replacement, validate the retained task and pass its collection to
   `HistoryArchiveRetrievalSnapshot::from_task`. Direct preparation preserves
-  the original coverage and read budget across sessions. Drain archive-capable workers and
+  the original coverage and read budget across sessions. Handle the new
+  `StorageTaskCompletionPayload::ArchiveQuery` variant by publishing the
+  verified result and its terminal task event in one lease-fenced transaction.
+  Start the configured result retention window when publication succeeds.
+  Drain archive-capable workers and
   resolve retained archive tasks, receipts and reservations before downgrade.
 
 - Operators can repeat `--archive-copy-target` with `hubuum-admin --control-status`

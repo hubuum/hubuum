@@ -1528,6 +1528,9 @@ pub use cleanup::*;
 mod receipt;
 pub use receipt::HistoryArchiveReceiptScope;
 
+mod result;
+pub use result::{HistoryArchiveReadWindow, HistoryArchiveTaskResultPublication};
+
 mod task;
 pub use task::{
     HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveReceiptReview,

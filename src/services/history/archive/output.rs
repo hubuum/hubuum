@@ -1,11 +1,14 @@
 //! Prepare the bounded, private result of a claimed archive query.
 use super::*;
-use crate::models::{Collection, TaskKind};
+use crate::models::{Collection, NewTaskEventRecord, TaskKind, TaskResultCounts, TaskStatus};
 use crate::services::artifacts::{TaskOutput, TaskPublication, error as artifact_error};
-use crate::services::tasks::ClaimedTask;
+use crate::services::tasks::{ClaimedTask, TaskStateChange, complete_task};
 use hubuum_artifacts::{ArtifactWriter, VerifiedArtifact, verify};
 use hubuum_domain::VersionIdentity;
-use hubuum_storage_core::{HISTORY_ARCHIVE_ROW_BYTES, history_archive_encoded_bytes};
+use hubuum_storage_core::{
+    HISTORY_ARCHIVE_ROW_BYTES, HistoryArchiveTaskResultPublication, StorageTaskCompletionPayload,
+    history_archive_encoded_bytes,
+};
 use serde::Serialize;
 
 // The source row has already been bounded, but the public envelope adds clocks,
@@ -78,6 +81,64 @@ impl StagedArchiveTaskResult {
     pub async fn discard(mut self) -> Result<HistoryArchiveResult, ApiError> {
         self.output.abort(&mut self.publication).await?;
         Ok(self.result)
+    }
+
+    /// Reauthorize the prepared document immediately before the lease-fenced
+    /// commit. The supervisor retains the source reader until its driver joins.
+    pub async fn publish<S: AuthzSubject + ?Sized>(
+        mut self,
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        task: &ClaimedTask,
+        retention_seconds: u64,
+    ) -> Result<(TaskStatus, HistoryArchiveResult), ApiError> {
+        let query = &self.result.prepared.query;
+        let storage = query.storage.clone();
+        let completion = async {
+            let active = query
+                .permit
+                .reenter_scope(&storage.current_execution_scope())?;
+            storage
+                .run_in_scope(active, async {
+                    let capture = query.checked(context, subject, scopes).await?;
+                    let window = query.read_window.ok_or_else(|| {
+                        ApiError::NotFound("Archive task source unavailable".into())
+                    })?;
+                    let payload = HistoryArchiveTaskResultPublication::new(
+                        &capture,
+                        window,
+                        &query.permit,
+                        self.verified,
+                        retention_seconds,
+                    )?;
+                    let finished = complete_task(
+                        context,
+                        task,
+                        TaskStateChange::new(
+                            TaskStatus::Succeeded,
+                            TaskResultCounts::from_outcomes(1, 0)?,
+                        )
+                        .summary("Archive result ready")
+                        .started_at(task.started_at),
+                        NewTaskEventRecord {
+                            event_type: TaskStatus::Succeeded.as_str().into(),
+                            message: "Archive result ready".into(),
+                            data: None,
+                        },
+                        StorageTaskCompletionPayload::ArchiveQuery(Box::new(payload)),
+                    )
+                    .await?;
+                    TaskStatus::from_db(&finished.status)
+                })
+                .await
+        }
+        .await;
+        let status = self
+            .output
+            .finish(&mut self.publication, completion)
+            .await?;
+        Ok((status, self.result))
     }
 }
 

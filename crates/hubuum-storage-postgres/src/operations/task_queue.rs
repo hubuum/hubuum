@@ -860,7 +860,8 @@ fn build_task_query(
                 };
                 query = query.filter(sql::<Bool>("(CASE WHEN tasks.discovery_metadata->'data'->'output'->>'state' = 'produced' THEN CASE WHEN (tasks.discovery_metadata->'data'->'output'->>'expires_at')::timestamptz > ")
                     .bind::<diesel::sql_types::Timestamptz,_>(discovery.evaluated_at())
-                    .sql(" AND (EXISTS (SELECT 1 FROM export_task_outputs e WHERE e.task_id = tasks.id) OR EXISTS (SELECT 1 FROM schema_profile_outputs p WHERE p.task_id = tasks.id) OR EXISTS (SELECT 1 FROM backup_task_outputs b WHERE b.task_id = tasks.id)) THEN 'available' ELSE 'expired' END WHEN tasks.discovery_metadata->'data'->'output'->>'state' = 'not_produced' THEN 'not_produced' ELSE 'unknown' END) = ")
+                    .sql(" AND (EXISTS (SELECT 1 FROM export_task_outputs e WHERE e.task_id = tasks.id) OR EXISTS (SELECT 1 FROM schema_profile_outputs p WHERE p.task_id = tasks.id) OR EXISTS (SELECT 1 FROM backup_task_outputs b WHERE b.task_id = tasks.id)
+         OR (tasks.kind='archive_query' AND tasks.status='succeeded' AND public.hubuum_task_outputs_visible(tasks.id) AND EXISTS (SELECT 1 FROM artifact_task_owners o WHERE o.task_id=tasks.id AND o.task_identity=(tasks.logical_identity #>> '{subject,identity,identity}')::uuid AND o.archive_ready_at IS NOT NULL))) THEN 'available' ELSE 'expired' END WHEN tasks.discovery_metadata->'data'->'output'->>'state' = 'not_produced' THEN 'not_produced' ELSE 'unknown' END) = ")
                     .bind::<diesel::sql_types::Text,_>(state.to_string()));
             }
         }

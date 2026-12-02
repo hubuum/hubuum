@@ -251,8 +251,23 @@ pub(super) async fn resume(
     permit: &HistoryArchiveExecutionPermit,
 ) -> Result<Option<HistoryArchiveRetrievalSnapshot>, StorageError> {
     storage.require_archive_owner(permit)?;
-    storage.runtime().with_history_archive_transaction(permit, async |connection| {
-        let row = archive_execution!(sql_query("SELECT * FROM public.hubuum_history_archive_resume_retrieval($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13,$14)"), permit)
+    storage
+        .runtime()
+        .with_history_archive_transaction(permit, async |connection| {
+            resume_on(connection, id, principal, access, permit).await
+        })
+        .await
+        .map_err(StorageError::from)
+}
+
+pub(crate) async fn resume_on(
+    connection: &mut PostgresConnection,
+    id: Uuid,
+    principal: PrincipalIdentity,
+    access: HistoryArchiveRetrievalAccess,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<Option<HistoryArchiveRetrievalSnapshot>, PostgresStorageError> {
+    let row = archive_execution!(sql_query("SELECT * FROM public.hubuum_history_archive_resume_retrieval($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13,$14)"), permit)
             .bind::<SqlUuid,_>(id).bind::<SqlUuid,_>(Uuid::from_bytes(*principal.as_bytes()))
             .bind::<Text,_>(match access {
                 HistoryArchiveRetrievalAccess::Inspect => "inspect",
@@ -260,30 +275,58 @@ pub(super) async fn resume(
                 HistoryArchiveRetrievalAccess::Withdraw => "withdraw",
             })
             .get_result::<Resumed>(connection).await.optional()?;
-        let Some(row) = row else { return Ok(None); };
-        if row.budget_limited {
-            return Err(PostgresStorageError::from(StorageError::input_too_large("Archive cumulative read work exhausted")));
-        }
-        let groups: Vec<ObservedBlocks> = serde_json::from_value(row.observations)
-            .map_err(|e| PostgresStorageError::invalid_persisted_value("retrieval observations", e))?;
-        if (row.withdrawn && !groups.is_empty()) || (groups.is_empty() && !row.withdrawn && row.task_collection.is_none()) || groups.len() > 16 {
-            return Err(PostgresStorageError::unavailable("Invalid retrieval observation groups"));
-        }
-        let state = if row.withdrawn {
-            HistoryArchiveRetrievalState::Withdrawn
-        } else if groups.is_empty() {
-            HistoryArchiveRetrievalState::Preparing
-        } else {
-            groups.into_iter().try_fold(HistoryArchiveRetrievalState::Readable { until: None }, |state, group| {
-                group.state(row.observed_at).map(|observed| state.combine(observed))
-            })?
-        };
-        let capture = serde_json::from_value(row.material)
-            .map_err(|e| PostgresStorageError::invalid_persisted_value("retrieval capture", e))?;
-        let snapshot = match row.task_collection {
-            Some(collection) => HistoryArchiveRetrievalSnapshot::from_task(capture, id, principal, CollectionId::new(collection)?, state, permit, row.observed_at)?,
-            None => HistoryArchiveRetrievalSnapshot::from_subscription(capture, id, principal, state, permit, row.observed_at)?,
-        };
-        Ok(Some(snapshot))
-    }).await.map_err(StorageError::from)
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    if row.budget_limited {
+        return Err(PostgresStorageError::from(StorageError::input_too_large(
+            "Archive cumulative read work exhausted",
+        )));
+    }
+    let groups: Vec<ObservedBlocks> = serde_json::from_value(row.observations)
+        .map_err(|e| PostgresStorageError::invalid_persisted_value("retrieval observations", e))?;
+    if (row.withdrawn && !groups.is_empty())
+        || (groups.is_empty() && !row.withdrawn && row.task_collection.is_none())
+        || groups.len() > 16
+    {
+        return Err(PostgresStorageError::unavailable(
+            "Invalid retrieval observation groups",
+        ));
+    }
+    let state = if row.withdrawn {
+        HistoryArchiveRetrievalState::Withdrawn
+    } else if groups.is_empty() {
+        HistoryArchiveRetrievalState::Preparing
+    } else {
+        groups.into_iter().try_fold(
+            HistoryArchiveRetrievalState::Readable { until: None },
+            |state, group| {
+                group
+                    .state(row.observed_at)
+                    .map(|observed| state.combine(observed))
+            },
+        )?
+    };
+    let capture = serde_json::from_value(row.material)
+        .map_err(|e| PostgresStorageError::invalid_persisted_value("retrieval capture", e))?;
+    let snapshot = match row.task_collection {
+        Some(collection) => HistoryArchiveRetrievalSnapshot::from_task(
+            capture,
+            id,
+            principal,
+            CollectionId::new(collection)?,
+            state,
+            permit,
+            row.observed_at,
+        )?,
+        None => HistoryArchiveRetrievalSnapshot::from_subscription(
+            capture,
+            id,
+            principal,
+            state,
+            permit,
+            row.observed_at,
+        )?,
+    };
+    Ok(Some(snapshot))
 }

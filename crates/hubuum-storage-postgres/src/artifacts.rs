@@ -432,7 +432,7 @@ impl TaskArtifactStore for PostgresArtifactStore {
                 OR (o.artifact_id IS NOT NULL AND (o.output_expires_at<=clock_timestamp()
                     OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=o.task_id AND t.deleted_at IS NULL
                         AND (t.logical_identity #>> '{subject,identity,identity}')::UUID=o.task_identity)
-                    OR (a.state='published' AND NOT EXISTS (SELECT 1 FROM export_task_outputs e WHERE (e.artifact_reference #>> '{identity,artifact}')::UUID=a.artifact_id) AND NOT EXISTS (SELECT 1 FROM backup_task_outputs b WHERE (b.artifact_reference #>> '{identity,artifact}')::UUID=a.artifact_id))
+                    OR (a.state='published' AND o.archive_ready_at IS NULL AND NOT EXISTS (SELECT 1 FROM export_task_outputs e WHERE (e.artifact_reference #>> '{identity,artifact}')::UUID=a.artifact_id) AND NOT EXISTS (SELECT 1 FROM backup_task_outputs b WHERE (b.artifact_reference #>> '{identity,artifact}')::UUID=a.artifact_id))
                     OR (a.state<>'published' AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=o.task_id
                         AND t.lease_token=o.lease_token AND t.lease_expires_at>clock_timestamp()
                         AND t.status IN ('running','validating'))))))

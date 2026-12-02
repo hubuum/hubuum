@@ -541,6 +541,107 @@ fn verify_handoff_source(
 }
 
 impl MemoryState {
+    pub(super) fn resume_archive_on(
+        &mut self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        access: HistoryArchiveRetrievalAccess,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalSnapshot>, StorageError> {
+        entry(self, permit)?;
+        let archive = &self.history_archive;
+        let Some(capture) = archive
+            .captures
+            .get(&id)
+            .filter(|c| c.principal() == principal)
+        else {
+            return Ok(None);
+        };
+        let now = Utc::now();
+        let task_collection = if let Some(task_id) = capture.task_id() {
+            let Some(task) = self.tasks.get(&task_id.id()).filter(|task| {
+                task.kind == StorageTaskKind::ArchiveQuery
+                    && task.deleted_at.is_none()
+                    && task.control.cancellation().is_none()
+                    && !matches!(
+                        task.status,
+                        StorageTaskStatus::Cancelled | StorageTaskStatus::Failed
+                    )
+                    && self.task_outputs_visible(task_id)
+                    && self.task_admission_claimable(task)
+            }) else {
+                return Ok(None);
+            };
+            let evidence = self
+                .logical_identities
+                .record(StorageIdentityTarget::Task(task_id))?;
+            if !capture.matches_task(task_id, &evidence) {
+                return Ok(None);
+            }
+            let Some(TaskExplicitTarget::Collection { collection_id }) =
+                task.metadata.as_ref().and_then(|m| m.details().target())
+            else {
+                return Ok(None);
+            };
+            Some(collection_id)
+        } else {
+            None
+        };
+        let enrolled =
+            archive
+                .retrievals
+                .subscription_state(capture, permit.application().fence(), now)?;
+        let Some(readiness) =
+            enrolled.or(task_collection.map(|_| HistoryArchiveRetrievalState::Preparing))
+        else {
+            return Ok(None);
+        };
+        if expiry_pending(self, capture.selection().resource()) {
+            return Err(StorageError::unavailable("Archive source unavailable"));
+        }
+        let capture = self
+            .history_archive
+            .captures
+            .get_mut(&id)
+            .expect("capture under lock");
+        let readiness = if access == HistoryArchiveRetrievalAccess::Withdraw {
+            HistoryArchiveRetrievalState::Withdrawn
+        } else {
+            readiness
+        };
+        let snapshot = |capture: &HistoryArchiveCapture| match task_collection {
+            Some(collection) => HistoryArchiveRetrievalSnapshot::from_task(
+                capture.clone(),
+                id,
+                principal,
+                collection,
+                readiness,
+                permit,
+                now,
+            ),
+            None => HistoryArchiveRetrievalSnapshot::from_subscription(
+                capture.clone(),
+                id,
+                principal,
+                readiness,
+                permit,
+                now,
+            ),
+        };
+        let observed = snapshot(capture)?;
+        if access == HistoryArchiveRetrievalAccess::Withdraw {
+            self.history_archive.retrievals.withdraw(id);
+        } else if access == HistoryArchiveRetrievalAccess::ReserveRead
+            && observed.preparation_until().is_some()
+            && capture.archive().is_some()
+            && capture.coverage(now) == HistoryArchiveCoverageState::Complete
+        {
+            capture.reserve(HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as u64, now)?;
+            return Ok(Some(snapshot(capture)?));
+        }
+        Ok(Some(observed))
+    }
+
     pub(super) fn archive_result_source(
         &self,
         id: TaskId,
@@ -697,99 +798,10 @@ impl HistoryArchiveStorage for MemoryStorage {
         access: HistoryArchiveRetrievalAccess,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalSnapshot>, StorageError> {
-        let mut state = self.state.write_history_archive(permit).await?;
-        entry(&state, permit)?;
-        let archive = &state.history_archive;
-        let Some(capture) = archive
-            .captures
-            .get(&id)
-            .filter(|c| c.principal() == principal)
-        else {
-            return Ok(None);
-        };
-        let now = Utc::now();
-        let task_collection = if let Some(task_id) = capture.task_id() {
-            let Some(task) = state.tasks.get(&task_id.id()).filter(|task| {
-                task.kind == StorageTaskKind::ArchiveQuery
-                    && task.deleted_at.is_none()
-                    && task.control.cancellation().is_none()
-                    && !matches!(
-                        task.status,
-                        StorageTaskStatus::Cancelled | StorageTaskStatus::Failed
-                    )
-                    && state.task_outputs_visible(task_id)
-                    && state.task_admission_claimable(task)
-            }) else {
-                return Ok(None);
-            };
-            let evidence = state
-                .logical_identities
-                .record(StorageIdentityTarget::Task(task_id))?;
-            if !capture.matches_task(task_id, &evidence) {
-                return Ok(None);
-            }
-            let Some(TaskExplicitTarget::Collection { collection_id }) =
-                task.metadata.as_ref().and_then(|m| m.details().target())
-            else {
-                return Ok(None);
-            };
-            Some(collection_id)
-        } else {
-            None
-        };
-        let enrolled =
-            archive
-                .retrievals
-                .subscription_state(capture, permit.application().fence(), now)?;
-        let Some(readiness) =
-            enrolled.or(task_collection.map(|_| HistoryArchiveRetrievalState::Preparing))
-        else {
-            return Ok(None);
-        };
-        if expiry_pending(&state, capture.selection().resource()) {
-            return Err(StorageError::unavailable("Archive source unavailable"));
-        }
-        let capture = state
-            .history_archive
-            .captures
-            .get_mut(&id)
-            .expect("capture under lock");
-        let readiness = if access == HistoryArchiveRetrievalAccess::Withdraw {
-            HistoryArchiveRetrievalState::Withdrawn
-        } else {
-            readiness
-        };
-        let snapshot = |capture: &HistoryArchiveCapture| match task_collection {
-            Some(collection) => HistoryArchiveRetrievalSnapshot::from_task(
-                capture.clone(),
-                id,
-                principal,
-                collection,
-                readiness,
-                permit,
-                now,
-            ),
-            None => HistoryArchiveRetrievalSnapshot::from_subscription(
-                capture.clone(),
-                id,
-                principal,
-                readiness,
-                permit,
-                now,
-            ),
-        };
-        let observed = snapshot(capture)?;
-        if access == HistoryArchiveRetrievalAccess::Withdraw {
-            state.history_archive.retrievals.withdraw(id);
-        } else if access == HistoryArchiveRetrievalAccess::ReserveRead
-            && observed.preparation_until().is_some()
-            && capture.archive().is_some()
-            && capture.coverage(now) == HistoryArchiveCoverageState::Complete
-        {
-            capture.reserve(HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as u64, now)?;
-            return Ok(Some(snapshot(capture)?));
-        }
-        Ok(Some(observed))
+        self.state
+            .write_history_archive(permit)
+            .await?
+            .resume_archive_on(id, principal, access, permit)
     }
 
     async fn claim_history_archive_retrieval_poll(

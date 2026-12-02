@@ -29,7 +29,8 @@ use hubuum_storage_core::{
     StorageRecordIdentity,
 };
 use hubuum_storage_core::{
-    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
+    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as ATTEMPT_BYTES,
+    HistoryArchiveReadWindow as ArchiveReadWindow, HistoryArchiveRetrievalAccess,
     HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState,
 };
@@ -196,26 +197,6 @@ pub enum HistoryArchiveAdmission {
 /// it is not physical settlement, a pin refund or transport completion.
 pub struct HistoryArchiveBudgetLimited {
     _owner: HistoryArchiveExecutionOwner,
-}
-
-#[derive(Clone, Copy)]
-enum ArchiveReadWindow {
-    Direct(DateTime<Utc>),
-    Retrieved(DateTime<Utc>),
-}
-impl ArchiveReadWindow {
-    fn until(self) -> DateTime<Utc> {
-        match self {
-            Self::Direct(until) | Self::Retrieved(until) => until,
-        }
-    }
-    fn permits(self, source: &HistoryArchiveRetrievalSnapshot, now: DateTime<Utc>) -> bool {
-        let current = match self {
-            Self::Direct(_) => source.preparation_until(),
-            Self::Retrieved(_) => source.readable_until(),
-        };
-        current.is_some_and(|until| until >= self.until()) && now < self.until()
-    }
 }
 
 /// Opaque request handle: neither the captured payload nor coverage can be read
