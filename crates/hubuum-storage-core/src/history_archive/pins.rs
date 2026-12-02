@@ -50,12 +50,15 @@ use super::{
     StorageError, StorageRecordIdentity,
 };
 
+use crate::{HistoryPolicyReference, HistoryPolicyScope, StorageIdentityHistoryKind};
+
 /// Physical source removal for the selected version. The original authorization
 /// remains a managed copy until its protected projection is erased.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct HistoryArchiveSourceRetirement {
     publication: Uuid,
     retired_at: DateTime<Utc>,
+    policy: HistoryPolicyReference,
     authorization_retained: bool,
 }
 
@@ -63,16 +66,22 @@ impl HistoryArchiveSourceRetirement {
     pub fn new(
         publication: Uuid,
         retired_at: DateTime<Utc>,
+        policy: HistoryPolicyReference,
         authorization_retained: bool,
     ) -> Result<Self, StorageError> {
-        if publication.is_nil() {
+        if publication.is_nil()
+            || policy.revision().value() == 0
+            || policy.key().family() != StorageIdentityHistoryKind::Collection
+            || matches!(policy.key().scope(), HistoryPolicyScope::Class { .. })
+        {
             return Err(StorageError::invalid_input(
-                "Source retirement lacks a publication identity",
+                "Source retirement requires a publication and collection archive policy",
             ));
         }
         Ok(Self {
             publication,
             retired_at,
+            policy,
             authorization_retained,
         })
     }
@@ -284,6 +293,10 @@ impl HistoryArchiveCopyHistory {
             bound.update(retirement.publication.as_bytes());
             bound.update(retirement.retired_at.timestamp().to_be_bytes());
             bound.update(retirement.retired_at.timestamp_subsec_nanos().to_be_bytes());
+            bound.update(retirement.policy.revision().value().to_be_bytes());
+            if let HistoryPolicyScope::Collection { identity } = retirement.policy.key().scope() {
+                bound.update(identity.as_bytes());
+            }
             bound.update([u8::from(retirement.authorization_retained)]);
             fingerprint = bound.finalize();
         }

@@ -109,6 +109,14 @@ struct ArchiveSource {
 }
 
 async fn archive_source(storage: StorageHandle, root: &Path) -> ArchiveSource {
+    archive_source_for_policy(storage, root, None).await
+}
+
+async fn archive_source_for_policy(
+    storage: StorageHandle,
+    root: &Path,
+    retirement: Option<&Fixture>,
+) -> ArchiveSource {
     let options = serde_json::from_value(json!({
         "directory": root.join("repository"),
         "key": root.join("key"),
@@ -131,6 +139,10 @@ async fn archive_source(storage: StorageHandle, root: &Path) -> ArchiveSource {
         .subject()
         .and_then(StorageIdentitySubject::record_identity)
         .unwrap();
+    let destination = Destination::new(DestinationId::generate(), prefix("claim-crash")).unwrap();
+    if let Some(fixture) = retirement {
+        retired_source::install_policy(fixture, identity.resource(), destination.id()).await;
+    }
     storage
         .collection_store()
         .update_collection(
@@ -181,7 +193,6 @@ async fn archive_source(storage: StorageHandle, root: &Path) -> ArchiveSource {
     let store = FilesystemArtifactStore::open(root.join("provider"))
         .await
         .unwrap();
-    let destination = Destination::new(DestinationId::generate(), prefix("claim-crash")).unwrap();
     store.register_destination(&destination).await.unwrap();
     ArchiveSource {
         fixture,
@@ -417,7 +428,7 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
         reconcile_committed_native_handoff(&fixture, &admin, &provider, legacy).await;
     }
     let root = fixture.root.canonicalize().unwrap();
-    let live = archive_source(runtime.clone(), &root).await;
+    let live = archive_source_for_policy(runtime.clone(), &root, Some(&fixture)).await;
     assert_live_completion_rolls_back_and_replays(live, &admin, &fixture).await;
     let source = archive_source(runtime, &root).await;
     assert_catalog_rollback_can_resume(&source, &admin).await;

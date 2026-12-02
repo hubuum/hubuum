@@ -280,10 +280,11 @@ mod tests {
         HistoryProducerOwner,
         StorageExecutionScope,
     ) {
-        parts_with_execution(None)
+        parts_with_execution(None, HistoryLifecycleControl::empty())
     }
     fn parts_with_execution(
         execution: Option<hubuum_task_core::TaskExecutionContext>,
+        control: HistoryLifecycleControl,
     ) -> (
         HistoryPublicationRegistry,
         HistoryPublicationOwner,
@@ -305,7 +306,7 @@ mod tests {
             scope = scope.with_task_execution(Some(execution));
         }
         let snapshot = HistoryLifecycleSnapshot::new(
-            HistoryLifecycleControl::empty(),
+            control,
             incarnation,
             HistoryDeletionRevision::new(0).unwrap(),
             chrono::Utc::now(),
@@ -610,7 +611,8 @@ mod tests {
         let (execution, _) =
             hubuum_task_core::TaskExecutionContext::new(std::time::Duration::from_secs(60))
                 .unwrap();
-        let (_, parent, child, scope) = parts_with_execution(Some(execution));
+        let (_, parent, child, scope) =
+            parts_with_execution(Some(execution), HistoryLifecycleControl::empty());
         HistoryArchiveExecutionOwner::from_admitted(parent, child, scope).unwrap()
     }
 
@@ -631,12 +633,74 @@ mod tests {
             HistoryArchiveCatalog, HistoryArchiveDescriptor, HistoryArchiveHandoffRecord,
             HistoryArchivePublicationManifest, HistoryArchiveRetiredSource, RuntimeIsolationDomain,
         };
+        use crate::{
+            HistoryExpiryCandidate, HistoryExpiryTrigger, HistoryPolicyApplication,
+            HistoryPolicyApplyRequest, HistoryPolicyBinding, HistoryPolicyChange, HistoryPolicyKey,
+            HistoryPolicyRevision, HistoryPolicyScope, HistoryRetentionAnchor,
+            HistoryRetentionSeconds, HistoryWarmArchiveBinding, StorageIdentityHistoryKind,
+        };
         use serde_json::json;
-        let (_, owner) = fixture();
+        let location = ArtifactIdentity::new(DestinationId::generate());
+        let start = chrono::DateTime::UNIX_EPOCH;
+        let base = HistoryLifecycleSnapshot::new(
+            HistoryLifecycleControl::empty(),
+            Uuid::new_v4(),
+            HistoryDeletionRevision::new(0).unwrap(),
+            start,
+        )
+        .unwrap();
+        let policy = HistoryPolicyChange::new(
+            HistoryPolicyKey::new(
+                StorageIdentityHistoryKind::Collection,
+                HistoryPolicyScope::Deployment,
+            )
+            .unwrap(),
+            HistoryPolicyRevision::new(0).unwrap(),
+            HistoryPolicyBinding::Indefinite,
+            HistoryPolicyApplication::Prospective,
+        )
+        .unwrap()
+        .with_warm_archive(HistoryWarmArchiveBinding::Archive {
+            destination: location.destination(),
+            trigger: HistoryExpiryTrigger::Age {
+                age_seconds: HistoryRetentionSeconds::new(0).unwrap(),
+                deleted_age_seconds: None,
+            },
+        })
+        .unwrap();
+        let applied = base
+            .control()
+            .apply(
+                HistoryPolicyApplyRequest::new(policy, None),
+                hubuum_domain::PrincipalIdentity::generate(),
+                base.fence(),
+                start,
+            )
+            .unwrap();
+        let (_, parent, child, scope) = parts_with_execution(None, applied.next().clone());
+        let owner = HistoryArchiveExecutionOwner::from_admitted(parent, child, scope).unwrap();
         let capture = publication_capture(&owner, true, false);
         let row = capture.hot().unwrap();
         let permit = owner.permit();
-        let location = ArtifactIdentity::new(DestinationId::generate());
+        let current = HistoryLifecycleSnapshot::new(
+            applied.next().clone(),
+            permit.application().fence().incarnation(),
+            base.fence().deletion_revision(),
+            capture.captured_at(),
+        )
+        .unwrap();
+        let candidate = HistoryExpiryCandidate::from_evidence(
+            StorageIdentityHistoryKind::Collection,
+            &serde_json::from_value(row.payload()["logical_identity"].clone()).unwrap(),
+            row.valid_to().map(HistoryRetentionAnchor::Closed),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let selection = current
+            .select_warm_archive(&candidate, location.destination())
+            .unwrap()
+            .unwrap();
         let manifest = HistoryArchivePublicationManifest::from_capture(
             &capture,
             permit,
@@ -660,13 +724,8 @@ mod tests {
             "intent_digest":vec![2;32],"live_producer":manifest.producer_id(),
             "isolation":RuntimeIsolationDomain::new(Uuid::new_v4(),1,1).unwrap(), "reconciled_at":capture.captured_at()
         })).unwrap();
-        let source = HistoryArchiveRetiredSource::from_primary(
-            row,
-            &handoff,
-            &catalog,
-            manifest.original_history(),
-        )
-        .unwrap();
+        let source =
+            HistoryArchiveRetiredSource::from_primary(row, &handoff, &catalog, &selection).unwrap();
         let mut persisted = json!(source);
         if let Some(path) = change {
             let value = match path {

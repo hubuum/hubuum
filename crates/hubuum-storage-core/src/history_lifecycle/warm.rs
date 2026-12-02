@@ -87,6 +87,131 @@ fn retained_closed_at(expiry: &HistoryExpiryDecision) -> Option<DateTime<Utc>> {
     }
 }
 
+/// A current applied policy selected this particular closed version and destination.
+/// Only a lifecycle snapshot can issue a selection.
+pub struct HistoryWarmArchiveSelection {
+    sample: HistoryWarmArchiveSample,
+    fence: HistoryReviewFence,
+    observed_at: DateTime<Utc>,
+    recheck_at: Option<DateTime<Utc>>,
+}
+
+impl HistoryWarmArchiveSelection {
+    pub const fn sample(&self) -> &HistoryWarmArchiveSample {
+        &self.sample
+    }
+    pub const fn fence(&self) -> HistoryReviewFence {
+        self.fence
+    }
+    pub const fn observed_at(&self) -> DateTime<Utc> {
+        self.observed_at
+    }
+    pub const fn recheck_at(&self) -> Option<DateTime<Utc>> {
+        self.recheck_at
+    }
+}
+
+pub(super) enum WarmArchiveDecision {
+    Ineligible,
+    AccountingUnavailable,
+    DestinationUnavailable,
+    Eligible(HistoryWarmArchiveSample),
+}
+
+impl WarmArchiveDecision {
+    pub(super) fn inspect(
+        candidate: &HistoryExpiryCandidate,
+        expiry: &HistoryExpiryDecision,
+        catalog: &HistoryPolicyCatalog,
+        now: DateTime<Utc>,
+        configured: Option<DestinationId>,
+    ) -> Result<Self, StorageValidationError> {
+        let Some(closed_at) = retained_closed_at(expiry) else {
+            return Ok(Self::Ineligible);
+        };
+        let collection = candidate.target().resource();
+        if candidate.family() != StorageIdentityHistoryKind::Collection
+            || candidate.attributions() != [HistoryScopeAttribution::new(collection, None)]
+            || closed_at > now
+        {
+            return Ok(Self::Ineligible);
+        }
+        let Some((
+            record,
+            HistoryWarmArchiveBinding::Archive {
+                destination,
+                trigger,
+            },
+        )) = catalog.warm_archive_at(collection, HistoryRetentionAnchor::Closed(closed_at))
+        else {
+            return Ok(Self::Ineligible);
+        };
+        Ok(match due_without_size(trigger, closed_at, now)? {
+            None => Self::AccountingUnavailable,
+            Some(false) => Self::Ineligible,
+            Some(true) if expiry.blocker() == Some(HistoryExpiryBlocker::AccountingUnavailable) => {
+                Self::AccountingUnavailable
+            }
+            Some(true) if Some(*destination) != configured => Self::DestinationUnavailable,
+            Some(true) => Self::Eligible(HistoryWarmArchiveSample {
+                target: candidate.target(),
+                closed_at,
+                policy: record.into(),
+                destination: *destination,
+                trigger: trigger.clone(),
+            }),
+        })
+    }
+}
+
+impl HistoryLifecycleSnapshot {
+    pub fn select_warm_archive(
+        &self,
+        candidate: &HistoryExpiryCandidate,
+        destination: DestinationId,
+    ) -> Result<Option<HistoryWarmArchiveSelection>, StorageValidationError> {
+        let authority = self.control().authority();
+        if authority
+            .expiry()
+            .archive_excluded_collections()
+            .any(|collection| collection == candidate.target().resource())
+        {
+            return Ok(None);
+        }
+        let now = self.observed_at();
+        let expiry = authority.inspect(candidate, now, &[])?;
+        let decision = WarmArchiveDecision::inspect(
+            candidate,
+            &expiry,
+            authority.policies(),
+            now,
+            Some(destination),
+        )?;
+        let WarmArchiveDecision::Eligible(sample) = decision else {
+            return Ok(None);
+        };
+        let recheck_at = expiry
+            .endpoints()
+            .iter()
+            .flat_map(|endpoint| [endpoint.deadline(), endpoint.minimum_until()])
+            .flatten()
+            .chain(
+                authority
+                    .current_holds()
+                    .filter(|hold| hold.covers(candidate, hold.created_at()))
+                    .map(HistoryRetentionHold::created_at),
+            )
+            .filter(|deadline| *deadline > now)
+            .min();
+        Ok(Some(HistoryWarmArchiveSelection {
+            sample,
+            fence: self.fence(),
+            observed_at: now,
+            recheck_at,
+        }))
+    }
+}
+
 impl HistoryWarmArchiveImpact {
     pub const fn eligible_observed(&self) -> u32 {
         self.eligible_observed
@@ -101,55 +226,18 @@ impl HistoryWarmArchiveImpact {
         &self.samples
     }
 
-    pub(super) fn observe(
-        &mut self,
-        candidate: &HistoryExpiryCandidate,
-        expiry: &HistoryExpiryDecision,
-        catalog: &HistoryPolicyCatalog,
-        now: DateTime<Utc>,
-        configured: Option<DestinationId>,
-    ) -> Result<(), StorageValidationError> {
-        let Some(closed_at) = retained_closed_at(expiry) else {
-            return Ok(());
-        };
-        let collection = candidate.target().resource();
-        if candidate.family() != StorageIdentityHistoryKind::Collection
-            || candidate.attributions() != [HistoryScopeAttribution::new(collection, None)]
-            || closed_at > now
-        {
-            return Ok(());
-        }
-        let Some((
-            record,
-            HistoryWarmArchiveBinding::Archive {
-                destination,
-                trigger,
-            },
-        )) = catalog.warm_archive_at(collection, HistoryRetentionAnchor::Closed(closed_at))
-        else {
-            return Ok(());
-        };
-        match due_without_size(trigger, closed_at, now)? {
-            None => self.accounting_unavailable += 1,
-            Some(false) => (),
-            Some(true) if expiry.blocker() == Some(HistoryExpiryBlocker::AccountingUnavailable) => {
-                self.accounting_unavailable += 1;
-            }
-            Some(true) if Some(*destination) != configured => self.destination_unavailable += 1,
-            Some(true) => {
+    pub(super) fn observe(&mut self, decision: WarmArchiveDecision) {
+        match decision {
+            WarmArchiveDecision::Ineligible => (),
+            WarmArchiveDecision::AccountingUnavailable => self.accounting_unavailable += 1,
+            WarmArchiveDecision::DestinationUnavailable => self.destination_unavailable += 1,
+            WarmArchiveDecision::Eligible(sample) => {
                 self.eligible_observed += 1;
                 if self.samples.len() < HistoryPreviewImpact::MAX_SAMPLES {
-                    self.samples.push(HistoryWarmArchiveSample {
-                        target: candidate.target(),
-                        closed_at,
-                        policy: record.into(),
-                        destination: *destination,
-                        trigger: trigger.clone(),
-                    });
+                    self.samples.push(sample);
                 }
             }
         }
-        Ok(())
     }
 
     pub(super) fn validate_counts(

@@ -83,6 +83,15 @@ impl HistoryExpiryJournal {
             .ok()
             .map(|index| &self.0[index])
     }
+    /// Archive catalogs serve a whole collection. Retained expiry membership
+    /// for any of its versions fences archive work on that catalog.
+    pub fn archive_excluded_collections(&self) -> impl Iterator<Item = ResourceIdentity> + '_ {
+        self.intents()
+            .iter()
+            .flat_map(|intent| intent.manifest().members())
+            .filter(|member| member.family() == StorageIdentityHistoryKind::Collection)
+            .map(|member| member.target().resource())
+    }
     pub fn excludes(
         &self,
         family: StorageIdentityHistoryKind,

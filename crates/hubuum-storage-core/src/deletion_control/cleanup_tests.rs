@@ -228,7 +228,16 @@ fn reviewed_cleanup_tracks_source_authorization(
     let at = Utc::now();
     let observed = |authorization: Option<bool>| match authorization {
         Some(retained) => inventory.clone().with_source_retirement(
-            HistoryArchiveSourceRetirement::new(publication, at, retained).unwrap(),
+            HistoryArchiveSourceRetirement::new(
+                publication,
+                at,
+                serde_json::from_value(serde_json::json!({
+                    "key": {"family":"collection","scope":{"kind":"deployment"}}, "revision":"1"
+                }))
+                .unwrap(),
+                retained,
+            )
+            .unwrap(),
         ),
         None => inventory.clone(),
     };

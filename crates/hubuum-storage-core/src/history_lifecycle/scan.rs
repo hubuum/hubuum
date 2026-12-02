@@ -91,13 +91,22 @@ impl HistoryLifecycleScanResult {
                 .iter()
                 .any(|r| r.proposal().warm_archive().is_some()))
         .then(HistoryWarmArchiveImpact::default);
+        let excluded: std::collections::BTreeSet<_> = warm
+            .as_ref()
+            .into_iter()
+            .flat_map(|_| authority.expiry().archive_excluded_collections())
+            .collect();
         let mut eligible = 0;
         let mut samples = Vec::new();
         for candidate in self.candidates() {
             let decision = candidate.inspect(catalog, now, authority.holds(candidate, now), &[])?;
             eligible += u32::from(decision.eligible());
-            if let Some(warm) = &mut warm {
-                warm.observe(candidate, &decision, catalog, now, configured)?;
+            if let Some(warm) = &mut warm
+                && !excluded.contains(&candidate.target().resource())
+            {
+                warm.observe(warm::WarmArchiveDecision::inspect(
+                    candidate, &decision, catalog, now, configured,
+                )?);
             }
             if samples.len() < HistoryPreviewImpact::MAX_SAMPLES {
                 samples.push(decision);

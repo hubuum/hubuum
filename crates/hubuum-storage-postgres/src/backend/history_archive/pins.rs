@@ -29,6 +29,8 @@ struct Pins {
     authorization_retained: bool,
     #[diesel(sql_type=Nullable<Timestamptz>)]
     source_retired_at: Option<DateTime<Utc>>,
+    #[diesel(sql_type=Nullable<Jsonb>)]
+    retirement_policy: Option<Value>,
 }
 
 pub(in crate::backend) async fn read_on(
@@ -104,7 +106,7 @@ async fn read_target(
                       WHERE r.archive_resource=CAST($1::text AS uuid) AND r.archive_version=CAST($2::text AS uuid)
                       ORDER BY r.artifact_id LIMIT $5) AS result_copies,
                 latest.record AS settled_handoff, r.publication_id AS removing_publication,
-                r.retired_at AS source_retired_at, s.publication_id IS NOT NULL AS authorization_retained
+                r.retired_at AS source_retired_at, r.policy AS retirement_policy, s.publication_id IS NOT NULL AS authorization_retained
          FROM image LEFT JOIN hubuum_control.history_archive_catalogs c ON c.resource=CAST($1::text AS uuid)
          LEFT JOIN LATERAL (
              SELECT h.record FROM hubuum_control.history_archive_reconciled_handoffs h
@@ -198,12 +200,22 @@ async fn read_target(
     match (
         row.removing_publication,
         row.source_retired_at,
+        row.retirement_policy,
         row.authorization_retained,
     ) {
-        (Some(publication), Some(at), retained) => Ok(inventory.with_source_retirement(
-            HistoryArchiveSourceRetirement::new(publication, at, retained)?,
-        )),
-        (None, None, false) => Ok(inventory),
+        (Some(publication), Some(at), Some(policy), retained) => Ok(inventory
+            .with_source_retirement(HistoryArchiveSourceRetirement::new(
+                publication,
+                at,
+                serde_json::from_value(policy).map_err(|error| {
+                    PostgresStorageError::invalid_persisted_value(
+                        "archive retirement policy",
+                        error,
+                    )
+                })?,
+                retained,
+            )?)),
+        (None, None, None, false) => Ok(inventory),
         _ => Err(PostgresStorageError::database(
             "Incomplete archive source retirement",
         )),

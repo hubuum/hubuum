@@ -3,6 +3,58 @@ use super::*;
 use diesel_async::SimpleAsyncConnection;
 use hubuum_storage_postgres::with_transaction;
 
+pub(super) async fn install_policy(
+    fixture: &Fixture,
+    collection: ResourceIdentity,
+    destination: DestinationId,
+) {
+    let snapshot = fixture.storage.capture_history_lifecycle().await.unwrap();
+    let key = HistoryPolicyKey::new(
+        StorageIdentityHistoryKind::Collection,
+        HistoryPolicyScope::Collection {
+            identity: collection,
+        },
+    )
+    .unwrap();
+    let policy = HistoryPolicyChange::new(
+        key,
+        HistoryPolicyRevision::new(0).unwrap(),
+        HistoryPolicyBinding::Indefinite,
+        HistoryPolicyApplication::Prospective,
+    )
+    .unwrap()
+    .with_warm_archive(HistoryWarmArchiveBinding::Archive {
+        destination,
+        trigger: HistoryExpiryTrigger::Age {
+            age_seconds: HistoryRetentionSeconds::new(0).unwrap(),
+            deleted_age_seconds: None,
+        },
+    })
+    .unwrap();
+    let change = snapshot
+        .control()
+        .apply(
+            HistoryPolicyApplyRequest::new(policy, None),
+            PrincipalIdentity::generate(),
+            snapshot.fence(),
+            snapshot.observed_at(),
+        )
+        .unwrap();
+    fixture
+        .storage
+        .commit_history_lifecycle(change)
+        .await
+        .unwrap();
+    crate::services::deletion_recovery::checkpoint(
+        &fixture.storage,
+        &fixture.directory,
+        &fixture.key,
+        false,
+    )
+    .await
+    .unwrap();
+}
+
 pub(super) async fn read_after_hot_removal(
     source: &ArchiveSource,
     admin: &PostgresPool,
@@ -16,12 +68,7 @@ pub(super) async fn read_after_hot_removal(
     let publication = source.permit.producer().parent().id();
     let before = archive_inventory(fixture, id).await;
     assert!(before.get("source_retirement").is_none());
-    let fence = source
-        .storage
-        .capture_history_lifecycle()
-        .await
-        .unwrap()
-        .fence();
+    let snapshot = source.storage.capture_history_lifecycle().await.unwrap();
     #[derive(QueryableByName)]
     struct Record {
         #[diesel(sql_type=sql_types::Jsonb)]
@@ -31,10 +78,51 @@ pub(super) async fn read_after_hot_removal(
         let record = sql_query("SELECT record FROM hubuum_control.history_archive_reconciled_handoffs WHERE publication_id=$1 FOR SHARE")
             .bind::<sql_types::Uuid,_>(publication).get_result::<Record>(c).await?;
         let handoff = serde_json::from_value(record.record).unwrap();
-        let projection = HistoryArchiveRetiredSource::from_primary(row, &handoff, catalog, fence)?;
-        sql_query("INSERT INTO hubuum_control.history_archive_retired_sources(resource_uuid,version_uuid,publication_id,material,history_id) SELECT $1,$2,$3,$4,history_id FROM public.collections_history WHERE logical_identity #>> '{subject,version}'=$2::text")
+        #[derive(QueryableByName)]
+        struct Candidate {
+            #[diesel(sql_type=sql_types::Jsonb)]
+            evidence: serde_json::Value,
+            #[diesel(sql_type=sql_types::Timestamptz)]
+            valid_to: chrono::DateTime<Utc>,
+            #[diesel(sql_type=sql_types::Bool)]
+            dependency: bool,
+        }
+        let native = sql_query("SELECT logical_identity AS evidence, valid_to, public.hubuum_history_expiry_dependency('collection',logical_identity) AS dependency
+            FROM public.collections_history WHERE logical_identity #>> '{subject,version}'=$1 AND valid_to IS NOT NULL AND op<>'D'")
+            .bind::<sql_types::Text,_>(version.to_string()).get_result::<Candidate>(c).await?;
+        let candidate = HistoryExpiryCandidate::from_evidence(StorageIdentityHistoryKind::Collection, &serde_json::from_value(native.evidence).unwrap(),
+            Some(HistoryRetentionAnchor::Closed(native.valid_to)), native.dependency).unwrap().unwrap();
+        let selection = snapshot.select_warm_archive(&candidate, source.location.destination()).unwrap().expect("applied collection policy selects this closed source");
+        let projection = HistoryArchiveRetiredSource::from_primary(row, &handoff, catalog, &selection)?;
+        let insert = "INSERT INTO hubuum_control.history_archive_retired_sources(resource_uuid,version_uuid,publication_id,material,history_id) SELECT $1,$2,$3,$4,history_id FROM public.collections_history WHERE logical_identity #>> '{subject,version}'=$2::text";
+        let stage = |material| sql_query(insert)
             .bind::<sql_types::Uuid,_>(resource).bind::<sql_types::Uuid,_>(version)
-            .bind::<sql_types::Uuid,_>(publication).bind::<sql_types::Jsonb,_>(json!(projection)).execute(c).await?;
+            .bind::<sql_types::Uuid,_>(publication).bind::<sql_types::Jsonb,_>(material);
+        let material = json!(projection);
+        for (field, stale, expected) in [
+            ("catalog_generation", json!(0), "Archive removal catalog changed"),
+            ("policy", json!({"key": {"family":"collection","scope":{"kind":"deployment"}}, "revision":"0"}), "Archive removal lifecycle authority changed"),
+        ] {
+            c.batch_execute("SAVEPOINT stale_retirement").await?;
+            let mut changed = material.clone();
+            changed[field] = stale;
+            let error = stage(changed).execute(c).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+            c.batch_execute("ROLLBACK TO SAVEPOINT stale_retirement").await?;
+        }
+        stage(material).execute(c).await?;
+        // A concurrent policy or catalog writer cannot invalidate the selection
+        // between staging the projection and committing the physical removal.
+        with_connection(admin, async |other| {
+            for table in ["deletion_authority","application_control","history_lifecycle_control","history_archive_catalogs"] {
+                let predicate = if table == "history_archive_catalogs" { format!("resource='{resource}'") } else { "id=1".to_owned() };
+                other.batch_execute(&format!("DO $$ BEGIN
+                    BEGIN PERFORM 1 FROM hubuum_control.{table} WHERE {predicate} FOR UPDATE NOWAIT;
+                    EXCEPTION WHEN lock_not_available THEN RETURN; END;
+                    RAISE EXCEPTION 'archive retirement did not pin {table}'; END $$")).await?;
+            }
+            Ok::<_, PostgresStorageError>(())
+        }).await?;
         // The staged projection cannot commit unless this transaction physically
         // removes the matching native row. A failed check rolls back to the savepoint.
         c.batch_execute("SAVEPOINT check_missing_removal").await?;
@@ -50,6 +138,11 @@ pub(super) async fn read_after_hot_removal(
     }).await.unwrap();
 
     let after_removal = archive_inventory(fixture, id).await;
+    let policy = &after_removal["source_retirement"]["policy"];
+    assert_eq!(
+        policy["key"]["scope"],
+        json!({"kind":"collection","identity":id.resource()})
+    );
     assert_eq!(
         after_removal["source_retirement"]["publication"],
         json!(publication)
@@ -205,6 +298,7 @@ pub(super) async fn read_after_hot_removal(
         json!(publication)
     );
     assert_eq!(audit["source_retirement"]["authorization_retained"], false);
+    assert_eq!(&audit["source_retirement"]["policy"], policy);
     assert!(audit["source_retirement"]["retired_at"].is_string());
     assert_eq!(
         audit["source_retirement"]["retired_at"],

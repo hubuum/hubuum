@@ -66,7 +66,8 @@ to 16 matching exact versions when the catalog contains a movement rule. Each
 sample includes the original closure, policy revision, trigger and destination.
 The top-level eligibility count continues to describe final expiry. Open versions,
 deletion markers, unresolved ownership, holds, retained dependencies and versions
-already due for final expiry are excluded from movement samples.
+already due for final expiry are excluded from movement samples. A retained expiry
+decision on any version excludes its collection’s archive catalog.
 `accounting_unavailable` counts records whose movement or continued retention
 depends on a complete size measurement. `destination_unavailable` counts due
 records whose destination is unavailable on the inspecting server. Issuing or
@@ -78,10 +79,12 @@ After a verified source retirement, collection archive reads use the original
 collection ID, name, and validity interval to authorize the historical version.
 PostgreSQL keeps this erasable projection separate from the handoff audit.
 PostgreSQL confirms the removal only when the same transaction stages that
-projection and deletes the matching closed hot row. The confirmation keeps
-the publication ID and removal time after erasure of the projection. Exact-version
-control status reports the removing publication, time, and whether historical
-authorization remains under `source_retirement`. This also identifies the
+projection and deletes the matching closed hot row. It pins the deletion authority,
+application incarnation, policy revision and catalog generation through commit.
+A changed dependency or elapsed retention deadline requires a fresh selection.
+Exact-version control status retains the removing publication, governing policy
+and removal time after erasure. It also reports whether historical authorization
+remains under `source_retirement`. This also identifies the
 removing publication when a later handoff for that version exists. Removing
 the hot row or erasing its authorization changes the inventory fingerprint.
 Reviewed hot-only cleanup requires all such authorization records to be erased.

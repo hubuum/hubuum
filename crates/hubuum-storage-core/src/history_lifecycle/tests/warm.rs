@@ -222,6 +222,96 @@ fn warm_archive_review_observes_only_retained_closed_collections(
 }
 
 #[rstest]
+#[case::unapplied(false, None, 7, false, None)]
+#[case::before_expiry(true, None, 7, true, Some(15))]
+#[case::due_for_expiry(true, None, 15, false, None)]
+#[case::hold_approaching(true, Some(8), 7, true, Some(8))]
+#[case::hold_in_force(true, Some(8), 8, false, None)]
+fn worker_selection_uses_installed_policy_and_original_deadlines(
+    #[case] install: bool,
+    #[case] hold_at: Option<i64>,
+    #[case] now: i64,
+    #[case] eligible: bool,
+    #[case] recheck_at: Option<i64>,
+) {
+    use crate::artifacts::DestinationId;
+    let destination = DestinationId::generate();
+    let principal = PrincipalIdentity::generate();
+    let collection = resource();
+    let key = HistoryPolicyKey::new(
+        StorageIdentityHistoryKind::Collection,
+        HistoryPolicyScope::Collection {
+            identity: collection,
+        },
+    )
+    .unwrap();
+    let proposal = HistoryPolicyChange::new(
+        key,
+        HistoryPolicyRevision::new(0).unwrap(),
+        age(10),
+        HistoryPolicyApplication::Prospective,
+    )
+    .unwrap()
+    .with_warm_archive(HistoryWarmArchiveBinding::Archive {
+        destination,
+        trigger: HistoryExpiryTrigger::Age {
+            age_seconds: HistoryRetentionSeconds::new(0).unwrap(),
+            deleted_age_seconds: None,
+        },
+    })
+    .unwrap();
+    let image = Uuid::new_v4();
+    let snapshot = |control, now| {
+        HistoryLifecycleSnapshot::new(
+            control,
+            image,
+            HistoryDeletionRevision::new(0).unwrap(),
+            at(now),
+        )
+        .unwrap()
+    };
+    let mut current = snapshot(HistoryLifecycleControl::empty(), 1);
+    if install {
+        let change = current
+            .control()
+            .apply(
+                HistoryPolicyApplyRequest::new(proposal, None),
+                principal,
+                current.fence(),
+                at(1),
+            )
+            .unwrap();
+        current = snapshot(change.next().clone(), now);
+    }
+    if let Some(hold_at) = hold_at {
+        let hold =
+            HistoryRetentionHold::new(Uuid::new_v4(), key, at(hold_at), None, principal).unwrap();
+        let change = current
+            .control()
+            .create_hold(hold, current.fence())
+            .unwrap();
+        current = snapshot(change.next().clone(), now);
+    }
+    let current = snapshot(current.control().clone(), now);
+    let candidate = HistoryExpiryCandidate::new(
+        key.family(),
+        StorageRecordIdentity::new(collection, VersionIdentity::generate()),
+        Some(HistoryRetentionAnchor::Closed(at(5))),
+        vec![HistoryScopeAttribution::new(collection, None)],
+        false,
+    )
+    .unwrap();
+    let selected = current
+        .select_warm_archive(&candidate, destination)
+        .unwrap();
+    assert_eq!(selected.is_some(), eligible);
+    assert_eq!(
+        selected.and_then(|selection| selection.recheck_at()),
+        recheck_at.map(at)
+    );
+}
+
+#[rstest]
 #[case::null(serde_json::Value::Null)]
 #[case::unknown_keep_hot_field(serde_json::json!({"kind":"keep_hot","unexpected":true}))]
 #[case::unknown_inherit_field(serde_json::json!({"kind":"inherit","destination":"dangling"}))]

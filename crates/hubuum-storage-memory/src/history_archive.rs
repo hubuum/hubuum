@@ -225,13 +225,8 @@ pub(super) fn expiry_pending(state: &MemoryState, resource: ResourceIdentity) ->
         .history_lifecycle
         .authority()
         .expiry()
-        .intents()
-        .iter()
-        .flat_map(|intent| intent.manifest().members())
-        .any(|member| {
-            member.family() == StorageIdentityHistoryKind::Collection
-                && member.target().resource() == resource
-        })
+        .archive_excluded_collections()
+        .any(|excluded| excluded == resource)
 }
 
 enum SelectedPrimary<'a> {

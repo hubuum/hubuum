@@ -1,6 +1,6 @@
 //! The erasable source projection written alongside a physical hot-row retirement.
 use super::*;
-use crate::HistoryReviewFence;
+use crate::{HistoryPolicyReference, HistoryWarmArchiveSelection};
 
 /// Protected read state for an archived collection. Persist separately from the
 /// handoff audit and remove with the archived version during erasure.
@@ -9,6 +9,10 @@ use crate::HistoryReviewFence;
 pub struct HistoryArchiveRetiredSource {
     publication: Uuid,
     image: Uuid,
+    policy: HistoryPolicyReference,
+    catalog_generation: HistoryArchiveCatalogGeneration,
+    selected_at: DateTime<Utc>,
+    recheck_at: Option<DateTime<Utc>>,
     primary: VerifiedPrimary,
 }
 
@@ -19,7 +23,7 @@ impl HistoryArchiveRetiredSource {
         row: &HistoryArchiveRow,
         handoff: &HistoryArchiveHandoffRecord,
         catalog: &HistoryArchiveCatalog,
-        fence: HistoryReviewFence,
+        selection: &HistoryWarmArchiveSelection,
     ) -> Result<Self, StorageError> {
         let manifest = handoff.manifest();
         let facts = HistoryArchiveAuthorization::new(
@@ -33,14 +37,23 @@ impl HistoryArchiveRetiredSource {
             VerifiedPrimary::from_observation(row, descriptor, &facts).ok_or_else(|| {
                 StorageError::conflict("Archive retirement source differs from its catalog")
             })?;
-        if fence != manifest.original_history() {
+        let policy = selection.sample();
+        if selection.fence() != manifest.original_history()
+            || policy.target() != row.identity()
+            || Some(policy.closed_at()) != row.valid_to()
+            || policy.destination() != manifest.location().destination()
+        {
             return Err(StorageError::conflict(
-                "Archive retirement requires the original policy and deletion fence",
+                "Archive retirement differs from the selected policy, source, destination or fence",
             ));
         }
         Ok(Self {
             publication: manifest.publication_id(),
-            image: fence.incarnation(),
+            image: selection.fence().incarnation(),
+            policy: policy.policy().clone(),
+            catalog_generation: catalog.generation(),
+            selected_at: selection.observed_at(),
+            recheck_at: selection.recheck_at(),
             primary,
         })
     }
