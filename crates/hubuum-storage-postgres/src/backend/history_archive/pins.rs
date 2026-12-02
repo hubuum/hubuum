@@ -20,6 +20,8 @@ struct Pins {
     pending: Vec<Vec<u8>>,
     #[diesel(sql_type=Array<SqlUuid>)]
     result_copies: Vec<Uuid>,
+    #[diesel(sql_type=Nullable<Jsonb>)]
+    settled_handoff: Option<Value>,
 }
 
 pub(in crate::backend) async fn read_on(
@@ -93,7 +95,11 @@ async fn read_target(
                       LIMIT $6) AS pending,
                 ARRAY(SELECT r.artifact_id FROM public.artifact_task_owners r
                       WHERE r.archive_resource=CAST($1::text AS uuid) AND r.archive_version=CAST($2::text AS uuid)
-                      ORDER BY r.artifact_id LIMIT $5) AS result_copies
+                      ORDER BY r.artifact_id LIMIT $5) AS result_copies,
+                (SELECT h.record FROM hubuum_control.history_archive_reconciled_handoffs h
+                  WHERE (h.record #>> '{manifest,identity,resource}')::uuid=CAST($1::text AS uuid)
+                    AND (h.record #>> '{manifest,identity,version}')::uuid=CAST($2::text AS uuid)
+                  ORDER BY (h.record->>'generation')::bigint DESC, h.publication_id DESC LIMIT 1) AS settled_handoff
          FROM image LEFT JOIN hubuum_control.history_archive_catalogs c ON c.resource=CAST($1::text AS uuid)
          WHERE control->>'incarnation'=$3 AND (control->>'revision')::bigint=$4",
     )
@@ -154,6 +160,13 @@ async fn read_target(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let settled = row
+        .settled_handoff
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| {
+            PostgresStorageError::invalid_persisted_value("archive handoff evidence", error)
+        })?;
     Ok(HistoryArchiveCopyHistory::from_sources(
         target,
         fence,
@@ -162,7 +175,8 @@ async fn read_target(
         locations(row.reclaimed)?,
         pending,
     )?
-    .with_result_copies(result_copies)?)
+    .with_result_copies(result_copies)?
+    .with_settled_handoff(settled.as_ref())?)
 }
 
 pub(super) async fn record_displacements(

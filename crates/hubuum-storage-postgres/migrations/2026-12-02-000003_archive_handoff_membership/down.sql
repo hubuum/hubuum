@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS hubuum_control.history_archive_handoff_membership;

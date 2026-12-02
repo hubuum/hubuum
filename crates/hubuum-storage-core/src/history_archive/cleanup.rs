@@ -1,6 +1,6 @@
 //! Offline reconciliation of a single interrupted publication.
 use super::*;
-use crate::RuntimeIsolationDomain;
+use crate::{HistoryPublicationGeneration, HistoryReviewFence, RuntimeIsolationDomain};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HistoryArchiveCleanupRequest {
@@ -283,7 +283,75 @@ pub struct HistoryArchiveHandoffRecord {
     reconciled_at: DateTime<Utc>,
 }
 
+/// Protected attribution for one settled publication, safe for an operator's exact-version report.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct HistoryArchiveHandoffAudit {
+    publication: Uuid,
+    catalog_generation: HistoryArchiveCatalogGeneration,
+    history_fence: HistoryReviewFence,
+    publication_generation: HistoryPublicationGeneration,
+    settled_at: DateTime<Utc>,
+    settled_by: HandoffSettlementPath,
+    destination_still_catalogued: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum HandoffSettlementPath {
+    LiveProducer,
+    Recovery,
+}
+
 impl HistoryArchiveHandoffRecord {
+    pub const fn manifest(&self) -> &HistoryArchivePublicationManifest {
+        &self.manifest
+    }
+
+    fn settlement_path(&self) -> Option<HandoffSettlementPath> {
+        match self.origin {
+            HandoffOrigin::Recovery(fence)
+                if fence.incarnation() != self.manifest.original_history().incarnation() =>
+            {
+                Some(HandoffSettlementPath::Recovery)
+            }
+            HandoffOrigin::LiveProducer(id) if id == self.manifest.producer_id() => {
+                Some(HandoffSettlementPath::LiveProducer)
+            }
+            _ => None,
+        }
+    }
+
+    fn coherent(&self) -> bool {
+        self.manifest.generation().value().checked_add(1) == Some(self.generation.value())
+            && self.intent_digest != [0; 32]
+            && self.verified_digest != [0; 32]
+    }
+
+    pub(super) fn audit(
+        &self,
+        target: StorageRecordIdentity,
+        current: Option<&ArtifactReference>,
+    ) -> Result<HistoryArchiveHandoffAudit, StorageError> {
+        let settled_by = self
+            .settlement_path()
+            .filter(|_| self.coherent() && self.manifest.identity() == target)
+            .ok_or_else(|| {
+                StorageError::conflict("Invalid archive handoff evidence for selected version")
+            })?;
+        Ok(HistoryArchiveHandoffAudit {
+            publication: self.manifest.publication_id(),
+            catalog_generation: self.generation,
+            history_fence: self.manifest.original_history(),
+            publication_generation: self.manifest.publication_generation(),
+            settled_at: self.reconciled_at,
+            settled_by,
+            destination_still_catalogued: current.is_some_and(|reference| {
+                reference.identity() == self.manifest.location()
+                    && reference.manifest_digest() == &self.verified_digest
+            }),
+        })
+    }
+
     pub fn from_settlement(
         settlement: &HistoryArchiveHandoffSettlement,
         now: DateTime<Utc>,
@@ -338,16 +406,10 @@ impl HistoryArchiveHandoffRecord {
     /// after a recovery-fence rotation. It issues no new physical work.
     pub fn confirm(&self, request: &HistoryArchiveCleanupRequest) -> Result<(), StorageError> {
         let original = self.manifest.original_history().incarnation();
-        let valid_origin = match self.origin {
-            HandoffOrigin::Recovery(fence) => fence.incarnation() != original,
-            HandoffOrigin::LiveProducer(id) => id == self.manifest.producer_id(),
-        };
-        if !valid_origin
+        if self.settlement_path().is_none()
+            || !self.coherent()
             || self.manifest.publication_id() != request.publication()
-            || request.fence().incarnation() == self.manifest.original_history().incarnation()
-            || self.manifest.generation().value().checked_add(1) != Some(self.generation.value())
-            || self.intent_digest == [0; 32]
-            || self.verified_digest == [0; 32]
+            || request.fence().incarnation() == original
             || !self.isolation.same_lock(request.isolation())
         {
             return Err(StorageError::conflict(

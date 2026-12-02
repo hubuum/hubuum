@@ -44,7 +44,8 @@ impl ArchiveInventoryFingerprint {
 
 use super::{
     ApplicationFence, ArtifactReference, HISTORY_ARCHIVE_MAX_CAPTURES, HistoryArchiveCatalog,
-    HistoryArchiveCatalogGeneration, StorageError, StorageRecordIdentity,
+    HistoryArchiveCatalogGeneration, HistoryArchiveHandoffAudit, HistoryArchiveHandoffRecord,
+    StorageError, StorageRecordIdentity,
 };
 
 /// Current and historical immutable locations observed in one catalog and application snapshot.
@@ -58,6 +59,7 @@ pub struct HistoryArchiveCopyHistory {
     locations: Vec<ArtifactReference>,
     pending_publications: Vec<[u8; 32]>,
     result_copies: Vec<ArtifactId>,
+    settled_handoff: Option<HistoryArchiveHandoffAudit>,
 }
 
 impl HistoryArchiveCopyHistory {
@@ -146,6 +148,7 @@ impl HistoryArchiveCopyHistory {
             locations: distinct.into_values().collect(),
             pending_publications,
             result_copies: Vec::new(),
+            settled_handoff: None,
         })
     }
 
@@ -167,6 +170,21 @@ impl HistoryArchiveCopyHistory {
             return Err(StorageError::conflict("Duplicate archive result copy"));
         }
         Ok(self)
+    }
+
+    /// Attach the settled publication with the greatest catalog generation for this version.
+    pub fn with_settled_handoff(
+        mut self,
+        record: Option<&HistoryArchiveHandoffRecord>,
+    ) -> Result<Self, StorageError> {
+        self.settled_handoff = record
+            .map(|record| record.audit(self.target, self.current_location()))
+            .transpose()?;
+        Ok(self)
+    }
+
+    pub fn settled_handoff(&self) -> Option<&HistoryArchiveHandoffAudit> {
+        self.settled_handoff.as_ref()
     }
 
     pub fn result_copies(&self) -> &[ArtifactId] {

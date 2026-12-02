@@ -1430,9 +1430,9 @@ pub trait HistoryArchiveStorage: Send + Sync {
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<HistoryArchiveRetrievalAdmission, StorageError>;
 
-    /// Observe the catalog generation, current location, retained pins and displacements,
-    /// and pending producer claims for one exact version in a single operator snapshot
-    /// under the supplied application fence.
+    /// Observe one exact version in a single operator snapshot under the application fence.
+    /// Include its catalog, pins, displacements, pending claims, derived result copies and
+    /// settled handoff with the greatest (committed catalog generation, publication UUID).
     async fn history_archive_copy_history(
         &self,
         target: StorageRecordIdentity,

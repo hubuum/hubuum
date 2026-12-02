@@ -9,6 +9,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Administrators reviewing an exact archive version with `hubuum-admin --control-status`
+  can see whether the producer or recovery settled the filesystem handoff, which
+  lifecycle revisions it used, and whether the verified destination is still catalogued.
 - Clients can submit exact-version and as-of collection queries to
   `POST /api/v1/archive-queries`, poll the returned task, and download its
   verified JSON result in a later authorized session, including when protected

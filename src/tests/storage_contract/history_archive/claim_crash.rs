@@ -414,7 +414,7 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
     }
     let root = fixture.root.canonicalize().unwrap();
     let live = archive_source(runtime.clone(), &root).await;
-    assert_live_completion_rolls_back_and_replays(live, &admin).await;
+    assert_live_completion_rolls_back_and_replays(live, &admin, &fixture).await;
     let source = archive_source(runtime, &root).await;
     assert_catalog_rollback_can_resume(&source, &admin).await;
 }
@@ -422,6 +422,7 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
 async fn assert_live_completion_rolls_back_and_replays(
     mut source: ArchiveSource,
     admin: &PostgresPool,
+    fixture: &Fixture,
 ) {
     let id = source.permit.producer().parent().id();
     let capture = source.capture.id();
@@ -498,6 +499,17 @@ async fn assert_live_completion_rolls_back_and_replays(
     store_legacy_catalog(admin, &source, &overlapping, &repaired).await;
     drained.settle().await.unwrap();
     drained.settle().await.unwrap();
+    let audit = archive_inventory(fixture, catalog.versions()[0].identity()).await;
+    assert_eq!(audit["settled_handoff"]["publication"], json!(id));
+    assert_eq!(audit["settled_handoff"]["settled_by"], "live_producer");
+    assert_eq!(
+        audit["settled_handoff"]["catalog_generation"],
+        json!(catalog.generation())
+    );
+    assert_eq!(
+        audit["settled_handoff"]["destination_still_catalogued"],
+        true
+    );
     let check=with_connection(admin,async |connection| {
         sql_query("SELECT EXISTS(SELECT 1 FROM hubuum_control.history_archive_reconciled_handoffs r
                 JOIN public.collections_history h ON h.logical_identity #>> '{subject,version}'=r.record #>> '{manifest,identity,version}'
@@ -594,6 +606,11 @@ async fn reconcile_committed_native_handoff(
             .bind::<sql_types::Uuid,_>(id).bind::<sql_types::Uuid,_>(capture).get_result::<Check>(c).await.map_err(PostgresStorageError::from)
     }).await.unwrap();
     assert!(released.valid);
+    let review = archive_inventory(fixture, identity).await;
+    let audit = &review["settled_handoff"];
+    assert_eq!(audit["publication"], json!(id));
+    assert_eq!(audit["settled_by"], "recovery");
+    assert_eq!(audit["destination_still_catalogued"], true);
     assert_eq!(archive_inventory_counts(fixture, identity).await, (1, 0));
     assert_eq!(
         store
@@ -1084,6 +1101,7 @@ async fn assert_pending_rewrite(
         .finalize()
         .into();
     assert_eq!(observed.pending_publications(), &[commitment]);
+    assert!(observed.settled_handoff().is_none());
     assert_eq!(
         archive_inventory_counts(fixture, target).await,
         (catalogued_locations, 1)
@@ -1114,7 +1132,7 @@ async fn assert_rewrite_admission(fixture: &Fixture, target: StorageRecordIdenti
     assert_eq!(budget.used(), 0);
 }
 
-async fn archive_inventory_counts(fixture: &Fixture, target: StorageRecordIdentity) -> (u64, u64) {
+async fn archive_inventory(fixture: &Fixture, target: StorageRecordIdentity) -> serde_json::Value {
     let report = status(
         &fixture.storage,
         &fixture.directory,
@@ -1123,7 +1141,11 @@ async fn archive_inventory_counts(fixture: &Fixture, target: StorageRecordIdenti
     )
     .await
     .unwrap();
-    let inventory = &serde_json::to_value(report).unwrap()["archive_copy_inventory"];
+    serde_json::to_value(report).unwrap()["archive_copy_inventory"].take()
+}
+
+async fn archive_inventory_counts(fixture: &Fixture, target: StorageRecordIdentity) -> (u64, u64) {
+    let inventory = archive_inventory(fixture, target).await;
     (
         inventory["recorded_locations"].as_u64().unwrap(),
         inventory["pending_publications"].as_u64().unwrap(),
@@ -1364,6 +1386,74 @@ async fn memory_source() -> (Fixture, ArchiveSource) {
         .unwrap();
     let source = archive_source(fixture.storage.clone(), &root).await;
     (fixture, source)
+}
+
+#[rstest]
+#[case::same_destination(true)]
+#[case::relocated(false)]
+#[tokio::test]
+async fn exact_version_handoff_report_tracks_the_original_destination(#[case] retained: bool) {
+    let (fixture, mut source) = memory_source().await;
+    let id = source.permit.producer().parent().id();
+    let catalog = ClaimedFilesystemHistory::transfer(
+        &source.storage,
+        &source.store,
+        source.owner.take().unwrap(),
+        source.capture.clone(),
+        source.location.clone(),
+    )
+    .await
+    .unwrap();
+    let target = catalog.versions()[0].identity();
+    let application = source.storage.admit_application_work().await.unwrap();
+    let successor = source
+        .storage
+        .run_in_scope(
+            StorageExecutionScope::default().with_application_access(application),
+            source.storage.admit_history_archive_execution(),
+        )
+        .await
+        .unwrap();
+    source.permit = successor.permit().clone();
+    republish_member(&source, &catalog, retained).await;
+    let settled = successor
+        .after_drained(ready(Ok(())), ready(Ok(())))
+        .await
+        .unwrap();
+    source
+        .storage
+        .settle_history_producer(settled.producer())
+        .await
+        .unwrap();
+    source
+        .storage
+        .settle_history_publication(settled.into_publication())
+        .await
+        .unwrap();
+    let unrelated = StorageRecordIdentity::new(target.resource(), VersionIdentity::generate());
+    let review = ArchiveCopyReview::from_targets(vec![target, unrelated]).unwrap();
+    let report = status(&fixture.storage, &fixture.directory, &fixture.key, review)
+        .await
+        .unwrap();
+    let report = serde_json::to_value(report).unwrap();
+    let entries = report["archive_copy_inventories"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        if entry["target"] == json!(unrelated) {
+            assert!(entry.get("settled_handoff").is_none());
+            continue;
+        }
+        assert_eq!(entry["target"], json!(target));
+        let audit = &entry["settled_handoff"];
+        assert_eq!(audit["publication"], json!(id));
+        assert_eq!(audit["catalog_generation"], json!(catalog.generation()));
+        assert_eq!(audit["destination_still_catalogued"], retained);
+        assert_eq!(audit["settled_by"], "live_producer");
+        assert!(audit["settled_at"].is_string());
+        assert!(audit["history_fence"].is_object());
+        assert!(audit["publication_generation"].is_string());
+        assert_eq!(audit.as_object().unwrap().len(), 7);
+    }
 }
 
 #[tokio::test]

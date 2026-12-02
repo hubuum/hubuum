@@ -3,8 +3,8 @@ use std::path::Path;
 use hubuum_storage_core::{
     ApplicationControlState, ArchiveInventoryFingerprint, ControlCheckpointCapture, DeletionAudit,
     DeletionControlStorage, DeletionCopyState, HistoryArchiveCatalogGeneration,
-    HistoryArchiveCopyHistory, HistoryArchiveRewriteTargets, HistoryArchiveStorage, StorageError,
-    StorageRecordIdentity, TaskRetentionStorage,
+    HistoryArchiveCopyHistory, HistoryArchiveHandoffAudit, HistoryArchiveRewriteTargets,
+    HistoryArchiveStorage, StorageError, StorageRecordIdentity, TaskRetentionStorage,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -70,6 +70,8 @@ struct ArchiveCopyInventory {
     recorded_locations: usize,
     pending_publications: usize,
     retained_result_copies: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settled_handoff: Option<HistoryArchiveHandoffAudit>,
     inventory_fingerprint: ArchiveInventoryFingerprint,
 }
 
@@ -83,6 +85,7 @@ impl From<HistoryArchiveCopyHistory> for ArchiveCopyInventory {
             recorded_locations: history.locations().len(),
             pending_publications: history.pending_publications().len(),
             retained_result_copies: history.result_copies().len(),
+            settled_handoff: history.settled_handoff().cloned(),
             inventory_fingerprint: history.inventory_fingerprint(),
         }
     }

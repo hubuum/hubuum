@@ -40,6 +40,7 @@ pub(super) struct MemoryHistoryArchive {
     pub(super) claims: BTreeMap<Uuid, RetainedPublication>,
     pub(super) publication_claim_bytes: usize,
     handoff_records: BTreeMap<Uuid, HistoryArchiveHandoffRecord>,
+    latest_handoff: BTreeMap<(ResourceIdentity, VersionIdentity), (i64, Uuid)>,
     captures: BTreeMap<Uuid, HistoryArchiveCapture>,
     historical: BTreeMap<(ResourceIdentity, VersionIdentity), BTreeSet<ArtifactReference>>,
     staging_bytes: usize,
@@ -48,6 +49,19 @@ pub(super) struct MemoryHistoryArchive {
 }
 
 impl MemoryHistoryArchive {
+    fn record_handoff(&mut self, record: HistoryArchiveHandoffRecord) {
+        let manifest = record.manifest();
+        let target = manifest.identity();
+        let id = manifest.publication_id();
+        let order = (manifest.generation().value(), id);
+        let latest = self
+            .latest_handoff
+            .entry((target.resource(), target.version()))
+            .or_insert(order);
+        *latest = (*latest).max(order);
+        self.handoff_records.insert(id, record);
+    }
+
     pub(super) fn receipt_scope_for_task(
         &self,
         task: hubuum_domain::TaskIdentity,
@@ -387,8 +401,14 @@ pub(super) fn copy_history(
         .values()
         .filter(|claim| claim.manifest().identity() == target)
         .map(|claim| claim.request.inventory_commitment());
+    let settled = state
+        .history_archive
+        .latest_handoff
+        .get(&(target.resource(), target.version()))
+        .map(|(_, id)| &state.history_archive.handoff_records[id]);
     HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)?
-        .with_result_copies(state.artifacts.result_copies_for(target))
+        .with_result_copies(state.artifacts.result_copies_for(target))?
+        .with_settled_handoff(settled)
 }
 
 fn require_archive_recovery(
@@ -939,7 +959,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             state
                 .history_publications
                 .complete_live_archive(completion, recorded, Utc::now())?;
-        state.history_archive.handoff_records.insert(id, record);
+        state.history_archive.record_handoff(record);
         state.history_archive.claims.remove(&id);
         state.history_archive.publication_claim_bytes = remaining;
         Ok(())
@@ -977,7 +997,7 @@ impl HistoryArchiveStorage for MemoryStorage {
         state
             .history_publications
             .settle_isolated_handoff(&settlement)?;
-        state.history_archive.handoff_records.insert(id, record);
+        state.history_archive.record_handoff(record);
         state.history_archive.claims.remove(&id);
         state.history_archive.publication_claim_bytes = remaining;
         Ok(())
