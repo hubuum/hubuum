@@ -25,6 +25,8 @@ const LIFECYCLE_DOWN: &str =
     include_str!("../migrations/2026-11-19-000002_history_lifecycle/down.sql");
 const ARCHIVE_HISTORY_DOWN: &str =
     include_str!("../migrations/2026-12-01-000001_archive_history_and_erasure/down.sql");
+const LIFECYCLE_VERSION: &str = "20261119000002";
+const ARCHIVE_HISTORY_VERSION: &str = "20261201000001";
 const SCHEDULER_UP: &str =
     include_str!("../migrations/2026-11-19-000001_idle_task_scheduling/up.sql");
 const SCHEDULER_DOWN: &str =
@@ -95,12 +97,13 @@ struct AppliedMigration {
     version: String,
 }
 
-/// Reconstruct the actual lifecycle checkpoint before testing an older guard.
+/// Roll back newer migrations before exercising a guard at its own checkpoint.
 async fn revert_later_migrations(
     connection: &mut PostgresConnection,
+    checkpoint: &str,
 ) -> Result<(), PostgresStorageError> {
     let applied = sql_query("SELECT version FROM public.__diesel_schema_migrations WHERE version > $1 ORDER BY version DESC")
-        .bind::<Text, _>("20261119000002")
+        .bind::<Text, _>(checkpoint)
         .load::<AppliedMigration>(connection).await?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
     let mut scripts = BTreeMap::new();
@@ -169,7 +172,7 @@ async fn compatibility_migration_only_changes_unversioned_legacy_guards(
     let mut observed = None;
     let result = with_transaction(&fixture.admin, async |connection| {
         become_owner(connection).await?;
-        revert_later_migrations(connection).await?;
+        revert_later_migrations(connection, LIFECYCLE_VERSION).await?;
         // Test each historical guard at its own migration checkpoint.
         sql_query("DELETE FROM public.__diesel_schema_migrations WHERE version > $1")
             .bind::<Text, _>(checkpoint)
@@ -247,7 +250,7 @@ async fn lifecycle_rollback_preserves_archive_entry_at_the_synchronized_checkpoi
     let mut allowed = None;
     let result = with_transaction(&fixture.admin, async |connection| {
         become_owner(connection).await?;
-        revert_later_migrations(connection).await?;
+        revert_later_migrations(connection, LIFECYCLE_VERSION).await?;
         connection.batch_execute(LIFECYCLE_DOWN).await?;
         sql_query("DELETE FROM public.__diesel_schema_migrations WHERE version = '20261119000002'")
             .execute(connection)
@@ -278,7 +281,7 @@ async fn unversioned_archive_guard_rejects_unknown_future_checkpoints() {
     let mut rejection = None;
     let result = with_transaction(&fixture.admin, async |connection| {
         become_owner(connection).await?;
-        revert_later_migrations(connection).await?;
+        revert_later_migrations(connection, LIFECYCLE_VERSION).await?;
         connection.batch_execute(LIFECYCLE_DOWN).await?;
         sql_query("INSERT INTO public.__diesel_schema_migrations(version) VALUES($1)")
             .bind::<Text, _>("20990101000001")
@@ -316,6 +319,7 @@ async fn packed_catalog_downgrade_refuses_to_discard_retained_rows() {
     let fixture = Fixture::new();
     let result = with_transaction(&fixture.admin, async |connection| {
         become_owner(connection).await?;
+        revert_later_migrations(connection, ARCHIVE_HISTORY_VERSION).await?;
         // The database validates the envelope. The adapter tests validate the
         // compressed contents and full round trip through the public functions.
         sql_query("INSERT INTO hubuum_control.history_archive_catalogs(resource,generation,packed,version_count)
@@ -325,7 +329,7 @@ async fn packed_catalog_downgrade_refuses_to_discard_retained_rows() {
         connection.batch_execute("SAVEPOINT downgrade").await?;
         let failure = connection.batch_execute(ARCHIVE_HISTORY_DOWN).await.unwrap_err();
         connection.batch_execute("ROLLBACK TO SAVEPOINT downgrade").await?;
-        assert!(failure.to_string().contains("Packed history archive catalogs remain"));
+        assert!(failure.to_string().contains("Packed history archive catalogs remain"), "{failure}");
         Err::<(), _>(PostgresStorageError::invalid_input(ROLLBACK))
     }).await;
     assert_eq!(result.unwrap_err().to_string(), ROLLBACK);
