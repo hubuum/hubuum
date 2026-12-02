@@ -331,7 +331,6 @@ impl MemoryState {
             || task.deleted_at.is_some()
             || task.control.cancellation().is_some()
             || !self.task_outputs_visible(id)
-            || !self.task_admission_claimable(task)
             || super::history_archive::expiry_pending(self, resource)
             || task.metadata.as_ref().and_then(|m| m.details().target())
                 != Some(TaskExplicitTarget::Collection {

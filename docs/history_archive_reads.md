@@ -124,8 +124,13 @@ reader remains registered. A new authorized session can read the verified
 document by stable task UUID after the input pin expires. The reader checks
 task access, the submitting token's scope and the current and original
 collection permissions before opening the artifact and again before returning
-the verified bytes. Its physical copy stays in the source version's
-erasure inventory until cleanup removes the bytes.
+the verified bytes. A completed task with a protected receipt keeps the same
+download window. After expiry, the task's result link returns HTTP 404 and
+task discovery reports an expired output while the details remain visible.
+Its physical copy stays in the source version's erasure inventory until cleanup
+removes the bytes. With protected retention enabled, a task hold preserves the
+expired bytes until the hold is released. The public download still expires
+at its original deadline.
 
 Stop API, worker and recovery processes before installing
 `2026-12-02-000001_archive_retrieval` and

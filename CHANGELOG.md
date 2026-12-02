@@ -11,7 +11,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Clients can submit exact-version and as-of collection queries to
   `POST /api/v1/archive-queries`, poll the returned task, and download its
-  verified JSON result in a later authorized session. Lifecycle discovery
+  verified JSON result in a later authorized session, including when protected
+  task receipts are enabled. Lifecycle discovery
   reports transport and credential support. Production AWS retrieval is disabled.
 - **Breaking (REST clients with closed task-kind enums):** the task vocabulary adds `archive_query`.
   Regenerate clients from OpenAPI or add `archive_query` to task response and

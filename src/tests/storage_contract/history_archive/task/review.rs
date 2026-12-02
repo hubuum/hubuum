@@ -730,6 +730,46 @@ async fn standard_worker_publishes_the_reviewed_archive_without_provider_wait(
     .await;
 }
 
+#[cfg(unix)]
+#[actix_web::test]
+async fn a_terminal_protected_receipt_allows_reading_the_published_archive_result() {
+    use crate::services::archive::ArchiveTaskDownload;
+    use crate::services::deletion_recovery::TaskReceiptService;
+
+    TestContext::run(StorageHandle::memory(), async |ctx| {
+        let fixture = enable_receipts(ctx).await;
+        let receipts = TaskReceiptService::configured(&fixture.options())
+            .await
+            .unwrap();
+        ctx.context = ctx.context.clone().with_task_receipts(receipts);
+        let version = ctx.closed().await.identity().version();
+        let task = reviewed_result_task(ctx, version).await;
+        let runtime = ctx.storage.register_runtime().await.unwrap();
+        let worker =
+            task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
+        assert_eq!(
+            process_archive_request(ctx, &worker, &task).await.status(),
+            StorageTaskStatus::Succeeded
+        );
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+
+        let (session, runtime, owner) = replacement_reader(ctx).await;
+        let download = ArchiveTaskDownload::read(
+            &session,
+            &ctx.subject,
+            None,
+            task.identity().unwrap(),
+            owner,
+        )
+        .await
+        .unwrap();
+        let document: serde_json::Value = serde_json::from_slice(download.bytes()).unwrap();
+        assert_eq!(document["row"]["version"], json!(version));
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
 #[actix_web::test]
 async fn downloaded_archive_result_reports_its_original_catalog_generation() {
     use crate::services::archive::ArchiveTaskDownload;
@@ -921,14 +961,17 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
         age_isolated_archive_wait(&pool, &isolated, stable)
             .await
             .unwrap();
-        ctx.storage
+        let revoked = ctx
+            .storage
             .revoke_token(StorageTokenRevoke::new(
                 waiting.scope_snapshot().token_id().unwrap(),
                 ctx.user.principal_id,
                 EventContext::system(),
             ))
             .await
-            .unwrap();
+            .unwrap()
+            .into_value();
+        assert_eq!(revoked, 1);
         record_for_consumer(
             ctx,
             HistoryArchiveRetrievalObservation::Temporary {

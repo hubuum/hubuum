@@ -37,7 +37,7 @@ pub(super) async fn load(
            AND t.logical_identity #>> '{references,/submitted_by,reference,identity}'=$2
            AND t.logical_identity #>> '{references,/discovery_metadata/data/target/collection_id,reference,identity}'=o.archive_resource::text
            AND t.discovery_metadata #>> '{data,target,collection_id}'=o.archive_scope->>'collection'
-           AND public.hubuum_task_outputs_visible(t.id) AND public.hubuum_task_admission_allowed(t.id)
+           AND public.hubuum_task_outputs_visible(t.id)
            AND public.hubuum_history_archive_resource_available(o.archive_resource)",
     )
     .bind::<SqlUuid, _>(Uuid::from_bytes(*task.as_bytes()))

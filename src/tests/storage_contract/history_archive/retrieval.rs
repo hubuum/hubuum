@@ -506,7 +506,7 @@ pub(super) fn task_reader_context(ctx: &TestContext, storage: StorageHandle) -> 
             ..Default::default()
         },
     });
-    AppContext::new(storage, policy)
+    AppContext::new(storage, policy).with_task_receipts(ctx.context.task_receipts().clone())
 }
 
 #[actix_web::test]

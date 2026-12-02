@@ -233,6 +233,8 @@ fn openapi_paths_match_mounted_routes() {
         "/api/v1/exports",
         "/api/v1/exports/{task_id}",
         "/api/v1/exports/{task_id}/output",
+        "/api/v1/archive-queries",
+        "/api/v1/archive-queries/{task_identity}/output",
         "/api/v1/backups",
         "/api/v1/backups/{task_id}",
         "/api/v1/backups/{task_id}/output",
