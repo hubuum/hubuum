@@ -54,6 +54,10 @@ impl TaskDetailsExpiredResponse {
         }
     }
 
+    pub(crate) const fn task_identity(&self) -> hubuum_domain::TaskIdentity {
+        self.task_identity
+    }
+
     pub(crate) const fn public_message(&self) -> &'static str {
         self.message
     }

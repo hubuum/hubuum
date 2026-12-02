@@ -1,7 +1,9 @@
 mod fingerprints;
 pub(crate) use fingerprints::{TaskSubmissionOperation, legacy_task_fingerprint};
 mod submission;
-pub(crate) use submission::{AuthorizedExpiredTaskSubmission, TaskSubmissionAttempt};
+pub(crate) use submission::{
+    AuthorizedExpiredTaskSubmission, TaskSubmissionAttempt, authorize_receipt,
+};
 
 use crate::models::task::task_kind_from_db;
 use hubuum_domain::{GroupId, PrincipalId};

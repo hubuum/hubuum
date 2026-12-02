@@ -71,8 +71,53 @@ pub enum HistoryArchiveKeyResolution {
     Fresh,
     MatchingLegacy(TaskIdentity),
     Changed(TaskIdentity),
+    ChangedExpired(HistoryArchiveReceiptReview),
     Unavailable,
-    ResolveReceipt,
+    ResolveReceipt(Option<HistoryArchiveReceiptReview>),
+}
+
+/// Original receipt identity and immutable source commitment from a matching protected key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistoryArchiveReceiptReview {
+    task: TaskIdentity,
+    generation: crate::TaskReceiptGeneration,
+    principal: PrincipalIdentity,
+    scope: HistoryArchiveReceiptScope,
+}
+
+impl HistoryArchiveReceiptReview {
+    pub const fn task(self) -> TaskIdentity {
+        self.task
+    }
+    pub const fn principal(self) -> PrincipalIdentity {
+        self.principal
+    }
+
+    fn from_receipt(receipt: &TaskReceipt) -> Option<Self> {
+        Some(Self {
+            task: receipt.reference().task(),
+            generation: receipt.reference().generation(),
+            principal: receipt.reference().submission().principal(),
+            scope: receipt.archive_scope()?,
+        })
+    }
+
+    pub const fn scope(self) -> HistoryArchiveReceiptScope {
+        self.scope
+    }
+    pub fn matches(self, observation: &HistoryArchiveTaskReview) -> bool {
+        let request = &observation.request;
+        self.scope
+            == HistoryArchiveReceiptScope::observe(
+                self.task,
+                request.principal,
+                self.scope.collection(),
+                request.selection(),
+                observation.authorization(),
+                observation.source.execution.history,
+                observation.source.execution.generation,
+            )
+    }
 }
 
 impl HistoryArchiveSubmissionKey {
@@ -128,6 +173,17 @@ impl HistoryArchiveSubmissionKey {
 }
 
 impl HistoryArchiveKeyResolution {
+    /// A complete adapter observed that the original task details have been purged.
+    pub fn after_detail_purge(self, receipt: &TaskReceipt) -> Self {
+        if self == Self::Changed(receipt.reference().task())
+            && let Some(proof) = HistoryArchiveReceiptReview::from_receipt(receipt)
+        {
+            Self::ChangedExpired(proof)
+        } else {
+            self
+        }
+    }
+
     pub fn from_legacy(task: TaskIdentity, matches_digest: bool) -> Self {
         if matches_digest {
             Self::MatchingLegacy(task)
@@ -148,7 +204,7 @@ impl HistoryArchiveKeyResolution {
             return Self::Unavailable;
         }
         if receipt.expires_at().is_some_and(|until| until <= now) {
-            return Self::ResolveReceipt;
+            return Self::ResolveReceipt(None);
         }
         if receipt.kind() != StorageTaskKind::ArchiveQuery {
             return Self::Unavailable;
@@ -158,7 +214,9 @@ impl HistoryArchiveKeyResolution {
         {
             return Self::Changed(receipt.reference().task());
         }
-        Self::ResolveReceipt
+        let proof = HistoryArchiveReceiptReview::from_receipt(receipt)
+            .filter(|_| lookup.matches(receipt.kind(), receipt.fingerprint()));
+        Self::ResolveReceipt(proof)
     }
 }
 
@@ -208,14 +266,15 @@ impl HistoryArchiveTaskReview {
         self,
         submission: StorageTaskCreateRequest,
     ) -> Result<HistoryArchiveTaskAdmission, StorageError> {
-        let mut request = self.request;
-        request.reviewed_source = Some(self.source);
-        HistoryArchiveTaskAdmission::new(submission, request)
+        let mut admission = HistoryArchiveTaskAdmission::new(submission, self.request)?;
+        admission.capture.reviewed_source = Some((admission.collection, self.source));
+        Ok(admission)
     }
 }
 
 /// A single keyed submission whose discovery target, payload and source selection agree.
 pub struct HistoryArchiveTaskAdmission {
+    collection: CollectionId,
     submission: StorageTaskCreateRequest,
     capture: HistoryArchiveCaptureRequest,
 }
@@ -251,6 +310,7 @@ impl HistoryArchiveTaskAdmission {
         Ok(Self {
             submission,
             capture: capture.for_retained_read(),
+            collection: query.collection(),
         })
     }
 
@@ -264,7 +324,7 @@ impl HistoryArchiveTaskAdmission {
             .capture
             .reviewed_source
             .as_ref()
-            .is_some_and(|source| source.execution != permit.binding())
+            .is_some_and(|(_, source)| source.execution != permit.binding())
         {
             return Err(StorageError::unavailable(
                 "Historical task review belongs to another archive execution",
@@ -279,12 +339,36 @@ impl HistoryArchiveCapture {
         self.task_id
     }
 
+    /// Bind the storage observation to the same execution and optional logical task.
+    /// Only a reviewed task admission carries a collection authorized for later replay.
+    pub fn capture_for_execution(
+        request: HistoryArchiveCaptureRequest,
+        catalog: &HistoryArchiveCatalog,
+        permit: &HistoryArchiveExecutionPermit,
+        input: HistoryArchiveInput,
+        now: DateTime<Utc>,
+        task: Option<(TaskId, &StorageIdentityEvidence)>,
+    ) -> Result<Self, StorageError> {
+        let collection = request.reviewed_source.as_ref().map(|(id, _)| *id);
+        let capture = Self::capture(request, catalog, permit.application(), input, now)?
+            .bind_execution(permit)?;
+        match task {
+            Some((id, evidence)) => capture.bind_task(id, evidence, collection),
+            None => Ok(capture),
+        }
+    }
+
+    pub const fn receipt_scope(&self) -> Option<HistoryArchiveReceiptScope> {
+        self.receipt_scope
+    }
+
     /// Bind to the logical owner and collection actually recorded by the task
     /// writer. Integer IDs or a source selected before admission are insufficient.
-    pub fn bind_task(
+    fn bind_task(
         mut self,
         task_id: TaskId,
         evidence: &StorageIdentityEvidence,
+        reviewed_collection: Option<CollectionId>,
     ) -> Result<Self, StorageError> {
         let identity = self.task_identity(evidence)?;
         if self
@@ -297,6 +381,15 @@ impl HistoryArchiveCapture {
         }
         self.task_id = Some(task_id);
         self.id = identity;
+        let scope = reviewed_collection
+            .map(|collection| HistoryArchiveReceiptScope::from_capture(&self, collection))
+            .transpose()?;
+        if self.receipt_scope.is_some() && self.receipt_scope != scope {
+            return Err(invalid(
+                "Archive task cannot replace its reviewed receipt scope",
+            ));
+        }
+        self.receipt_scope = scope;
         Ok(self)
     }
     /// Match the retained row's subject, owner and collection after runtime replacement.

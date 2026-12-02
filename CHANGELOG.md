@@ -19,7 +19,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   scheduler weight into this ordinary task class. Complete adapters must
   implement `lookup_history_archive_submission` to resolve the original task
   under the active key policy. A changed archive query can receive a key conflict
-  only while the caller can still read the original task and version. Implement
+  only while the caller can still read the original task or its receipt and
+  the original version. Upgrade control-recovery tooling with API and worker
+  processes before admitting reviewed archive tasks. Their protected receipts
+  retain the source authorization needed for an expired retry. Implement
   `review_history_archive_task` to return the selected version and
   collection permission attributes. Pass the execution permit to
   `HistoryArchiveTaskAdmission::into_parts` and reject a changed source during

@@ -1828,7 +1828,7 @@ impl MemoryState {
                 .transpose()?,
         };
         self.store_task(id.id(), record)?;
-        if let Some((capture, permit)) = archive {
+        let archive_scope = if let Some((capture, permit)) = archive {
             let evidence = self
                 .logical_identities
                 .record(StorageIdentityTarget::Task(id))?;
@@ -1837,8 +1837,11 @@ impl MemoryState {
                 capture,
                 Some((id, &evidence)),
                 permit,
-            )?;
-        }
+            )?
+            .receipt_scope()
+        } else {
+            None
+        };
         let task = self.projected_task(id)?;
         let outcome = if protected {
             let receipt = TaskReceipt::admit(
@@ -1859,6 +1862,7 @@ impl MemoryState {
                     .next()
                     .map_err(invalid_contract_value)?,
             )
+            .and_then(|receipt| receipt.with_archive_scope(archive_scope))
             .map_err(invalid_contract_value)?;
             let ticket = receipt.ticket().clone();
             self.task_control = self

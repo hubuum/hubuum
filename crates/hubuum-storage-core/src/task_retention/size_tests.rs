@@ -74,6 +74,17 @@ fn largest_receipt(
                     outcome.clone(),
                 )
                 .unwrap();
+                let receipt = if kind == StorageTaskKind::ArchiveQuery
+                    && fingerprint != TaskFingerprint::LegacyUnverifiable
+                {
+                    let scope = serde_json::from_value(serde_json::json!({
+                        "collection": i32::MAX, "point": identity(6), "commitment": "A".repeat(43)
+                    }))
+                    .unwrap();
+                    receipt.with_archive_scope(Some(scope)).unwrap()
+                } else {
+                    receipt
+                };
                 let bytes = receipt.encoded_bytes().unwrap();
                 assert!(
                     bytes <= TASK_CONTROL_MAX_RECEIPT_BYTES,
@@ -176,6 +187,7 @@ fn ten_thousand_receipts_and_157_manifests_fit_the_declared_encoding_budgets() {
             &policy,
             template.outcome().clone(),
         )
+        .and_then(|receipt| receipt.with_archive_scope(template.archive_scope()))
         .unwrap();
         assert!(receipt.encoded_bytes().unwrap() <= TASK_CONTROL_MAX_RECEIPT_BYTES);
         receipts.push(receipt);

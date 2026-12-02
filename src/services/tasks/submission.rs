@@ -324,7 +324,7 @@ async fn require_current_owner<S: AuthzSubject + ?Sized>(
     requestor.validated_principal_id()
 }
 
-async fn authorize_receipt<S: AuthzSubject + ?Sized>(
+pub(crate) async fn authorize_receipt<S: AuthzSubject + ?Sized>(
     context: &impl AuthorizationContext,
     requestor: &S,
     owner: PrincipalIdentity,

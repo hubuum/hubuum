@@ -57,11 +57,18 @@ pub(super) async fn lookup(
                 return Ok(HistoryArchiveKeyResolution::Fresh);
             };
             let now = database_now(connection).await?.and_utc();
-            Ok(HistoryArchiveKeyResolution::from_receipt(
-                lookup,
-                Some(&receipt),
-                now,
-            ))
+            let key = HistoryArchiveKeyResolution::from_receipt(lookup, Some(&receipt), now);
+            if let HistoryArchiveKeyResolution::Changed(task) = key
+                && receipt.archive_scope().is_some()
+            {
+                let retained = sql_query("SELECT EXISTS(SELECT 1 FROM public.tasks
+                    WHERE logical_identity #>> '{subject,identity,identity}'=$1 AND public.hubuum_task_details_visible(id)) AS allowed")
+                    .bind::<Text, _>(task.to_string()).get_result::<Allowed>(connection).await?;
+                if !retained.allowed {
+                    return Ok(key.after_detail_purge(&receipt));
+                }
+            }
+            Ok(key)
         }
     }
 }

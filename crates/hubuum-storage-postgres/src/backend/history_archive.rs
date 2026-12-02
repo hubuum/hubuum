@@ -422,12 +422,7 @@ pub(crate) async fn capture_on_admission(
         .await?
         .recorded_at;
     let capture =
-        HistoryArchiveCapture::capture(request, &catalog, permit.application(), input, now)?
-            .bind_execution(permit)?;
-    let capture = match task {
-        Some((id, evidence)) => capture.bind_task(id, evidence)?,
-        None => capture,
-    };
+        HistoryArchiveCapture::capture_for_execution(request, &catalog, permit, input, now, task)?;
     let saved = save_on(connection, &capture, None, permit.application()).await?;
     // Capacity rejection must commit the bounded expired-pin cleanup
     // so later admissions can reclaim the next batch.
@@ -482,18 +477,16 @@ impl HistoryArchiveStorage for PostgresStorage {
                     request.selection(),
                     PrimaryProjection::Authorization,
                 )
-                .await?;
-                let mut facts = rows
-                    .map(|rows| {
-                        serde_json::from_value::<Vec<HistoryArchiveAuthorization>>(
-                            rows.authorization,
-                        )
-                    })
-                    .transpose()
-                    .map_err(|error| {
-                        PostgresStorageError::invalid_persisted_value("archive task review", error)
-                    })?
-                    .unwrap_or_default();
+                .await?
+                .ok_or_else(|| PostgresStorageError::not_found("History request unavailable"))?;
+                let mut facts =
+                    serde_json::from_value::<Vec<HistoryArchiveAuthorization>>(rows.authorization)
+                        .map_err(|error| {
+                            PostgresStorageError::invalid_persisted_value(
+                                "archive task review",
+                                error,
+                            )
+                        })?;
                 if facts.len() > 1 {
                     return Err(PostgresStorageError::database(
                         "Ambiguous collection history intervals",

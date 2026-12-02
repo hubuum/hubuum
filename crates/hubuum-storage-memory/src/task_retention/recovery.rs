@@ -203,6 +203,18 @@ impl MemoryStorage {
             } else {
                 TaskReceiptOutcome::MayExecute
             };
+            let archive_scope = if task.kind == StorageTaskKind::ArchiveQuery
+                && *binding.fingerprint() != TaskFingerprint::LegacyUnverifiable
+            {
+                let evidence = state
+                    .logical_identities
+                    .record(StorageIdentityTarget::Task(task.id))?;
+                state
+                    .history_archive
+                    .receipt_scope_for_task(binding.task(), task.id, &evidence)
+            } else {
+                None
+            };
             let receipt = TaskReceipt::from_parts(
                 ticket.clone(),
                 task.kind,
@@ -211,6 +223,7 @@ impl MemoryStorage {
                 &policy,
                 outcome,
             )
+            .and_then(|receipt| receipt.with_archive_scope(archive_scope))
             .map_err(invalid_contract_value)?;
             state.task_control = state
                 .task_control

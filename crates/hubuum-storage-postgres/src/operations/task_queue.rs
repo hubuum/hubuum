@@ -446,7 +446,7 @@ pub(crate) async fn create_task_on(
         .returning(TaskRow::as_returning())
         .get_result::<TaskRow>(connection)
         .await?;
-    if let Some((capture, permit)) = archive {
+    let archive_scope = if let Some((capture, permit)) = archive {
         let evidence =
             super::task_retention::task_identity_evidence_on(connection, task.id).await?;
         let (capture, saved) = crate::backend::history_archive::capture_on_admission(
@@ -459,7 +459,10 @@ pub(crate) async fn create_task_on(
         if !saved {
             return Err(capture.staging_budget_error().into());
         }
-    }
+        capture.receipt_scope()
+    } else {
+        None
+    };
     if let Some(approval) = request.approval() {
         if kind != hubuum_storage_core::StorageTaskKind::Import
             || approval.claim().actor_id() != request.submitted_by()
@@ -482,8 +485,14 @@ pub(crate) async fn create_task_on(
         super::task_retention::capture_invocation_on(connection, task.id, invocation).await?;
     }
     if protected && let Some(binding) = request.receipt_binding() {
-        let ticket =
-            super::task_retention::record_admission_on(connection, &header, &task, binding).await?;
+        let ticket = super::task_retention::record_admission_on(
+            connection,
+            &header,
+            &task,
+            binding,
+            archive_scope,
+        )
+        .await?;
         Ok(StorageTaskSubmissionOutcome::PendingProtection(ticket))
     } else {
         emit_queued_on(connection, &task).await?;

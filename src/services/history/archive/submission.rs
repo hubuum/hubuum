@@ -1,8 +1,8 @@
 use chrono::{Duration, Utc};
 use hubuum_domain::{TaskId, TaskIdentity, TokenId};
 use hubuum_storage_core::{
-    HistoryArchiveKeyResolution, HistoryArchiveRetrievalAccess, HistoryArchiveSubmissionKey,
-    HistoryArchiveTaskQuery,
+    HistoryArchiveKeyResolution, HistoryArchiveReceiptReview, HistoryArchiveRetrievalAccess,
+    HistoryArchiveSubmissionKey, HistoryArchiveTaskQuery,
 };
 use hubuum_task_core::IdempotencyKey;
 
@@ -84,7 +84,7 @@ impl ArchiveTaskSubmission {
                 }
 
                 let outcome = async {
-                    if matches!(lookup, ArchiveLookup::Receipt)
+                    if matches!(lookup, ArchiveLookup::Receipt(_))
                         && let Some(task) = attempt
                             .lookup(context, subject)
                             .await
@@ -137,7 +137,24 @@ impl ArchiveTaskSubmission {
                             _ => Err(unavailable()),
                         };
                     }
-                    Err(error) => return Err(archive_receipt_error(error)),
+                    Err(ApiError::TaskDetailsExpired(response)) => {
+                        let ArchiveLookup::Receipt(Some(proof)) = replay.lookup().await? else {
+                            return Err(unavailable());
+                        };
+                        if response.task_identity() != proof.task() {
+                            return Err(unavailable());
+                        }
+                        replay
+                            .authorize_expired(
+                                proof,
+                                HistoryArchiveKeyResolution::ResolveReceipt(Some(proof)),
+                            )
+                            .await
+                            .map_err(replay_access_error)?;
+                        return Err(ApiError::TaskDetailsExpired(response));
+                    }
+                    Err(ApiError::LegacyTaskRequestUnverifiable) => return Err(unavailable()),
+                    Err(error) => return Err(error),
                 };
                 let identity = task.identity.ok_or_else(unavailable)?;
                 let snapshot = replay.original(identity).await?;
@@ -153,7 +170,7 @@ impl ArchiveTaskSubmission {
 
 enum ArchiveLookup {
     Fresh,
-    Receipt,
+    Receipt(Option<HistoryArchiveReceiptReview>),
     Existing(ArchiveTaskReference),
 }
 
@@ -202,13 +219,80 @@ impl<S: AuthzSubject + ?Sized> ArchiveReplay<'_, S> {
         })
     }
 
+    async fn authorize_expired(
+        &self,
+        proof: HistoryArchiveReceiptReview,
+        expected: HistoryArchiveKeyResolution,
+    ) -> Result<(), ApiError> {
+        let scope = proof.scope();
+        let storage = storage_handle(self.context);
+        let actor = principal(self.context, self.subject).await?;
+        if actor != proof.principal() {
+            return Err(unavailable());
+        }
+        let resource = collection_resource(&storage, scope.collection()).await?;
+        let catalog = storage
+            .history_archive_catalog(resource, self.permit)
+            .await?;
+        let request = HistoryArchiveCaptureRequest::new(
+            actor,
+            HistoryArchiveSelection::new(
+                StorageBackupHistorySection::CollectionHistory,
+                resource,
+                scope.point(),
+            ),
+            catalog.generation(),
+            Utc::now() + Duration::hours(48),
+        );
+        let review = || storage.review_history_archive_task(request.clone(), self.permit);
+        let original = review().await?;
+        if !proof.matches(&original) {
+            return Err(unavailable());
+        }
+        authorize(
+            self.context,
+            self.subject,
+            self.scopes,
+            scope.collection(),
+            resource,
+            original.authorization(),
+        )
+        .await?;
+        if principal(self.context, self.subject).await? != actor
+            || !proof.matches(&review().await?)
+            || storage
+                .lookup_history_archive_submission(&self.key, self.permit)
+                .await?
+                != expected
+        {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
     async fn lookup(&self) -> Result<ArchiveLookup, ApiError> {
         let storage = storage_handle(self.context);
         let lookup = || storage.lookup_history_archive_submission(&self.key, self.permit);
         let key = lookup().await?;
         let identity = match key {
             HistoryArchiveKeyResolution::Fresh => return Ok(ArchiveLookup::Fresh),
-            HistoryArchiveKeyResolution::ResolveReceipt => return Ok(ArchiveLookup::Receipt),
+            HistoryArchiveKeyResolution::ResolveReceipt(proof) => {
+                return Ok(ArchiveLookup::Receipt(proof));
+            }
+            HistoryArchiveKeyResolution::ChangedExpired(proof) => {
+                crate::services::tasks::authorize_receipt(
+                    self.context,
+                    self.subject,
+                    proof.principal(),
+                    proof.task(),
+                )
+                .await
+                .map_err(replay_access_error)?;
+                self.authorize_expired(proof, key)
+                    .await
+                    .map_err(replay_access_error)?;
+                return Err(ApiError::IdempotencyConflict);
+            }
             HistoryArchiveKeyResolution::Unavailable => return Err(unavailable()),
             HistoryArchiveKeyResolution::MatchingLegacy(id)
             | HistoryArchiveKeyResolution::Changed(id) => id,
@@ -232,15 +316,6 @@ fn unavailable() -> ApiError {
 fn replay_access_error(error: ApiError) -> ApiError {
     match error {
         ApiError::Forbidden(_) | ApiError::NotFound(_) => unavailable(),
-        other => other,
-    }
-}
-
-fn archive_receipt_error(error: ApiError) -> ApiError {
-    // A generic receipt can outlive the archive task and its historical authorization
-    // evidence. It alone cannot authorize disclosing an old request's identity.
-    match error {
-        ApiError::TaskDetailsExpired(_) | ApiError::LegacyTaskRequestUnverifiable => unavailable(),
         other => other,
     }
 }

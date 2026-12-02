@@ -617,7 +617,7 @@ pub struct HistoryArchiveCaptureRequest {
     generation: HistoryArchiveCatalogGeneration,
     available_until: DateTime<Utc>,
     retained_read: bool,
-    reviewed_source: Option<task::ReviewedArchiveSource>,
+    reviewed_source: Option<(CollectionId, task::ReviewedArchiveSource)>,
 }
 impl HistoryArchiveCaptureRequest {
     pub const fn new(
@@ -811,6 +811,8 @@ pub struct HistoryArchiveCapture {
     id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_scope: Option<HistoryArchiveReceiptScope>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -832,6 +834,8 @@ struct CaptureInput {
     id: Uuid,
     #[serde(default)]
     task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_scope: Option<HistoryArchiveReceiptScope>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -853,6 +857,7 @@ impl TryFrom<CaptureInput> for HistoryArchiveCapture {
         let capture = Self {
             id: raw.id,
             task_id: raw.task_id,
+            receipt_scope: raw.receipt_scope,
             principal: raw.principal,
             selection: raw.selection,
             generation: raw.generation,
@@ -947,7 +952,7 @@ impl HistoryArchiveCapture {
         if request
             .reviewed_source
             .as_ref()
-            .is_some_and(|source| source.authorization != authorization)
+            .is_some_and(|(_, source)| source.authorization != authorization)
         {
             return Err(StorageError::conflict(
                 "Historical archive task source changed after authorization",
@@ -1049,6 +1054,7 @@ impl HistoryArchiveCapture {
         let capture = Self {
             id: Uuid::new_v4(),
             task_id: None,
+            receipt_scope: None,
             principal: request.principal,
             selection: request.selection,
             generation: catalog.generation,
@@ -1179,6 +1185,13 @@ impl HistoryArchiveCapture {
         }
     }
     fn validate(&self) -> Result<(), StorageError> {
+        if let Some(scope) = self.receipt_scope
+            && HistoryArchiveReceiptScope::from_capture(self, scope.collection())? != scope
+        {
+            return Err(invalid(
+                "Archive receipt scope differs from its bound source",
+            ));
+        }
         if self
             .execution
             .as_ref()
@@ -1512,8 +1525,12 @@ pub use artifact_intent::{HistoryArchiveEncodedArtifactIntent, HistoryArchivePub
 mod cleanup;
 pub use cleanup::*;
 
+mod receipt;
+pub use receipt::HistoryArchiveReceiptScope;
+
 mod task;
 pub use task::{
-    HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveSubmissionKey,
-    HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery, HistoryArchiveTaskReview,
+    HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveReceiptReview,
+    HistoryArchiveSubmissionKey, HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery,
+    HistoryArchiveTaskReview,
 };

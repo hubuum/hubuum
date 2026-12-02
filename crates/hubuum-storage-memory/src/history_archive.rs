@@ -48,6 +48,18 @@ pub(super) struct MemoryHistoryArchive {
 }
 
 impl MemoryHistoryArchive {
+    pub(super) fn receipt_scope_for_task(
+        &self,
+        task: hubuum_domain::TaskIdentity,
+        id: TaskId,
+        evidence: &StorageIdentityEvidence,
+    ) -> Option<hubuum_storage_core::HistoryArchiveReceiptScope> {
+        self.captures
+            .get(&Uuid::from_bytes(*task.as_bytes()))
+            .filter(|capture| capture.matches_task(id, evidence))
+            .and_then(HistoryArchiveCapture::receipt_scope)
+    }
+
     fn remaining_after_claim(&self, id: Uuid) -> Result<usize, StorageError> {
         let bytes = self.claims[&id].request.retained_manifest_bytes()?;
         self.publication_claim_bytes
@@ -98,12 +110,7 @@ pub(super) fn capture_on_admission(
     let input = select(state, request.selection(), &mut 0)?;
     let now = Utc::now();
     let capture =
-        HistoryArchiveCapture::capture(request, &catalog, permit.application(), input, now)?
-            .bind_execution(permit)?;
-    let capture = match task {
-        Some((id, evidence)) => capture.bind_task(id, evidence)?,
-        None => capture,
-    };
+        HistoryArchiveCapture::capture_for_execution(request, &catalog, permit, input, now, task)?;
     let expired: Vec<_> = state
         .history_archive
         .captures
@@ -221,6 +228,7 @@ enum SelectedPrimary<'a> {
     },
     CompleteEmpty,
     Unavailable,
+    Inaccessible,
 }
 
 fn select_primary<'a>(
@@ -229,10 +237,10 @@ fn select_primary<'a>(
     examined: &mut usize,
 ) -> Result<SelectedPrimary<'a>, StorageError> {
     if expiry_pending(state, selection.resource()) {
-        return Ok(SelectedPrimary::Unavailable);
+        return Ok(SelectedPrimary::Inaccessible);
     }
     if selection.family() != StorageBackupHistorySection::CollectionHistory {
-        return Ok(SelectedPrimary::Unavailable);
+        return Ok(SelectedPrimary::Inaccessible);
     }
     let mut created_at = None;
     for collection in state.collections.values() {
@@ -258,7 +266,7 @@ fn select_primary<'a>(
         }
     }
     let Some(created_at) = created_at else {
-        return Ok(SelectedPrimary::Unavailable);
+        return Ok(SelectedPrimary::Inaccessible);
     };
     let mut selected = None;
     for entry in &state.history {
@@ -337,7 +345,9 @@ fn select(
             }
         }
         SelectedPrimary::CompleteEmpty => HistoryArchiveInput::CompleteEmpty,
-        SelectedPrimary::Unavailable => HistoryArchiveInput::Unavailable,
+        SelectedPrimary::Unavailable | SelectedPrimary::Inaccessible => {
+            HistoryArchiveInput::Unavailable
+        }
     })
 }
 
@@ -575,11 +585,20 @@ impl HistoryArchiveStorage for MemoryStorage {
                 )
             }
             HistoryArchiveKeySource::Protected(lookup) => {
-                HistoryArchiveKeyResolution::from_receipt(
-                    lookup,
-                    state.task_control.receipt(lookup.identity()),
-                    Utc::now(),
-                )
+                let receipt = state.task_control.receipt(lookup.identity());
+                let key = HistoryArchiveKeyResolution::from_receipt(lookup, receipt, Utc::now());
+                if let HistoryArchiveKeyResolution::Changed(task) = key
+                    && let Some(receipt) =
+                        receipt.filter(|receipt| receipt.archive_scope().is_some())
+                    && !state.tasks.values().any(|record| {
+                        state.task_identity(record.id).ok() == Some(task)
+                            && state.task_details_visible(record.id)
+                    })
+                {
+                    key.after_detail_purge(receipt)
+                } else {
+                    key
+                }
             }
         };
         Ok(result)
@@ -595,6 +614,9 @@ impl HistoryArchiveStorage for MemoryStorage {
         let facts = match select_primary(&state, request.selection(), &mut 0)? {
             SelectedPrimary::Row { facts, .. } => Some(facts),
             SelectedPrimary::CompleteEmpty | SelectedPrimary::Unavailable => None,
+            SelectedPrimary::Inaccessible => {
+                return Err(StorageError::not_found("History request unavailable"));
+            }
         };
         HistoryArchiveTaskReview::from_observation(request, facts, permit)
     }
