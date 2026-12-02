@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use hubuum_budget::{ByteLimit, LimitedWriter};
 use hubuum_domain::{
-    CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity, ResourceRevision,
+    CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity, ResourceRevision, TaskId,
     VersionIdentity,
 };
 use serde::{Deserialize, Serialize};
@@ -807,6 +807,8 @@ impl VerifiedPrimary {
 #[serde(try_from = "CaptureInput")]
 pub struct HistoryArchiveCapture {
     id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_id: Option<TaskId>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -826,6 +828,8 @@ pub struct HistoryArchiveCapture {
 #[serde(deny_unknown_fields)]
 struct CaptureInput {
     id: Uuid,
+    #[serde(default)]
+    task_id: Option<TaskId>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -846,6 +850,7 @@ impl TryFrom<CaptureInput> for HistoryArchiveCapture {
     fn try_from(raw: CaptureInput) -> Result<Self, Self::Error> {
         let capture = Self {
             id: raw.id,
+            task_id: raw.task_id,
             principal: raw.principal,
             selection: raw.selection,
             generation: raw.generation,
@@ -1032,6 +1037,7 @@ impl HistoryArchiveCapture {
         };
         let capture = Self {
             id: Uuid::new_v4(),
+            task_id: None,
             principal: request.principal,
             selection: request.selection,
             generation: catalog.generation,

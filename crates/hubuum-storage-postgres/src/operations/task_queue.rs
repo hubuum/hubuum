@@ -449,7 +449,7 @@ pub(crate) async fn create_task_on(
         let (capture, saved) = crate::backend::history_archive::capture_on_admission(
             connection,
             capture,
-            Some(&evidence),
+            Some((TaskId::new(task.id)?, &evidence)),
             permit,
         )
         .await?;

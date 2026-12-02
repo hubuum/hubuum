@@ -1,8 +1,6 @@
 use chrono::{DateTime, Utc};
-use hubuum_domain::PrincipalIdentity;
+use hubuum_domain::{CollectionId, PrincipalIdentity};
 use uuid::Uuid;
-
-use crate::HistoryArchiveAuthorization;
 
 use super::{
     HistoryArchiveCapture, HistoryArchiveExecutionPermit, HistoryArchiveRetrievalObservation,
@@ -28,6 +26,8 @@ pub enum HistoryArchiveRetrievalState {
     Readable {
         until: Option<DateTime<Utc>>,
     },
+    /// A task can prepare the pinned source without a provider subscription.
+    Preparing,
     Waiting,
     Unavailable,
     TemporaryCopyExpired,
@@ -67,6 +67,7 @@ impl HistoryArchiveRetrievalState {
             (TemporaryCopyExpired, _) | (_, TemporaryCopyExpired) => TemporaryCopyExpired,
             (Unavailable, _) | (_, Unavailable) => Unavailable,
             (Waiting, _) | (_, Waiting) => Waiting,
+            (Preparing, _) | (_, Preparing) => Preparing,
             (Readable { until: a }, Readable { until: b }) => Readable {
                 until: a.into_iter().chain(b).min(),
             },
@@ -75,6 +76,7 @@ impl HistoryArchiveRetrievalState {
 }
 
 pub struct HistoryArchiveRetrievalSnapshot {
+    collection: CollectionId,
     capture: HistoryArchiveCapture,
     state: HistoryArchiveRetrievalState,
 }
@@ -90,6 +92,53 @@ impl HistoryArchiveRetrievalSnapshot {
         permit: &HistoryArchiveExecutionPermit,
         now: DateTime<Utc>,
     ) -> Result<Self, StorageError> {
+        if capture.task_id().is_some() || state == HistoryArchiveRetrievalState::Preparing {
+            return Err(StorageError::unavailable(
+                "Archive task binding is required",
+            ));
+        }
+        let collection = capture
+            .authorization()
+            .ok_or_else(|| StorageError::unavailable("Archive authorization is unavailable"))?
+            .collection();
+        Self::validated(capture, id, principal, collection, state, permit, now)
+    }
+
+    /// Storage has locked the original visible task and checked its owner, target,
+    /// receipt activation and cancellation state alongside its source pin.
+    pub fn from_task(
+        capture: HistoryArchiveCapture,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        collection: CollectionId,
+        state: HistoryArchiveRetrievalState,
+        permit: &HistoryArchiveExecutionPermit,
+        now: DateTime<Utc>,
+    ) -> Result<Self, StorageError> {
+        if capture.task_id().is_none()
+            || capture
+                .authorization()
+                .is_some_and(|facts| facts.collection() != collection)
+        {
+            return Err(StorageError::unavailable("Archive task source changed"));
+        }
+        Self::validated(capture, id, principal, collection, state, permit, now)
+    }
+
+    fn validated(
+        capture: HistoryArchiveCapture,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        collection: CollectionId,
+        state: HistoryArchiveRetrievalState,
+        permit: &HistoryArchiveExecutionPermit,
+        now: DateTime<Utc>,
+    ) -> Result<Self, StorageError> {
+        let subscribed = capture.task_id().is_none()
+            || !matches!(
+                state,
+                HistoryArchiveRetrievalState::Preparing | HistoryArchiveRetrievalState::Withdrawn
+            );
         let epoch = permit.producer().parent().epoch();
         if capture.id != id
             || capture.principal != principal
@@ -100,9 +149,10 @@ impl HistoryArchiveRetrievalSnapshot {
             || permit
                 .execution_deadline()
                 .is_some_and(|deadline| now >= deadline)
-            || capture.archive.is_none()
-            || capture.authorization.is_none()
-            || capture.coverage != super::HistoryArchiveCoverageState::Complete
+            || (subscribed
+                && (capture.archive.is_none()
+                    || capture.authorization.is_none()
+                    || capture.coverage != super::HistoryArchiveCoverageState::Complete))
         {
             return Err(StorageError::unavailable(
                 "Original archive retrieval is unavailable",
@@ -114,12 +164,23 @@ impl HistoryArchiveRetrievalSnapshot {
             } else {
                 state
             };
-        Ok(Self { capture, state })
+        Ok(Self {
+            capture,
+            state,
+            collection,
+        })
     }
-    pub fn authorization(&self) -> &HistoryArchiveAuthorization {
-        self.capture
-            .authorization()
-            .expect("validated retrieval authorization")
+    pub const fn collection(&self) -> CollectionId {
+        self.collection
+    }
+
+    /// An unobserved direct source still needs a verified read before delivery.
+    pub fn preparation_until(&self) -> Option<DateTime<Utc>> {
+        if self.state == HistoryArchiveRetrievalState::Preparing {
+            Some(self.capture.available_until())
+        } else {
+            self.readable_until()
+        }
     }
     pub const fn capture(&self) -> &HistoryArchiveCapture {
         &self.capture

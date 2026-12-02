@@ -41,7 +41,20 @@ The storage adapters can admit a keyed collection query to the task queue.
 The task and the original source pin share a UUID and commit together. Retries
 return the existing task even after a later publication changes the catalog.
 The query uses the ordinary task capacity pools with its own class limits.
-Standard production workers do not yet advertise archive query execution.
+A replacement reader can prepare the same primary row or published segment after
+the admitting runtime exits. The original task must still permit execution and
+access to its output. The reader checks current task-read permission, the
+submitting and current token scopes, and the collection's current identity and
+permissions. A captured row also requires historical permission.
+A query before collection creation keeps its complete empty result. An unknown
+exact version keeps its unavailable coverage.
+
+An unenrolled task reports `Preparing` during source preparation. A verified
+segment read spends the original capture's budget. Cancelling the task or
+revoking collection access prevents delivery even after preparation. Task
+cancellation also releases that task's provider subscriptions. Another request
+for the same block keeps its subscription and the shared physical charge. The
+public submission route and standard production worker are still pending.
 
 Stop API, worker and recovery processes before installing
 `2026-12-02-000001_archive_retrieval`. Back up the database and matching

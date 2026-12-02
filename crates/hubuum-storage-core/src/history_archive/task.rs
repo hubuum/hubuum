@@ -75,9 +75,38 @@ impl HistoryArchiveTaskAdmission {
 }
 
 impl HistoryArchiveCapture {
+    pub const fn task_id(&self) -> Option<TaskId> {
+        self.task_id
+    }
+
     /// Bind to the logical owner and collection actually recorded by the task
     /// writer. Integer IDs or a source selected before admission are insufficient.
-    pub fn bind_task(mut self, evidence: &StorageIdentityEvidence) -> Result<Self, StorageError> {
+    pub fn bind_task(
+        mut self,
+        task_id: TaskId,
+        evidence: &StorageIdentityEvidence,
+    ) -> Result<Self, StorageError> {
+        let identity = self.task_identity(evidence)?;
+        if self
+            .task_id
+            .is_some_and(|id| id != task_id || self.id != identity)
+        {
+            return Err(StorageError::conflict(
+                "Archive capture cannot change tasks",
+            ));
+        }
+        self.task_id = Some(task_id);
+        self.id = identity;
+        Ok(self)
+    }
+    /// Match the retained row's subject, owner and collection after runtime replacement.
+    pub fn matches_task(&self, id: TaskId, evidence: &StorageIdentityEvidence) -> bool {
+        self.task_id == Some(id)
+            && self
+                .task_identity(evidence)
+                .is_ok_and(|identity| identity == self.id)
+    }
+    fn task_identity(&self, evidence: &StorageIdentityEvidence) -> Result<Uuid, StorageError> {
         let refs = evidence.references();
         let Some(crate::StorageIdentitySubject::Task {
             identity: IdentityReference::Known { identity },
@@ -94,7 +123,6 @@ impl HistoryArchiveCapture {
                 "Archive task source or submitting principal changed before admission",
             ));
         }
-        self.id = Uuid::from_bytes(*identity.as_bytes());
-        Ok(self)
+        Ok(Uuid::from_bytes(*identity.as_bytes()))
     }
 }

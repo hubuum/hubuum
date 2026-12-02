@@ -54,6 +54,9 @@ impl MemoryStorage {
                 state.finish_stopped_task(request.task_id(), now, Some(request.event_context()))?;
             return Ok(StorageTaskCancellationOutcome::new(task, change));
         }
+        if task.kind == StorageTaskKind::ArchiveQuery {
+            state.withdraw_cancelled_archive_task(task.id);
+        }
         let projection = state.projected_task(request.task_id())?;
         state.append_task_event_record_with_context(request.task_id(),
             StorageTaskEventInput::new("cancel_requested", "Task cancellation requested")
@@ -367,6 +370,9 @@ impl MemoryState {
             None
         };
         if status == StorageTaskStatus::Cancelled {
+            if kind == StorageTaskKind::ArchiveQuery {
+                self.withdraw_cancelled_archive_task(id);
+            }
             self.schema_profile_outputs.remove(&id.id());
             self.export_outputs.remove(&id.id());
             self.export_output_ids.remove(&id.id());

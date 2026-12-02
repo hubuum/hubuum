@@ -135,7 +135,9 @@ done
 
 for checkpoint_input in \
   crates/hubuum-storage-postgres/migrations/2026-12-01-000001_archive_history_and_erasure/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-12-01-000001_archive_history_and_erasure/down.sql; do
+  crates/hubuum-storage-postgres/migrations/2026-12-01-000001_archive_history_and_erasure/down.sql \
+  crates/hubuum-storage-postgres/migrations/2026-12-02-000001_archive_retrieval/up.sql \
+  crates/hubuum-storage-postgres/migrations/2026-12-02-000001_archive_retrieval/down.sql; do
   checkpoint_output="$(bash "$classifier" "$checkpoint_input")"
   assert_flag "$checkpoint_output" rust true
   assert_flag "$checkpoint_output" container true

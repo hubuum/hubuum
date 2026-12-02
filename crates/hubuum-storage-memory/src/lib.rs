@@ -824,6 +824,7 @@ impl MemoryState {
     ) -> Result<Vec<StorageTaskKind>, StorageError> {
         let now = Utc::now();
         let mut kinds = Vec::new();
+        let mut archive_tasks = Vec::new();
         for task in self.tasks.values_mut() {
             if task.submitted_by == Some(principal_id)
                 && matches!(
@@ -842,7 +843,13 @@ impl MemoryState {
                 task.checkpoint = None;
                 task.wait_token = None;
                 kinds.push(task.kind);
+                if task.kind == StorageTaskKind::ArchiveQuery {
+                    archive_tasks.push(task.id);
+                }
             }
+        }
+        for id in archive_tasks {
+            self.withdraw_cancelled_archive_task(id);
         }
         kinds.sort_unstable_by_key(|kind| kind.as_str());
         kinds.dedup();

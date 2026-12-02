@@ -14,7 +14,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   archive retrieval migration copies the installation's export limits and
   scheduler weight into this ordinary task class. Complete adapters must
   implement `admit_history_archive_task` and commit a fresh keyed task and its
-  original collection snapshot together. Drain archive-capable workers and
+  original collection snapshot together. Store the task ID with its source pin.
+  On reader replacement, validate the retained task and pass its collection to
+  `HistoryArchiveRetrievalSnapshot::from_task`. Direct preparation preserves
+  the original coverage and read budget across sessions. Drain archive-capable workers and
   resolve retained archive tasks, receipts and reservations before downgrade.
 
 - Operators can repeat `--archive-copy-target` with `hubuum-admin --control-status`

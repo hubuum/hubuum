@@ -191,6 +191,8 @@ struct Resumed {
     budget_limited: bool,
     #[diesel(sql_type = Bool)]
     withdrawn: bool,
+    #[diesel(sql_type = Nullable<Integer>)]
+    task_collection: Option<i32>,
 }
 
 #[derive(serde::Deserialize)]
@@ -253,11 +255,13 @@ pub(super) async fn resume(
         }
         let groups: Vec<ObservedBlocks> = serde_json::from_value(row.observations)
             .map_err(|e| PostgresStorageError::invalid_persisted_value("retrieval observations", e))?;
-        if row.withdrawn != groups.is_empty() || groups.len() > 16 {
+        if (row.withdrawn && !groups.is_empty()) || (groups.is_empty() && !row.withdrawn && row.task_collection.is_none()) || groups.len() > 16 {
             return Err(PostgresStorageError::unavailable("Invalid retrieval observation groups"));
         }
         let state = if row.withdrawn {
             HistoryArchiveRetrievalState::Withdrawn
+        } else if groups.is_empty() {
+            HistoryArchiveRetrievalState::Preparing
         } else {
             groups.into_iter().try_fold(HistoryArchiveRetrievalState::Readable { until: None }, |state, group| {
                 group.state(row.observed_at).map(|observed| state.combine(observed))
@@ -265,6 +269,10 @@ pub(super) async fn resume(
         };
         let capture = serde_json::from_value(row.material)
             .map_err(|e| PostgresStorageError::invalid_persisted_value("retrieval capture", e))?;
-        Ok(Some(HistoryArchiveRetrievalSnapshot::from_subscription(capture, id, principal, state, permit, row.observed_at)?))
+        let snapshot = match row.task_collection {
+            Some(collection) => HistoryArchiveRetrievalSnapshot::from_task(capture, id, principal, CollectionId::new(collection)?, state, permit, row.observed_at)?,
+            None => HistoryArchiveRetrievalSnapshot::from_subscription(capture, id, principal, state, permit, row.observed_at)?,
+        };
+        Ok(Some(snapshot))
     }).await.map_err(StorageError::from)
 }

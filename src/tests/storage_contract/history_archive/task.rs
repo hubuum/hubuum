@@ -1,4 +1,6 @@
+use super::retrieval::{block, published, replacement_reader};
 use super::*;
+use crate::services::archive::HistoryArchiveResumption;
 use hubuum_domain::TaskIdentity;
 
 fn submission(
@@ -6,6 +8,14 @@ fn submission(
     key: &str,
     point: &HistoryArchivePoint,
 ) -> StorageTaskCreateRequest {
+    submission_builder(ctx, key, point).try_build().unwrap()
+}
+
+fn submission_builder(
+    ctx: &TestContext,
+    key: &str,
+    point: &HistoryArchivePoint,
+) -> StorageTaskCreateRequestBuilder {
     let query = HistoryArchiveTaskQuery::new(ctx.fixture.collection.id(), point.clone());
     let payload = serde_json::to_value(query).unwrap();
     StorageTaskCreateRequest::builder(
@@ -25,8 +35,6 @@ fn submission(
     ))
     .idempotency_key(Some(IdempotencyKey::new(key.to_owned()).unwrap()))
     .request_hash(Some(crate::tasks::request_hash(&payload).unwrap()))
-    .try_build()
-    .unwrap()
 }
 
 fn admission(
@@ -218,6 +226,296 @@ async fn later_task_discovery_finds_the_admitted_query_without_its_id() {
                 collection_id: ctx.fixture.collection.id()
             })
         );
+    })
+    .await;
+}
+
+async fn queued(ctx: &TestContext, point: HistoryArchivePoint) -> StorageTask {
+    let catalog = ctx
+        .with_archive(
+            ctx.storage
+                .history_archive_catalog(ctx.resource, &ctx.archive_permit),
+        )
+        .await
+        .unwrap();
+    let request = submission(ctx, &prefix("archive_resume"), &point);
+    let accepted = ctx
+        .with_archive(ctx.storage.admit_history_archive_task(
+            admission(ctx, request, point, catalog.generation(), ctx.principal),
+            &ctx.archive_permit,
+        ))
+        .await
+        .unwrap();
+    let StorageTaskSubmissionOutcome::CreatedReady(task) = accepted else {
+        panic!("expected queued task");
+    };
+    task
+}
+
+#[rstest]
+#[case::primary(false)]
+#[case::published_segment(true)]
+#[actix_web::test]
+async fn replacement_reader_prepares_the_pinned_task_without_provider_enrollment(
+    #[case] publish: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        if publish {
+            ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
+        }
+        let task = queued(
+            ctx,
+            HistoryArchivePoint::Exact {
+                version: row.identity().version(),
+            },
+        )
+        .await;
+        let id = uuid::Uuid::from_bytes(*task.identity().unwrap().as_bytes());
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        ctx.storage
+            .unregister_runtime(ctx.registration.take().unwrap())
+            .await
+            .unwrap();
+        let user = ctx
+            .storage
+            .get_authentication_identity(ctx.user.principal_id)
+            .await
+            .unwrap()
+            .into_parts()
+            .0;
+        let status = HistoryArchiveQuery::retrieval_status(&context, &user, None, id, &owner)
+            .await
+            .unwrap();
+        assert_eq!(status.state(), HistoryArchiveRetrievalState::Preparing);
+        assert!(status.source_readable_until().is_none());
+        let HistoryArchiveResumption::Read(result) =
+            HistoryArchiveQuery::resume_retrieval(&context, &user, None, id, owner)
+                .await
+                .unwrap()
+        else {
+            panic!("direct source unexpectedly waited for a provider");
+        };
+        let view = result.access(&context, &user, None).await.unwrap();
+        assert_eq!(view.row(), Some(&row));
+        assert_eq!(view.charged_read_bytes() > 0, publish);
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[rstest]
+#[case::before_creation(true, HistoryArchiveCoverageState::Complete)]
+#[case::unknown_version(false, HistoryArchiveCoverageState::Unavailable)]
+#[actix_web::test]
+async fn resumed_no_row_task_preserves_the_original_coverage(
+    #[case] before_creation: bool,
+    #[case] expected: HistoryArchiveCoverageState,
+) {
+    with_overflow_backend(async |ctx| {
+        let point = if before_creation {
+            HistoryArchivePoint::AsOf {
+                at: ctx.fixture.collection.created_at() - TimeDelta::seconds(1),
+            }
+        } else {
+            HistoryArchivePoint::Exact {
+                version: VersionIdentity::generate(),
+            }
+        };
+        let task = queued(ctx, point).await;
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        let id = uuid::Uuid::from_bytes(*task.identity().unwrap().as_bytes());
+        let HistoryArchiveResumption::Read(result) =
+            HistoryArchiveQuery::resume_retrieval(&context, &ctx.subject, None, id, owner)
+                .await
+                .unwrap()
+        else {
+            panic!("expected the original coverage")
+        };
+        let view = result.access(&context, &ctx.subject, None).await.unwrap();
+        assert_eq!(view.coverage(), expected);
+        assert!(view.row().is_none());
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[rstest]
+#[case::cancelled(true, true)]
+#[case::collection_permission_revoked(false, true)]
+#[case::task_permission_revoked(false, false)]
+#[actix_web::test]
+async fn a_prepared_task_row_requires_live_task_and_collection_access(
+    #[case] cancel: bool,
+    #[case] allow_task: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let task = queued(
+            ctx,
+            HistoryArchivePoint::Exact {
+                version: row.identity().version(),
+            },
+        )
+        .await;
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        let id = uuid::Uuid::from_bytes(*task.identity().unwrap().as_bytes());
+        let HistoryArchiveResumption::Read(result) =
+            HistoryArchiveQuery::resume_retrieval(&context, &ctx.subject, None, id, owner)
+                .await
+                .unwrap()
+        else {
+            panic!("expected preparation")
+        };
+        if cancel {
+            ctx.storage
+                .request_task_cancellation(StorageTaskCancellationRequest::new(
+                    &task,
+                    EventContext::system(),
+                ))
+                .await
+                .unwrap();
+        } else {
+            let policy = Arc::new(MockTreetopBackend::new());
+            let group = ctx.fixture.owned_group.as_ref().unwrap().id().id();
+            if allow_task {
+                policy.add_task_read_rule(group, Some(task.id().id()));
+            } else {
+                policy.add_rule(MockAllowRule {
+                    group_id: group,
+                    action: crate::models::Permissions::ReadCollection,
+                    resource_kind: ResourceKind::Collection,
+                    resource_id: None,
+                    attrs: ResourceFields::default(),
+                });
+            }
+            context.replace_permission_backend(policy);
+        }
+        let access = result.access(&context, &ctx.subject, None).await;
+        if cancel {
+            assert!(matches!(access, Err(ApiError::NotFound(_))));
+        } else {
+            assert!(matches!(access, Err(ApiError::Forbidden(_))));
+        }
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[actix_web::test]
+async fn task_cancellation_detaches_its_subscription_and_preserves_a_shared_attempt() {
+    with_overflow_backend(async |ctx| {
+        let (source, point) = published(ctx).await;
+        let task = queued(ctx, point.clone()).await;
+        let pin = pin(ctx, task.identity().unwrap()).await;
+        let block = block(&source, b"original task version");
+        let request = HistoryArchiveRetrievalRequest::for_capture(&pin, block.clone()).unwrap();
+        let submit = || {
+            ctx.with_archive(
+                ctx.storage
+                    .reserve_history_archive_retrieval(&request, &ctx.archive_permit),
+            )
+        };
+        let first = submit().await.unwrap();
+        let survivor = ctx.query(point).await;
+        assert_eq!(
+            survivor
+                .reserve_retrieval(&ctx.context, &ctx.subject, None, block.clone())
+                .await
+                .unwrap()
+                .id(),
+            first.id()
+        );
+        ctx.storage
+            .request_task_cancellation(StorageTaskCancellationRequest::new(
+                &task,
+                EventContext::system(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            submit().await.unwrap_err().kind(),
+            StorageErrorKind::Conflict
+        );
+        assert_eq!(
+            survivor
+                .reserve_retrieval(&ctx.context, &ctx.subject, None, block)
+                .await
+                .unwrap(),
+            HistoryArchiveRetrievalAdmission::Joined(first.id())
+        );
+    })
+    .await;
+}
+
+#[actix_web::test]
+async fn an_ephemeral_warm_capture_cannot_be_reopened_by_its_uuid() {
+    with_overflow_backend(async |ctx| {
+        let original = ctx
+            .capture(HistoryArchivePoint::AsOf { at: Utc::now() })
+            .await;
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        let observed = HistoryArchiveQuery::retrieval_status(
+            &context,
+            &ctx.subject,
+            None,
+            original.id(),
+            &owner,
+        )
+        .await;
+        assert!(matches!(observed, Err(ApiError::NotFound(_))));
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[rstest]
+#[case::original_permission(true, json!(["ReadObject"]))]
+#[case::original_resource(true, json!({"permissions":["ReadCollection"],"resource_scopes":[]}))]
+#[case::current_permission(false, json!(["ReadObject"]))]
+#[actix_web::test]
+async fn new_task_reader_requires_both_token_scopes(
+    #[case] original: bool,
+    #[case] denied: serde_json::Value,
+) {
+    with_overflow_backend(async |ctx| {
+        let point = HistoryArchivePoint::AsOf { at: Utc::now() };
+        let request = submission_builder(ctx, &prefix("task_scope"), &point);
+        let request = if original {
+            request.scope_snapshot(StorageTaskScopeSnapshot::new(None, true, denied.clone()))
+        } else {
+            request
+        };
+        let outcome = ctx
+            .with_archive(ctx.storage.admit_history_archive_task(
+                admission(
+                    ctx,
+                    request.try_build().unwrap(),
+                    point,
+                    HistoryArchiveCatalogGeneration::default(),
+                    ctx.principal,
+                ),
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        let StorageTaskSubmissionOutcome::CreatedReady(task) = outcome else {
+            panic!("expected queued task")
+        };
+        let id = uuid::Uuid::from_bytes(*task.identity().unwrap().as_bytes());
+        let (context, runtime, owner) = replacement_reader(ctx).await;
+        let scope =
+            (!original).then(|| crate::models::TokenScope::from_snapshot_json(&denied).unwrap());
+        let observed = HistoryArchiveQuery::retrieval_status(
+            &context,
+            &ctx.subject,
+            scope.as_ref(),
+            id,
+            &owner,
+        )
+        .await;
+        assert!(matches!(observed, Err(ApiError::Forbidden(_))));
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
     })
     .await;
 }

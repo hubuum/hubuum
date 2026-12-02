@@ -1829,7 +1829,12 @@ impl MemoryState {
             let evidence = self
                 .logical_identities
                 .record(StorageIdentityTarget::Task(id))?;
-            super::history_archive::capture_on_admission(self, capture, Some(&evidence), permit)?;
+            super::history_archive::capture_on_admission(
+                self,
+                capture,
+                Some((id, &evidence)),
+                permit,
+            )?;
         }
         let task = self.projected_task(id)?;
         let outcome = if protected {

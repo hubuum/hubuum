@@ -2,7 +2,10 @@ use super::*;
 use hubuum_artifacts::ArtifactManifest;
 use sha2::{Digest, Sha256};
 
-fn block(source: &HistoryArchiveRetrievalSource, ticket: &[u8]) -> HistoryArchiveRetrievalBlock {
+pub(super) fn block(
+    source: &HistoryArchiveRetrievalSource,
+    ticket: &[u8],
+) -> HistoryArchiveRetrievalBlock {
     let physical = Sha256::digest(source.reference().identity().artifact().as_bytes()).into();
     source.block(0, physical, ticket.to_vec()).unwrap()
 }
@@ -113,7 +116,9 @@ async fn withdrawal_before_admission_refuses_the_first_provider_request() {
     .await;
 }
 
-async fn published(ctx: &TestContext) -> (HistoryArchiveRetrievalSource, HistoryArchivePoint) {
+pub(super) async fn published(
+    ctx: &TestContext,
+) -> (HistoryArchiveRetrievalSource, HistoryArchivePoint) {
     let row = ctx.closed().await;
     let descriptor = ctx.descriptor(&row, false, vec![]).await;
     let reference = descriptor.location().clone();
@@ -460,7 +465,7 @@ async fn record_for_consumer(ctx: &TestContext, outcome: HistoryArchiveRetrieval
     .unwrap();
 }
 
-async fn replacement_reader(
+pub(super) async fn replacement_reader(
     ctx: &TestContext,
 ) -> (
     AppContext,
@@ -482,6 +487,7 @@ async fn replacement_reader(
         .await
         .unwrap();
     let policy = Arc::new(MockTreetopBackend::new());
+    policy.add_task_read_rule(ctx.fixture.owned_group.as_ref().unwrap().id().id(), None);
     policy.add_rule(MockAllowRule {
         group_id: ctx.fixture.owned_group.as_ref().unwrap().id().id(),
         action: crate::models::Permissions::ReadCollection,

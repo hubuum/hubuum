@@ -1298,8 +1298,18 @@ receipt or task even if the catalog generation has since advanced.
 
 `HistoryArchiveStorage::resume_history_archive_retrieval` accepts a capture UUID
 and the original principal under a newly admitted reader. Require an active
-subscription or a retained withdrawal, the original application and history fences,
-and an available source. Aggregate the consumer's attached blocks and preserve
+subscription, a retained withdrawal, or a live task binding. All three require
+the original application and history fences and an available source. For a task
+pin, match the stable task UUID, task row ID, submitting principal and collection.
+Recheck receipt activation, task and output visibility, and cancellation inside
+the same storage operation before returning the capture. Use
+`HistoryArchiveRetrievalSnapshot::from_task` with the task collection. The
+capture may lack a historical row for a complete empty or unavailable selection.
+An unenrolled task enters `Preparing` and can attempt the pinned source directly.
+The service rechecks task access plus the submitting and current token scopes.
+Only verified reads can deliver results.
+
+Aggregate the consumer's attached blocks and preserve
 the earliest temporary deadline. The owner can inspect a withdrawn subscription
 until the capture is reclaimed. Foreign captures return the same absent outcome
 as unknown IDs. Serialize the `Withdraw` access mode with reads and enrollment.

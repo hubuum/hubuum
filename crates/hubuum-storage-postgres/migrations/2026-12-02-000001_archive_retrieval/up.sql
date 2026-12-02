@@ -63,6 +63,22 @@ CREATE TRIGGER detach_reclaimed_archive_retrieval AFTER DELETE
     ON hubuum_control.history_archive_captures FOR EACH ROW WHEN (NOT OLD.retrieval_withdrawn)
     EXECUTE FUNCTION hubuum_control.detach_archive_retrieval_consumers();
 
+-- Task control, timeouts and account deactivation all withdraw the exact consumer.
+CREATE FUNCTION hubuum_control.withdraw_cancelled_archive_task() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $cancel$
+BEGIN
+    UPDATE hubuum_control.history_archive_captures c SET retrieval_withdrawn=true
+        WHERE c.id=(NEW.logical_identity #>> '{subject,identity,identity}')::uuid
+          AND (c.material->>'task_id')::integer=NEW.id AND NOT c.retrieval_withdrawn;
+    RETURN NULL;
+END $cancel$;
+REVOKE ALL ON FUNCTION hubuum_control.withdraw_cancelled_archive_task() FROM PUBLIC;
+CREATE TRIGGER withdraw_cancelled_archive_task AFTER UPDATE OF cancel_requested_at,status ON public.tasks
+    FOR EACH ROW WHEN (NEW.kind='archive_query' AND
+        ((OLD.cancel_requested_at IS NULL AND NEW.cancel_requested_at IS NOT NULL) OR
+         (OLD.status IS DISTINCT FROM NEW.status AND NEW.status='cancelled')))
+    EXECUTE FUNCTION hubuum_control.withdraw_cancelled_archive_task();
+
 -- Both attachment and withdrawal use the capture's original execution authority.
 CREATE FUNCTION hubuum_control.archive_retrieval_owned_capture(
     capture uuid, actor uuid, parent uuid, parent_token uuid, child uuid, child_token uuid,
@@ -244,9 +260,10 @@ CREATE FUNCTION public.hubuum_history_archive_resume_retrieval(
     parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
     image uuid, deletion bigint, history bigint, generation bigint, deadline timestamptz,
     capture uuid, actor uuid, access_mode text)
-RETURNS TABLE(material jsonb, observations jsonb, observed_at timestamptz, budget_limited boolean, withdrawn boolean)
+RETURNS TABLE(material jsonb, observations jsonb, observed_at timestamptz, budget_limited boolean, withdrawn boolean, task_collection integer)
 LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $resume$
 DECLARE original jsonb; cutoff timestamptz; can_read boolean; bindings_match boolean; consumed bigint; checked_at timestamptz;
+    task_number integer; task_resource text;
 BEGIN
     IF hubuum_control.archive_retrieval_poll_worker(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
         RAISE EXCEPTION 'Archive reader is unavailable' USING ERRCODE='55000';
@@ -254,10 +271,23 @@ BEGIN
     IF access_mode NOT IN ('inspect','reserve_read','withdraw') THEN
         RAISE EXCEPTION 'Invalid archive retrieval access mode' USING ERRCODE='22023';
     END IF;
+    -- Pin the task row before its capture, using the existing stable-identity index.
+    SELECT t.id,(t.discovery_metadata #>> '{data,target,collection_id}')::integer,
+        t.logical_identity #>> '{references,/discovery_metadata/data/target/collection_id,reference,identity}'
+        INTO task_number,task_collection,task_resource
+        FROM public.tasks t WHERE t.logical_identity #>> '{subject,identity,identity}'=capture::text
+          AND t.kind='archive_query' AND t.discovery_metadata #>> '{data,target,type}'='collection'
+          AND t.logical_identity #>> '{references,/submitted_by,reference,identity}'=actor::text
+          AND t.deleted_at IS NULL AND t.cancel_requested_at IS NULL AND t.status NOT IN ('failed','cancelled')
+          AND public.hubuum_task_admission_allowed(t.id) AND public.hubuum_task_outputs_visible(t.id)
+        FOR SHARE OF t;
     SELECT c.material,c.expires_at,c.retrieval_withdrawn INTO original,cutoff,withdrawn
         FROM hubuum_control.history_archive_captures c
-        WHERE c.id=capture AND c.principal=actor AND (c.retrieval_withdrawn OR EXISTS (
-            SELECT 1 FROM hubuum_control.archive_retrieval_consumers sub WHERE sub.capture_id=c.id))
+        WHERE c.id=capture AND c.principal=actor AND
+          (CASE WHEN c.material ? 'task_id' THEN (c.material->>'task_id')::integer=task_number
+              AND c.material #>> '{selection,resource}'=task_resource AND task_collection IS NOT NULL
+           ELSE task_number IS NULL AND (c.retrieval_withdrawn OR EXISTS (
+              SELECT 1 FROM hubuum_control.archive_retrieval_consumers sub WHERE sub.capture_id=c.id)) END)
         FOR UPDATE OF c;
     IF NOT FOUND THEN RETURN; END IF;
     checked_at := clock_timestamp();
@@ -289,8 +319,11 @@ BEGIN
             WHERE c.capture_id=capture
             GROUP BY a.observation,(a.poll_count>=672 AND (a.poll_until IS NULL OR a.poll_until<=checked_at))
         ) g;
-    IF observations IS NULL THEN RETURN; END IF;
-    IF bindings_match IS NOT TRUE THEN RAISE EXCEPTION 'Archive retrieval subscription changed' USING ERRCODE='55000'; END IF;
+    IF observations IS NULL THEN
+        IF task_number IS NULL THEN RETURN; END IF;
+        observations := '[]'::jsonb;
+        can_read := original->>'coverage'='complete' AND jsonb_typeof(original->'archive')='object';
+    ELSIF bindings_match IS NOT TRUE THEN RAISE EXCEPTION 'Archive retrieval subscription changed' USING ERRCODE='55000'; END IF;
     IF access_mode='withdraw' THEN
         UPDATE hubuum_control.history_archive_captures SET retrieval_withdrawn=true WHERE id=capture;
         withdrawn := true;

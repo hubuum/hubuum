@@ -11,7 +11,7 @@ use diesel::sql_types::{
 };
 use diesel::{QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
-use hubuum_domain::{PrincipalIdentity, ResourceIdentity};
+use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use uuid::Uuid;
@@ -379,7 +379,7 @@ async fn handoff_catalog_on(
 pub(crate) async fn capture_on_admission(
     connection: &mut PostgresConnection,
     request: HistoryArchiveCaptureRequest,
-    task: Option<&StorageIdentityEvidence>,
+    task: Option<(TaskId, &StorageIdentityEvidence)>,
     permit: &HistoryArchiveExecutionPermit,
 ) -> Result<(HistoryArchiveCapture, bool), PostgresStorageError> {
     let catalog = catalog::load(
@@ -399,7 +399,7 @@ pub(crate) async fn capture_on_admission(
         HistoryArchiveCapture::capture(request, &catalog, permit.application(), input, now)?
             .bind_execution(permit)?;
     let capture = match task {
-        Some(evidence) => capture.bind_task(evidence)?,
+        Some((id, evidence)) => capture.bind_task(id, evidence)?,
         None => capture,
     };
     let saved = save_on(connection, &capture, None, permit.application()).await?;
