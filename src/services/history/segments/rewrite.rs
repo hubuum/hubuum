@@ -3,55 +3,43 @@ mod observed;
 pub use observed::ObservedArchiveRewrite;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map};
-use std::sync::Arc;
 
 use hubuum_artifacts::{
     ArtifactIdentity, ArtifactManifest, ArtifactReference, ArtifactWriter, OwnedArtifactPhase,
     OwnedArtifactReceipt, OwnedArtifactResolution, OwnedArtifactSession, OwnedArtifactStore,
     verify,
 };
-use hubuum_storage_core::{HistoryExpiryInputBytes, HistoryExpiryManifest, StorageRecordIdentity};
+use hubuum_storage_core::{
+    HistoryArchiveRewriteTargets, HistoryExpiryInputBytes, HistoryExpiryManifest, StorageErrorKind,
+    StorageRecordIdentity,
+};
 use sha2::{Digest, Sha256};
 
 use super::{
     ArtifactError, ArtifactResult, ArtifactStore, ByteBudget, ByteLimit, Entry, HistorySegment,
-    ResourceIdentity, RetainedHistorySegment, SEGMENT_BYTES, SegmentBlockReader, SegmentFormat,
-    SegmentRecord, VersionIdentity, segment_header, segment_index,
+    RetainedHistorySegment, SEGMENT_BYTES, SegmentBlockReader, SegmentFormat, SegmentRecord,
+    VersionIdentity, segment_header, segment_index,
 };
 
 /// Bounded exact identities for a rewrite batch and its expected members in one source.
 pub struct SegmentRewriteSelection {
-    members: Arc<BTreeMap<VersionIdentity, ResourceIdentity>>,
+    targets: HistoryArchiveRewriteTargets,
     source_versions: BTreeSet<VersionIdentity>,
     source_digest: Option<[u8; 32]>,
 }
 
 impl SegmentRewriteSelection {
     pub fn new(members: impl IntoIterator<Item = StorageRecordIdentity>) -> ArtifactResult<Self> {
-        let mut selected = BTreeMap::new();
-        for member in members {
-            if selected.len() >= HistoryExpiryManifest::MAX_MEMBERS {
-                return Err(ArtifactError::Limit(
-                    "Too many history rewrite members".into(),
-                ));
+        let targets = HistoryArchiveRewriteTargets::try_new(members).map_err(|error| {
+            if error.kind() == StorageErrorKind::InputTooLarge {
+                ArtifactError::Limit(error.to_string())
+            } else {
+                ArtifactError::Invalid(error.to_string())
             }
-            if selected
-                .insert(member.version(), member.resource())
-                .is_some()
-            {
-                return Err(ArtifactError::Invalid(
-                    "Duplicate history rewrite version".into(),
-                ));
-            }
-        }
-        if selected.is_empty() {
-            return Err(ArtifactError::Invalid(
-                "Empty history rewrite selection".into(),
-            ));
-        }
+        })?;
         Ok(Self {
-            source_versions: selected.keys().copied().collect(),
-            members: Arc::new(selected),
+            source_versions: targets.versions().keys().copied().collect(),
+            targets,
             source_digest: None,
         })
     }
@@ -60,7 +48,7 @@ impl SegmentRewriteSelection {
     pub fn start_admission(&self) -> RewriteSourceAdmission<'_> {
         RewriteSourceAdmission {
             batch: self,
-            unseen: self.members.keys().copied().collect(),
+            unseen: self.targets.versions().keys().copied().collect(),
             remaining_frames: HistoryExpiryManifest::MAX_MEMBERS,
             bytes: selected_frame_budget(),
             projections: BTreeMap::new(),
@@ -75,7 +63,7 @@ impl SegmentRewriteSelection {
     ) -> ArtifactResult<Self> {
         let mut source_versions = BTreeSet::new();
         for member in members {
-            if self.members.get(&member.version()) != Some(&member.resource())
+            if self.targets.versions().get(&member.version()) != Some(&member.resource())
                 || !source_versions.insert(member.version())
             {
                 return Err(ArtifactError::Invalid(
@@ -89,7 +77,7 @@ impl SegmentRewriteSelection {
             ));
         }
         Ok(Self {
-            members: Arc::clone(&self.members),
+            targets: self.targets.clone(),
             source_versions,
             source_digest: None,
         })
@@ -121,7 +109,7 @@ impl SegmentRewriteSelection {
         removed_bytes: &mut ByteBudget,
     ) -> ArtifactResult<()> {
         for &version in &self.source_versions {
-            let resource = self.members[&version];
+            let resource = self.targets.versions()[&version];
             let entry = source
                 .versions
                 .get(&source.key_width.key(version))
@@ -261,7 +249,7 @@ impl RetainedHistorySegment {
     /// Bind an output intent to the exact published source and selected identities.
     pub fn rewrite_commitment(&self, selection: &SegmentRewriteSelection) -> [u8; 32] {
         let mut hash = Sha256::new();
-        let single_source = selection.source_versions.len() == selection.members.len();
+        let single_source = selection.source_versions.len() == selection.targets.versions().len();
         if single_source {
             // Preserve existing single-source intents across a worker upgrade.
             hash.update(b"hubuum/history/subset-rewrite/v1\0");
@@ -269,7 +257,7 @@ impl RetainedHistorySegment {
             hash.update(b"hubuum/history/subset-rewrite/v2\0");
         }
         hash.update(self.manifest.manifest_digest());
-        for (version, resource) in selection.members.iter() {
+        for (version, resource) in selection.targets.versions() {
             if !single_source {
                 hash.update([u8::from(selection.source_versions.contains(version))]);
             }
@@ -288,7 +276,7 @@ impl RetainedHistorySegment {
         budget: &mut ByteBudget,
     ) -> ArtifactResult<()> {
         let unaffected = SegmentRewriteSelection {
-            members: Arc::clone(&selection.members),
+            targets: selection.targets.clone(),
             source_versions: BTreeSet::new(),
             source_digest: None,
         };
@@ -486,7 +474,7 @@ impl RetainedHistorySegment {
                 .range(u64::from(entry.offset), entry.length as usize)
                 .await?;
             let record = self.decode_frame(entry, &frame)?;
-            if let Some(resource) = selection.members.get(&record.interval.version) {
+            if let Some(resource) = selection.targets.versions().get(&record.interval.version) {
                 if *resource != record.interval.resource
                     || !selection.source_versions.contains(&record.interval.version)
                 {
@@ -500,7 +488,7 @@ impl RetainedHistorySegment {
             if record
                 .dependencies
                 .iter()
-                .any(|version| selection.members.contains_key(version))
+                .any(|version| selection.targets.versions().contains_key(version))
             {
                 return Err(ArtifactError::Conflict(
                     "Surviving history depends on a selected version".into(),

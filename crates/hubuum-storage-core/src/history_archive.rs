@@ -1302,6 +1302,10 @@ impl HistoryArchiveCapture {
 
 mod pins;
 pub use pins::{ArchiveInventoryFingerprint, HistoryArchiveCopyHistory};
+mod rewrite_inventory;
+pub use rewrite_inventory::{
+    HistoryArchiveInventoryScan, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
+};
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {
@@ -1313,6 +1317,12 @@ pub trait HistoryArchiveStorage: Send + Sync {
         target: StorageRecordIdentity,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveCopyHistory, StorageError>;
+    /// Observe every requested version in one operator snapshot, releasing it before artifact I/O.
+    async fn history_archive_rewrite_inventory(
+        &self,
+        targets: &HistoryArchiveRewriteTargets,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveRewriteInventory, StorageError>;
     /// Inspect a catalog-committed handoff or its durable completion under offline isolation.
     async fn load_history_archive_handoff(
         &self,

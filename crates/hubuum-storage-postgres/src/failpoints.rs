@@ -23,6 +23,8 @@ use crate::{PostgresConnection, PostgresStorageError};
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostgresFaultPoint {
+    #[cfg(feature = "integration-test-support")]
+    ArchiveInventoryAfterFirstTarget,
     AuthenticationBeforeActivityUpdate,
     CredentialActivityBeforeWrite,
     CollectionCreateAfterRecords,
@@ -50,6 +52,7 @@ pub enum PostgresFaultPoint {
 impl PostgresFaultPoint {
     const fn as_str(self) -> &'static str {
         match self {
+            Self::ArchiveInventoryAfterFirstTarget => "archive_inventory_after_first_target",
             Self::AuthenticationBeforeActivityUpdate => "authentication_before_activity_update",
             Self::CredentialActivityBeforeWrite => "credential_activity_before_write",
             Self::CollectionCreateAfterRecords => "collection_create_after_records",

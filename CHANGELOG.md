@@ -411,6 +411,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Archive erasure planning now observes all selected versions in one storage
+  snapshot, including when a publisher relocates a version during the scan.
+  **Breaking storage SDK 0.20 change.** Custom adapters must implement
+  `HistoryArchiveStorage::history_archive_rewrite_inventory` and release the
+  snapshot before the planner opens any artifacts.
+
 - **Breaking deployment change.** Every API and worker requires a resolvable
   32-byte key named by `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` at
   startup. Provision the same key on all replicas before upgrading. The

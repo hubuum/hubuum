@@ -3,6 +3,7 @@ use super::*;
 use crate::errors::ApiError;
 use crate::services::archive::HistoryArchiveReaders;
 use crate::services::artifacts::error as artifact_error;
+use hubuum_domain::ResourceIdentity;
 use hubuum_storage_core::{
     ApplicationFence, HistoryArchiveCatalogGeneration, HistoryArchiveStorage,
 };
@@ -51,21 +52,13 @@ impl SegmentRewriteSelection {
         let mut catalogs = BTreeMap::new();
         let mut physical =
             BTreeMap::<ArtifactIdentity, (ArtifactReference, Vec<StorageRecordIdentity>)>::new();
-        let mut remaining_frames = HistoryExpiryManifest::MAX_MEMBERS;
         let mut admission = self.start_admission();
-        for (&version, &resource) in self.members.iter() {
-            let target = StorageRecordIdentity::new(resource, version);
-            let observation = operator.history_archive_copy_history(target, fence).await?;
-            if observation.target() != target || observation.fence() != fence {
-                return Err(ApiError::Conflict(
-                    "Archive copy observation differs from the requested version or fence".into(),
-                ));
-            }
-            if !observation.pending_publications().is_empty() {
-                return Err(ApiError::Conflict(
-                    "The selected history version has an unsettled archive publication".into(),
-                ));
-            }
+        let inventory = operator
+            .history_archive_rewrite_inventory(&self.targets, fence)
+            .await?;
+        for observation in inventory.into_observations(&self.targets, fence)? {
+            let target = observation.target();
+            let resource = target.resource();
             if catalogs
                 .insert(resource, observation.catalog_generation())
                 .is_some_and(|previous| previous != observation.catalog_generation())
@@ -75,15 +68,10 @@ impl SegmentRewriteSelection {
                 ));
             }
             let locations = observation.locations();
-            remaining_frames = remaining_frames
-                .checked_sub(locations.len())
-                .ok_or_else(|| {
-                    ApiError::PayloadTooLarge("Too many selected physical history frames".into())
-                })?;
             if locations.is_empty() {
                 // This exact version has no published or recorded archive copy in
                 // its snapshot. Keep it in the batch's surviving-dependency checks.
-                admission.unseen.remove(&version);
+                admission.unseen.remove(&target.version());
             }
             for location in locations {
                 let (reference, targets) = physical

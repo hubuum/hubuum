@@ -667,6 +667,59 @@ fn pin_operator(ctx: &TestContext) -> StorageHandle {
     }
 }
 
+#[cfg(feature = "integration-test-support")]
+#[actix_web::test]
+async fn postgres_rewrite_inventory_keeps_one_snapshot_when_a_later_target_moves() {
+    use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+    use std::time::Duration;
+
+    let runtime_url = crate::test_support::archive_test_runtime_database_url();
+    with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime_url, async |ctx| {
+        let mut rows = [ctx.closed().await, ctx.closed().await];
+        rows.sort_by_key(|row| row.identity().version());
+        let targets =
+            HistoryArchiveRewriteTargets::try_new(rows.iter().map(HistoryArchiveRow::identity))
+                .unwrap();
+        let original = ctx.descriptor(&rows[1], false, vec![]).await;
+        let replacement = ctx.descriptor(&rows[1], false, vec![]).await;
+        let original_generation = ctx.publish(original.clone()).await.generation();
+        let fence = ctx.permit.fence();
+        let operator = pin_operator(ctx);
+        let pause =
+            PostgresFaultController::pausing(PostgresFaultPoint::ArchiveInventoryAfterFirstTarget);
+        let read = pause.run(operator.history_archive_rewrite_inventory(&targets, fence));
+        let relocate = async {
+            tokio::time::timeout(Duration::from_secs(10), pause.wait_until_reached())
+                .await
+                .unwrap();
+            let catalog = ctx.publish(replacement.clone()).await;
+            pause.resume();
+            catalog.generation()
+        };
+        let (before, new_generation) = tokio::join!(read, relocate);
+        let before = before.unwrap().into_observations(&targets, fence).unwrap();
+        let after = operator
+            .history_archive_rewrite_inventory(&targets, fence)
+            .await
+            .unwrap()
+            .into_observations(&targets, fence)
+            .unwrap();
+        assert!(
+            before
+                .iter()
+                .all(|observation| observation.catalog_generation() == original_generation)
+        );
+        assert_eq!(
+            before[1].locations(),
+            std::slice::from_ref(original.location())
+        );
+        assert_eq!(after[1].catalog_generation(), new_generation);
+        assert_eq!(after[1].current_location(), Some(replacement.location()));
+        assert!(after[1].locations().contains(original.location()));
+    })
+    .await;
+}
+
 #[cfg(all(unix, feature = "integration-test-support"))]
 #[rstest]
 #[case::no_catalog_member(0)]

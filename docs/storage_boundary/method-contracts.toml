@@ -356,6 +356,19 @@ snapshot = "one observation of the expected application incarnation and deletion
 invalid_error = "InvalidInput"
 unsupported_error = "InvalidInput"
 
+[collection_profiles.archive_rewrite_inventory]
+shape = "complete"
+ordering = "resource and version UUID ascending, with immutable physical references ordered within each target"
+duplicate_inputs = "duplicate version identities are invalid"
+missing_inputs = "a selected target without a recorded copy has an explicit empty inventory"
+multiplicity = "one observation per selected version, including a separate frame charge for a copy in each physical source"
+completeness = "all selected targets and recorded references in one snapshot, with unsettled publications rejected"
+bounds = "one to 1000 selected versions and at most 1000 selected physical frames across the batch"
+visibility = "operator control storage across principals and capture generations"
+snapshot = "one native operator snapshot under the supplied incarnation and deletion revision, released before artifact reads"
+invalid_error = "InvalidInput"
+unsupported_error = "InvalidInput"
+
 [collection_profiles.tree_children]
 shape = "complete"
 ordering = "collection id ascending"
@@ -1198,3 +1211,8 @@ profile = "history_lifecycle_candidates"
 effect = "complete_read"
 carrier = "StorageRecordIdentity and ApplicationFence"
 profile = "archive_copy_history"
+
+[methods."HistoryArchiveStorage::history_archive_rewrite_inventory"]
+effect = "complete_read"
+carrier = "HistoryArchiveRewriteTargets and ApplicationFence"
+profile = "archive_rewrite_inventory"

@@ -3,6 +3,7 @@ use hubuum_storage_core::artifacts::ArtifactReference;
 use hubuum_storage_core::{
     HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
     HistoryArchiveLiveHandoff, HistoryArchiveRecoveryAttempt, HistoryArchiveRetainedHandoff,
+    HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
 };
 use serde_json::json;
 
@@ -400,6 +401,19 @@ fn verify_handoff_source(
 
 #[async_trait]
 impl HistoryArchiveStorage for MemoryStorage {
+    async fn history_archive_rewrite_inventory(
+        &self,
+        targets: &HistoryArchiveRewriteTargets,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
+        let state = self.state.read_control().await;
+        let mut scan = targets.begin_inventory(fence);
+        while let Some(target) = scan.next_target() {
+            scan.record(copy_history(&state, target, fence)?)?;
+        }
+        scan.finish()
+    }
+
     async fn history_archive_copy_history(
         &self,
         target: StorageRecordIdentity,
