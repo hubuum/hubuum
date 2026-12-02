@@ -1410,7 +1410,9 @@ impl HistoryArchiveCapture {
 }
 
 mod pins;
-pub use pins::{ArchiveInventoryFingerprint, HistoryArchiveCopyHistory};
+pub use pins::{
+    ArchiveInventoryFingerprint, HistoryArchiveCopyHistory, HistoryArchiveSourceRetirement,
+};
 mod rewrite_inventory;
 pub use rewrite_inventory::{
     HistoryArchiveInventoryScan, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
@@ -1499,8 +1501,9 @@ pub trait HistoryArchiveStorage: Send + Sync {
     ) -> Result<HistoryArchiveRetrievalAdmission, StorageError>;
 
     /// Observe one exact version in a single operator snapshot under the application fence.
-    /// Include its catalog, pins, displacements, pending claims, derived result copies and
-    /// settled handoff with the greatest (committed catalog generation, publication UUID).
+    /// Include its catalog, pins, displacements, pending claims, derived result copies,
+    /// source retirement and erasable authorization, and the settled handoff with the
+    /// greatest (committed catalog generation, publication UUID).
     async fn history_archive_copy_history(
         &self,
         target: StorageRecordIdentity,

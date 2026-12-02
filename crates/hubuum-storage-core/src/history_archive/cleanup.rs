@@ -288,8 +288,6 @@ pub struct HistoryArchiveHandoffAudit {
     publication_generation: HistoryPublicationGeneration,
     settled_at: DateTime<Utc>,
     settled_by: HandoffSettlementPath,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source_retired_at: Option<DateTime<Utc>>,
     destination_still_catalogued: bool,
 }
 
@@ -340,7 +338,6 @@ impl HistoryArchiveHandoffRecord {
         &self,
         target: StorageRecordIdentity,
         current: Option<&ArtifactReference>,
-        source_retired_at: Option<DateTime<Utc>>,
     ) -> Result<HistoryArchiveHandoffAudit, StorageError> {
         let settled_by = self
             .settlement_path()
@@ -355,7 +352,6 @@ impl HistoryArchiveHandoffRecord {
             publication_generation: self.manifest.publication_generation(),
             settled_at: self.reconciled_at,
             settled_by,
-            source_retired_at,
             destination_still_catalogued: current.is_some_and(|reference| {
                 reference.identity() == self.manifest.location()
                     && reference.manifest_digest() == &self.verified_digest

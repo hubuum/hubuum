@@ -203,6 +203,42 @@ fn reviewed_hot_cleanup_rejects_known_archive_obligations(
 }
 
 #[rstest]
+#[case::stale_after_removal(None, Some(true), false)]
+#[case::retained_authorization(Some(true), Some(true), false)]
+#[case::stale_after_erasure(Some(true), Some(false), false)]
+#[case::pre_removal_review_after_erasure(None, Some(false), false)]
+#[case::confirmed_erased(Some(false), Some(false), true)]
+fn reviewed_cleanup_tracks_source_authorization(
+    #[case] reviewed: Option<bool>,
+    #[case] current: Option<bool>,
+    #[case] allowed: bool,
+) {
+    use crate::{HistoryArchiveCatalog, HistoryArchiveCopyHistory, HistoryArchiveSourceRetirement};
+    let state = empty();
+    let request = request();
+    let target = request.target();
+    let inventory = HistoryArchiveCopyHistory::from_locations(
+        target,
+        ApplicationFence::new(Uuid::new_v4(), state.revision()).unwrap(),
+        &HistoryArchiveCatalog::empty(target.resource()),
+        [],
+    )
+    .unwrap();
+    let publication = Uuid::new_v4();
+    let at = Utc::now();
+    let observed = |authorization: Option<bool>| match authorization {
+        Some(retained) => inventory.clone().with_source_retirement(
+            HistoryArchiveSourceRetirement::new(publication, at, retained).unwrap(),
+        ),
+        None => inventory.clone(),
+    };
+    let request = request.with_review(observed(reviewed).inventory_fingerprint());
+    let result =
+        state.record_hot_object_history_intent_with_inventory(&request, Some(&observed(current)));
+    assert_eq!(result.is_ok(), allowed);
+}
+
+#[rstest]
 #[case::wrong_length("AA")]
 #[case::padding("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")]
 #[case::unused_trailing_bits("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB")]

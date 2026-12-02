@@ -8,11 +8,16 @@ CREATE INDEX history_archive_handoff_membership
 -- Record physical removal without retaining a collection name or payload.
 CREATE TABLE hubuum_control.history_archive_source_retirements (
     publication_id UUID PRIMARY KEY REFERENCES hubuum_control.history_archive_reconciled_handoffs,
+    resource_uuid UUID NOT NULL,
+    version_uuid UUID NOT NULL,
     removal_xid XID8 NOT NULL,
     retired_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     UNIQUE(publication_id, removal_xid)
 );
 REVOKE ALL ON hubuum_control.history_archive_source_retirements FROM PUBLIC;
+-- Built on the new, empty receipt table before the trigger can insert rows.
+CREATE INDEX history_archive_latest_source_retirement
+    ON hubuum_control.history_archive_source_retirements(resource_uuid, version_uuid, retired_at DESC, publication_id DESC); -- hubuum-compat: bounded-transactional-index
 
 -- Keep erasable historical authorization apart from the permanent handoff record.
 CREATE TABLE hubuum_control.history_archive_retired_sources (
@@ -65,8 +70,8 @@ BEGIN
         OR OLD.valid_to IS DISTINCT FROM (staged.material #>> '{primary,valid_to}')::timestamptz THEN
         RAISE EXCEPTION 'Removed history differs from the staged archive source';
     END IF;
-    INSERT INTO hubuum_control.history_archive_source_retirements(publication_id,removal_xid)
-        SELECT h.publication_id, staged.removal_xid FROM hubuum_control.history_archive_reconciled_handoffs h
+    INSERT INTO hubuum_control.history_archive_source_retirements(publication_id,resource_uuid,version_uuid,removal_xid)
+        SELECT h.publication_id, staged.resource_uuid, staged.version_uuid, staged.removal_xid FROM hubuum_control.history_archive_reconciled_handoffs h
         WHERE h.publication_id=staged.publication_id
           AND h.record #> '{manifest,identity}' = staged.material #> '{primary,authorization,identity}'
           AND (h.record #>> '{manifest,valid_from}')::timestamptz=OLD.valid_from

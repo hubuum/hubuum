@@ -267,6 +267,9 @@ impl DeletionControlState {
             if !inventory.locations().is_empty()
                 || !inventory.pending_publications().is_empty()
                 || !inventory.result_copies().is_empty()
+                || inventory
+                    .source_retirement()
+                    .is_some_and(|r| r.authorization_retained())
             {
                 return Err(invalid(
                     "Recorded archive copies or unsettled publications block reviewed hot-copy cleanup",

@@ -14,6 +14,8 @@ pub(super) async fn read_after_hot_removal(
     let resource = Uuid::from_bytes(*id.resource().as_bytes());
     let version = Uuid::from_bytes(*id.version().as_bytes());
     let publication = source.permit.producer().parent().id();
+    let before = archive_inventory(fixture, id).await;
+    assert!(before.get("source_retirement").is_none());
     let fence = source
         .storage
         .capture_history_lifecycle()
@@ -47,26 +49,56 @@ pub(super) async fn read_after_hot_removal(
         Ok::<_,PostgresStorageError>(())
     }).await.unwrap();
 
-    let owner = owner_user(&source.storage, &source.fixture).await;
-    let subject = source
+    let after_removal = archive_inventory(fixture, id).await;
+    assert_eq!(
+        after_removal["source_retirement"]["publication"],
+        json!(publication)
+    );
+    assert_eq!(
+        after_removal["source_retirement"]["authorization_retained"],
+        true
+    );
+    assert_ne!(
+        before["inventory_fingerprint"],
+        after_removal["inventory_fingerprint"]
+    );
+
+    let permit = source.storage.admit_application_work().await.unwrap();
+    let work = source
         .storage
-        .get_authentication_identity(owner.principal_id)
-        .await
-        .unwrap()
-        .into_parts()
-        .0;
-    let current_name = prefix("retired_source_current");
-    source
-        .storage
-        .collection_store()
-        .update_collection(
-            row.collection().id(),
-            StorageCollectionUpdate::new(Some(current_name.clone()), None),
-            &EventContext::system(),
+        .run_in_scope(
+            StorageExecutionScope::default().with_application_access(permit),
+            source.storage.admit_history_archive_execution(),
         )
         .await
-        .unwrap()
-        .into_value();
+        .unwrap();
+    let scope = work.permit().execution_scope().clone();
+    let (owner, subject, current_name) = source
+        .storage
+        .run_in_scope(scope.clone(), async {
+            let owner = owner_user(&source.storage, &source.fixture).await;
+            let subject = source
+                .storage
+                .get_authentication_identity(owner.principal_id)
+                .await
+                .unwrap()
+                .into_parts()
+                .0;
+            let current_name = prefix("retired_source_current");
+            source
+                .storage
+                .collection_store()
+                .update_collection(
+                    row.collection().id(),
+                    StorageCollectionUpdate::new(Some(current_name.clone()), None),
+                    &EventContext::system(),
+                )
+                .await
+                .unwrap()
+                .into_value();
+            (owner, subject, current_name)
+        })
+        .await;
     let provider = fixture.root.canonicalize().unwrap().join("provider");
     let config = format!(
         "{}={}",
@@ -90,15 +122,6 @@ pub(super) async fn read_after_hot_removal(
         });
         AppContext::new(source.storage.clone(), policy)
     };
-    let permit = source.storage.admit_application_work().await.unwrap();
-    let work = source
-        .storage
-        .run_in_scope(
-            StorageExecutionScope::default().with_application_access(permit),
-            source.storage.admit_history_archive_execution(),
-        )
-        .await
-        .unwrap();
     let denied = context_for(Some(current_name))
         .with_history_archive_filesystem(Some(&config))
         .await
@@ -163,6 +186,7 @@ pub(super) async fn read_after_hot_removal(
         assert_eq!(view.coverage(), HistoryArchiveCoverageState::Complete);
         assert_eq!(view.row(), Some(row));
     }
+    let before_erasure = archive_inventory(fixture, id).await;
     with_connection(admin, async |c| {
         sql_query(
             "DELETE FROM hubuum_control.history_archive_retired_sources WHERE publication_id=$1",
@@ -176,7 +200,20 @@ pub(super) async fn read_after_hot_removal(
     .unwrap();
     let audit = archive_inventory(fixture, id).await;
     assert_eq!(audit["settled_handoff"]["publication"], json!(publication));
-    assert!(audit["settled_handoff"]["source_retired_at"].is_string());
+    assert_eq!(
+        audit["source_retirement"]["publication"],
+        json!(publication)
+    );
+    assert_eq!(audit["source_retirement"]["authorization_retained"], false);
+    assert!(audit["source_retirement"]["retired_at"].is_string());
+    assert_eq!(
+        audit["source_retirement"]["retired_at"],
+        after_removal["source_retirement"]["retired_at"]
+    );
+    assert_ne!(
+        audit["inventory_fingerprint"],
+        before_erasure["inventory_fingerprint"]
+    );
     let request = HistoryArchiveRequest::collection(
         row.collection().id(),
         HistoryArchivePoint::Exact {
@@ -199,6 +236,10 @@ pub(super) async fn read_after_hot_removal(
         .unwrap();
     assert_eq!(view.coverage(), HistoryArchiveCoverageState::Unavailable);
     assert!(view.row().is_none());
+    source
+        .storage
+        .run_in_scope(scope, delete_backend_user(&source.storage, owner))
+        .await;
     let drained = work
         .after_drained(ready(Ok(())), ready(Ok(())))
         .await
@@ -213,5 +254,4 @@ pub(super) async fn read_after_hot_removal(
         .settle_history_publication(drained.into_publication())
         .await
         .unwrap();
-    delete_backend_user(&source.storage, owner).await;
 }

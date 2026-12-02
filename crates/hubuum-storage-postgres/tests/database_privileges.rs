@@ -97,6 +97,8 @@ async fn runtime_cannot_change_application_schema(#[case] statement: &str) {
 #[case("UPDATE public.collections_history SET valid_to = now()")]
 #[case("DELETE FROM public.collections_history")]
 #[case("SELECT material FROM hubuum_control.history_archive_retired_sources")]
+#[case("SELECT publication_id FROM hubuum_control.history_archive_source_retirements")]
+#[case("DELETE FROM hubuum_control.history_archive_source_retirements WHERE false")]
 #[case(
     "INSERT INTO hubuum_control.history_archive_retired_sources (material) SELECT '{}'::jsonb WHERE false"
 )]

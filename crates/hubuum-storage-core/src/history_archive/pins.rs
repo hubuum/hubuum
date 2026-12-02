@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::str::FromStr;
+use uuid::Uuid;
 
 use crate::artifacts::ArtifactId;
 use crate::{HistoryPublicationRegistry, StorageValidationError};
@@ -49,6 +50,38 @@ use super::{
     StorageError, StorageRecordIdentity,
 };
 
+/// Physical source removal for the selected version. The original authorization
+/// remains a managed copy until its protected projection is erased.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct HistoryArchiveSourceRetirement {
+    publication: Uuid,
+    retired_at: DateTime<Utc>,
+    authorization_retained: bool,
+}
+
+impl HistoryArchiveSourceRetirement {
+    pub fn new(
+        publication: Uuid,
+        retired_at: DateTime<Utc>,
+        authorization_retained: bool,
+    ) -> Result<Self, StorageError> {
+        if publication.is_nil() {
+            return Err(StorageError::invalid_input(
+                "Source retirement lacks a publication identity",
+            ));
+        }
+        Ok(Self {
+            publication,
+            retired_at,
+            authorization_retained,
+        })
+    }
+
+    pub const fn authorization_retained(&self) -> bool {
+        self.authorization_retained
+    }
+}
+
 /// Current and historical immutable locations observed in one catalog and application snapshot.
 /// A pin may outlive its query or original image. The observation grants no retirement authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -61,6 +94,7 @@ pub struct HistoryArchiveCopyHistory {
     pending_publications: Vec<[u8; 32]>,
     result_copies: Vec<ArtifactId>,
     settled_handoff: Option<HistoryArchiveHandoffAudit>,
+    source_retirement: Option<HistoryArchiveSourceRetirement>,
 }
 
 impl HistoryArchiveCopyHistory {
@@ -150,6 +184,7 @@ impl HistoryArchiveCopyHistory {
             pending_publications,
             result_copies: Vec::new(),
             settled_handoff: None,
+            source_retirement: None,
         })
     }
 
@@ -177,17 +212,20 @@ impl HistoryArchiveCopyHistory {
     pub fn with_settled_handoff(
         mut self,
         record: Option<&HistoryArchiveHandoffRecord>,
-        source_retired_at: Option<DateTime<Utc>>,
     ) -> Result<Self, StorageError> {
-        if source_retired_at.is_some() && record.is_none() {
-            return Err(StorageError::conflict(
-                "Source retirement lacks a settled handoff",
-            ));
-        }
         self.settled_handoff = record
-            .map(|record| record.audit(self.target, self.current_location(), source_retired_at))
+            .map(|record| record.audit(self.target, self.current_location()))
             .transpose()?;
         Ok(self)
+    }
+
+    pub fn with_source_retirement(mut self, retirement: HistoryArchiveSourceRetirement) -> Self {
+        self.source_retirement = Some(retirement);
+        self
+    }
+
+    pub const fn source_retirement(&self) -> Option<&HistoryArchiveSourceRetirement> {
+        self.source_retirement.as_ref()
     }
 
     pub fn settled_handoff(&self) -> Option<&HistoryArchiveHandoffAudit> {
@@ -237,6 +275,16 @@ impl HistoryArchiveCopyHistory {
             for copy in &self.result_copies {
                 bound.update(copy.as_bytes());
             }
+            fingerprint = bound.finalize();
+        }
+        if let Some(retirement) = &self.source_retirement {
+            let mut bound = Sha256::new();
+            bound.update(b"hubuum/archive-copy-inventory/v4\0");
+            bound.update(fingerprint);
+            bound.update(retirement.publication.as_bytes());
+            bound.update(retirement.retired_at.timestamp().to_be_bytes());
+            bound.update(retirement.retired_at.timestamp_subsec_nanos().to_be_bytes());
+            bound.update([u8::from(retirement.authorization_retained)]);
             fingerprint = bound.finalize();
         }
         ArchiveInventoryFingerprint(URL_SAFE_NO_PAD.encode(fingerprint))

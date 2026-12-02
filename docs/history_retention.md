@@ -79,9 +79,12 @@ collection ID, name, and validity interval to authorize the historical version.
 PostgreSQL keeps this erasable projection separate from the handoff audit.
 PostgreSQL confirms the removal only when the same transaction stages that
 projection and deletes the matching closed hot row. The confirmation keeps
-the publication ID and removal time after erasure of the projection. An exact
-version control-status report exposes this time as `source_retired_at` on the
-settled handoff.
+the publication ID and removal time after erasure of the projection. Exact-version
+control status reports the removing publication, time, and whether historical
+authorization remains under `source_retirement`. This also identifies the
+removing publication when a later handoff for that version exists. Removing
+the hot row or erasing its authorization changes the inventory fingerprint.
+Reviewed hot-only cleanup requires all such authorization records to be erased.
 A catalog entry alone cannot make a missing or restored row readable.
 
 The migration adds an exact-version lookup index on the handoff table. It waits
