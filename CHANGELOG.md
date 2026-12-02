@@ -9,6 +9,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Breaking (REST clients with closed task-kind enums):** the task vocabulary adds `archive_query`.
+  Regenerate clients from OpenAPI or add `archive_query` to task response and
+  event-subscription filter enums before upgrading.
+
 - **Breaking task vocabulary and storage SDK 0.20 change.** Upgrade API and
   worker processes together for the new `archive_query` task kind. The
   archive retrieval migration copies the installation's export limits and
@@ -16,7 +20,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   implement `admit_history_archive_task` and commit a fresh keyed task and its
   original collection snapshot together. If staging is full, reclaim a bounded
   batch of expired pins and allow the caller to retry with the same key. Store
-  the task ID with its source pin.
+  the task ID with its source pin. Supply the SHA-256 digest of the canonical
+  query JSON. Receipt activation can then recognize a matching retained query
+  and reject reuse of its key for another collection or point.
   On reader replacement, validate the retained task and pass its collection to
   `HistoryArchiveRetrievalSnapshot::from_task`. Direct preparation preserves
   the original coverage and read budget across sessions. Drain archive-capable workers and

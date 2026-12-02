@@ -123,6 +123,10 @@ activation checkpoint to be durably read back.
 Backfill preserves original identity and clocks. It never reconstructs an
 unprovable original request from a redacted or expanded payload. Those legacy
 requests return a conflict rather than executing again during their window.
+For a keyed archive query, backfill checks the retained collection and exact
+version or as-of instant against the stored request digest. A matching retry
+refers to the original task and source pin. Reusing the key with a changed
+query produces `idempotency_key_conflict`.
 Existing tasks are grandfathered out of detail expiry; activation does not
 silently apply a new deletion deadline to old details.
 

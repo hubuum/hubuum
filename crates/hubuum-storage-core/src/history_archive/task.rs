@@ -3,7 +3,7 @@ use crate::{
     StorageCapturedIdentity, StorageIdentityResourceKind, StorageTaskCreateRequest,
     StorageTaskKind, TaskExplicitTarget, TaskMetadataDetails, TaskOutputMetadata,
 };
-use hubuum_domain::IdentityReference;
+use hubuum_domain::{IdentityReference, canonical_json_sha256};
 
 /// Original collection and point submitted by the caller. Provider and catalog
 /// state are captured by storage, never accepted from the request payload.
@@ -21,6 +21,22 @@ impl HistoryArchiveTaskQuery {
             point,
         }
     }
+    /// Recover the original query only from a complete payload matching its stored digest.
+    pub fn from_stored_payload(
+        payload: &Value,
+        digest: Option<&str>,
+    ) -> Result<Self, StorageError> {
+        let digest = digest.ok_or_else(|| invalid("Archive task query is missing its digest"))?;
+        let query =
+            Self::deserialize(payload).map_err(|_| invalid("Invalid archive task query"))?;
+        if canonical_json_sha256(payload).map_err(|_| invalid("Cannot hash archive task query"))?
+            != digest
+        {
+            return Err(invalid("Archive task digest does not match its query"));
+        }
+        Ok(query)
+    }
+
     pub const fn collection(&self) -> CollectionId {
         self.collection_id
     }
@@ -40,13 +56,13 @@ impl HistoryArchiveTaskAdmission {
         submission: StorageTaskCreateRequest,
         capture: HistoryArchiveCaptureRequest,
     ) -> Result<Self, StorageError> {
-        let query: HistoryArchiveTaskQuery =
-            serde_json::from_value(submission.request_payload().clone())
-                .map_err(|_| invalid("Invalid archive task query"))?;
+        let query = HistoryArchiveTaskQuery::from_stored_payload(
+            submission.request_payload(),
+            submission.request_hash(),
+        )?;
         if submission.kind() != StorageTaskKind::ArchiveQuery
             || submission.total_items() != 1
             || submission.idempotency_key().is_none()
-            || submission.request_hash().is_none()
             || submission.approval().is_some()
             || submission.remote_invocation().is_some()
             || capture.selection.family() != StorageBackupHistorySection::CollectionHistory

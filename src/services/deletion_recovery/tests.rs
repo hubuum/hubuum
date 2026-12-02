@@ -50,7 +50,7 @@ impl Fixture {
             .unwrap()
     }
 
-    fn options(&self) -> ControlRecoveryOptions {
+    pub(crate) fn options(&self) -> ControlRecoveryOptions {
         serde_json::from_value(serde_json::json!({
             "directory": self.directory,
             "key": self.key,

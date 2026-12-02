@@ -187,3 +187,77 @@ async fn expanded_template_payload_cannot_prove_the_original_run_options() {
         TaskFingerprint::LegacyUnverifiable
     );
 }
+
+#[rstest]
+#[case::same_exact(json!({"kind":"exact","version":"fbea5ed9-5d17-4177-8944-ed83b342e88a"}), 7, json!({"kind":"exact","version":"fbea5ed9-5d17-4177-8944-ed83b342e88a"}), true)]
+#[case::other_version(json!({"kind":"exact","version":"fbea5ed9-5d17-4177-8944-ed83b342e88a"}), 7, json!({"kind":"exact","version":"fbea5ed9-5d17-4177-8944-ed83b342e88b"}), false)]
+#[case::other_collection(json!({"kind":"as_of","at":"2026-12-01T02:00:00Z"}), 8, json!({"kind":"as_of","at":"2026-12-01T02:00:00Z"}), false)]
+#[case::same_instant(json!({"kind":"as_of","at":"2026-12-01T03:00:00+01:00"}), 7, json!({"kind":"as_of","at":"2026-12-01T02:00:00Z"}), true)]
+#[actix_web::test]
+async fn protected_archive_replay_compares_the_original_collection_and_point(
+    #[case] stored_point: Value,
+    #[case] submitted_collection: i32,
+    #[case] submitted_point: Value,
+    #[case] matches: bool,
+) {
+    let fixture = Fixture::new().await;
+    let payload = json!({"collection_id":7,"point":stored_point});
+    let task = legacy_task(
+        TaskKind::ArchiveQuery,
+        request_hash(&payload).unwrap(),
+        Some(payload),
+    );
+    let fingerprint = legacy_task_fingerprint(&fixture.service, &task).unwrap();
+    let query: HistoryArchiveTaskQuery = serde_json::from_value(json!({
+        "collection_id":submitted_collection,
+        "point":submitted_point
+    }))
+    .unwrap();
+    let binding = fixture
+        .service
+        .prepare_submission(
+            PrincipalIdentity::generate(),
+            &IdempotencyKey::new("same-archive-query").unwrap(),
+            TaskKind::ArchiveQuery,
+            ARCHIVE_QUERY_OPERATION,
+            &query,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(binding.lookup().can_compare(&fingerprint));
+    assert_eq!(
+        binding
+            .lookup()
+            .matches(TaskKind::ArchiveQuery, &fingerprint),
+        matches
+    );
+}
+
+#[rstest]
+#[case::redacted(None, false)]
+#[case::changed(Some(json!({"collection_id":8,"point":{"kind":"as_of","at":"2026-12-01T02:00:00Z"}})), false)]
+#[case::unknown_point_field(Some(json!({"collection_id":7,"point":{"kind":"as_of","at":"2026-12-01T02:00:00Z","include_removed":true}})), true)]
+#[actix_web::test]
+async fn incomplete_or_changed_archive_evidence_keeps_legacy_replay_unverifiable(
+    #[case] retained: Option<Value>,
+    #[case] hash_retained: bool,
+) {
+    let fixture = Fixture::new().await;
+    let original = json!({"collection_id":7,"point":{"kind":"as_of","at":"2026-12-01T02:00:00Z"}});
+    // An intact but unsupported shape must fail even when its digest matches.
+    let hashed = if hash_retained {
+        retained.as_ref().unwrap()
+    } else {
+        &original
+    };
+    let task = legacy_task(
+        TaskKind::ArchiveQuery,
+        request_hash(hashed).unwrap(),
+        retained,
+    );
+    assert_eq!(
+        legacy_task_fingerprint(&fixture.service, &task).unwrap(),
+        TaskFingerprint::LegacyUnverifiable
+    );
+}

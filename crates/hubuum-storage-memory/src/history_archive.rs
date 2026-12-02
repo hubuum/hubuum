@@ -1232,10 +1232,11 @@ mod admission_tests {
         }
         let payload =
             serde_json::to_value(HistoryArchiveTaskQuery::new(collection, point)).unwrap();
+        let digest = hubuum_domain::canonical_json_sha256(&payload).unwrap();
         let submission =
             StorageTaskCreateRequest::builder(StorageTaskKind::ArchiveQuery, actor, payload, 1)
                 .idempotency_key(Some(IdempotencyKey::new("retry-staging").unwrap()))
-                .request_hash(Some("a".repeat(64)))
+                .request_hash(Some(digest))
                 .metadata(Some(
                     StorageTaskMetadata::new(TaskMetadataDetails::ArchiveQuery {
                         target: Some(TaskExplicitTarget::Collection {

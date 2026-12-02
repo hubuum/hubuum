@@ -1290,6 +1290,10 @@ budget retains the physical obligation for reconciliation. Every consumer read
 still requires its own authorization and manifest verification.
 
 Use `HistoryArchiveStorage::admit_history_archive_task` for an archive query.
+Hash the original collection and point with `canonical_json_sha256` before
+admission. The admission constructor verifies the digest against the submitted
+payload. Receipt backfill recovers the typed query from an intact, matching
+payload. Missing, altered or unsupported payloads remain unverifiable.
 Resolve the keyed task submission before preparing a fresh capture. Compare
 the task's recorded submitter and collection UUIDs to the capture request,
 then store the source pin under the same task UUID in the same transaction.

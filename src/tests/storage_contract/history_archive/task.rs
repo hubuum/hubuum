@@ -121,6 +121,153 @@ async fn concurrent_archive_task_submissions_share_the_original_captured_version
     .await;
 }
 
+#[cfg(unix)]
+#[rstest]
+#[case::matching_query(false)]
+#[case::changed_version(true)]
+#[actix_web::test]
+async fn enabling_receipts_preserves_the_legacy_archive_key_and_pin(#[case] changed: bool) {
+    use crate::errors::ApiError;
+    use crate::services::deletion_recovery::{
+        TaskReceiptService, TaskRetentionAdminAction, administer_task_retention,
+        tests::{Fixture, after_repository_release},
+    };
+
+    TestContext::run(StorageHandle::memory(), async |ctx| {
+        let (point, key, identity) = legacy_archive_task(ctx).await;
+        let original = pin(ctx, identity).await;
+
+        let fixture = Fixture::with_storage(ctx.storage.clone()).await;
+        let options = fixture.options();
+        let preview = after_repository_release(|| {
+            administer_task_retention(&ctx.context, &options, TaskRetentionAdminAction::Preview)
+        })
+        .await
+        .unwrap();
+        let preview = serde_json::to_value(preview).unwrap();
+        let confirmation = preview["preview"]["confirmation"].as_str().unwrap();
+        let report = after_repository_release(|| {
+            ctx.with_archive(administer_task_retention(
+                &ctx.context,
+                &options,
+                TaskRetentionAdminAction::Enable {
+                    confirmation: confirmation.into(),
+                },
+            ))
+        })
+        .await
+        .unwrap();
+        assert_eq!(serde_json::to_value(report).unwrap()["backfilled"], 1);
+        let service = TaskReceiptService::configured(&options).await.unwrap();
+        let requested = if changed {
+            HistoryArchivePoint::Exact {
+                version: VersionIdentity::generate(),
+            }
+        } else {
+            point
+        };
+        let binding = service
+            .prepare_submission(
+                ctx.principal,
+                &IdempotencyKey::new(key).unwrap(),
+                StorageTaskKind::ArchiveQuery,
+                "archive_queries.create",
+                &HistoryArchiveTaskQuery::new(ctx.fixture.collection.id(), requested),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let result = service
+            .resolve_submission(&ctx.context, binding.lookup().clone())
+            .await;
+        if changed {
+            assert!(
+                matches!(result, Err(ApiError::IdempotencyConflict)),
+                "{result:?}"
+            );
+        } else {
+            let TaskSubmissionResolution::Available(replayed) = result.unwrap() else {
+                panic!("expected the admitted task")
+            };
+            assert_eq!(replayed.identity(), Some(identity));
+        }
+        assert_eq!(pin(ctx, identity).await, original);
+    })
+    .await;
+}
+
+#[cfg(unix)]
+async fn legacy_archive_task(ctx: &TestContext) -> (HistoryArchivePoint, String, TaskIdentity) {
+    let point = HistoryArchivePoint::Exact {
+        version: ctx.closed().await.identity().version(),
+    };
+    let key = prefix("archive_legacy_key");
+    let required = admission(
+        ctx,
+        submission(ctx, &key, &point),
+        point.clone(),
+        HistoryArchiveCatalogGeneration::default(),
+        ctx.principal,
+    );
+    let StorageTaskSubmissionOutcome::CreatedReady(task) = ctx
+        .with_archive(
+            ctx.storage
+                .admit_history_archive_task(required, &ctx.archive_permit),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected a new legacy task")
+    };
+    let identity = task.identity().unwrap();
+    (point, key, identity)
+}
+
+#[cfg(unix)]
+#[actix_web::test]
+async fn legacy_archive_candidate_retains_the_query_for_receipt_backfill() {
+    use crate::services::deletion_recovery::{TaskReceiptService, tests::Fixture};
+    with_overflow_backend(async |ctx| {
+        let (point, key, identity) = legacy_archive_task(ctx).await;
+        let candidates = ctx
+            .storage
+            .list_legacy_task_receipts(
+                TaskPurgeBudget::new(64, TaskPurgeBudget::MAX_BYTES).unwrap(),
+            )
+            .await
+            .unwrap();
+        let candidate = candidates
+            .iter()
+            .find(|c| c.identity() == identity)
+            .unwrap();
+        // The control key belongs to this test. No receipt authority is installed
+        // in the suite's shared archive database.
+        let fixture = Fixture::with_storage(StorageHandle::memory()).await;
+        let service = TaskReceiptService::configured(&fixture.options())
+            .await
+            .unwrap();
+        let binding = service.protected_legacy_binding(candidate).unwrap();
+        let lookup = service
+            .prepare_submission(
+                ctx.principal,
+                &IdempotencyKey::new(key).unwrap(),
+                StorageTaskKind::ArchiveQuery,
+                "archive_queries.create",
+                &HistoryArchiveTaskQuery::new(ctx.fixture.collection.id(), point),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(binding.submission(), lookup.lookup().identity());
+        assert!(
+            lookup
+                .lookup()
+                .matches(StorageTaskKind::ArchiveQuery, binding.fingerprint())
+        );
+    })
+    .await;
+}
+
 #[rstest]
 #[case::changed_principal(true)]
 #[case::stale_generation(false)]
@@ -198,7 +345,8 @@ async fn postgres_archive_task_retry_reclaims_expired_staging_without_consuming_
                 &EventContext::system(),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .into_value();
         let point = HistoryArchivePoint::AsOf { at: Utc::now() };
         let request = submission(ctx, &prefix("archive_retry_pressure"), &point);
         fill_isolated_archive_staging(
