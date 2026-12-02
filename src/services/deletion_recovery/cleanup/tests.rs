@@ -248,7 +248,7 @@ async fn archive_copy_review_requires_authenticated_control_evidence() {
         &fixture.storage,
         &fixture.directory,
         &fixture.key,
-        Some(fixture.target),
+        Some(super::super::ArchiveCopyReview::Single(fixture.target)),
     )
     .await;
     assert!(matches!(result, Err(ApiError::ServiceUnavailable(_))));

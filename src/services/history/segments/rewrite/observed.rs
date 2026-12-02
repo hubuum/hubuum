@@ -56,7 +56,7 @@ impl SegmentRewriteSelection {
         let inventory = operator
             .history_archive_rewrite_inventory(&self.targets, fence)
             .await?;
-        for observation in inventory.into_observations(&self.targets, fence)? {
+        for observation in inventory.into_settled_observations(&self.targets, fence)? {
             let target = observation.target();
             let resource = target.resource();
             if catalogs

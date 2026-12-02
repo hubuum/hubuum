@@ -84,11 +84,6 @@ impl HistoryArchiveInventoryScan {
                 "Archive copy observation differs from the requested version or fence",
             ));
         }
-        if !observation.pending_publications().is_empty() {
-            return Err(StorageError::conflict(
-                "The selected history version has an unsettled archive publication",
-            ));
-        }
         self.frames_left = self
             .frames_left
             .checked_sub(observation.locations().len())
@@ -118,7 +113,8 @@ pub struct HistoryArchiveRewriteInventory {
 }
 
 impl HistoryArchiveRewriteInventory {
-    pub fn into_observations(
+    /// Return the complete review, including the claims blocking a rewrite.
+    pub fn into_review(
         self,
         targets: &HistoryArchiveRewriteTargets,
         fence: ApplicationFence,
@@ -129,6 +125,24 @@ impl HistoryArchiveRewriteInventory {
             ));
         }
         Ok(self.observations)
+    }
+
+    /// Release observations for rewrite planning only after every selected publication settles.
+    pub fn into_settled_observations(
+        self,
+        targets: &HistoryArchiveRewriteTargets,
+        fence: ApplicationFence,
+    ) -> Result<Vec<HistoryArchiveCopyHistory>, StorageError> {
+        let observations = self.into_review(targets, fence)?;
+        if observations
+            .iter()
+            .any(|item| !item.pending_publications().is_empty())
+        {
+            return Err(StorageError::conflict(
+                "The selected history version has an unsettled archive publication",
+            ));
+        }
+        Ok(observations)
     }
 }
 
@@ -182,7 +196,7 @@ mod tests {
             assert_eq!(
                 scan.finish()
                     .unwrap()
-                    .into_observations(&targets, fence)
+                    .into_settled_observations(&targets, fence)
                     .unwrap()
                     .len(),
                 2
@@ -201,5 +215,35 @@ mod tests {
         scan.record(observation(scan.next_target().unwrap(), fence, 0))
             .unwrap();
         assert!(scan.finish().is_err());
+    }
+
+    #[rstest::rstest]
+    #[case::other_version(true)]
+    #[case::other_fence(false)]
+    fn review_cannot_be_reused_for_another_selection_or_fence(#[case] other_version: bool) {
+        let targets = HistoryArchiveRewriteTargets::try_new([target()]).unwrap();
+        let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+        let mut scan = targets.begin_inventory(fence);
+        scan.record(observation(scan.next_target().unwrap(), fence, 0))
+            .unwrap();
+        let (requested, fence) = if other_version {
+            (
+                HistoryArchiveRewriteTargets::try_new([target()]).unwrap(),
+                fence,
+            )
+        } else {
+            (
+                targets,
+                ApplicationFence::new(fence.incarnation(), 1).unwrap(),
+            )
+        };
+        assert_eq!(
+            scan.finish()
+                .unwrap()
+                .into_review(&requested, fence)
+                .unwrap_err()
+                .kind(),
+            StorageErrorKind::Conflict
+        );
     }
 }

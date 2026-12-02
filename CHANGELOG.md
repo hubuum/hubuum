@@ -9,6 +9,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Operators can repeat `--archive-copy-target` with `hubuum-admin --control-status`
+  to review up to 1,000 exact versions in one snapshot. The report
+  gives each version's copy counts, pending publications and review fingerprint.
+
 - Task submissions and discovery responses include the stable `task_identity`
   UUID when known. A later session can look up the original task using
   `GET /api/v1/tasks?task_identity=UUID` under its current permissions.

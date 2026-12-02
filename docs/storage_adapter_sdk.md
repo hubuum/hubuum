@@ -36,9 +36,11 @@ API request rejection reasons keep their existing priority.
 Hold one native snapshot from the first target through the last.
 Use `HistoryArchiveRewriteTargets::begin_inventory`, record the observation for
 each requested target and finish the scan before returning. A target without a
-recorded location still needs a fenced observation. An unsettled publication
-blocks the batch. At most 1,000 selected versions and 1,000 physical frames
-can enter one plan. Release the snapshot before reading artifacts.
+recorded location still needs a fenced observation. Retain unsettled publication
+commitments so an operator can review every blocker. The planner requires
+settled observations before it reads any segment. At most 1,000 selected
+versions and 1,000 physical frames can enter one batch. Release the snapshot
+before reading artifacts.
 
 **Breaking archive copy history lookup.** Implement `history_archive_copy_history`
 under operator database authority. This replaces the unreleased

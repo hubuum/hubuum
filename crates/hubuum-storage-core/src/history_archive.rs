@@ -1317,7 +1317,8 @@ pub trait HistoryArchiveStorage: Send + Sync {
         target: StorageRecordIdentity,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveCopyHistory, StorageError>;
-    /// Observe every requested version in one operator snapshot, releasing it before artifact I/O.
+    /// Observe every requested version and its pending claims in one operator snapshot.
+    /// Release the snapshot before artifact I/O. Rewrite admission requires settled observations.
     async fn history_archive_rewrite_inventory(
         &self,
         targets: &HistoryArchiveRewriteTargets,

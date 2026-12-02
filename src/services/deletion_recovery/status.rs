@@ -3,7 +3,8 @@ use std::path::Path;
 use hubuum_storage_core::{
     ApplicationControlState, ArchiveInventoryFingerprint, ControlCheckpointCapture, DeletionAudit,
     DeletionControlStorage, DeletionCopyState, HistoryArchiveCatalogGeneration,
-    HistoryArchiveCopyHistory, HistoryArchiveStorage, StorageRecordIdentity, TaskRetentionStorage,
+    HistoryArchiveCopyHistory, HistoryArchiveRewriteTargets, HistoryArchiveStorage, StorageError,
+    StorageRecordIdentity, TaskRetentionStorage,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -38,6 +39,25 @@ pub(crate) struct DeletionStatusReport {
     intents: Vec<IntentStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_copy_inventory: Option<ArchiveCopyInventory>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    archive_copy_inventories: Vec<ArchiveCopyInventory>,
+}
+
+pub(crate) enum ArchiveCopyReview {
+    Single(StorageRecordIdentity),
+    Batch(HistoryArchiveRewriteTargets),
+}
+
+impl ArchiveCopyReview {
+    pub(crate) fn from_targets(
+        targets: Vec<StorageRecordIdentity>,
+    ) -> Result<Option<Self>, StorageError> {
+        Ok(match targets.as_slice() {
+            [] => None,
+            [target] => Some(Self::Single(*target)),
+            _ => Some(Self::Batch(HistoryArchiveRewriteTargets::try_new(targets)?)),
+        })
+    }
 }
 
 /// Locations stay inside the operator storage capability. The fingerprint lets
@@ -96,7 +116,7 @@ pub(crate) async fn status(
     context: &impl StorageContext,
     directory: &Path,
     key: &Path,
-    target: Option<StorageRecordIdentity>,
+    review: Option<ArchiveCopyReview>,
 ) -> Result<DeletionStatusReport, ApiError> {
     // Keep the authenticated latest-reference lock across the primary observations.
     // Failure is a bounded observation, never a successful verification result.
@@ -105,7 +125,7 @@ pub(crate) async fn status(
     let current = storage.capture_control_checkpoint().await?;
     let application = storage.read_application_control().await?;
     let mut report = observe(&current, &application, required.as_ref(), None);
-    if let Some(target) = target {
+    if let Some(review) = review {
         if report.recovery_protection == RecoveryProtection::Blocked {
             return Err(super::unavailable(
                 "Recover or authenticate independent control before reviewing archive copies",
@@ -117,13 +137,26 @@ pub(crate) async fn status(
                 "Deletion control changed during archive copy review".into(),
             ));
         }
-        let history = storage.history_archive_copy_history(target, fence).await?;
-        if history.target() != target || history.fence() != fence {
-            return Err(ApiError::Conflict(
-                "Archive observation differs from the requested version or fence".into(),
-            ));
+        match review {
+            ArchiveCopyReview::Single(target) => {
+                let history = storage.history_archive_copy_history(target, fence).await?;
+                if history.target() != target || history.fence() != fence {
+                    return Err(ApiError::Conflict(
+                        "Archive observation differs from the requested version or fence".into(),
+                    ));
+                }
+                report.archive_copy_inventory = Some(history.into());
+            }
+            ArchiveCopyReview::Batch(targets) => {
+                report.archive_copy_inventories = storage
+                    .history_archive_rewrite_inventory(&targets, fence)
+                    .await?
+                    .into_review(&targets, fence)?
+                    .into_iter()
+                    .map(ArchiveCopyInventory::from)
+                    .collect();
+            }
         }
-        report.archive_copy_inventory = Some(history.into());
     }
     Ok(report)
 }
@@ -317,6 +350,7 @@ fn observe(
         next_action,
         intents,
         archive_copy_inventory: None,
+        archive_copy_inventories: Vec::new(),
     }
 }
 

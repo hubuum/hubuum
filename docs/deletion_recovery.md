@@ -520,6 +520,16 @@ time of the query. A zero count covers only these archive records. Backups,
 replicas, live rows and unmanaged exports require separate accounting. The
 command reads metadata and leaves copy bytes, authority and reservations intact.
 
+Repeat `--archive-copy-target` to review several exact versions together. With
+two or more targets the report returns `archive_copy_inventories`, ordered by
+resource and version UUID. Each entry has the same fields as the single-target
+review, including the fingerprint accepted by a later single-version cleanup.
+All entries come from one storage snapshot, including targets with zero
+recorded locations. An unfinished producer appears in the affected entry's
+`pending_publications` count and blocks rewrite planning. Duplicate version
+UUIDs are invalid. A batch exceeding 1,000 versions or 1,000 physical frames
+fails as a whole. Reviewing the batch grants no deletion authority.
+
 The format-1 response contains these fields:
 
 | Field | Meaning |
