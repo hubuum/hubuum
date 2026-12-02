@@ -1,8 +1,12 @@
-//! Private, directly readable S3 artifact destinations. This is a byte-store
-//! capability, not task routing or a cold-provider implementation.
+//! Private, versioned S3 artifact storage and the candidate Glacier retrieval protocol.
 
 mod config;
 pub use config::{S3Config, S3ConfigBuilder};
+mod retrieval;
+pub use retrieval::{
+    S3BlockAvailability, S3PublishedBlock, S3PublishedRetrieval, S3RestoreOutcome,
+    S3RetrievalTicket,
+};
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,6 +16,7 @@ use aws_sdk_s3::Client;
 use aws_sdk_s3::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{BucketVersioningStatus, CompletedMultipartUpload, CompletedPart};
+use hubuum_storage_core::HistoryArchiveRetrievalSource;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
@@ -170,6 +175,29 @@ impl State {
             Err(conflict())
         }
     }
+
+    fn published_manifest(
+        &self,
+        reference: &ArtifactReference,
+    ) -> ArtifactResult<HistoryArchiveRetrievalSource> {
+        if self.phase != Phase::Published {
+            return Err(conflict());
+        }
+        let bytes = self.manifest.as_deref().ok_or_else(conflict)?;
+        let manifest = ArtifactManifest::decode(
+            bytes,
+            reference.identity(),
+            ArtifactLimits::format_ceiling(),
+        )?;
+        let source = HistoryArchiveRetrievalSource::new(manifest);
+        if source.reference() != reference {
+            return Err(conflict());
+        }
+        source
+            .manifest()
+            .verify_block_index(self.blocks.iter().map(|b| (b.bytes, b.sha256)))?;
+        Ok(source)
+    }
 }
 
 fn now() -> ArtifactResult<u64> {
@@ -205,6 +233,15 @@ fn bounded_version(version: Option<&str>) -> ArtifactResult<String> {
         .ok_or_else(|| {
             ArtifactError::Backend("S3 requires non-null bounded object versions".into())
         })
+}
+
+fn require_version(expected: &str, observed: Option<&str>) -> ArtifactResult<()> {
+    if observed != Some(expected) {
+        return Err(ArtifactError::Corrupt(
+            "S3 response does not identify the requested object version".into(),
+        ));
+    }
+    Ok(())
 }
 
 impl S3ArtifactStore {
@@ -353,6 +390,9 @@ impl S3ArtifactStore {
             .map_err(boundary)?;
         if output.delete_marker() == Some(true) {
             return Err(ArtifactError::NotFound);
+        }
+        if let Some(expected) = version {
+            require_version(expected, output.version_id())?;
         }
         if output
             .content_length()
@@ -854,21 +894,8 @@ impl ArtifactStore for S3ArtifactStore {
 
     async fn published_manifest(&self, reference: &ArtifactReference) -> ArtifactResult<Vec<u8>> {
         let (state, _) = self.load(reference.identity()).await?;
-        if state.phase != Phase::Published {
-            return Err(conflict());
-        }
-        let bytes = state.manifest.ok_or_else(conflict)?;
-        if ArtifactManifest::decode(
-            &bytes,
-            reference.identity(),
-            ArtifactLimits::format_ceiling(),
-        )?
-        .manifest_digest()
-            != *reference.manifest_digest()
-        {
-            return Err(conflict());
-        }
-        Ok(bytes)
+        state.published_manifest(reference)?;
+        state.manifest.ok_or_else(conflict)
     }
 
     async fn block(

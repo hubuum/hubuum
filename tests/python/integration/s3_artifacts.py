@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 
 from support import ROOT
+from support.s3_retrieval import scripted_endpoint
 
 RELEASE = "RELEASE.2025-09-07T16-13-09Z"
 # GitHub release API asset `digest` fields, not a checksum fetched beside a
@@ -159,8 +160,8 @@ class Fixture:
                         '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>Enabled</Status></VersioningConfiguration>',
                         self.endpoint + "/hubuum-artifact-bench?versioning"], check=True)
 
-    def run(self, command):
-        env = dict(os.environ, HUBUUM_TEST_S3_ENDPOINT=self.endpoint,
+    def run(self, command, **fixture_env):
+        env = dict(os.environ, **fixture_env, HUBUUM_TEST_S3_ENDPOINT=self.endpoint,
                    HUBUUM_TEST_S3_CA=str(self.directory / "ca.crt"), HUBUUM_TEST_S3_CONTROL=str(self.directory))
         process = subprocess.Popen(command, cwd=ROOT, env=env, start_new_session=True)
         try:
@@ -214,8 +215,10 @@ def main(argv=None):
                     arguments = arguments[1:]
                 fixture.run([str(args.benchmark_executable.resolve()), *arguments])
             else:
-                fixture.run(["cargo", "test", "--locked", "-p", "hubuum-artifacts", "--features", "s3", "--lib",
-                             args.filter, "--", "--ignored", "--test-threads=1", "--nocapture"])
+                with scripted_endpoint(directory, fixture.certs) as endpoint:
+                    fixture.run(["cargo", "test", "--locked", "-p", "hubuum-artifacts", "--features", "s3", "--lib",
+                                 args.filter, "--", "--ignored", "--test-threads=1", "--nocapture"],
+                                HUBUUM_TEST_S3_RETRIEVAL_ENDPOINT=endpoint)
             if args.benchmark:
                 fixture.run(["cargo", "bench", "--locked", "-p", "hubuum-artifacts", "--features", "s3",
                              "--bench", "s3_artifact_storage_criterion", "--", "--noplot"])

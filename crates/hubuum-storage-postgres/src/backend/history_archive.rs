@@ -73,6 +73,12 @@ macro_rules! fenced {
     };
 }
 mod pins;
+mod retrieval;
+use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
+use hubuum_storage_core::{
+    HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalObservation,
+    HistoryArchiveRetrievalPoll, HistoryArchiveRetrievalRequest,
+};
 pub(super) use pins::read_on as read_copy_history_on;
 
 fn decode<T: DeserializeOwned>(encoded: &str) -> Result<T, PostgresStorageError> {
@@ -402,6 +408,49 @@ impl HistoryArchiveStorage for PostgresStorage {
             })
             .await
             .map_err(StorageError::from)
+    }
+
+    async fn resume_history_archive_retrieval(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        access: HistoryArchiveRetrievalAccess,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalSnapshot>, StorageError> {
+        retrieval::resume(self, id, principal, access, permit).await
+    }
+
+    async fn claim_history_archive_retrieval_poll(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
+        retrieval::claim(self, permit).await
+    }
+
+    async fn record_history_archive_retrieval_observation(
+        &self,
+        poll: &HistoryArchiveRetrievalPoll,
+        observation: HistoryArchiveRetrievalObservation,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        retrieval::record(self, poll, observation, permit).await
+    }
+
+    async fn withdraw_history_archive_retrieval(
+        &self,
+        capture: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        retrieval::withdraw(self, capture, principal, permit).await
+    }
+
+    async fn reserve_history_archive_retrieval(
+        &self,
+        request: &HistoryArchiveRetrievalRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveRetrievalAdmission, StorageError> {
+        retrieval::reserve(self, request, permit).await
     }
 
     async fn history_archive_copy_history(

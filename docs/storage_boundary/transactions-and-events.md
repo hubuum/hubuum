@@ -538,6 +538,36 @@ control/workflow mutations, without ordinary resource events or source deletion.
 Every access retains the original owner, fence, identities and deadline; external
 I/O never holds a transaction. Service authorization remains configured and live.
 
+`HistoryArchiveStorage::reserve_history_archive_retrieval` binds a consumer's
+capture and block ordinal to one immutable provider ticket. Admission rechecks
+the captured location, original execution owner, current deletion authority and
+deadline. The first committed request reserves the physical bytes and receives
+dispatch authority. Concurrent consumers and retries receive the existing attempt
+ID. The transaction ends before provider I/O. A lost acknowledgement leaves the
+intent available for reconciliation. Each consumer retains its own authorization.
+
+`HistoryArchiveStorage::withdraw_history_archive_retrieval` checks the original
+capture owner and execution fence. It atomically prevents future attachments
+and releases the capture's logical slots across all blocks. Capture reclamation
+also releases those slots. Both paths retain shared physical byte reservations
+until the provider work can be reconciled.
+
+`HistoryArchiveStorage::claim_history_archive_retrieval_poll` leases one due
+attempt under the worker's current archive authority. PostgreSQL skips rows
+locked by other workers. After the claim commits, the worker can reopen the
+exact publication and observe its saved provider version.
+`HistoryArchiveStorage::record_history_archive_retrieval_observation` then
+checks the same lease and current authority in a second transaction. It records
+the provider outcome, its actual readable-until bound and the next due time.
+A worker that loses its lease cannot overwrite a newer observation. The
+physical reservation survives withdrawal and polling-budget exhaustion.
+
+`HistoryArchiveStorage::resume_history_archive_retrieval` selects the principal's
+active attachment under a newly registered reader. It checks the capture's source
+and history fences, withdrawal, and the earliest observed temporary-copy cutoff.
+A readable request reserves 16 MiB against its original cumulative budget before
+issuing a segment read. A status inspection consumes no provider-read budget.
+
 ## History producer slot transactions
 
 Productive admission orders deletion/application authority, history authority,

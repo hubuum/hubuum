@@ -3,13 +3,13 @@
 This internal service slice of [#514](https://github.com/hubuum/hubuum/issues/514)
 persists catalogs and query captures in both complete storage adapters. It builds
 on the retained [segment format](performance/history_segment_prototype.md).
-Public archive tasks/routes and primary-copy retirement remain disabled. There
-is no archive movement, cold provider or predicate search.
+Public archive tasks/routes, primary-copy retirement, production AWS cold
+retrieval and predicate search remain disabled.
 
 ## Supported mode
 
-Every catalog, capture and result entry requires an original application/deletion
-permit and its live registered runtime owner. A missing, retired, mismatched
+Catalog reads, initial captures and reads through the submitting handle require
+their original application/deletion permit and live registered runtime owner. A missing, retired, mismatched
 or stale owner fails closed. Captures preserve their original application image,
 deletion revision, runtime owner, stable principal/resource/version identities,
 catalog generation and deadline across segment I/O. They never refresh an old
@@ -34,6 +34,24 @@ complete production transport or online-expiry acceptance. Never edit shipped
 migration history to activate expiry. Rollback conservatively refuses any of the
 lifecycle control, expiry-membership or publication tables, even when empty, as
 well as retained catalog records or query pins.
+
+## Reopening an attached retrieval
+
+A retrieval subscription belongs to the logical principal and capture UUID.
+A newly registered reader can use that UUID after the original handle is gone.
+It checks the original application image, deletion and history revisions,
+active subscription, and source availability. The service checks both current
+and captured collection permissions before disclosing progress. Withdrawal
+removes the subscription. A different principal sees the same response as for
+an unknown UUID.
+
+Pending, missing, corrupt and expired temporary copies have distinct internal
+outcomes. Once every attached block is readable, the service reserves 16 MiB
+from the capture's 64-MiB cumulative read budget and reads the pinned segment.
+It verifies the archive identity, interval and payload and repeats the authority
+and availability checks before returning a row. The earliest temporary-copy
+deadline and the capture's original expiry bound this read. The public task
+workflow and a guaranteed post-ready download window still require integration.
 
 ## PostgreSQL catalog upgrade
 

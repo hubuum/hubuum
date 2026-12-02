@@ -223,9 +223,12 @@ done
 
 s3_benchmark_output="$(bash "$classifier" crates/hubuum-artifacts/benches/s3_artifact_storage_criterion.rs)"
 assert_flag "$s3_benchmark_output" benchmarks true
-s3_fixture_output="$(bash "$classifier" tests/python/integration/s3_artifacts.py)"
-assert_flag "$s3_fixture_output" code true
-assert_flag "$s3_fixture_output" container true
+for s3_fixture in tests/python/integration/s3_artifacts.py tests/python/support/s3_retrieval.py; do
+  s3_fixture_output="$(bash "$classifier" "$s3_fixture")"
+  assert_flag "$s3_fixture_output" code true
+  assert_flag "$s3_fixture_output" rust true
+  assert_flag "$s3_fixture_output" container true
+done
 
 artifact_restore_output="$(bash "$classifier" src/tests/storage_contract/artifacts.rs tests/restore_contract/artifacts.rs)"
 assert_flag "$artifact_restore_output" code true

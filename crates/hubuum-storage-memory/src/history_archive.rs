@@ -1,11 +1,21 @@
 use super::*;
 use hubuum_storage_core::artifacts::ArtifactReference;
 use hubuum_storage_core::{
+    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
+    HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState,
+};
+use hubuum_storage_core::{
     HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
     HistoryArchiveLiveHandoff, HistoryArchiveRecoveryAttempt, HistoryArchiveRetainedHandoff,
     HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
 };
+use hubuum_storage_core::{
+    HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
+    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
+    HistoryArchiveRetrievalRequest,
+};
 use serde_json::json;
+mod retrieval;
 
 #[derive(Clone)]
 pub(super) struct RetainedPublication {
@@ -30,6 +40,7 @@ pub(super) struct MemoryHistoryArchive {
     historical: BTreeMap<(ResourceIdentity, VersionIdentity), BTreeSet<ArtifactReference>>,
     staging_bytes: usize,
     capture_reservations: BTreeMap<Uuid, usize>,
+    retrievals: retrieval::Reservations,
 }
 
 impl MemoryHistoryArchive {
@@ -412,6 +423,131 @@ impl HistoryArchiveStorage for MemoryStorage {
             scan.record(copy_history(&state, target, fence)?)?;
         }
         scan.finish()
+    }
+
+    async fn resume_history_archive_retrieval(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        access: HistoryArchiveRetrievalAccess,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalSnapshot>, StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        let archive = &state.history_archive;
+        let Some(capture) = archive
+            .captures
+            .get(&id)
+            .filter(|c| c.principal() == principal)
+        else {
+            return Ok(None);
+        };
+        let now = Utc::now();
+        let Some(readiness) =
+            archive
+                .retrievals
+                .attached_state(capture, permit.application().fence(), now)?
+        else {
+            return Ok(None);
+        };
+        if expiry_pending(&state, capture.selection().resource()) {
+            return Err(StorageError::unavailable("Archive source unavailable"));
+        }
+        let capture = state
+            .history_archive
+            .captures
+            .get_mut(&id)
+            .expect("capture under lock");
+        let mut snapshot = HistoryArchiveRetrievalSnapshot::from_attached_capture(
+            capture.clone(),
+            id,
+            principal,
+            readiness,
+            permit,
+            now,
+        )?;
+        if access == HistoryArchiveRetrievalAccess::ReserveRead
+            && matches!(
+                snapshot.state(),
+                HistoryArchiveRetrievalState::Readable { .. }
+            )
+        {
+            capture.reserve(HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as u64, now)?;
+            snapshot = HistoryArchiveRetrievalSnapshot::from_attached_capture(
+                capture.clone(),
+                id,
+                principal,
+                readiness,
+                permit,
+                now,
+            )?;
+        }
+        Ok(Some(snapshot))
+    }
+
+    async fn claim_history_archive_retrieval_poll(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        state.history_archive.retrievals.claim(permit, Utc::now())
+    }
+    async fn record_history_archive_retrieval_observation(
+        &self,
+        poll: &HistoryArchiveRetrievalPoll,
+        observation: HistoryArchiveRetrievalObservation,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        state
+            .history_archive
+            .retrievals
+            .record(poll, observation, permit, Utc::now())
+    }
+    async fn withdraw_history_archive_retrieval(
+        &self,
+        capture: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        let original = state
+            .history_archive
+            .captures
+            .get(&capture)
+            .filter(|original| original.principal() == principal)
+            .ok_or_else(|| StorageError::not_found("Archive retrieval capture unavailable"))?;
+        original.validate_execution(permit)?;
+        state.history_archive.retrievals.withdraw(capture);
+        Ok(())
+    }
+
+    async fn reserve_history_archive_retrieval(
+        &self,
+        request: &HistoryArchiveRetrievalRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveRetrievalAdmission, StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        let capture = state
+            .history_archive
+            .captures
+            .get(&request.capture())
+            .filter(|capture| capture.principal() == request.principal())
+            .ok_or_else(|| StorageError::not_found("Archive retrieval capture unavailable"))?;
+        request.validate_capture(capture, permit, Utc::now())?;
+        if expiry_pending(&state, capture.selection().resource()) {
+            return Err(StorageError::conflict(
+                "Archive retrieval admission changed",
+            ));
+        }
+        state
+            .history_archive
+            .retrievals
+            .reserve(request, permit.application().fence())
     }
 
     async fn history_archive_copy_history(
@@ -819,6 +955,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             .collect();
         for id in expired {
             if let Some(old) = state.history_archive.captures.remove(&id) {
+                state.history_archive.retrievals.reclaim(id);
                 if let Some(descriptor) = old.archive() {
                     let identity = descriptor.identity();
                     state

@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::permissions::{AppContext, LocalPermissionBackend};
+use crate::services::deletion_recovery::tests::after_lock_release;
 use crate::storage::StorageHandle;
 
 mod admission_batches;
@@ -169,10 +170,10 @@ impl Fixture {
     }
 
     fn checkpoint(&self) -> super::super::repository::DurableCheckpoint {
-        CheckpointRepository::open(&self.root.join("repository"), &self.root.join("key"))
-            .unwrap()
-            .latest()
-            .unwrap()
+        let repository =
+            CheckpointRepository::open(&self.root.join("repository"), &self.root.join("key"))
+                .unwrap();
+        after_lock_release(|| repository.latest())
     }
 }
 

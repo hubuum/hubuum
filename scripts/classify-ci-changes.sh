@@ -407,7 +407,8 @@ for path in "$@"; do
       runtime_benchmark=true
       scale_benchmark=true
       ;;
-    tests/python/support/event_services.py | tests/python/support/treetop_server.py)
+    tests/python/support/event_services.py | tests/python/support/treetop_server.py | \
+      tests/python/integration/s3_artifacts.py | tests/python/support/s3_retrieval.py)
       code=true
       rust=true
       container=true

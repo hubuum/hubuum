@@ -763,11 +763,10 @@ fn digest(bytes: &[u8]) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::services::deletion_recovery::tests::after_lock_release;
     use hubuum_storage_core::DeletionSubject;
     use rstest::rstest;
     use std::os::unix::fs::{PermissionsExt, symlink};
-    use std::thread;
-    use std::time::{Duration, Instant};
 
     pub(super) struct Fixture {
         root: PathBuf,
@@ -842,27 +841,6 @@ mod tests {
         drop(session);
         let checkpoint = after_lock_release(|| fixture.repository.latest());
         assert_eq!(checkpoint.identity(), identity);
-    }
-
-    fn after_lock_release<T>(mut operation: impl FnMut() -> Result<T, ApiError>) -> T {
-        // A concurrent template-worker fork can briefly inherit the open file
-        // description. CLOEXEC closes that copy at exec, so dropping our guard
-        // promises eventual release rather than an immediate successful flock.
-        // Keep the held-lock assertion above strict; retry only this transient
-        // busy result after the owner has finished.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match operation() {
-                Err(ApiError::ServiceUnavailable(message))
-                    if message
-                        == "Control repository is busy; retry without bypassing protection"
-                        && Instant::now() < deadline =>
-                {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                result => return result.unwrap(),
-            }
-        }
     }
 
     #[test]

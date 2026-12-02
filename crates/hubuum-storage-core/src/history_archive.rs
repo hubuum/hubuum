@@ -1306,9 +1306,57 @@ mod rewrite_inventory;
 pub use rewrite_inventory::{
     HistoryArchiveInventoryScan, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
 };
+mod retrieval;
+pub use retrieval::{
+    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
+    HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalBlock,
+    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
+    HistoryArchiveRetrievalRequest, HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalSource,
+    HistoryArchiveRetrievalState,
+};
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {
+    /// Inspect a still-attached, principal-owned retrieval under a fresh reader.
+    /// Charge any issued read against the original capture in this transaction.
+    async fn resume_history_archive_retrieval(
+        &self,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        access: HistoryArchiveRetrievalAccess,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalSnapshot>, StorageError>;
+
+    /// Lease one due physical observation under a current archive worker.
+    async fn claim_history_archive_retrieval_poll(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError>;
+
+    /// Commit exact-version metadata only while this worker still owns the lease.
+    async fn record_history_archive_retrieval_observation(
+        &self,
+        poll: &HistoryArchiveRetrievalPoll,
+        observation: HistoryArchiveRetrievalObservation,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError>;
+
+    /// Detach every consumer of this capture and fence subsequent attachments.
+    /// Physical attempts and bytes survive until provider reconciliation.
+    async fn withdraw_history_archive_retrieval(
+        &self,
+        capture: Uuid,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError>;
+
+    /// Reserve a provider block once across live, independently admitted captures.
+    async fn reserve_history_archive_retrieval(
+        &self,
+        request: &HistoryArchiveRetrievalRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveRetrievalAdmission, StorageError>;
+
     /// Observe the catalog generation, current location, retained pins and displacements,
     /// and pending producer claims for one exact version in a single operator snapshot
     /// under the supplied application fence.

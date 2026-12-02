@@ -1570,9 +1570,30 @@ pub async fn delete_isolated_history_archive_captures(
             diesel::sql_query("SELECT set_config('role', $1, true)")
                 .bind::<Text, _>(roles.owner().as_str()).execute(connection).await?;
         }
+        diesel::sql_query("SELECT id FROM hubuum_control.archive_retrieval_capacity WHERE id=1 FOR UPDATE")
+            .execute(connection).await?;
+        let runtime = runtime.to_string();
+        let resource_id = uuid::Uuid::from_bytes(*resource.as_bytes()).to_string();
+        let removed = diesel::sql_query("DELETE FROM hubuum_control.archive_retrieval_consumers r
+            USING hubuum_control.history_archive_captures c WHERE c.id=r.capture_id
+            AND c.material->>'runtime'=$1 AND c.material #>> '{selection,resource}'=$2")
+            .bind::<Text,_>(&runtime).bind::<Text,_>(&resource_id).execute(connection).await?;
+        // A withdrawn fixture still owns its generated publication even after
+        // the last consumer link is gone. Other live consumers keep the charge.
+        diesel::sql_query("WITH retired AS (DELETE FROM hubuum_control.archive_retrieval_attempts a
+            WHERE EXISTS (SELECT 1 FROM hubuum_control.history_archive_captures c
+                WHERE c.material->>'runtime'=$1 AND c.material #>> '{selection,resource}'=$2
+                AND c.material #> '{archive,location}'=a.location)
+            AND NOT EXISTS (SELECT 1 FROM hubuum_control.archive_retrieval_consumers c WHERE c.attempt_id=a.id)
+            RETURNING block_bytes)
+            UPDATE hubuum_control.archive_retrieval_capacity SET consumers=consumers-$3,
+                attempts=attempts-(SELECT count(*) FROM retired),
+                reserved_bytes=reserved_bytes-(SELECT COALESCE(sum(block_bytes),0) FROM retired) WHERE id=1")
+            .bind::<Text,_>(&runtime).bind::<Text,_>(&resource_id)
+            .bind::<Integer,_>(removed as i32).execute(connection).await?;
         diesel::sql_query("WITH removed AS (DELETE FROM hubuum_control.history_archive_captures WHERE material->>'runtime'=$1 AND material #>> '{selection,resource}'=$2 RETURNING bytes) UPDATE hubuum_control.history_archive_capture_capacity SET captures=captures-(SELECT count(*)::integer FROM removed), bytes=bytes-(SELECT COALESCE(sum(bytes),0) FROM removed) WHERE id=1")
-            .bind::<Text, _>(runtime.to_string())
-            .bind::<Text, _>(uuid::Uuid::from_bytes(*resource.as_bytes()).to_string())
+            .bind::<Text, _>(&runtime)
+            .bind::<Text, _>(&resource_id)
             .execute(connection).await?;
         // Each isolated fixture creates its own resource. Reclaiming its query
         // rows also retained their physical references in the operator journal.

@@ -10,6 +10,7 @@ use diesel_async::SimpleAsyncConnection;
 use rstest::rstest;
 
 mod descriptions;
+mod retrieval;
 
 #[rstest]
 #[case::retained_collection("collection", true, false)]

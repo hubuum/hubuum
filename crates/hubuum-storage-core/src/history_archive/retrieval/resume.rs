@@ -1,0 +1,159 @@
+use chrono::{DateTime, Utc};
+use hubuum_domain::PrincipalIdentity;
+use uuid::Uuid;
+
+use crate::HistoryArchiveAuthorization;
+
+use super::{
+    HistoryArchiveCapture, HistoryArchiveExecutionPermit, HistoryArchiveRetrievalObservation,
+    StorageError,
+};
+
+/// A new login can inspect an attached request. An actual read must first
+/// debit the same capture-wide budget used by the original reader.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoryArchiveRetrievalAccess {
+    Inspect,
+    ReserveRead,
+}
+
+pub const HISTORY_ARCHIVE_READ_ATTEMPT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Aggregate only the original consumer's attached blocks. A readable block
+/// still requires an integrity-checked segment read before a row exists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoryArchiveRetrievalState {
+    Readable { until: Option<DateTime<Utc>> },
+    Waiting,
+    Unavailable,
+    TemporaryCopyExpired,
+    Missing,
+    Corrupt,
+    SourceExpired,
+}
+
+impl HistoryArchiveRetrievalState {
+    pub fn from_observation(
+        observation: Option<HistoryArchiveRetrievalObservation>,
+        exhausted: bool,
+        now: DateTime<Utc>,
+    ) -> Self {
+        use HistoryArchiveRetrievalObservation as Observation;
+        match observation {
+            Some(Observation::Corrupt) => Self::Corrupt,
+            Some(Observation::Missing) => Self::Missing,
+            Some(Observation::Temporary { until }) if until <= now => Self::TemporaryCopyExpired,
+            Some(Observation::Temporary { until }) => Self::Readable { until: Some(until) },
+            Some(Observation::Direct) => Self::Readable { until: None },
+            Some(Observation::Unavailable) => Self::Unavailable,
+            _ if exhausted => Self::Unavailable,
+            _ => Self::Waiting,
+        }
+    }
+
+    pub fn combine(self, other: Self) -> Self {
+        use HistoryArchiveRetrievalState::*;
+        match (self, other) {
+            (SourceExpired, _) | (_, SourceExpired) => SourceExpired,
+            (Corrupt, _) | (_, Corrupt) => Corrupt,
+            (Missing, _) | (_, Missing) => Missing,
+            (TemporaryCopyExpired, _) | (_, TemporaryCopyExpired) => TemporaryCopyExpired,
+            (Unavailable, _) | (_, Unavailable) => Unavailable,
+            (Waiting, _) | (_, Waiting) => Waiting,
+            (Readable { until: a }, Readable { until: b }) => Readable {
+                until: a.into_iter().chain(b).min(),
+            },
+        }
+    }
+}
+
+pub struct HistoryArchiveRetrievalSnapshot {
+    capture: HistoryArchiveCapture,
+    state: HistoryArchiveRetrievalState,
+}
+
+impl HistoryArchiveRetrievalSnapshot {
+    /// The adapter has verified live attachment to every reported block and a
+    /// current registered reader. The original producer binding is immutable.
+    pub fn from_attached_capture(
+        capture: HistoryArchiveCapture,
+        id: Uuid,
+        principal: PrincipalIdentity,
+        state: HistoryArchiveRetrievalState,
+        permit: &HistoryArchiveExecutionPermit,
+        now: DateTime<Utc>,
+    ) -> Result<Self, StorageError> {
+        let epoch = permit.producer().parent().epoch();
+        if capture.id != id
+            || capture.principal != principal
+            || capture.fence != permit.application().fence()
+            || capture.execution.as_ref().is_none_or(|original| {
+                original.history != epoch.history() || original.generation != epoch.generation()
+            })
+            || permit
+                .execution_deadline()
+                .is_some_and(|deadline| now >= deadline)
+            || capture.archive.is_none()
+            || capture.authorization.is_none()
+            || capture.coverage != super::HistoryArchiveCoverageState::Complete
+        {
+            return Err(StorageError::unavailable(
+                "Original archive retrieval is unavailable",
+            ));
+        }
+        let state = if now >= capture.available_until {
+            HistoryArchiveRetrievalState::SourceExpired
+        } else {
+            state
+        };
+        Ok(Self { capture, state })
+    }
+    pub fn authorization(&self) -> &HistoryArchiveAuthorization {
+        self.capture
+            .authorization()
+            .expect("validated retrieval authorization")
+    }
+    pub const fn capture(&self) -> &HistoryArchiveCapture {
+        &self.capture
+    }
+    pub fn into_capture(self) -> HistoryArchiveCapture {
+        self.capture
+    }
+    pub const fn state(&self) -> HistoryArchiveRetrievalState {
+        self.state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::after_one_day(25, true)]
+    #[case::last_hour(47, true)]
+    #[case::actual_expiry(48, false)]
+    fn earliest_temporary_block_bounds_the_whole_read(#[case] hours: i64, #[case] readable: bool) {
+        let ready = DateTime::UNIX_EPOCH;
+        let now = ready + Duration::hours(hours);
+        let first = ready + Duration::hours(48);
+        let state = [None, Some(first + Duration::days(1)), Some(first)]
+            .into_iter()
+            .map(|until| {
+                let observation = until
+                    .map_or(HistoryArchiveRetrievalObservation::Direct, |until| {
+                        HistoryArchiveRetrievalObservation::Temporary { until }
+                    });
+                HistoryArchiveRetrievalState::from_observation(Some(observation), false, now)
+            })
+            .reduce(HistoryArchiveRetrievalState::combine)
+            .unwrap();
+        let expected = if readable {
+            HistoryArchiveRetrievalState::Readable { until: Some(first) }
+        } else {
+            HistoryArchiveRetrievalState::TemporaryCopyExpired
+        };
+        assert_eq!(state, expected);
+    }
+}

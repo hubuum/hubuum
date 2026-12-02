@@ -1256,6 +1256,49 @@ rollback coverage.
 
 ## History lifecycle policy capability (unreleased)
 
+SDK 0.20 adapters implement `HistoryArchiveStorage::reserve_history_archive_retrieval`.
+Commit the physical attempt, its byte reservation and the consumer attachment
+atomically under the original capture and execution fence. Only the first caller
+receives dispatch authority. Repeating a committed call returns the retained ID.
+A changed ticket for the same version or a changed binding at the same capture
+ordinal must fail. Preserve the physical obligation across task removal and
+logical application replacement. The PostgreSQL migration keeps these records
+in the protected control schema. Apply migrations and reconcile runtime grants
+before deploying matching workers.
+
+`HistoryArchiveStorage::withdraw_history_archive_retrieval` detaches all block
+subscriptions for the principal's capture. Fence later attachments to that
+capture, including a late worker admission after withdrawal. Retrying withdrawal
+succeeds. Reclaiming an expired capture also releases its consumer slots.
+Preserve each physical attempt and its byte charge even after the last consumer
+leaves. A later eligible capture can join the outstanding attempt.
+
+`HistoryArchiveStorage::claim_history_archive_retrieval_poll` leases one due
+physical attempt to a currently admitted archive worker, including after the
+submitting session or the last consumer has gone. Order by due time and attempt
+UUID, skip leased work, and check the current application and deletion fence.
+Each claim has a fresh private nonce, a two-minute lease and a lifetime budget
+of 672 claims per attempt. An abandoned lease consumes one claim.
+
+`HistoryArchiveStorage::record_history_archive_retrieval_observation` rechecks
+the same worker, fence, nonce, unexpired lease and complete stored binding.
+Persist the adapter's observation time and the provider's actual temporary-copy
+deadline. Schedule the next check at that deadline for readable temporary copies,
+or fifteen minutes after an archived, restoring or unavailable response. A
+directly readable, missing or corrupt block ends polling. Exhausting the poll
+budget retains the physical obligation for reconciliation. Every consumer read
+still requires its own authorization and manifest verification.
+
+`HistoryArchiveStorage::resume_history_archive_retrieval` accepts a capture UUID
+and the original principal under a newly admitted reader. Require an active
+subscription, the original application and history fences, and an available
+source. Aggregate the consumer's attached blocks and preserve the earliest
+temporary deadline. Withdrawn and foreign captures have the same absent
+outcome. Reserve each resumed read against the original 64-MiB cumulative
+budget. A stored readiness observation grants no access to a payload. The
+application checks current and historical authorization and verifies the pinned
+segment before returning a row.
+
 `HistoryLifecycleStorage` is a required operational capability. Complete adapters
 must implement `admit_history_archive_execution`, `admit_history_publication`, `settle_history_publication`,
 `admit_history_producer`, `settle_history_producer`, `register_history_runtime`,

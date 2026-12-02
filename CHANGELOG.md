@@ -22,6 +22,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   receipt access. Human administrators see the history policy actions, enforced
   review limits and archive configuration for the responding replica.
 
+- **Breaking storage SDK 0.20 change.** Complete adapters must implement
+  `reserve_history_archive_retrieval` and `withdraw_history_archive_retrieval`
+  to share one physical attempt across authorized consumers and detach each
+  consumer independently on withdrawal or capture expiry. Workers use
+  `claim_history_archive_retrieval_poll` and
+  `record_history_archive_retrieval_observation` to resume provider checks
+  after restart and retain the provider's temporary-copy deadline. Implement
+  `resume_history_archive_retrieval` so a newly authorized reader can reopen
+  an active subscription within its original read budget and source lifetime. Apply migration
+  `2026-12-02-000001_archive_retrieval` and refresh runtime grants before
+  deploying the matching server. Downgrade requires resolving outstanding
+  physical retrieval obligations. AWS cold retrieval remains disabled.
+
 - Unscoped runtime administrators can look up offline erasure receipts by
   intent UUID at `GET /api/v1/lifecycle-receipts/{receipt_uuid}`. The response
   reports independent recovery protection, declared copy obligations and
@@ -638,6 +651,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [0.7 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-06-to-07).
 
 ### Fixed
+
+- Version-pinned S3 artifact reads now reject a response whose object-version
+  header is missing or differs from the requested version. Readers also reject
+  a published S3 block index whose lengths or digests differ from the retained
+  manifest.
 
 - The single-host updater checks Caddy's published HTTP and HTTPS ports from
   the host before rolling a running deployment and before reporting success.

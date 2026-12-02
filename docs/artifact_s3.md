@@ -114,6 +114,9 @@ and exact EOF. S3 ETags and provider full/composite checksums are transport evid
 never application SHA-256 proof. Publication uses an ETag condition to fence abort
 and concurrent state changes. Readers require durable publication and the separately
 retained catalog digest, and use the shared verified-block reader.
+For each data block, the reader sends the recorded S3 version ID and checks
+the version in the response before consuming its body. Overwriting the same
+key leaves the original published block readable by its recorded version.
 
 ## Recovery and cleanup
 
@@ -161,6 +164,50 @@ Administrators can read `artifacts.cold_retrieval` from
 value for `HUBUUM_ARCHIVE_COLD_RETRIEVAL` or `--archive-cold-retrieval`.
 Selecting an AWS profile fails at startup, before workers or provider clients
 start. The deterministic server cases below remain part of the merge milestone.
+
+The adapter can inspect one published segment without requesting a restore.
+It checks the catalog manifest digest, block lengths and block digests before
+binding each ordinal to its exact provider key and version. A private ticket
+preserves that binding across restart. Reopening a ticket requires the same
+catalog reference and physical version. The ticket belongs in bounded internal
+storage because its encoding contains provider identifiers.
+
+For the candidate profile, a version-specific metadata read distinguishes
+directly readable Standard storage, archived Glacier data, an ongoing restore
+and a temporary copy with a provider deadline. A verified data read checks the
+recorded version, length and digest. The deadline limits provider access only.
+The task layer owns consumer authorization, admission and result lifetime.
+
+An authorized archive capture can reserve a block in the retrieval ledger.
+The first reservation records the private ticket and charges the block's
+manifest length. A second capture for the same physical version can join that
+attempt under its own principal. Withdrawing a capture releases its subscriptions
+and fences late attachments. Expiry also releases subscriptions when the server
+reclaims the capture. The physical attempt and byte charge survive the last
+withdrawal so a worker can reconcile a late provider response.
+
+A replacement worker can lease one due observation without the submitting
+login. It reopens the recorded publication and checks the saved version with
+`HeadObject`. The ledger stores the observed availability and the actual
+temporary-copy expiry. A two-minute lease fences late replies from a previous
+worker. Pending or unavailable versions become eligible for another check in
+fifteen minutes. Each physical attempt allows up to 672 claims, including
+abandoned claims. A temporary copy becomes due at its provider deadline.
+
+The candidate adapter consumes the first dispatch grant and compares its
+publication, ordinal, exact provider version, byte charge and ticket with the
+published block. It inspects the recorded version before requesting a restore.
+An archived Glacier block receives one signed Standard-tier request for two
+days. Automatic SDK retries are disabled for that request. A lost reply or
+server error returns a typed outcome requiring another observation. A successful
+reply or `RestoreAlreadyInProgress` triggers a fresh version-specific metadata
+read. The actual provider deadline comes from that read.
+
+The Rust fixture runs these exchanges against a local TLS responder after
+publishing the segment on pinned MinIO. It records the number of requests and
+the signed request's version, tier and requested duration. It also exercises a
+fresh client reopening the saved ticket after a lost reply. Live AWS qualification
+and the server's delayed-task acceptance remain open.
 
 ### Fixture and identity
 

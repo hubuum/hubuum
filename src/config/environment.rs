@@ -290,6 +290,7 @@ pub const APP_CONFIG_ENVIRONMENT: &[EnvironmentVariable] = &[
 /// Exact Hubuum variables resolved outside clap's `AppConfig` adapter.
 pub const PROCESS_ENVIRONMENT: &[EnvironmentVariable] = &[
     option!("HUBUUM_TEST_S3_ENDPOINT", Operations, metadata),
+    option!("HUBUUM_TEST_S3_RETRIEVAL_ENDPOINT", Operations, metadata),
     option!("HUBUUM_TEST_S3_CA", Operations, metadata),
     option!("HUBUUM_TEST_S3_CONTROL", Operations, metadata),
     option!("HUBUUM_CONTROL_CHECKPOINT_MEASURE", Operations),
@@ -964,6 +965,7 @@ pub const ENVIRONMENT_ADAPTER_PATHS: &[&str] = &[
     "crates/hubuum-storage-postgres/src/backend/history_lifecycle/accounting/qualification.rs",
     "crates/hubuum-scale-benchmark/src/lifecycle_process.rs",
     "crates/hubuum-artifacts/src/s3/tests.rs",
+    "crates/hubuum-artifacts/src/s3/tests/live_retrieval.rs",
     "crates/hubuum-artifacts/benches/s3_artifact_storage_criterion.rs",
 ];
 

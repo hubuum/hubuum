@@ -137,6 +137,9 @@ impl ArtifactManifest {
     pub fn block_count(&self) -> u32 {
         self.blocks.len() as u32
     }
+    pub fn block_length(&self, ordinal: u32) -> Option<u32> {
+        self.blocks.get(ordinal as usize).map(|block| block.length)
+    }
     /// Encoded payload plus its canonical manifest; excludes database page/WAL overhead.
     pub fn stored_bytes(&self) -> u64 {
         self.byte_size + self.encoded_len() as u64
@@ -235,6 +238,19 @@ impl ArtifactManifest {
             digest,
             blocks,
         })
+    }
+
+    /// Match a provider's ordered block index to the catalog-authenticated manifest.
+    /// A matching index still requires independent verification of the fetched bytes.
+    pub fn verify_block_index(
+        &self,
+        index: impl Iterator<Item = (u32, [u8; 32])>,
+    ) -> ArtifactResult<()> {
+        if self.blocks.iter().map(|b| (b.length, b.digest)).eq(index) {
+            Ok(())
+        } else {
+            Err(corrupt("Artifact block index differs from the manifest"))
+        }
     }
 
     pub fn verify_block(&self, ordinal: u32, bytes: &[u8]) -> ArtifactResult<()> {
