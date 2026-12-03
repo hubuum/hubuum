@@ -2115,16 +2115,23 @@ mod tests {
     }
 
     #[rstest]
-    #[case::complete(true, false, &[], true)]
-    #[case::requires_bytes(false, false, &[], false)]
-    #[case::conflicting_status(true, true, &[], false)]
-    #[case::retire_without_store(true, false, &["--retire-archive-segment", "2d2dccad-68bd-4ba1-b2cd-910d6cfed180"], false)]
-    #[case::retire_copy(true, false, &["--retire-archive-segment", "2d2dccad-68bd-4ba1-b2cd-910d6cfed180", "--history-archive-filesystem", "f92b92b2-db30-4501-9678-a14b9780a12f=/provider"], true)]
-    #[case::nil_copy(true, false, &["--retire-archive-segment", "00000000-0000-0000-0000-000000000000", "--history-archive-filesystem", "f92b92b2-db30-4501-9678-a14b9780a12f=/provider"], false)]
+    #[case::complete(true, false, None, false, true)]
+    #[case::requires_bytes(false, false, None, false, false)]
+    #[case::conflicting_status(true, true, None, false, false)]
+    #[case::retire_without_store(
+        true,
+        false,
+        Some("2d2dccad-68bd-4ba1-b2cd-910d6cfed180"),
+        false,
+        false
+    )]
+    #[case::retire_copy(true, false, Some("2d2dccad-68bd-4ba1-b2cd-910d6cfed180"), true, true)]
+    #[case::nil_copy(true, false, Some("00000000-0000-0000-0000-000000000000"), true, false)]
     fn archive_catalog_withdrawal_requires_explicit_offline_scope(
         #[case] include_budget: bool,
         #[case] status: bool,
-        #[case] retirement_args: &[&str],
+        #[case] copy: Option<&str>,
+        #[case] include_store: bool,
         #[case] valid: bool,
     ) {
         let mut args = vec![
@@ -2146,8 +2153,18 @@ mod tests {
         if status {
             args.extend(["--control-status", "/repo"]);
         }
-        args.extend_from_slice(retirement_args);
-        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+        if let Some(copy) = copy {
+            args.extend(["--retire-archive-segment", copy]);
+        }
+        let filesystem = format!(
+            "f92b92b2-db30-4501-9678-a14b9780a12f={}",
+            std::env::temp_dir().join("provider").display()
+        );
+        if include_store {
+            args.extend(["--history-archive-filesystem", &filesystem]);
+        }
+        let parsed = AdminCli::try_parse_from(args);
+        assert_eq!(parsed.is_ok(), valid, "{:?}", parsed.err());
     }
 
     fn history_cleanup_arguments() -> Vec<String> {
