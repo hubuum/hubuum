@@ -10,6 +10,7 @@ mod collections;
 #[doc(hidden)]
 pub mod computed_fields;
 pub(crate) mod computed_objects;
+pub(crate) mod delegated_access;
 pub(crate) mod event_administration;
 pub(crate) mod groups;
 pub(crate) mod history;

@@ -3367,6 +3367,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -3432,6 +3435,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -3498,6 +3504,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -3577,6 +3586,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -3675,6 +3687,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -3898,6 +3913,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -4067,6 +4085,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -4171,6 +4192,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -4265,6 +4289,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -4353,6 +4380,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -4468,6 +4498,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -4636,6 +4669,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -4713,6 +4749,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -4870,6 +4909,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -5009,6 +5051,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -5129,6 +5174,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -5259,6 +5307,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -5327,6 +5378,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -5457,6 +5511,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -5524,6 +5581,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -5594,6 +5654,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -5683,6 +5746,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -5853,6 +5919,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -5938,6 +6007,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -7333,6 +7405,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -7719,6 +7794,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -7878,6 +7956,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -8019,6 +8100,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -8140,6 +8224,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -8700,6 +8787,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -8769,6 +8859,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -8900,6 +8993,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -8987,6 +9083,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -9349,6 +9448,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -9439,6 +9541,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -10892,6 +10997,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -11007,6 +11115,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -11107,6 +11218,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -11193,6 +11307,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -11273,6 +11390,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -11380,6 +11500,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -11550,6 +11673,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -12806,6 +12932,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -12946,6 +13075,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -13016,6 +13148,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       },
@@ -13113,6 +13248,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -13175,6 +13313,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -13237,6 +13378,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -14813,6 +14957,9 @@
         "security": [
           {
             "bearer_auth": []
+          },
+          {
+            "delegated_keycloak": []
           }
         ]
       }
@@ -29519,6 +29666,26 @@
         },
         "additionalProperties": false
       },
+      "DelegatedBearerPolicy": {
+        "type": "object",
+        "description": "Opt-in Keycloak resource-server policy for existing OIDC humans.",
+        "required": [
+          "audience",
+          "allowed_client_ids"
+        ],
+        "properties": {
+          "allowed_client_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audience": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "DiscoveredField": {
         "type": "object",
         "required": [
@@ -37254,6 +37421,16 @@
           },
           "client_id": {
             "type": "string"
+          },
+          "delegated_bearer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DelegatedBearerPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "issuer": {
             "$ref": "#/components/schemas/AuthenticationEndpoint"
@@ -45415,6 +45592,12 @@
       "bearer_auth": {
         "type": "http",
         "scheme": "bearer"
+      },
+      "delegated_keycloak": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Keycloak user access token for this API and an allowed calling client. Requires an enabled delegated bearer policy."
       },
       "interaction_secret": {
         "type": "apiKey",

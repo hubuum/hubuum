@@ -5,7 +5,7 @@ use crate::services::authorization_resources::object_graph_class_relations;
     get,
     path = "/api/v1/classes/{class_id}/objects/{object_id}/related/objects",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID"),
         ("object_id" = i32, Path, description = "Object ID"),
@@ -24,7 +24,7 @@ use crate::services::authorization_resources::object_graph_class_relations;
 #[get("/{class_id}/objects/{object_id}/related/objects/")]
 async fn get_related_objects(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumObjectID)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -41,7 +41,7 @@ async fn get_related_objects(
     path = "/api/v1/classes/by-name/{class_name}/objects/by-name/{object_name}/related/objects",
     tag = "classes",
     summary = "Get related objects by class and object name",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_name" = String, Path, description = "Globally unique class name"),
         ("object_name" = String, Path, description = "Object name, unique within the class"),
@@ -58,7 +58,7 @@ async fn get_related_objects(
 #[get("/by-name/{class_name}/objects/by-name/{object_name}/related/objects")]
 async fn get_related_objects_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(String, String)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -72,7 +72,7 @@ async fn get_related_objects_by_name(
 
 async fn read_related_objects(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     target: ResolvedObjectTarget,
     req: HttpRequest,
 ) -> Result<ApiResponse<Vec<HubuumObjectWithPath>>, ApiError> {
@@ -135,7 +135,7 @@ async fn read_related_objects(
     get,
     path = "/api/v1/classes/{class_id}/objects/{object_id}/related/relations",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID"),
         ("object_id" = i32, Path, description = "Object ID")
@@ -152,7 +152,7 @@ async fn read_related_objects(
 #[get("/{class_id}/objects/{object_id}/related/relations/")]
 async fn get_related_object_relations(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumObjectID)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -169,7 +169,7 @@ async fn get_related_object_relations(
     path = "/api/v1/classes/by-name/{class_name}/objects/by-name/{object_name}/related/relations",
     tag = "classes",
     summary = "Get related object relations by class and object name",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_name" = String, Path, description = "Globally unique class name"),
         ("object_name" = String, Path, description = "Object name, unique within the class")
@@ -184,7 +184,7 @@ async fn get_related_object_relations(
 #[get("/by-name/{class_name}/objects/by-name/{object_name}/related/relations")]
 async fn get_related_object_relations_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(String, String)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -198,7 +198,7 @@ async fn get_related_object_relations_by_name(
 
 async fn read_related_object_relations(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     target: ResolvedObjectTarget,
     req: HttpRequest,
 ) -> Result<ApiResponse<Vec<HubuumObjectRelation>>, ApiError> {
@@ -277,7 +277,7 @@ async fn read_related_object_relations(
     path = "/api/v1/classes/{class_id}/objects/{object_id}/related/graph",
     tag = "classes",
     description = "Returns the complete bounded neighborhood graph as one response. This endpoint is not paginated: limit is a maximum related-node safety bound, include_total has no effect, and X-Total-Count is not returned.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID"),
         ("object_id" = i32, Path, description = "Object ID")
@@ -294,7 +294,7 @@ async fn read_related_object_relations(
 #[get("/{class_id}/objects/{object_id}/related/graph/")]
 async fn get_related_object_graph(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumObjectID)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -312,7 +312,7 @@ async fn get_related_object_graph(
     tag = "classes",
     summary = "Get the related-object graph by class and object name",
     description = "Returns the complete bounded neighborhood graph as one response. This endpoint is not paginated: limit is a maximum related-node safety bound, include_total has no effect, and X-Total-Count is not returned.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_name" = String, Path, description = "Globally unique class name"),
         ("object_name" = String, Path, description = "Object name, unique within the class")
@@ -327,7 +327,7 @@ async fn get_related_object_graph(
 #[get("/by-name/{class_name}/objects/by-name/{object_name}/related/graph")]
 async fn get_related_object_graph_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(String, String)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -341,7 +341,7 @@ async fn get_related_object_graph_by_name(
 
 async fn read_related_object_graph(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     target: ResolvedObjectTarget,
     req: HttpRequest,
 ) -> Result<ApiResponse<RelatedObjectGraph>, ApiError> {
@@ -400,7 +400,7 @@ async fn read_related_object_graph(
     get,
     path = "/api/v1/classes/{class_id}/{from_object_id}/relations/{to_class_id}/{to_object_id}",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Source class ID"),
         ("from_object_id" = i32, Path, description = "Source object ID"),
@@ -416,7 +416,7 @@ async fn read_related_object_graph(
 #[get("/{class_id}/{from_object_id}/relations/{to_class_id}/{to_object_id}")]
 async fn get_object_relation_from_class_and_objects(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumObjectID, HubuumClassID, HubuumObjectID)>,
 ) -> Result<impl Responder, ApiError> {
     let user = &requestor.principal;
@@ -462,7 +462,7 @@ async fn get_object_relation_from_class_and_objects(
     delete,
     path = "/api/v1/classes/{class_id}/{from_object_id}/relations/{to_class_id}/{to_object_id}",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Source class ID"),
         ("from_object_id" = i32, Path, description = "Source object ID"),
@@ -478,7 +478,7 @@ async fn get_object_relation_from_class_and_objects(
 #[delete("/{class_id}/{from_object_id}/relations/{to_class_id}/{to_object_id}")]
 async fn delete_object_relation(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumObjectID, HubuumClassID, HubuumObjectID)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -547,7 +547,7 @@ async fn delete_object_relation(
     post,
     path = "/api/v1/classes/{class_id}/{from_object_id}/relations/{to_class_id}/{to_object_id}",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Source class ID"),
         ("from_object_id" = i32, Path, description = "Source object ID"),
@@ -565,7 +565,7 @@ async fn delete_object_relation(
 #[post("/{class_id}/{from_object_id}/relations/{to_class_id}/{to_object_id}")]
 async fn create_object_relation(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumObjectID, HubuumClassID, HubuumObjectID)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {

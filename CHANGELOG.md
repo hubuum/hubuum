@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Keycloak webapps can send user access tokens to supported catalog operations.
+  Configure the provider's optional `delegated_bearer` audience and calling
+  clients, then sign the user into the same Hubuum provider. Hubuum applies
+  local authorization and records the human actor in history.
+
 - OIDC providers can opt in to ML-DSA-44, ML-DSA-65 and ML-DSA-87 ID-token
   signatures for login and refresh. Upgrade all replicas and administrator
   clients before selecting a new algorithm. The qualified stock Keycloak

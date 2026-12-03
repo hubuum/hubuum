@@ -218,6 +218,15 @@ class Fixture:
                 "groups": ["/engineering", "/authenticated"], "credentials": [{"type": "password", "value": self.password,
                                                                "temporary": False}]}],
         }
+        realm["clients"].append({
+            "clientId": "catalog-webapp", "protocol": "openid-connect", "enabled": True,
+            "publicClient": True, "standardFlowEnabled": True, "serviceAccountsEnabled": False,
+            "directAccessGrantsEnabled": False, "implicitFlowEnabled": False,
+            "redirectUris": [self.origin + "/fixture-webapp"], "attributes": {"pkce.code.challenge.method": "S256"},
+            "protocolMappers": [{"name": "Hubuum API audience", "protocol": "openid-connect",
+                "protocolMapper": "oidc-audience-mapper", "config": {"included.custom.audience": "catalog-api",
+                    "id.token.claim": "false", "access.token.claim": "true"}}],
+        })
         realm["users"].append({"username": "logout", "enabled": True, "emailVerified": True,
             "email": "logout@example.invalid", "firstName": "Logout", "lastName": "Fixture", "groups": ["/engineering"],
             "credentials": [{"type": "password", "value": self.password, "temporary": False}]})
@@ -421,6 +430,39 @@ class Fixture:
         (self.evidence / "failure.json").write_text(json.dumps(report, indent=2) + "\n")
         print(f"FAIL {self.stage} ({type(error).__name__})", flush=True)
 
+    def delegated_catalog(self, browser):
+        """Use the user's existing Keycloak browser session from an independent PKCE client."""
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        state = secrets.token_urlsafe(24)
+        callback = self.origin + "/fixture-webapp"
+        query = urllib.parse.urlencode({"client_id": "catalog-webapp", "response_type": "code",
+            "redirect_uri": callback, "scope": "openid", "state": state, "code_challenge": challenge,
+            "code_challenge_method": "S256", "prompt": "none"})
+        redirect, _, _ = browser.follow(self.issuer + "/protocol/openid-connect/auth?" + query, stop_origin=self.origin)
+        response = urllib.parse.parse_qs(urllib.parse.urlsplit(redirect).query)
+        assert redirect.split("?")[0] == callback and response.get("state") == [state] and "code" in response
+        status, _, raw = browser.request(self.issuer + "/protocol/openid-connect/token",
+            {"grant_type": "authorization_code", "client_id": "catalog-webapp", "redirect_uri": callback,
+             "code_verifier": verifier, "code": response["code"][0]}, form=True)
+        assert status == 200, "Delegating webapp could not exchange its code"
+        tokens = json.loads(raw)
+        access = tokens["access_token"]
+        group = int(self.sql("SELECT id FROM groups WHERE external_key='/engineering' AND managed_by='oidc'"))
+        collection = self.api("/api/v1/collections", {"name": "delegated-catalog", "description": "original",
+                              "group_id": group}, token=self.admin)
+        path = "/api/v1/collections/" + str(collection["id"])
+        status, headers, _ = browser.request(self.origin + path, headers={"Authorization": "Bearer " + access})
+        assert status == 200, "Delegated webapp could not read its user's collection"
+        status, _, _ = browser.request(self.origin + path, {"description": "delegated edit"}, method="PATCH",
+            headers={"Authorization": "Bearer " + access, "If-Match": headers["ETag"]})
+        assert status == 202, "Delegated webapp could not update its user's collection"
+        actor = self.sql("SELECT actor_id FROM collections_history WHERE description='delegated edit' ORDER BY history_id DESC LIMIT 1")
+        assert actor and actor == self.sql("SELECT id FROM principals WHERE name='alice' AND provider_managed")
+        self.api(path, token=tokens["id_token"], expected=(401,))
+        self.api("/api/v1/iam/me", token=access, expected=(403,))
+        self.passed("dedicated webapp access token uses local permissions and records Alice as the catalog actor")
+
     def qualify(self):
         definition = {"issuer": self.issuer, "client_id": "hubuum", "client_authentication": "client_secret_basic",
             "scopes": ["openid", "profile", "email"], "signing_algorithms": ["RS256", "ML-DSA-65"], "retain_refresh_tokens": True,
@@ -442,6 +484,7 @@ class Fixture:
             token=self.admin, expected=(503,))
         assert refusal["reason"] == "provider_unavailable", "Expected discovery to require a usable realm key"
         self.passed("candidate discovery rejects advertised signing algorithms without a verification key")
+        definition["delegated_bearer"] = {"audience": "catalog-api", "allowed_client_ids": ["catalog-webapp"]}
         candidate = self.api("/api/v1/admin/runtime-settings/security-candidates",
             {"group": "authentication", "expected_revision": 1, "providers": [self.provider_definition]}, token=self.admin)
         self.provider_id = candidate["providers"][0]["provider_id"]
@@ -466,6 +509,7 @@ class Fixture:
         self.session = self.complete(interaction)
         assert self.session["access_token"] and prompted
         self.passed("local CLI polling and one-use callback")
+        self.delegated_catalog(browser)
         interaction = self.begin()
         self.authorize(interaction)
         assert self.complete(interaction)["access_token"]
