@@ -160,6 +160,17 @@
           "tasks_wait_shape"
         ]
       }
+    },
+    {
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-03-000001_archive_source_retirement/up.sql",
+      "sha256": "9512afa9bcf89469cc1b24459e0faf8173a68f71733bb862269de0ccfc3ecd0e",
+      "reason": "Waiting warm movements now retain the start of their wait under the same token as the original task. Earlier workers do not recognize this use of the archive wait clock. The replacement preserves the original capture and checkpoint requirements for cold archive queries. Installing it backfills existing warm waits and validates the constraint before writers resume.",
+      "upgrade_action": "Stop API, worker and recovery processes, back up PostgreSQL and its matching recovery state, apply the migration and reconcile runtime grants before starting matching binaries. Roll forward after a confirmed hot-source retirement. See docs/history_retention.md.",
+      "drop_constraints": {
+        "public.tasks": [
+          "archive_wait_original_capture"
+        ]
+      }
     }
   ]
 }

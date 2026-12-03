@@ -14,9 +14,11 @@ use diesel::sql_types::{
 use diesel::{OptionalExtension, QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId, TaskIdentity};
+use hubuum_storage_core::HistoryWarmArchiveReadback;
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveRetiredPrimary,
-    HistoryArchiveRetiredSource, HistoryArchiveSubmissionKey, HistoryWarmArchiveTask,
+    HistoryArchiveRetiredSource, HistoryArchiveSettledPublication, HistoryArchiveSubmissionKey,
+    HistoryWarmArchiveTask,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -747,6 +749,69 @@ impl HistoryArchiveStorage for PostgresStorage {
             })
             .await
             .map_err(Into::into)
+    }
+
+    async fn review_warm_archive_retirement(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveSettledPublication>, StorageError> {
+        self.require_archive_owner(permit)?;
+        let lease = permit.execution_scope().task_lease().ok_or_else(|| {
+            StorageError::conflict("Warm archive retirement requires a task lease")
+        })?;
+        let token = Uuid::parse_str(lease.token().adapter_value())
+            .map_err(|_| StorageError::conflict("Invalid archive worker lease"))?;
+        self.runtime().with_history_archive_connection(permit, async |connection| {
+            #[derive(QueryableByName)]
+            struct Publication {
+                #[diesel(sql_type=Nullable<Text>)]
+                material: Option<String>,
+            }
+            let row = fenced!(
+                sql_query("SELECT public.hubuum_history_warm_retirement_publication($1,$2,$3,$4,$5,$6)::text AS material")
+                    .bind::<Integer, _>(lease.task_id().id())
+                    .bind::<SqlUuid, _>(token),
+                permit.application()
+            ).get_result::<Publication>(connection).await?;
+            row.material.as_deref().map(decode).transpose()
+        }).await.map_err(Into::into)
+    }
+
+    async fn retire_warm_archive_source(
+        &self,
+        readback: &HistoryWarmArchiveReadback,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        self.require_archive_owner(permit)?;
+        let lease = permit.execution_scope().task_lease().ok_or_else(|| {
+            StorageError::conflict("Warm archive retirement requires a task lease")
+        })?;
+        let token = Uuid::parse_str(lease.token().adapter_value())
+            .map_err(|_| StorageError::conflict("Invalid archive worker lease"))?;
+        let target = readback.publication().manifest().identity();
+        self.runtime().with_history_archive_transaction(permit, async |connection| {
+            require_archive_task_lease(connection, Some(lease)).await?;
+            let snapshot = crate::backend::capture_history_lifecycle_on(connection).await?;
+            let candidate = warm_candidate_on(connection, target).await?;
+            let catalog = catalog::load(connection, target.resource(), true, permit.application()).await?;
+            let selection = HistoryArchiveSelection::new(StorageBackupHistorySection::CollectionHistory,
+                target.resource(), HistoryArchivePoint::Exact { version: target.version() });
+            let HistoryArchiveInput::Available(row) = hot_on(connection, &selection, None).await? else {
+                return Err(PostgresStorageError::conflict("Closed archive source is unavailable"));
+            };
+            let projection = readback.review_source(&row, &catalog, &snapshot, &candidate)?;
+            let canonical = history_archive_encoded_bytes(&row, HISTORY_ARCHIVE_ROW_BYTES)?;
+            let result = fenced!(sql_query("SELECT public.hubuum_history_retire_warm_source($1,$2,$3,$4,$5,$6,$7,$8,$9) AS allowed")
+                .bind::<Integer,_>(lease.task_id().id()).bind::<SqlUuid,_>(token), permit.application())
+                .bind::<Binary,_>(readback.provider_response().as_slice())
+                .bind::<Binary,_>(canonical)
+                .bind::<Jsonb,_>(json(&projection, 8192)?)
+                .get_result::<Allowed>(connection).await?;
+            if !result.allowed {
+                return Err(PostgresStorageError::conflict("Warm archive removal evidence changed"));
+            }
+            Ok(())
+        }).await.map_err(Into::into)
     }
 
     async fn admit_history_archive_task(

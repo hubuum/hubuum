@@ -1482,6 +1482,21 @@ pub trait HistoryArchiveStorage: Send + Sync {
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<HistoryArchiveTaskReview, StorageError>;
 
+    /// Return the leased task's settled publication once pre-handoff readers have drained.
+    /// Verification of retained provider bytes takes place after this short read.
+    async fn review_warm_archive_retirement(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveSettledPublication>, StorageError>;
+
+    /// Revalidate the leased publication, retention authority and exact hot source,
+    /// then atomically retire the source and retain its read projection and receipt.
+    async fn retire_warm_archive_source(
+        &self,
+        readback: &HistoryWarmArchiveReadback,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError>;
+
     /// Resolve submission retries before creating any capture. Commit the new
     /// task, original source pin and its reservation in the same transaction.
     async fn admit_history_archive_task(
@@ -1660,6 +1675,7 @@ pub use movement_admission::{HistoryLifecycleQueuePayload, HistoryWarmArchiveSub
 mod retirement;
 pub use retirement::{
     HistoryArchiveRetiredPrimary, HistoryArchiveRetiredSource, HistoryArchiveSourceReceipt,
+    HistoryWarmArchiveReadback,
 };
 
 mod receipt;

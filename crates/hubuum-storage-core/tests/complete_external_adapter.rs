@@ -2846,6 +2846,21 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         fixture_result()
     }
 
+    async fn review_warm_archive_retirement(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<hubuum_storage_core::HistoryArchiveSettledPublication>, StorageError> {
+        fixture_result()
+    }
+
+    async fn retire_warm_archive_source(
+        &self,
+        readback: &hubuum_storage_core::HistoryWarmArchiveReadback,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        fixture_result()
+    }
+
     async fn admit_history_archive_task(
         &self,
         admission: hubuum_storage_core::HistoryArchiveTaskAdmission,

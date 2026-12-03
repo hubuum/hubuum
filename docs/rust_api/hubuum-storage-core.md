@@ -360,7 +360,10 @@ history publication, enforce current exact-version eligibility, and coalesce
 both initiators in one capacity transaction. Claims advertise the filesystem
 destination configured on the worker. Pass the task's persisted execution
 deadline to `HistoryArchiveCaptureRequest::authorize_movement` when capturing
-a warm version.
+a warm version. Implement `review_warm_archive_retirement` to return
+`HistoryArchiveSettledPublication` for its leased assignment.
+`retire_warm_archive_source` consumes evidence from a verified
+`HistoryWarmArchiveReadback` and commits the physical removal and receipt together.
 
 The unreleased 0.20 contract also requires `submit_history_expiry_task`,
 `process_history_expiry_task` and `recover_history_expiry_task`. Shared admission

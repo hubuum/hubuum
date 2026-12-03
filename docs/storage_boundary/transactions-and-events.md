@@ -674,6 +674,14 @@ under the resource lock. The durable receipt and the release of the original
 parent, child, capture pin and reservation commit together. A retry can confirm
 that receipt using the original ownership and intent commitments.
 
+Under a replacement worker lease, `HistoryArchiveStorage::review_warm_archive_retirement`
+reads the original assignment and waits for readers admitted through the handoff.
+The worker verifies the retained file after the transaction ends.
+`HistoryArchiveStorage::retire_warm_archive_source` then rechecks the lease,
+source, governing policy, catalog member and original issuer response. The
+transaction removes the exact hot version and records its archive authorization
+and removal receipt together. Completion counts this receipt on the original task.
+
 During isolated offline recovery, `HistoryArchiveStorage::load_history_archive_cleanup`
 reads the original claim, pinned capture and target version’s copy history under
 the quarantined application fence. A matching physical identity keeps the claim

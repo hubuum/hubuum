@@ -310,28 +310,12 @@ async fn execute_warm(
     )
     .await?;
     if task.lease().retired_warm_source() == Some(work.sample().target()) {
-        let summary = "Verified archive retained and its closed hot source removed";
-        let finished = crate::tasks::history::retry_control(&storage, || async {
-            complete_task(
-                context,
-                task,
-                TaskStateChange::new(
-                    TaskStatus::Succeeded,
-                    TaskResultCounts::from_outcomes(1, 0)?,
-                )
-                .summary(summary),
-                NewTaskEventRecord {
-                    event_type: "succeeded".into(),
-                    message: summary.into(),
-                    data: None,
-                },
-                StorageTaskCompletionPayload::HistoryExpiry,
-            )
-            .await
-        })
-        .await?;
-        return TaskStatus::from_db(&finished.status);
+        return complete_warm_retirement(context, task).await;
     }
+    #[cfg(unix)]
+    let run = task
+        .identity
+        .ok_or_else(|| ApiError::Conflict("Warm archive task identity is unresolved".into()))?;
     let published = work.publication_checkpoint()?;
     if let Some(current) = &task.checkpoint {
         if current != &published {
@@ -339,17 +323,25 @@ async fn execute_warm(
                 "Warm archive task has an unrelated checkpoint".into(),
             ));
         }
+        #[cfg(unix)]
+        match context
+            .history_archive_readers()
+            .retire_selected(&storage, work, run)
+            .await
+        {
+            Ok(true) => return complete_warm_retirement(context, task).await,
+            Ok(false) => {}
+            Err(error) => {
+                // A lost commit response may leave a physical receipt. The next
+                // lease checks it before starting another retirement attempt.
+                tracing::warn!(message = "Warm archive retirement will be rechecked", task_id = task.id, error = %error);
+            }
+        }
     } else {
         #[cfg(unix)]
         context
             .history_archive_readers()
-            .publish_selected(
-                &storage,
-                work,
-                task.identity.ok_or_else(|| {
-                    ApiError::Conflict("Warm archive task identity is unresolved".into())
-                })?,
-            )
+            .publish_selected(&storage, work, run)
             .await?;
         #[cfg(not(unix))]
         return Err(ApiError::ServiceUnavailable(
@@ -366,6 +358,34 @@ async fn execute_warm(
         Ok(TaskStatus::Waiting)
     })
     .await
+}
+
+async fn complete_warm_retirement(
+    context: &AppContext,
+    task: &ClaimedTask,
+) -> Result<TaskStatus, ApiError> {
+    let storage = storage_handle(context);
+    let summary = "Verified archive retained and its closed hot source removed";
+    let finished = crate::tasks::history::retry_control(&storage, || async {
+        complete_task(
+            context,
+            task,
+            TaskStateChange::new(
+                TaskStatus::Succeeded,
+                TaskResultCounts::from_outcomes(1, 0)?,
+            )
+            .summary(summary),
+            NewTaskEventRecord {
+                event_type: "succeeded".into(),
+                message: summary.into(),
+                data: None,
+            },
+            StorageTaskCompletionPayload::HistoryExpiry,
+        )
+        .await
+    })
+    .await?;
+    TaskStatus::from_db(&finished.status)
 }
 
 /// Membership is immutable and independently protected before the first copy.

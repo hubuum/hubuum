@@ -15,7 +15,10 @@ ALTER TABLE public.tasks ADD CONSTRAINT archive_wait_original_capture CHECK (
 ) NOT VALID;
 ALTER TABLE public.tasks VALIDATE CONSTRAINT archive_wait_original_capture;
 
+
+DROP FUNCTION public.hubuum_history_retire_warm_source(integer,uuid,uuid,uuid,uuid,bigint,bytea,bytea,jsonb);
 DROP FUNCTION public.hubuum_history_warm_source_retired(integer,uuid);
+DROP FUNCTION public.hubuum_history_warm_retirement_publication(integer,uuid,uuid,uuid,uuid,bigint);
 DROP TRIGGER guard_archive_retirement_window ON hubuum_control.history_archive_retired_sources;
 DROP FUNCTION hubuum_control.guard_archive_retirement_window();
 DROP TRIGGER stamp_archive_reader_cutoff ON hubuum_control.history_archive_reconciled_handoffs;

@@ -122,11 +122,23 @@ deadline can confirm the publication but grants no further execution time.
 A resumed worker with the original checkpoint skips file creation. Expiry and retained
 batch recovery continue to use their original version 1 and 2 payloads.
 
+After the earlier readers drain, the leased worker opens the original file at
+the assigned destination, verifies its contents and checks the filesystem
+issuer's response against the handoff. It then rechecks the policy, catalog,
+dependencies and exact hot row in the removal transaction. A failed readback
+leaves the hot row available for a later attempt.
+
 When PostgreSQL has already confirmed physical removal, each new worker lease
 checks the receipt for the assigned version. The original publication checkpoint
 allows another worker to reclaim the task if the current worker stops. Completion
 rechecks the task, policy, version, removal receipt and absence of the hot row
 before recording one success.
+
+During the coordinated offline upgrade, stop API, worker and recovery processes
+and back up PostgreSQL and its matching recovery state. Apply the source
+retirement migration and reconcile runtime grants before starting matching
+binaries. Existing warm waits take their initial wait time from the last task
+update. Roll forward after a confirmed removal.
 
 A worker with the assigned filesystem revisits the oldest movement that has
 waited at least 30 seconds. It wakes at most one movement per poll. The wait

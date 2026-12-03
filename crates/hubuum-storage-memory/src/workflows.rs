@@ -585,6 +585,14 @@ impl TaskExecutionStorage for MemoryStorage {
         };
         let task_id = selection.id();
         let continuation = state.history_archive.claim_continuation(&state, task_id)?;
+        let effective_checkpoint = continuation
+            .as_ref()
+            .map(|(checkpoint, _)| checkpoint)
+            .or(state.tasks[&task_id.id()].checkpoint.as_ref());
+        let retired =
+            state
+                .history_archive
+                .retired_task_source(&state, task_id, effective_checkpoint)?;
         // A restored checkpoint also consumes resident capacity. The claim,
         // deadline and scheduling turn must roll back together if it cannot fit.
         let mut guard = state;
@@ -625,6 +633,10 @@ impl TaskExecutionStorage for MemoryStorage {
             .assign_worker(request.worker(), task_id, claim_token.clone());
         let lease = StorageTaskLease::new(task_id, StorageTaskClaimToken::new(claim_token))
             .with_execution_fence(fence);
+        let lease = match retired {
+            Some(source) => lease.with_retired_warm_source(source),
+            None => lease,
+        };
         state.append_task_event_record(
             task_id,
             StorageTaskEventInput::new(
@@ -915,19 +927,38 @@ impl TaskExecutionStorage for MemoryStorage {
             let evidence = state
                 .logical_identities
                 .record(StorageIdentityTarget::Task(lease.task_id()))?;
-            let checkpoint =
-                HistoryExpiryTaskCheckpoint::from_task(&stored.projection()?, &evidence)
+            let projected = stored.projection()?;
+            let removed = if hubuum_storage_core::HistoryWarmArchiveTask::from_task(
+                &projected, &evidence,
+            )?
+            .is_some()
+            {
+                if state
+                    .history_archive
+                    .retired_task_source(&state, lease.task_id(), projected.checkpoint())?
+                    .is_none()
+                {
+                    return Err(StorageError::conflict(
+                        "Warm archive task lacks its exact source removal receipt",
+                    ));
+                }
+                1
+            } else {
+                let checkpoint = HistoryExpiryTaskCheckpoint::from_task(&projected, &evidence)
                     .map_err(invalid_contract_value)?;
-            checkpoint
-                .validate_completion(&state.history_lifecycle_snapshot()?)
-                .map_err(invalid_contract_value)?;
-            if status.as_status() != StorageTaskStatus::Succeeded || !checkpoint.finished() {
-                return Err(StorageError::invalid_input(
-                    "History expiry task cannot complete while its admitted batch remains pending",
-                ));
-            }
-            if counts.processed() != checkpoint.removed_count() as i32
-                || counts.succeeded() != checkpoint.removed_count() as i32
+                checkpoint
+                    .validate_completion(&state.history_lifecycle_snapshot()?)
+                    .map_err(invalid_contract_value)?;
+                if !checkpoint.finished() {
+                    return Err(StorageError::invalid_input(
+                        "History expiry task cannot complete while its admitted batch remains pending",
+                    ));
+                }
+                checkpoint.removed_count() as i32
+            };
+            if status.as_status() != StorageTaskStatus::Succeeded
+                || counts.processed() != removed
+                || counts.succeeded() != removed
                 || counts.failed() != 0
             {
                 return Err(StorageError::invalid_input(

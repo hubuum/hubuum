@@ -105,10 +105,7 @@ pub(super) async fn check_worker_retirement_window(
         assert!(refused.to_string().contains("requires a new retention or dependency review"), "{refused}");
         c.batch_execute("ROLLBACK TO SAVEPOINT valid_window")
             .await?;
-        assert_eq!(stage(material).execute(c).await?, 1);
-        let removed = sql_query("DELETE FROM public.collections_history WHERE logical_identity #>> '{subject,version}'=$1")
-            .bind::<sql_types::Text, _>(source_id.version().to_string()).execute(c).await?;
-        assert_eq!(removed, 1);
+        // Leave the source untouched. Only the ordinary worker performs the successful removal.
         Ok::<_, PostgresStorageError>(())
     })
     .await

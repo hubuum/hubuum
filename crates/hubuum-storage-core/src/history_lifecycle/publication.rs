@@ -322,14 +322,25 @@ impl HistoryPublicationBarrier {
     }
 }
 
+/// Last reader admitted by this registry when an archive handoff settled.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub struct HistoryReaderCutoff(u64);
+
+#[derive(Clone, Debug)]
+struct AdmittedReader {
+    context: HistoryReadContext,
+    isolation: Option<RuntimeIsolationDomain>,
+    admission: HistoryReaderCutoff,
+}
+
 /// Logical contract used by the complete memory adapter. Native adapters enforce
 /// the same limits and transitions in transactions, not with process-local state.
 #[derive(Clone, Debug)]
 pub struct HistoryPublicationRegistry {
     generation: HistoryPublicationGeneration,
-    owners: BTreeMap<Uuid, HistoryReadContext>,
+    owners: BTreeMap<Uuid, AdmittedReader>,
     producers: BTreeMap<Uuid, ProducerRecord>,
-    isolation: BTreeMap<Uuid, Option<RuntimeIsolationDomain>>,
+    last_admission: HistoryReaderCutoff,
 }
 impl Default for HistoryPublicationRegistry {
     fn default() -> Self {
@@ -337,7 +348,7 @@ impl Default for HistoryPublicationRegistry {
             generation: HistoryPublicationGeneration::new(0).expect("zero publication generation"),
             owners: BTreeMap::new(),
             producers: BTreeMap::new(),
-            isolation: BTreeMap::new(),
+            last_admission: HistoryReaderCutoff::default(),
         }
     }
 }
@@ -348,6 +359,16 @@ impl HistoryPublicationRegistry {
     pub const fn generation(&self) -> HistoryPublicationGeneration {
         self.generation
     }
+    pub const fn reader_cutoff(&self) -> HistoryReaderCutoff {
+        self.last_admission
+    }
+
+    pub fn has_readers_through(&self, cutoff: HistoryReaderCutoff) -> bool {
+        self.owners
+            .values()
+            .any(|reader| reader.admission <= cutoff)
+    }
+
     pub fn active(&self) -> usize {
         self.owners.len()
     }
@@ -396,6 +417,7 @@ impl HistoryPublicationRegistry {
             .values()
             .filter(|owner| {
                 owner
+                    .context
                     .epoch
                     .application()
                     .owner()
@@ -409,8 +431,18 @@ impl HistoryPublicationRegistry {
             ));
         }
         let owner = HistoryPublicationOwner::generate(kind, epoch);
-        self.isolation.insert(owner.0.id, isolation);
-        self.owners.insert(owner.0.id, owner.context());
+        self.last_admission =
+            HistoryReaderCutoff(self.last_admission.0.checked_add(1).ok_or_else(|| {
+                StorageError::unavailable("History reader admission counter exhausted")
+            })?);
+        self.owners.insert(
+            owner.0.id,
+            AdmittedReader {
+                context: owner.context(),
+                isolation,
+                admission: self.last_admission,
+            },
+        );
         Ok(owner)
     }
     pub fn check(
@@ -421,7 +453,7 @@ impl HistoryPublicationRegistry {
         if self
             .owners
             .get(&context.id)
-            .is_none_or(|owner| !context.same_publication(owner))
+            .is_none_or(|owner| !context.same_publication(&owner.context))
             || context.epoch.application != current.application
             || (context.epoch.history != current.history
                 && !(context.kind == HistoryPublicationKind::TaskOutput
@@ -561,8 +593,8 @@ impl HistoryPublicationRegistry {
     }
     pub fn blocked(&self, barrier: HistoryPublicationBarrier) -> bool {
         self.owners.values().any(|owner| {
-            owner.epoch.history().incarnation() != barrier.incarnation
-                || owner.epoch.generation() <= barrier.cutoff
+            owner.context.epoch.history().incarnation() != barrier.incarnation
+                || owner.context.epoch.generation() <= barrier.cutoff
         })
     }
 
@@ -570,8 +602,8 @@ impl HistoryPublicationRegistry {
     /// bytes. Only their positive settlement removes this obligation.
     pub fn expiry_blocked(&self, fence: HistoryReviewFence) -> bool {
         self.owners.values().any(|owner| {
-            owner.epoch.history().incarnation() != fence.incarnation()
-                || owner.epoch.history().authority_revision() <= fence.authority_revision()
+            owner.context.epoch.history().incarnation() != fence.incarnation()
+                || owner.context.epoch.history().authority_revision() <= fence.authority_revision()
         })
     }
 
@@ -583,22 +615,24 @@ impl HistoryPublicationRegistry {
         manifest: &crate::HistoryArchivePublicationManifest,
     ) -> Result<[Uuid; 2], StorageError> {
         let id = request.publication();
-        if let Some(parent) = self.owners.get(&id)
-            && parent.kind == HistoryPublicationKind::ArchiveRead
-            && parent.epoch.history() == manifest.original_history()
-            && parent.epoch.generation() == manifest.publication_generation()
-            && self
+        if let Some(reader) = self.owners.get(&id)
+            && reader.context.kind == HistoryPublicationKind::ArchiveRead
+            && reader.context.epoch.history() == manifest.original_history()
+            && reader.context.epoch.generation() == manifest.publication_generation()
+            && reader
                 .isolation
-                .get(&id)
-                .and_then(Option::as_ref)
+                .as_ref()
                 .is_some_and(|domain| domain.same_lock(request.isolation()))
             && let Some(child) = self.producers.get(&id)
             && !child.retired
             && child.publication_claimed
-            && child.context.parent() == parent
+            && child.context.parent() == &reader.context
             && child.context.id() == manifest.producer_id()
         {
-            return Ok([parent.ownership_token(), child.context.ownership_token()]);
+            return Ok([
+                reader.context.ownership_token(),
+                child.context.ownership_token(),
+            ]);
         }
         Err(StorageError::unavailable(
             "Original isolated archive producer is unavailable",
@@ -639,9 +673,9 @@ impl HistoryPublicationRegistry {
             ));
         }
         let isolation = self
-            .isolation
+            .owners
             .get(&id)
-            .and_then(Option::as_ref)
+            .and_then(|reader| reader.isolation.as_ref())
             .ok_or_else(|| {
                 StorageError::unavailable("Original archive isolation is unavailable")
             })?;
@@ -653,7 +687,6 @@ impl HistoryPublicationRegistry {
         );
         self.producers.remove(&id);
         self.owners.remove(&id);
-        self.isolation.remove(&id);
         Ok(record)
     }
 
@@ -670,7 +703,6 @@ impl HistoryPublicationRegistry {
         let id = claim.request().publication();
         self.producers.remove(&id);
         self.owners.remove(&id);
-        self.isolation.remove(&id);
         Ok(())
     }
 
@@ -681,10 +713,10 @@ impl HistoryPublicationRegistry {
         &mut self,
         domain: &RuntimeIsolationDomain,
     ) -> Result<usize, StorageError> {
-        if self.owners.keys().any(|id| {
-            self.isolation
-                .get(id)
-                .and_then(Option::as_ref)
+        if self.owners.values().any(|reader| {
+            reader
+                .isolation
+                .as_ref()
                 .is_none_or(|original| !original.same_lock(domain))
         }) || self
             .producers
@@ -700,8 +732,9 @@ impl HistoryPublicationRegistry {
             .keys()
             .copied()
             .filter(|id| {
-                self.owners[id].kind.isolated_retirement_supported(
-                    self.isolation[id]
+                self.owners[id].context.kind.isolated_retirement_supported(
+                    self.owners[id]
+                        .isolation
                         .as_ref()
                         .expect("validated original isolation"),
                 ) && self
@@ -713,7 +746,6 @@ impl HistoryPublicationRegistry {
         for id in &ids {
             self.producers.remove(id);
             self.owners.remove(id);
-            self.isolation.remove(id);
         }
         Ok(ids.len())
     }
@@ -721,7 +753,7 @@ impl HistoryPublicationRegistry {
     /// reacquired: old producers still need to settle after fencing or restore.
     pub fn settle(&mut self, settlement: HistoryPublicationSettlement) -> Result<(), StorageError> {
         let context = settlement.0;
-        if self.owners.get(&context.id) != Some(&context) {
+        if self.owners.get(&context.id).map(|reader| &reader.context) != Some(&context) {
             return Err(StorageError::conflict(
                 "Publication settlement owner is missing or mismatched",
             ));
@@ -737,7 +769,6 @@ impl HistoryPublicationRegistry {
         }
         self.producers.remove(&context.id);
         self.owners.remove(&context.id);
-        self.isolation.remove(&context.id);
         Ok(())
     }
 }
@@ -776,6 +807,30 @@ mod tests {
             Poll::Ready(value) => value,
             Poll::Pending => panic!("ready drain fixture unexpectedly blocked"),
         }
+    }
+
+    #[rstest]
+    #[case::older_reader_still_active(false, true)]
+    #[case::only_later_reader_active(true, false)]
+    fn retirement_waits_only_for_readers_admitted_through_handoff(
+        #[case] drain_earlier: bool,
+        #[case] blocked: bool,
+    ) {
+        let runtime = RuntimeRegistration::generate_history_aware();
+        let epoch = epoch(&runtime, Uuid::new_v4());
+        let mut registry = HistoryPublicationRegistry::default();
+        let earlier = registry
+            .admit(HistoryPublicationKind::ArchiveRead, epoch.clone())
+            .unwrap();
+        let cutoff = registry.reader_cutoff();
+        let _later = registry
+            .admit(HistoryPublicationKind::ArchiveRead, epoch)
+            .unwrap();
+        if drain_earlier {
+            let drained = immediate(earlier.after_drained(ready(Ok(())), ready(Ok(())))).unwrap();
+            registry.settle(drained).unwrap();
+        }
+        assert_eq!(registry.has_readers_through(cutoff), blocked);
     }
 
     #[rstest]

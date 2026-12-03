@@ -24,6 +24,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `HistoryLifecycleStorage::submit_history_warm_archive_task` and
   `discover_history_warm_archive_tasks` before upgrading. Pass the persisted
   task deadline to `HistoryArchiveCaptureRequest::authorize_movement`.
+  Implement `HistoryArchiveStorage::review_warm_archive_retirement` and
+  `retire_warm_archive_source`. Once earlier readers have drained, the worker
+  verifies the original file and removes its closed hot copy. If it loses its lease
+  after removal, its replacement counts the durable receipt once.
   Qualified filesystem workers also discover eligible versions in bounded
   periodic passes and retain the initiating policy revision on scheduled tasks.
   Workers assigned a warm collection version verify its filesystem publication
@@ -47,6 +51,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   one success for its original task. A restored hot copy prevents completion.
   Workers revisit the oldest published movement waiting for their filesystem
   after 30 seconds, including after a restart.
+  Apply the source retirement migration and reconcile runtime grants during the
+  coordinated offline upgrade, before restarting API, worker and recovery processes.
   Removing the source or erasing the record invalidates prior inventory reviews.
 - Administrators reviewing an exact archive version with `hubuum-admin --control-status`
   can see whether the producer or recovery settled the filesystem handoff, which

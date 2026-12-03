@@ -323,6 +323,14 @@ version. Return the original compatible task on a retry. Its immutable attempt
 and initiator must survive coalescing. A worker may claim the task only when its
 registered filesystem destination matches the stored assignment.
 
+**Breaking warm archive retirement capability.** Implement
+`HistoryArchiveStorage::review_warm_archive_retirement` and
+`retire_warm_archive_source`. Return the settled publication only to the
+leased task after readers admitted through its handoff have drained. Bind the
+filesystem readback to the original publication. Recheck the current authority
+and catalog, then commit the exact removal, its receipt and historical read
+authorization together.
+
 Implement `discover_history_warm_archive_tasks` to advance one finite scan
 per destination across worker restarts. Limit the native page before filtering,
 restart after the captured upper position, and recheck eligibility on admission.

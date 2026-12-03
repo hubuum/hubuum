@@ -360,6 +360,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn retirement_worker_can_verify_publication_without_the_recovery_isolation_identity() {
+        let fixture = retirement_fixture();
+        let mut stored = serde_json::to_value(&fixture.handoff).unwrap();
+        stored.as_object_mut().unwrap().remove("isolation").unwrap();
+        assert!(
+            serde_json::from_value::<crate::HistoryArchiveHandoffRecord>(stored.clone()).is_err()
+        );
+        let publication: crate::HistoryArchiveSettledPublication =
+            serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&publication).unwrap(), stored);
+        let row = fixture.capture.hot().unwrap();
+        let projected = crate::HistoryArchiveRetiredSource::from_publication(
+            row,
+            &publication,
+            &fixture.readback,
+            &fixture.catalog,
+            &fixture.selection,
+        )
+        .unwrap();
+        let original = crate::HistoryArchiveRetiredSource::from_primary(
+            row,
+            &fixture.handoff,
+            &fixture.readback,
+            &fixture.catalog,
+            &fixture.selection,
+        )
+        .unwrap();
+        assert!(projected == original);
+    }
+
     #[rstest::rstest]
     #[case::original(0, true)]
     #[case::missing_parent(1, false)]

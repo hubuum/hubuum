@@ -452,7 +452,7 @@ async fn assert_worker_publishes(
         .await
         .unwrap();
     settle_reader(&source.storage, source.owner.take().unwrap()).await;
-    if let Some(admin) = admin {
+    if admin.is_some() || scheduled_first {
         // A later reader can use the settled catalog. Its lifetime must not
         // indefinitely postpone retiring this version on a busy deployment.
         let application = source.storage.admit_application_work().await.unwrap();
@@ -464,7 +464,30 @@ async fn assert_worker_publishes(
             )
             .await
             .unwrap();
-        check_retirement(&source, admin, false).await;
+        if let Some(admin) = admin {
+            check_retirement(&source, admin, false).await;
+            assert_worker_retires_and_recovers(&source.storage, &context, admin, id, &assignment)
+                .await;
+        } else {
+            // Use the ordinary destination poll and worker dispatch on the memory adapter.
+            let due = stored.updated_at() + HistoryWarmArchiveTask::RETIREMENT_RECHECK_INTERVAL;
+            if let Ok(remaining) = (due - Utc::now()).to_std() {
+                sleep(remaining).await;
+            }
+            assert!(
+                crate::tasks::qualify_history_expiry_iteration(&context)
+                    .await
+                    .unwrap()
+            );
+            let task = runtime.get_task_access(id).await.unwrap().into_parts().0;
+            assert_eq!(
+                task.status(),
+                StorageTaskStatus::Succeeded,
+                "{:?}",
+                task.summary()
+            );
+            assert_eq!(task.progress().succeeded(), 1);
+        }
         let retired = archive_inventory(fixture, target).await;
         assert_eq!(
             retired["source_retirement"]["publication"],
@@ -500,7 +523,6 @@ async fn assert_worker_publishes(
             super::retired_source::assert_archived_row(&context, &user, request, row).await;
         }
         settle_reader(&source.storage, later).await;
-        assert_resume_after_removal(&source.storage, &context, admin, id, target).await;
     }
     if !scheduled_first {
         assert_scheduled_backlog(&source, &context, policy_record, &runtime).await;
@@ -508,12 +530,12 @@ async fn assert_worker_publishes(
     source.lifetime.release();
 }
 
-async fn assert_resume_after_removal(
+async fn assert_worker_retires_and_recovers(
     storage: &StorageHandle,
     context: &AppContext,
     admin: &PostgresPool,
     id: hubuum_domain::TaskId,
-    target: StorageRecordIdentity,
+    assignment: &HistoryWarmArchiveTask,
 ) {
     let set_wait_age = async |seconds: i64| {
         assert_eq!(
@@ -552,9 +574,8 @@ async fn assert_resume_after_removal(
     .await
     .unwrap();
     set_wait_age(HistoryWarmArchiveTask::RETIREMENT_RECHECK_INTERVAL.num_seconds() + 1).await;
-    // Lose a real claim after observing the removal but before completion.
-    // The original publication checkpoint must still be eligible for scheduling.
-    crate::tasks::history::run(storage, async {
+    // A crash after the real worker removes the source leaves its task checkpoint intact.
+    let claim = crate::tasks::history::run(storage, async {
         for other in [None, Some(DestinationId::generate())] {
             assert!(storage.claim_next_task(poll(other)).await?.is_none());
             assert_eq!(
@@ -562,9 +583,33 @@ async fn assert_resume_after_removal(
                 StorageTaskStatus::Waiting
             );
         }
-        let claim = storage.claim_next_task(poll(destination)).await?.unwrap();
-        assert_eq!(claim.task().id(), id);
-        assert_eq!(claim.lease().retired_warm_source(), Some(target));
+        Ok(storage.claim_next_task(poll(destination)).await?.unwrap())
+    })
+    .await
+    .unwrap();
+    assert_eq!(claim.task().id(), id);
+    assert_eq!(claim.lease().retired_warm_source(), None);
+    let (execution, _stop) =
+        hubuum_task_core::TaskExecutionContext::new(std::time::Duration::from_secs(60)).unwrap();
+    let scope = StorageExecutionScope::default()
+        .with_application_access(storage.admit_application_work().await.unwrap())
+        .with_task_execution(Some(execution))
+        .with_task_lease(claim.lease().clone());
+    assert!(
+        storage
+            .run_in_scope(
+                scope,
+                context.history_archive_readers().retire_selected(
+                    storage,
+                    assignment,
+                    claim.task().identity().unwrap()
+                )
+            )
+            .await
+            .unwrap()
+    );
+
+    crate::tasks::history::run(storage, async {
         let published = claim.task().checkpoint().unwrap();
         assert_eq!(published.format(), "hubuum.history_archive_published");
         assert!(

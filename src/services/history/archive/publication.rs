@@ -7,7 +7,6 @@ use hubuum_artifacts::{
 };
 use hubuum_budget::ByteLimit;
 use hubuum_domain::TaskIdentity;
-use hubuum_storage_core::HistoryWarmArchiveTask;
 use hubuum_storage_core::{
     ExecutionStorage, HISTORY_ARCHIVE_PUBLICATION_BYTES, HistoryArchiveCapture,
     HistoryArchiveCaptureRequest, HistoryArchiveCatalog, HistoryArchiveCatalogHandoff,
@@ -16,6 +15,7 @@ use hubuum_storage_core::{
     HistoryArchivePublicationManifest, HistoryArchivePublicationRequest, HistoryArchiveStorage,
     HistoryLifecycleStorage, StorageError,
 };
+use hubuum_storage_core::{HistoryWarmArchiveReadback, HistoryWarmArchiveTask};
 use tokio::sync::oneshot;
 
 use crate::errors::ApiError;
@@ -84,6 +84,76 @@ impl SealedFilesystemHistory<'_> {
 }
 
 impl super::HistoryArchiveReaders {
+    /// Check retained bytes at the assigned filesystem before entering the removal transaction.
+    pub(crate) async fn retire_selected(
+        &self,
+        storage: &StorageHandle,
+        task: &HistoryWarmArchiveTask,
+        run: TaskIdentity,
+    ) -> Result<bool, ApiError> {
+        let (_, store) = self
+            .filesystem
+            .as_ref()
+            .filter(|(destination, _)| *destination == task.location().destination())
+            .ok_or_else(|| {
+                ApiError::ServiceUnavailable(
+                    "Selected history archive filesystem is unavailable".into(),
+                )
+            })?;
+        let id = storage
+            .current_execution_scope()
+            .task_lease()
+            .map(|lease| lease.task_id())
+            .ok_or_else(|| {
+                ApiError::Conflict("History retirement requires a leased worker".into())
+            })?;
+        let assignment = task.clone();
+        let store = store.clone();
+        let owner = storage.admit_history_archive_execution().await?;
+        let permit = owner.permit().clone();
+        let scope = permit.execution_scope().clone();
+        let storage = storage.clone();
+        // The job owns the publication until the filesystem driver returns, even
+        // if the worker waiting on its join handle is cancelled.
+        tokio::spawn(async move {
+            let outcome = storage
+                .run_in_scope_send(scope, async {
+                    let Some(publication) = storage.review_warm_archive_retirement(&permit).await?
+                    else {
+                        return Ok(false);
+                    };
+                    if publication.manifest().movement_task() != Some((id, run, &assignment)) {
+                        return Err(ApiError::Conflict(
+                            "Settled publication differs from the authorized task".into(),
+                        ));
+                    }
+                    let (location, intent) = publication.retained_artifact()?;
+                    let receipt = store
+                        .verify_retained_publication(&location, intent)
+                        .await
+                        .map_err(artifact_error)?;
+                    let readback = HistoryWarmArchiveReadback::verify(publication, receipt)?;
+                    storage
+                        .retire_warm_archive_source(&readback, &permit)
+                        .await?;
+                    Ok::<_, ApiError>(true)
+                })
+                .await;
+            let drained = owner
+                .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))
+                .await?;
+            storage.settle_history_producer(drained.producer()).await?;
+            storage
+                .settle_history_publication(drained.into_publication())
+                .await?;
+            outcome
+        })
+        .await
+        .map_err(|error| {
+            ApiError::InternalServerError(format!("Archive retirement worker stopped: {error}"))
+        })?
+    }
+
     /// Publish one selected version using the registered filesystem and the task's
     /// original execution. The task supplies its retained attempt identity on every retry.
     pub async fn publish_selected(

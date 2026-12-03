@@ -89,6 +89,8 @@
     "hubuum_history_archive_retired_source",
     "hubuum_history_warm_claim_deadline",
     "hubuum_history_warm_source_retired",
+    "hubuum_history_retire_warm_source",
+    "hubuum_history_warm_retirement_publication",
     "hubuum_history_warm_scan_page",
     "hubuum_history_archive_catalog_read",
     "hubuum_history_archive_catalog_publish",
