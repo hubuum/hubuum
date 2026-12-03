@@ -3,7 +3,9 @@ use diesel::OptionalExtension;
 use diesel::sql_types::{Array, Integer};
 use hubuum_domain::VersionIdentity;
 use hubuum_storage_core::artifacts::{ArtifactId, ArtifactReference};
-use hubuum_storage_core::{HistoryArchiveRetrievalInventory, HistoryArchiveSourceRetirement};
+use hubuum_storage_core::{
+    HistoryArchiveCopyCatalog, HistoryArchiveRetrievalInventory, HistoryArchiveSourceRetirement,
+};
 
 #[derive(QueryableByName)]
 struct Pins {
@@ -37,7 +39,7 @@ struct Pins {
 
 #[derive(Default)]
 struct InventorySnapshot {
-    catalog: Option<HistoryArchiveCatalog>,
+    catalog: Option<HistoryArchiveCopyCatalog>,
     retrievals: Option<HistoryArchiveRetrievalInventory>,
 }
 
@@ -237,7 +239,7 @@ async fn read_target(
                 ));
             }
         };
-        snapshot.catalog = Some(catalog);
+        snapshot.catalog = Some(HistoryArchiveCopyCatalog::new(&catalog));
     }
     let catalog = snapshot
         .catalog
@@ -278,7 +280,7 @@ async fn read_target(
         .map_err(|error| {
             PostgresStorageError::invalid_persisted_value("archive handoff evidence", error)
         })?;
-    let inventory = HistoryArchiveCopyHistory::from_sources(
+    let inventory = HistoryArchiveCopyHistory::from_copy_catalog(
         target,
         fence,
         catalog,

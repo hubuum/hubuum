@@ -6,6 +6,10 @@ use hubuum_storage_core::{
     HistoryArchiveRetrievalState, HistoryArchiveTaskReview, TaskExplicitTarget,
 };
 use hubuum_storage_core::{
+    HistoryArchiveCopyCatalog, HistoryArchiveRetiredSource, HistoryArchiveSourceRetirement,
+    HistoryWarmArchiveReadback,
+};
+use hubuum_storage_core::{
     HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
     HistoryArchiveLiveHandoff, HistoryArchiveRecoveryAttempt, HistoryArchiveRetainedHandoff,
     HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
@@ -13,9 +17,6 @@ use hubuum_storage_core::{
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveSettledPublication,
     HistoryArchiveSubmissionKey, HistoryReaderCutoff, HistoryWarmArchiveTask,
-};
-use hubuum_storage_core::{
-    HistoryArchiveRetiredSource, HistoryArchiveSourceRetirement, HistoryWarmArchiveReadback,
 };
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
@@ -707,14 +708,20 @@ pub(super) fn copy_history(
     target: StorageRecordIdentity,
     fence: ApplicationFence,
 ) -> Result<HistoryArchiveCopyHistory, StorageError> {
-    copy_history_in_snapshot(state, target, fence, &mut None)
+    copy_history_in_snapshot(state, target, fence, &mut CopyInventorySnapshot::default())
+}
+
+#[derive(Default)]
+struct CopyInventorySnapshot {
+    catalog: Option<HistoryArchiveCopyCatalog>,
+    retrievals: Option<HistoryArchiveRetrievalInventory>,
 }
 
 fn copy_history_in_snapshot(
     state: &MemoryState,
     target: StorageRecordIdentity,
     fence: ApplicationFence,
-    retrievals: &mut Option<HistoryArchiveRetrievalInventory>,
+    snapshot: &mut CopyInventorySnapshot,
 ) -> Result<HistoryArchiveCopyHistory, StorageError> {
     if state.application_control.fence() != fence {
         return Err(StorageError::conflict(
@@ -735,12 +742,23 @@ fn copy_history_in_snapshot(
         .into_iter()
         .flatten()
         .cloned();
-    let empty = HistoryArchiveCatalog::empty(target.resource());
-    let catalog = state
-        .history_archive
-        .catalogs
-        .get(&target.resource())
-        .unwrap_or(&empty);
+    if snapshot
+        .catalog
+        .as_ref()
+        .is_none_or(|index| index.resource() != target.resource())
+    {
+        let empty = HistoryArchiveCatalog::empty(target.resource());
+        let catalog = state
+            .history_archive
+            .catalogs
+            .get(&target.resource())
+            .unwrap_or(&empty);
+        snapshot.catalog = Some(HistoryArchiveCopyCatalog::new(catalog));
+    }
+    let catalog = snapshot
+        .catalog
+        .as_ref()
+        .expect("catalog loaded for this resource");
     let pending = state
         .history_archive
         .claims
@@ -752,26 +770,27 @@ fn copy_history_in_snapshot(
         .latest_handoff
         .get(&(target.resource(), target.version()))
         .map(|(_, id)| &state.history_archive.handoff_records[id].record);
-    let copies =
-        HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)?
-            .with_source_captures(
-                state
-                    .history_archive
-                    .captures
-                    .values()
-                    .filter(|capture| {
-                        capture
-                            .authorization()
-                            .is_some_and(|facts| facts.identity() == target)
-                    })
-                    .map(HistoryArchiveCapture::id),
-            )?
-            .with_result_copies(state.artifacts.result_copies_for(target))?
-            .with_settled_handoff(settled)?;
+    let copies = HistoryArchiveCopyHistory::from_copy_catalog(
+        target, fence, catalog, pins, reclaimed, pending,
+    )?
+    .with_source_captures(
+        state
+            .history_archive
+            .captures
+            .values()
+            .filter(|capture| {
+                capture
+                    .authorization()
+                    .is_some_and(|facts| facts.identity() == target)
+            })
+            .map(HistoryArchiveCapture::id),
+    )?
+    .with_result_copies(state.artifacts.result_copies_for(target))?
+    .with_settled_handoff(settled)?;
     let copies = if copies.locations().is_empty() {
         copies
     } else {
-        let index = match retrievals {
+        let index = match &mut snapshot.retrievals {
             Some(existing) => existing,
             slot @ None => slot.insert(state.history_archive.retrievals.inventory()?),
         };
@@ -1312,13 +1331,13 @@ impl HistoryArchiveStorage for MemoryStorage {
     ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
         let state = self.state.read_control().await;
         let mut scan = targets.begin_inventory(fence);
-        let mut retrievals = None;
+        let mut snapshot = CopyInventorySnapshot::default();
         while let Some(target) = scan.next_target() {
             scan.record(copy_history_in_snapshot(
                 &state,
                 target,
                 fence,
-                &mut retrievals,
+                &mut snapshot,
             )?)?;
         }
         scan.finish()

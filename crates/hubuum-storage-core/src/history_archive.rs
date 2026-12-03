@@ -1468,8 +1468,8 @@ impl HistoryArchiveCapture {
 
 mod pins;
 pub use pins::{
-    ArchiveInventoryFingerprint, HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory,
-    HistoryArchiveSourceRetirement,
+    ArchiveInventoryFingerprint, HistoryArchiveCopyCatalog, HistoryArchiveCopyHistory,
+    HistoryArchiveRetrievalInventory, HistoryArchiveSourceRetirement,
 };
 mod rewrite_inventory;
 pub use rewrite_inventory::{

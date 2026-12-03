@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
+use hubuum_domain::{ResourceIdentity, VersionIdentity};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::str::FromStr;
@@ -120,6 +121,60 @@ impl HistoryArchiveRetrievalInventory {
     }
 }
 
+/// One resource's current catalog membership, reused across an exact batch review.
+pub struct HistoryArchiveCopyCatalog {
+    resource: ResourceIdentity,
+    generation: HistoryArchiveCatalogGeneration,
+    versions: BTreeMap<VersionIdentity, ArtifactReference>,
+    members: BTreeMap<ArtifactIdentity, CatalogSegmentMembers>,
+}
+
+struct CatalogSegmentMembers {
+    // Conflicting persisted references block review of this physical segment.
+    manifest: Option<[u8; 32]>,
+    count: usize,
+    versions: Sha256,
+}
+
+impl HistoryArchiveCopyCatalog {
+    pub fn new(catalog: &HistoryArchiveCatalog) -> Self {
+        let versions: BTreeMap<_, _> = catalog
+            .versions()
+            .iter()
+            .map(|entry| (entry.identity().version(), entry.location().clone()))
+            .collect();
+        let mut members = BTreeMap::new();
+        // Ordered UUIDs make membership independent of the order of catalog publication.
+        for (version, reference) in &versions {
+            let segment = members
+                .entry(reference.identity().clone())
+                .or_insert_with(|| CatalogSegmentMembers {
+                    manifest: Some(*reference.manifest_digest()),
+                    count: 0,
+                    versions: Sha256::new(),
+                });
+            if segment.manifest.as_ref() != Some(reference.manifest_digest()) {
+                segment.manifest = None;
+            }
+            segment.count += 1;
+            segment.versions.update(version.as_bytes());
+        }
+        Self {
+            resource: catalog.resource(),
+            generation: catalog.generation(),
+            versions,
+            members,
+        }
+    }
+
+    pub const fn resource(&self) -> ResourceIdentity {
+        self.resource
+    }
+    pub const fn generation(&self) -> HistoryArchiveCatalogGeneration {
+        self.generation
+    }
+}
+
 /// Current and historical immutable locations observed in one catalog and application snapshot.
 /// A pin may outlive its query or original image. The observation grants no retirement authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -132,6 +187,8 @@ pub struct HistoryArchiveCopyHistory {
     pending_publications: Vec<[u8; 32]>,
     source_captures: Vec<Uuid>,
     segment_readers: BTreeMap<Uuid, u32>,
+    other_catalogued_versions: usize,
+    catalog_membership: Option<[u8; 32]>,
     result_copies: Vec<ArtifactId>,
     retrieval_attempts: Vec<Uuid>,
     settled_handoff: Option<HistoryArchiveHandoffAudit>,
@@ -156,16 +213,30 @@ impl HistoryArchiveCopyHistory {
         historical: impl IntoIterator<Item = ArtifactReference>,
         pending: impl IntoIterator<Item = [u8; 32]>,
     ) -> Result<Self, StorageError> {
+        Self::from_copy_catalog(
+            target,
+            fence,
+            &HistoryArchiveCopyCatalog::new(catalog),
+            live,
+            historical,
+            pending,
+        )
+    }
+
+    pub fn from_copy_catalog(
+        target: StorageRecordIdentity,
+        fence: ApplicationFence,
+        catalog: &HistoryArchiveCopyCatalog,
+        live: impl IntoIterator<Item = ArtifactReference>,
+        historical: impl IntoIterator<Item = ArtifactReference>,
+        pending: impl IntoIterator<Item = [u8; 32]>,
+    ) -> Result<Self, StorageError> {
         if catalog.resource() != target.resource() {
             return Err(StorageError::invalid_input(
                 "Archive copy history catalog resource mismatch",
             ));
         }
-        let current = catalog
-            .versions()
-            .iter()
-            .find(|descriptor| descriptor.identity() == target)
-            .map(|descriptor| descriptor.location());
+        let current = catalog.versions.get(&target.version());
         let mut distinct = BTreeMap::new();
         // Bound each source before deduplication, and the physical union after it.
         for (index, reference) in live
@@ -198,6 +269,25 @@ impl HistoryArchiveCopyHistory {
                 Entry::Occupied(_) => {}
             }
         }
+        let mut other_catalogued_versions = 0;
+        let mut membership = Sha256::new();
+        for (position, reference) in distinct.values().enumerate() {
+            let Some(segment) = catalog.members.get(reference.identity()) else {
+                continue;
+            };
+            if segment.manifest.as_ref() != Some(reference.manifest_digest()) {
+                return Err(StorageError::conflict(
+                    "Recorded archive copy disagrees with the current catalog manifest",
+                ));
+            }
+            let others = segment.count - usize::from(current == Some(reference));
+            if others > 0 {
+                other_catalogued_versions += others;
+                membership.update((position as u64).to_be_bytes());
+                membership.update((others as u64).to_be_bytes());
+                membership.update(segment.versions.clone().finalize());
+            }
+        }
         // Each registered owner can retain one unsettled publication. Read one extra
         // element so even a malformed adapter input stays bounded.
         let limit = HistoryPublicationRegistry::MAX_OWNERS;
@@ -225,6 +315,9 @@ impl HistoryArchiveCopyHistory {
             pending_publications,
             source_captures: Vec::new(),
             segment_readers: BTreeMap::new(),
+            other_catalogued_versions,
+            catalog_membership: (other_catalogued_versions > 0)
+                .then(|| membership.finalize().into()),
             result_copies: Vec::new(),
             retrieval_attempts: Vec::new(),
             settled_handoff: None,
@@ -294,6 +387,11 @@ impl HistoryArchiveCopyHistory {
 
     pub fn retained_segment_readers(&self) -> usize {
         self.segment_readers.len()
+    }
+
+    /// Other current versions in this resource using any of the target's observed segments.
+    pub const fn other_catalogued_versions(&self) -> usize {
+        self.other_catalogued_versions
     }
 
     /// Reviewed hot-copy removal covers a single closed primary. Recheck this
@@ -469,6 +567,13 @@ impl HistoryArchiveCopyHistory {
                 bound.update(capture.as_bytes());
                 bound.update(position.to_be_bytes());
             }
+            fingerprint = bound.finalize();
+        }
+        if let Some(members) = self.catalog_membership {
+            let mut bound = Sha256::new();
+            bound.update(b"hubuum/archive-copy-inventory/v8\0");
+            bound.update(fingerprint);
+            bound.update(members);
             fingerprint = bound.finalize();
         }
         ArchiveInventoryFingerprint(URL_SAFE_NO_PAD.encode(fingerprint))

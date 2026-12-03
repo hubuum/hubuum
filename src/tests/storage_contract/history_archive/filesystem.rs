@@ -409,6 +409,18 @@ async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
         let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
         let selection = SegmentRewriteSelection::new([rows[0].identity()]).unwrap();
         let operator = pin_operator(ctx);
+        let review = operator
+            .history_archive_copy_history(rows[0].identity(), ctx.permit.fence())
+            .await
+            .unwrap();
+        assert_eq!(
+            review.other_catalogued_versions(),
+            if scenario == SurvivorHandoffCase::PreviouslyDisplaced {
+                1
+            } else {
+                2
+            }
+        );
         let plan = selection
             .admit_observed_archive_copies(
                 &operator,
@@ -512,6 +524,7 @@ async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
             .history_archive_copy_history(rows[0].identity(), ctx.permit.fence())
             .await
             .unwrap();
+        assert_eq!(review.other_catalogued_versions(), 0);
         assert_eq!(review.retained_segment_readers(), 1);
         // A resumed caller re-observes after a lost response. No surviving
         // descriptor still points to the source, so its generation stays put.

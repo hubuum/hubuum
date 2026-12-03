@@ -9,6 +9,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Archive erasure review reports how many other catalogued versions still use
+  the selected version's current or displaced segments. Changing those versions
+  invalidates the review even when the count stays the same.
+
 - The filesystem artifact adapter supports resumable retirement of an exact
   published object. **Breaking for mixed-version filesystem roots.** Upgrade
   every process sharing the root before enabling retirement. Its format-3

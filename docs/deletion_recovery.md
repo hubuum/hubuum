@@ -526,6 +526,13 @@ blocks while the count is positive.
 `pending_publications` counts producer claims for that same resource and
 version awaiting settlement. It includes attempts whose bytes have yet to
 reach a catalog and can overlap a recorded location after handoff.
+
+`other_catalogued_versions` counts other current versions of the same resource
+that still use any segment recorded for the target. A displaced target can
+therefore have a positive count. After a survivor handoff, this count falls as
+the other versions move to the replacement. The review fingerprint binds their
+exact identities. Query captures can still retain the original segment.
+
 `retained_segment_readers` counts stored queries pinned to any current or
 displaced segment containing the selected version. A query for another
 version in the same segment can still need the original bytes. A read

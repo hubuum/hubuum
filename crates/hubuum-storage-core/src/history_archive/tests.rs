@@ -40,8 +40,11 @@ fn one_publication_has_one_descriptor_per_version(
 }
 
 pub(super) fn row() -> HistoryArchiveRow {
-    let identity =
-        StorageRecordIdentity::new(ResourceIdentity::generate(), VersionIdentity::generate());
+    row_in(ResourceIdentity::generate())
+}
+
+fn row_in(resource: ResourceIdentity) -> HistoryArchiveRow {
+    let identity = StorageRecordIdentity::new(resource, VersionIdentity::generate());
     let evidence = StorageIdentityEvidence::try_new(
         Some(StorageIdentitySubject::Resource {
             identity: IdentityReference::Known {
@@ -60,6 +63,117 @@ pub(super) fn row() -> HistoryArchiveRow {
     )
     .unwrap()
 }
+fn segment_member(
+    resource: ResourceIdentity,
+    source: &ArtifactReference,
+) -> HistoryArchiveDescriptor {
+    let mut row = row_in(resource);
+    row.valid_to = Some(at(20));
+    HistoryArchiveDescriptor::new(&row, vec![], 1, source.clone()).unwrap()
+}
+
+#[rstest]
+#[case::current(false)]
+#[case::displaced(true)]
+fn reviewing_shared_archive_members_binds_the_other_versions(#[case] displaced: bool) {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+    let shared =
+        ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [1; 32]);
+    let elsewhere =
+        ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [2; 32]);
+    let selected = segment_member(
+        empty.resource(),
+        if displaced { &elsewhere } else { &shared },
+    );
+    let first = segment_member(empty.resource(), &shared);
+    let second = segment_member(empty.resource(), &shared);
+    let observe = |entries| {
+        let catalog = empty.publish(empty.generation(), entries).unwrap();
+        HistoryArchiveCopyHistory::from_sources(
+            selected.identity(),
+            fence,
+            &catalog,
+            [],
+            [shared.clone()],
+            [],
+        )
+        .unwrap()
+    };
+    let before = observe(vec![selected.clone(), first.clone()]);
+    assert_eq!(before.other_catalogued_versions(), 1);
+    let reordered = observe(vec![first, selected.clone()]);
+    assert_eq!(
+        before.inventory_fingerprint(),
+        reordered.inventory_fingerprint()
+    );
+    let replaced = observe(vec![selected.clone(), second]);
+    assert_eq!(
+        before.other_catalogued_versions(),
+        replaced.other_catalogued_versions()
+    );
+    assert_ne!(
+        before.inventory_fingerprint(),
+        replaced.inventory_fingerprint()
+    );
+}
+
+#[rstest]
+#[case::current(false)]
+#[case::displaced(true)]
+fn review_rejects_conflicting_manifests_for_one_physical_segment(#[case] displaced: bool) {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let source = ArtifactIdentity::new(DestinationId::generate());
+    let first = ArtifactReference::from_catalog(source.clone(), [1; 32]);
+    let second = ArtifactReference::from_catalog(source, [2; 32]);
+    let selected = segment_member(empty.resource(), &first);
+    let other = segment_member(empty.resource(), &second);
+    let mut members = vec![other];
+    if !displaced {
+        members.push(selected.clone());
+    }
+    let catalog = empty.publish(empty.generation(), members).unwrap();
+    let inventory = HistoryArchiveCopyHistory::from_sources(
+        selected.identity(),
+        ApplicationFence::new(Uuid::new_v4(), 0).unwrap(),
+        &catalog,
+        [],
+        [first],
+        [],
+    );
+    assert_eq!(
+        inventory.unwrap_err().kind(),
+        crate::StorageErrorKind::Conflict
+    );
+}
+
+#[test]
+fn review_of_an_independent_segment_is_available_when_other_manifests_conflict() {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let source = ArtifactIdentity::new(DestinationId::generate());
+    let members = [[1; 32], [2; 32]].map(|manifest| {
+        segment_member(
+            empty.resource(),
+            &ArtifactReference::from_catalog(source.clone(), manifest),
+        )
+    });
+    let selected = segment_member(
+        empty.resource(),
+        &ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [3; 32]),
+    );
+    let mut entries = Vec::from(members);
+    entries.push(selected.clone());
+    let catalog = empty.publish(empty.generation(), entries).unwrap();
+    let review = HistoryArchiveCopyHistory::from_locations(
+        selected.identity(),
+        ApplicationFence::new(Uuid::new_v4(), 0).unwrap(),
+        &catalog,
+        [],
+    )
+    .unwrap();
+    assert_eq!(review.other_catalogued_versions(), 0);
+}
+
 fn permit() -> StorageExecutionPermit {
     StorageExecutionPermit::new(
         Some(RuntimeRegistration::generate().owner()),
