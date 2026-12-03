@@ -59,12 +59,15 @@ separate qualification, oidc-provider 9.16.0 issued an ML-DSA-65 ID token
 for a browser login and signed the retained session's refresh with a new key.
 Upgrade every API and worker replica and regenerate administrator clients
 before adding a value to `signing_algorithms`. Discovery requires at least one
-usable public key for an algorithm both sides allow. If the issuer loses its
-last eligible key, renewal reports the provider unavailable before sending the
-retained credential. Publish the new verification
-key first, allow both algorithms during the rollover, and verify a fresh
-candidate login and a retained-session refresh. Remove the old algorithm from
-the allowlist and retire its key once outstanding tokens have expired.
+uniquely selectable public key for an algorithm both sides allow. Give keys
+for the same algorithm distinct IDs during rollover. RS256 requires an RSA
+modulus of at least 2048 bits. If the issuer loses its last eligible key,
+renewal reports the provider unavailable before sending the retained credential.
+Upstream logout uses the issuer’s revocation endpoint even when signing keys
+are unavailable. Publish the new verification key first, allow both algorithms
+during the rollover, and verify a fresh candidate login and a retained-session
+refresh. Remove the old algorithm from the allowlist and retire its key once
+outstanding tokens have expired.
 Verification keeps the existing issuer, audience, nonce and response limits.
 For issuers supplying `at_hash`, Hubuum uses the left 32 bytes of a 64-byte
 SHAKE256 digest for all three ML-DSA algorithms.

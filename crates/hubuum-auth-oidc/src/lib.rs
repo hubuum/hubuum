@@ -15,6 +15,7 @@ use hubuum_auth_core::{
 };
 use hubuum_domain::{MembershipClaimSource, OidcProviderDefinition, ProviderMembership};
 use hubuum_secrets::SecretValue;
+use oauth2::{RevocationUrl, StandardRevocableToken, basic::BasicClient};
 use openidconnect::{
     AccessTokenHash, AuthorizationCode, ClientId, ClientSecret, CsrfToken, HttpRequest,
     HttpResponse, Nonce, NonceVerifier, OAuth2TokenResponse, PkceCodeVerifier, RedirectUrl,
@@ -41,7 +42,6 @@ pub struct OidcAdapter {
 struct Discovered {
     client: Client,
     userinfo: Option<String>,
-    revocation: Option<String>,
     response_issuer: bool,
 }
 
@@ -71,14 +71,24 @@ impl OidcAdapter {
             .map_err(discovery_error)
     }
 
-    async fn discover_inner(&self) -> Result<Discovered, OidcError> {
-        // Deliberately no protocol cache: each operation observes current keys
-        // and endpoints. This also bounds memory independently of provider count.
+    async fn metadata_document(&self) -> Result<Value, OidcError> {
         let url = format!(
             "{}/.well-known/openid-configuration",
             self.definition.issuer().as_str().trim_end_matches('/')
         );
-        let document = self.transport.json(&url).await?;
+        self.transport.json(&url).await.map_err(discovery_error)
+    }
+
+    fn client_secret(&self) -> Result<ClientSecret, OidcError> {
+        let secret = self
+            .secret
+            .expose_utf8()
+            .map_err(|_| OidcError::Configuration)?;
+        Ok(ClientSecret::new(secret.to_owned()))
+    }
+
+    async fn discover_inner(&self) -> Result<Discovered, OidcError> {
+        let document = self.metadata_document().await?;
         validate_metadata(&document, &self.definition)?;
         for name in [
             "authorization_endpoint",
@@ -115,26 +125,17 @@ impl OidcAdapter {
             metadata.id_token_signing_alg_values_supported(),
             self.definition.signing_algorithms(),
         )?;
-        let optional = |name: &str| {
-            document
-                .get(name)
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        };
         Ok(Discovered {
             client: Client::from_provider_metadata(
                 metadata.set_jwks(jwks),
                 ClientId::new(self.definition.client_id().to_owned()),
-                Some(ClientSecret::new(
-                    self.secret
-                        .expose_utf8()
-                        .map_err(|_| OidcError::Configuration)?
-                        .to_owned(),
-                )),
+                Some(self.client_secret()?),
             )
             .set_redirect_uri(self.callback.clone()),
-            userinfo: optional("userinfo_endpoint"),
-            revocation: optional("revocation_endpoint"),
+            userinfo: document
+                .get("userinfo_endpoint")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             response_issuer: document.get("authorization_response_iss_parameter_supported")
                 == Some(&Value::Bool(true)),
         })
@@ -492,24 +493,38 @@ impl OidcAdapter {
     }
 
     pub async fn revoke(&self, credentials: RetainedCredentials) -> Result<bool, OidcError> {
-        use openidconnect::{RevocationUrl, core::CoreRevocableToken};
         if credentials.issuer != self.definition.issuer().as_str()
             || credentials.client_id != self.definition.client_id()
         {
             return Err(OidcError::Denied);
         }
-        let discovered = self.discover().await?;
-        let Some(endpoint) = discovered.revocation else {
+        let document = self.metadata_document().await?;
+        self.revoke_from_metadata(&document, credentials.refresh, |request| {
+            self.transport.send(request)
+        })
+        .await
+    }
+
+    async fn revoke_from_metadata<F: Future<Output = Result<HttpResponse, OidcError>>>(
+        &self,
+        document: &Value,
+        refresh: String,
+        send: impl Fn(HttpRequest) -> F + Sync,
+    ) -> Result<bool, OidcError> {
+        validate_issuer(document, &self.definition).map_err(discovery_error)?;
+        let Some(value) = document.get("revocation_endpoint") else {
             return Ok(false);
         };
-        discovered
-            .client
-            .set_revocation_url(RevocationUrl::new(endpoint).map_err(|_| OidcError::Configuration)?)
-            .revoke_token(CoreRevocableToken::RefreshToken(RefreshToken::new(
-                credentials.refresh,
+        let url = value.as_str().ok_or(OidcError::Configuration)?;
+        let url = RevocationUrl::from_url(endpoint(url)?);
+        BasicClient::new(ClientId::new(self.definition.client_id().to_owned()))
+            .set_client_secret(self.client_secret()?)
+            .set_revocation_url(url)
+            .revoke_token(StandardRevocableToken::RefreshToken(RefreshToken::new(
+                refresh,
             )))
             .map_err(|_| OidcError::Configuration)?
-            .request_async(&|request| self.transport.send(request))
+            .request_async(&send)
             .await
             .map_err(|_| OidcError::Unavailable)?;
         Ok(true)
@@ -624,7 +639,7 @@ fn serialize_secret(value: &impl Serialize) -> Result<SecretValue, OidcError> {
     SecretValue::new(serde_json::to_vec(value).map_err(|_| OidcError::InvalidResponse)?)
         .map_err(|_| OidcError::InvalidResponse)
 }
-fn endpoint(value: &str) -> Result<(), OidcError> {
+fn endpoint(value: &str) -> Result<Url, OidcError> {
     let url = Url::parse(value).map_err(|_| OidcError::Configuration)?;
     if value.len() > 2048
         || value.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -637,7 +652,7 @@ fn endpoint(value: &str) -> Result<(), OidcError> {
     {
         return Err(OidcError::Configuration);
     }
-    Ok(())
+    Ok(url)
 }
 fn userinfo_profile(
     reply: &openidconnect::HttpResponse,
@@ -656,11 +671,18 @@ fn userinfo_profile(
     Ok((document, profile::paginated(reply.headers())?))
 }
 
+fn validate_issuer(value: &Value, definition: &OidcProviderDefinition) -> Result<(), OidcError> {
+    if value.get("issuer").and_then(Value::as_str) != Some(definition.issuer().as_str()) {
+        return Err(OidcError::InvalidResponse);
+    }
+    Ok(())
+}
+
 fn validate_metadata(value: &Value, definition: &OidcProviderDefinition) -> Result<(), OidcError> {
-    if value.get("issuer").and_then(Value::as_str) != Some(definition.issuer().as_str())
-        || value
-            .get("authorization_response_iss_parameter_supported")
-            .is_some_and(|supported| !supported.is_boolean())
+    validate_issuer(value, definition)?;
+    if value
+        .get("authorization_response_iss_parameter_supported")
+        .is_some_and(|supported| !supported.is_boolean())
     {
         return Err(OidcError::InvalidResponse);
     }

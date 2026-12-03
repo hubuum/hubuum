@@ -17,6 +17,7 @@ hubuum-outbound-http = { path = "../hubuum-outbound-http" }
 hubuum-secrets = { path = "../hubuum-secrets" }
 jose4rs = { version = "0.9", default-features = false, features = ["base64", "pq-ml-dsa"] }
 sha3 = "0.10"
+oauth2 = { version = "5", default-features = false, features = ["timing-resistant-secret-traits"] }
 openidconnect = { version = "4.1", default-features = false, features = ["timing-resistant-secret-traits"] }
 rsa = { version = "0.9", default-features = false }
 serde = { version = "1", features = ["derive"] }

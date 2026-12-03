@@ -20,7 +20,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the provider allowlist. Publish every active signing algorithm in discovery
   and publish a corresponding public verification key before upgrading or
   rotating keys. When no eligible key is available, Hubuum stops before
-  submitting the authorization code or retained refresh token.
+  submitting the authorization code or retained refresh token. Give each
+  overlapping signing key for the same algorithm a distinct key ID.
+  **Breaking for issuers using RSA keys shorter than 2048 bits.** Publish
+  and activate an RS256 signing key of at least 2048 bits before upgrading.
+  Upstream logout can still revoke retained credentials during a signing-key
+  outage.
 
 - `hubuum-server --validate` checks the selected role, required secrets,
   listener configuration and storage readiness, then exits before starting

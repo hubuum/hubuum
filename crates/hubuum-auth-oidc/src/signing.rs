@@ -1,5 +1,7 @@
 //! Extend the OIDC library's key and algorithm types so that every signature
 //! uses the same issuer, audience, nonce, time and key-selection checks.
+use std::collections::HashMap;
+
 use super::OidcError;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hubuum_domain::OidcSigningAlgorithm;
@@ -193,7 +195,11 @@ impl TryFrom<Value> for VerificationKey {
                         .map(|bytes| BigUint::from_bytes_be(&bytes))
                         .map_err(|error| error.to_string())
                 };
-                RsaPublicKey::new(component("n")?, component("e")?).map_err(|e| e.to_string())?;
+                let modulus = component("n")?;
+                if modulus.bits() < 2048 {
+                    return Err("RS256 requires a modulus of at least 2048 bits".into());
+                }
+                RsaPublicKey::new(modulus, component("e")?).map_err(|e| e.to_string())?;
                 PublicKey::Core(serde_json::from_value(wire).map_err(|e| e.to_string())?)
             }
             KeyType::Core(CoreJsonWebKeyType::EllipticCurve) | KeyType::AlgorithmKeyPair => {
@@ -230,17 +236,28 @@ pub(super) fn verification_keys(
     // The OIDC library skips keys it cannot decode in an otherwise valid set.
     let jwks: JsonWebKeySet<VerificationKey> =
         serde_json::from_value(wire).map_err(|_| OidcError::InvalidResponse)?;
-    let usable = allowed.iter().map(SigningAlgorithm::from).any(|algorithm| {
-        advertised.contains(&algorithm)
-            && jwks.keys().iter().any(|key| {
-                algorithm.key_type().as_ref() == Some(key.key_type())
+    let usable = allowed
+        .iter()
+        .map(SigningAlgorithm::from)
+        .filter(|algorithm| advertised.contains(algorithm))
+        .any(|algorithm| {
+            let mut counts = HashMap::new();
+            for key in jwks.keys() {
+                if algorithm.key_type().as_ref() == Some(key.key_type())
                     && key
                         .header
                         .alg
                         .as_ref()
                         .is_none_or(|declared| declared == &algorithm)
-            })
-    });
+                {
+                    *counts.entry(key.key_id()).or_insert(0) += 1;
+                }
+            }
+            // Without a token kid the verifier considers every key for this algorithm.
+            counts
+                .iter()
+                .any(|(id, count)| *count == 1 && (id.is_some() || counts.len() == 1))
+        });
     if !usable {
         return Err(OidcError::Unavailable);
     }

@@ -166,6 +166,80 @@ fn discovery_accepts_mixed_jwks_during_rollover() {
 }
 
 #[rstest]
+#[case::distinct_ids(&[Some("old"), Some("new")], true)]
+#[case::duplicate_id(&[Some("shared"), Some("shared")], false)]
+#[case::one_anonymous(&[None], true)]
+#[case::two_anonymous(&[None, None], false)]
+#[case::unique_among_duplicates(&[Some("shared"), Some("shared"), Some("new")], true)]
+#[case::anonymous_among_duplicates(&[Some("shared"), Some("shared"), None], false)]
+#[case::named_among_anonymous(&[None, None, Some("new")], true)]
+fn discovery_requires_a_uniquely_selectable_rollover_key(
+    #[case] ids: &[Option<&str>],
+    #[case] usable: bool,
+) {
+    let keys: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let mut key = public(&issuer_key(
+                "ML-DSA-65",
+                id.unwrap_or("unused"),
+                index as u8,
+            ));
+            if id.is_none() {
+                key.as_object_mut().unwrap().remove("kid");
+            }
+            key
+        })
+        .collect();
+    let result = signing::verification_keys(
+        json!({"keys":keys}),
+        &[SigningAlgorithm::MlDsa65],
+        &[OidcSigningAlgorithm::MlDsa65],
+    );
+    assert_eq!(
+        result.map(|_| ()),
+        if usable {
+            Ok(())
+        } else {
+            Err(OidcError::Unavailable)
+        }
+    );
+}
+
+#[test]
+fn different_algorithms_can_share_a_key_id() {
+    let keys = [
+        public(&issuer_key("ML-DSA-65", "shared", 1)),
+        public(&issuer_key("ML-DSA-44", "shared", 2)),
+    ];
+    assert!(
+        signing::verification_keys(
+            json!({"keys":keys}),
+            &[SigningAlgorithm::MlDsa65],
+            &[OidcSigningAlgorithm::MlDsa65]
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn discovery_accepts_a_2048_bit_rsa_modulus() {
+    let key = serde_json::to_value(signing_key("current").as_verification_key()).unwrap();
+    let modulus = URL_SAFE_NO_PAD.decode(key["n"].as_str().unwrap()).unwrap();
+    assert_eq!(rsa::BigUint::from_bytes_be(&modulus).bits(), 2048);
+    let alg = OidcSigningAlgorithm::RS256;
+    assert!(
+        signing::verification_keys(
+            json!({"keys":[key]}),
+            &[SigningAlgorithm::from(&alg)],
+            &[alg]
+        )
+        .is_ok()
+    );
+}
+
+#[rstest]
 #[case::rsa(AlgorithmIdentifier::RsaUsingSha256, OidcSigningAlgorithm::RS256)]
 #[case::ec(
     AlgorithmIdentifier::EcdsaUsingP256CurveAndSha256,
@@ -193,6 +267,8 @@ fn discovery_accepts_classical_public_keys_without_alg(
 
 #[rstest]
 #[case::missing_material("n", Value::Null)]
+#[case::rsa_1024("n", json!(URL_SAFE_NO_PAD.encode([0xff; 128])))]
+#[case::padded_short_modulus("n", json!(URL_SAFE_NO_PAD.encode([vec![0; 128], vec![0xff; 128]].concat())))]
 #[case::oversized_rsa_modulus("n", json!(URL_SAFE_NO_PAD.encode([0xff; 513])))]
 #[case::key_ops("key_ops", json!(["encrypt"]))]
 #[case::declared_algorithm("alg", json!("RS384"))]

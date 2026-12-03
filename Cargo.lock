@@ -2476,6 +2476,7 @@ dependencies = [
  "hubuum-outbound-http",
  "hubuum-secrets",
  "jose4rs",
+ "oauth2",
  "openidconnect",
  "rsa",
  "rstest",
