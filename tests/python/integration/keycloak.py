@@ -459,6 +459,10 @@ class Fixture:
         assert status == 202, "Delegated webapp could not update its user's collection"
         actor = self.sql("SELECT actor_id FROM collections_history WHERE description='delegated edit' ORDER BY history_id DESC LIMIT 1")
         assert actor and actor == self.sql("SELECT id FROM principals WHERE name='alice' AND provider_managed")
+        other_group = self.api("/api/v1/iam/groups", {"groupname": "restricted-catalog"}, token=self.admin)
+        restricted = self.api("/api/v1/collections", {"name": "restricted-catalog", "description": "",
+                              "group_id": other_group["id"]}, token=self.admin)
+        self.api("/api/v1/collections/" + str(restricted["id"]), token=access, expected=(403,))
         self.api(path, token=tokens["id_token"], expected=(401,))
         self.api("/api/v1/iam/me", token=access, expected=(403,))
         self.passed("dedicated webapp access token uses local permissions and records Alice as the catalog actor")
