@@ -87,6 +87,16 @@ impl S3RetrievalTicket {
     }
 }
 
+#[async_trait::async_trait]
+impl crate::ArchiveRetrievalObserver for S3ArtifactStore {
+    async fn observe(
+        &self,
+        poll: &HistoryArchiveRetrievalPoll,
+    ) -> ArtifactResult<HistoryArchiveRetrievalObservation> {
+        self.observe_retrieval_poll(poll).await
+    }
+}
+
 impl S3ArtifactStore {
     fn require_glacier_endpoint(&self) -> ArtifactResult<()> {
         if self.config.endpoint.is_some() {

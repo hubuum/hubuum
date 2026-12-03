@@ -1315,7 +1315,8 @@ Preserve each physical attempt and its byte charge even after the last consumer
 leaves. A later eligible capture can join the outstanding attempt.
 
 `HistoryArchiveStorage::claim_history_archive_retrieval_poll` leases one due
-physical attempt to a currently admitted archive worker, including after the
+physical attempt for the supplied immutable destination to a currently admitted
+archive worker, including after the
 submitting session or the last consumer has gone. Order by due time and attempt
 UUID, skip leased work, and check the current application and deletion fence.
 Each claim has a fresh private nonce, a two-minute lease and a lifetime budget

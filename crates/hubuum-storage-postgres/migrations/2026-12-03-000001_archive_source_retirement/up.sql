@@ -229,3 +229,34 @@ BEGIN
     RETURN TRUE;
 END $function$;
 REVOKE ALL ON FUNCTION public.hubuum_history_retire_warm_source(integer,uuid,uuid,uuid,uuid,bigint,bytea,bytea,jsonb) FROM PUBLIC;
+
+-- A worker leases tickets only for the immutable destination it can observe.
+CREATE INDEX archive_retrieval_destination_due ON hubuum_control.archive_retrieval_attempts
+    (incarnation,deletion_revision,(location #>> '{identity,destination}'),due_at,id)
+    WHERE due_at IS NOT NULL AND poll_count < 672; -- hubuum-compat: bounded-transactional-index
+
+CREATE FUNCTION public.hubuum_history_archive_claim_destination_poll(
+    parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
+    image uuid, deletion bigint, history bigint, generation bigint, deadline timestamptz, destination uuid)
+RETURNS TABLE(attempt_id uuid, lease_token uuid, location jsonb, ordinal integer,
+              physical_identity bytea, block_bytes integer, ticket bytea)
+LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $claim$
+DECLARE selected uuid; observed timestamptz;
+BEGIN
+    IF hubuum_control.archive_retrieval_poll_worker(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Archive observation worker unavailable' USING ERRCODE='55000';
+    END IF;
+    observed := clock_timestamp();
+    IF deadline <= observed THEN RAISE EXCEPTION 'Archive observation worker expired' USING ERRCODE='55000'; END IF;
+    SELECT a.id INTO selected FROM hubuum_control.archive_retrieval_attempts a
+        WHERE a.incarnation=image AND a.deletion_revision=deletion AND a.location #>> '{identity,destination}' = destination::text
+            AND a.due_at <= observed AND a.poll_count < 672
+            AND (a.poll_until IS NULL OR a.poll_until <= observed)
+        ORDER BY a.due_at,a.id LIMIT 1 FOR UPDATE SKIP LOCKED;
+    IF FOUND THEN
+        RETURN QUERY UPDATE hubuum_control.archive_retrieval_attempts a SET
+            poll_worker=child,poll_token=gen_random_uuid(),poll_until=observed+interval '2 minutes',poll_count=poll_count+1
+            WHERE a.id=selected RETURNING a.id,a.poll_token,a.location,a.ordinal,a.physical_identity,a.block_bytes,a.ticket;
+    END IF;
+END $claim$;
+REVOKE ALL ON FUNCTION public.hubuum_history_archive_claim_destination_poll(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid) FROM PUBLIC;

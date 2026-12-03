@@ -17,3 +17,12 @@ pub mod s3;
 pub use filesystem::{FilesystemArtifactStore, FilesystemError};
 pub use hubuum_storage_core::artifacts::*;
 pub use producer::stage_producer;
+
+/// Observe the exact physical ticket from a committed poll without dispatching a restore.
+#[async_trait::async_trait]
+pub trait ArchiveRetrievalObserver: Send + Sync {
+    async fn observe(
+        &self,
+        poll: &hubuum_storage_core::HistoryArchiveRetrievalPoll,
+    ) -> ArtifactResult<hubuum_storage_core::HistoryArchiveRetrievalObservation>;
+}

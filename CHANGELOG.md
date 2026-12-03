@@ -126,7 +126,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `reserve_history_archive_retrieval` and `withdraw_history_archive_retrieval`
   to share one physical attempt across authorized consumers and detach each
   consumer independently on withdrawal or capture expiry. Workers use
-  `claim_history_archive_retrieval_poll` and
+  `claim_history_archive_retrieval_poll` with their configured destination and
   `record_history_archive_retrieval_observation` to resume provider checks
   after restart and retain the provider's temporary-copy deadline. Implement
   `resume_history_archive_retrieval` so a newly authorized reader can reopen
@@ -135,7 +135,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   until capture reclamation. Fence prepared reads after cancellation. Apply migration
   `2026-12-02-000001_archive_retrieval` and refresh runtime grants before
   deploying the matching server. Downgrade requires resolving outstanding
-  physical retrieval obligations. AWS cold retrieval remains disabled.
+  physical retrieval obligations. Apply the source retirement migration and reconcile
+  grants to use destination-specific polling. A transient provider outage keeps
+  the original task waiting while it has polls and time remaining.
+  AWS cold retrieval remains disabled.
 
 - Unscoped runtime administrators can look up offline erasure receipts by
   intent UUID at `GET /api/v1/lifecycle-receipts/{receipt_uuid}`. The response

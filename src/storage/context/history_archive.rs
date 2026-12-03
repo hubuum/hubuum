@@ -1,6 +1,7 @@
 use super::*;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskIdentity};
 use hubuum_storage_core::HistoryWarmArchiveReadback;
+use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
     ApplicationFence, HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
     HistoryArchiveCatalogGeneration, HistoryArchiveCatalogHandoff, HistoryArchiveCleanupClaim,
@@ -168,6 +169,7 @@ impl HistoryArchiveStorage for StorageHandle {
 
     async fn claim_history_archive_retrieval_poll(
         &self,
+        destination: DestinationId,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
         self.observe_storage_call(
@@ -176,7 +178,7 @@ impl HistoryArchiveStorage for StorageHandle {
             "claim_history_archive_retrieval_poll",
             async {
                 dispatch_backend!(self, |backend| backend
-                    .claim_history_archive_retrieval_poll(permit)
+                    .claim_history_archive_retrieval_poll(destination, permit)
                     .await)
             },
         )

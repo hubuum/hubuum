@@ -193,6 +193,10 @@ temporary-copy expiry. A two-minute lease fences late replies from a previous
 worker. Pending or unavailable versions become eligible for another check in
 fifteen minutes. Each physical attempt allows up to 672 claims, including
 abandoned claims. A temporary copy becomes due at its provider deadline.
+A standard worker with a registered observation provider checks at most one
+due block for that destination per pass before trying the ordinary queue.
+Another destination cannot spend the block's polling budget. Production AWS
+retrieval remains disabled.
 
 The candidate adapter consumes the first dispatch grant and compares its
 publication, ordinal, exact provider version, byte charge and ticket with the

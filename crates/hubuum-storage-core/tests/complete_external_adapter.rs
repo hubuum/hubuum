@@ -7,7 +7,7 @@
 #![allow(unused_variables)]
 
 use hubuum_domain::PrincipalIdentity;
-use hubuum_storage_core::artifacts::TaskArtifactCleanup;
+use hubuum_storage_core::artifacts::{DestinationId, TaskArtifactCleanup};
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
 };
@@ -2898,6 +2898,7 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
 
     async fn claim_history_archive_retrieval_poll(
         &self,
+        destination: DestinationId,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
         fixture_result()

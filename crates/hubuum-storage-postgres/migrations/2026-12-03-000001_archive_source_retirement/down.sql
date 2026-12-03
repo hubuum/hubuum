@@ -1,6 +1,8 @@
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';
 
+DROP FUNCTION public.hubuum_history_archive_claim_destination_poll(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid);
+DROP INDEX hubuum_control.archive_retrieval_destination_due;
 DROP INDEX public.tasks_due_warm_archive_waits;
 DROP TRIGGER clock_warm_archive_wait ON public.tasks;
 ALTER TABLE public.tasks DROP CONSTRAINT archive_wait_original_capture;

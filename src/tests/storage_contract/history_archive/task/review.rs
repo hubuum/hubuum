@@ -945,7 +945,10 @@ async fn replacement_worker_finishes_the_same_archive_after_lease_loss() {
     .await;
 }
 
-async fn park_delayed_archive(ctx: &TestContext) -> (StorageTask, VersionIdentity) {
+async fn park_delayed_archive(
+    ctx: &TestContext,
+    ready_at: chrono::DateTime<Utc>,
+) -> (StorageTask, VersionIdentity, DestinationId) {
     let (source, point) = published(ctx).await;
     let HistoryArchivePoint::Exact { version } = point else {
         unreachable!()
@@ -955,7 +958,7 @@ async fn park_delayed_archive(ctx: &TestContext) -> (StorageTask, VersionIdentit
     let pin = pin(ctx, stable).await;
     let request = HistoryArchiveRetrievalRequest::for_capture(
         &pin,
-        block(&source, b"pending provider version"),
+        block(&source, &ready_at.timestamp().to_be_bytes()),
     )
     .unwrap();
     ctx.with_archive(
@@ -974,13 +977,17 @@ async fn park_delayed_archive(ctx: &TestContext) -> (StorageTask, VersionIdentit
         waiting.summary()
     );
     ctx.storage.unregister_runtime(runtime).await.unwrap();
-    (waiting, version)
+    (
+        waiting,
+        version,
+        source.reference().identity().destination(),
+    )
 }
 
 #[actix_web::test]
 async fn standard_worker_parks_delayed_archive_under_its_original_capture() {
     with_overflow_backend(async |ctx| {
-        let (waiting, _) = park_delayed_archive(ctx).await;
+        let (waiting, _, _) = park_delayed_archive(ctx, Utc::now() + TimeDelta::minutes(15)).await;
         assert!(!waiting.has_lease());
         waiting
             .checkpoint()
@@ -1014,9 +1021,50 @@ async fn standard_worker_parks_delayed_archive_under_its_original_capture() {
     .await;
 }
 
+/// Reopen the provider's saved release time and verify its exact published
+/// block. New clients share only the durable ticket and immutable store.
+enum ProviderReply {
+    At(chrono::DateTime<Utc>),
+    Unreachable,
+}
+
+struct DelayedArchiveProvider {
+    store: Arc<dyn hubuum_artifacts::ArtifactStore>,
+    reply: ProviderReply,
+}
+
+#[async_trait::async_trait]
+impl hubuum_artifacts::ArchiveRetrievalObserver for DelayedArchiveProvider {
+    async fn observe(
+        &self,
+        poll: &HistoryArchiveRetrievalPoll,
+    ) -> hubuum_artifacts::ArtifactResult<HistoryArchiveRetrievalObservation> {
+        let reference = poll.reference();
+        let reader = hubuum_artifacts::ArtifactReader::open(self.store.as_ref(), reference).await?;
+        let source = HistoryArchiveRetrievalSource::new(reader.manifest().clone());
+        let bad_ticket = || ArtifactError::Corrupt("Invalid delayed provider ticket".into());
+        let release = i64::from_be_bytes(poll.ticket().try_into().map_err(|_| bad_ticket())?);
+        let ready_at = chrono::DateTime::from_timestamp(release, 0).ok_or_else(bad_ticket)?;
+        if !poll.matches(&block(&source, poll.ticket())) {
+            return Err(bad_ticket());
+        }
+        let ProviderReply::At(now) = self.reply else {
+            return Err(ArtifactError::Backend(
+                "Delayed provider connection lost".into(),
+            ));
+        };
+        Ok(if now < ready_at {
+            HistoryArchiveRetrievalObservation::Restoring
+        } else {
+            HistoryArchiveRetrievalObservation::Temporary {
+                until: ready_at + TimeDelta::hours(1),
+            }
+        })
+    }
+}
+
 #[actix_web::test]
 async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
-    use super::super::retrieval::record_for_consumer;
     use crate::services::archive::ArchiveTaskDownload;
     use hubuum_storage_postgres::test_support::{IsolatedRestoreTarget, age_isolated_archive_wait};
 
@@ -1029,11 +1077,18 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
     .unwrap();
     let pool = crate::test_support::postgres_test_pool(&migration_url, 2);
     with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime_url, async |ctx| {
-        let (waiting, version) = park_delayed_archive(ctx).await;
+        let ready_at = Utc::now() + TimeDelta::minutes(15);
+        let (waiting, version, destination) = park_delayed_archive(ctx, ready_at).await;
         let stable = waiting.identity().unwrap();
-        age_isolated_archive_wait(&pool, &isolated, stable)
-            .await
-            .unwrap();
+        let worker_for = |runtime: &RuntimeRegistration, destination, reply| {
+            let storage = ctx.storage.clone().with_runtime_owner(runtime.owner());
+            let observer = DelayedArchiveProvider {
+                store: storage.artifact_store(),
+                reply,
+            };
+            task_reader_context(ctx, storage)
+                .with_archive_retrieval_observer(destination, Arc::new(observer))
+        };
         let revoked = ctx
             .storage
             .revoke_token(StorageTokenRevoke::new(
@@ -1045,18 +1100,52 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
             .unwrap()
             .into_value();
         assert_eq!(revoked, 1);
-        record_for_consumer(
-            ctx,
-            HistoryArchiveRetrievalObservation::Temporary {
-                until: Utc::now() + TimeDelta::hours(48),
-            },
+        // A worker for a different store cannot spend the original poll.
+        // The matching worker observes the exact block still restoring, then stops.
+        let runtime = ctx.storage.register_runtime().await.unwrap();
+        for store in [DestinationId::generate(), destination] {
+            let worker = worker_for(
+                &runtime,
+                store,
+                ProviderReply::At(ready_at - TimeDelta::minutes(1)),
+            );
+            let worked =
+                crate::tasks::run_standard_iteration_for_test(&worker, TaskWorkerId::generate())
+                    .await
+                    .unwrap();
+            assert_eq!(worked, store == destination);
+        }
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+        age_isolated_archive_wait(
+            &pool,
+            &isolated,
+            stable,
+            HistoryArchiveRetrievalObservation::Restoring,
+            1,
         )
-        .await;
+        .await
+        .unwrap();
 
         let runtime = ctx.storage.register_runtime().await.unwrap();
-        let worker =
-            task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
-        let finished = process_archive_request(ctx, &worker, &waiting).await;
+        let worker = worker_for(&runtime, destination, ProviderReply::Unreachable);
+        let retry = process_archive_request(ctx, &worker, &waiting).await;
+        assert_eq!(retry.status(), StorageTaskStatus::Waiting);
+        assert_eq!(retry.checkpoint(), waiting.checkpoint());
+        assert_eq!(retry.control().deadline(), waiting.control().deadline());
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+        age_isolated_archive_wait(
+            &pool,
+            &isolated,
+            stable,
+            HistoryArchiveRetrievalObservation::Unavailable,
+            2,
+        )
+        .await
+        .unwrap();
+
+        let runtime = ctx.storage.register_runtime().await.unwrap();
+        let worker = worker_for(&runtime, destination, ProviderReply::At(ready_at));
+        let finished = process_archive_request(ctx, &worker, &retry).await;
         assert_eq!(
             finished.status(),
             StorageTaskStatus::Succeeded,
@@ -1065,13 +1154,18 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
         );
         assert_eq!(finished.identity(), Some(stable));
         assert_eq!(finished.control().deadline(), waiting.control().deadline());
-        assert_eq!(finished.attempt_count(), waiting.attempt_count() + 1);
+        assert_eq!(finished.attempt_count(), waiting.attempt_count() + 2);
         ctx.storage.unregister_runtime(runtime).await.unwrap();
 
         let (session, runtime, owner) = replacement_reader(ctx).await;
         let result = ArchiveTaskDownload::read(&session, &ctx.subject, None, stable, owner)
             .await
             .unwrap();
+        assert_eq!(
+            result.expires_at() - result.ready_at(),
+            TimeDelta::hours(48)
+        );
+        assert!(result.expires_at() > ready_at + TimeDelta::hours(1));
         let document: serde_json::Value = serde_json::from_slice(result.bytes()).unwrap();
         assert_eq!(document["row"]["version"], json!(version));
         assert_eq!(document["capture_id"], json!(stable));

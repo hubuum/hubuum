@@ -18,6 +18,7 @@ use crate::storage::StorageContext;
 use crate::storage::StorageHandle;
 use crate::storage::runtime_settings::AppliedRuntimeSettings;
 use crate::traits::PrincipalIdAccessor;
+use hubuum_artifacts::{ArchiveRetrievalObserver, DestinationId};
 
 use super::backend::{CompleteCollectionCandidateLimit, PermissionBackend};
 use super::types::{
@@ -304,6 +305,7 @@ pub struct AppContext {
     task_receipts: TaskReceiptService,
     history_retention: ControlRecoveryOptions,
     history_archive_readers: HistoryArchiveReaders,
+    archive_observer: Option<(DestinationId, Arc<dyn ArchiveRetrievalObserver>)>,
 }
 
 impl AppContext {
@@ -324,6 +326,7 @@ impl AppContext {
             task_receipts: TaskReceiptService::default(),
             history_retention: ControlRecoveryOptions::default(),
             history_archive_readers,
+            archive_observer: None,
         }
     }
 
@@ -350,6 +353,24 @@ impl AppContext {
             .configure_filesystem(config)
             .await?;
         Ok(self)
+    }
+
+    /// A test deployment can register a delayed provider. Production cold modes
+    /// remain disabled pending live qualification.
+    #[cfg(all(test, feature = "integration-test-support"))]
+    pub(crate) fn with_archive_retrieval_observer(
+        mut self,
+        destination: DestinationId,
+        observer: Arc<dyn ArchiveRetrievalObserver>,
+    ) -> Self {
+        self.archive_observer = Some((destination, observer));
+        self
+    }
+
+    pub(crate) fn archive_retrieval_observer(
+        &self,
+    ) -> Option<&(DestinationId, Arc<dyn ArchiveRetrievalObserver>)> {
+        self.archive_observer.as_ref()
     }
 
     pub(crate) fn history_archive_readers(&self) -> &HistoryArchiveReaders {

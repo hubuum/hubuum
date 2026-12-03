@@ -5,7 +5,7 @@ mod worker;
 pub(crate) use output::{ArchiveDownloadBody, ArchiveTaskDocument};
 pub use output::{ArchiveTaskDownload, StagedArchiveTaskResult};
 pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
-pub(crate) use worker::execute_task;
+pub(crate) use worker::{execute_task, poll_provider};
 
 #[cfg(unix)]
 mod publication;
@@ -105,6 +105,7 @@ pub enum HistoryArchiveResumption {
 /// transaction commits before provider I/O and settlement checks ownership again.
 pub async fn reconcile_archive_retrieval(
     storage: &StorageHandle,
+    destination: DestinationId,
     permit: &HistoryArchiveExecutionPermit,
     observe: impl AsyncFnOnce(
         &HistoryArchiveRetrievalPoll,
@@ -112,22 +113,37 @@ pub async fn reconcile_archive_retrieval(
 ) -> Result<Option<HistoryArchiveRetrievalObservation>, ApiError> {
     let scope = permit.reenter_scope(&storage.current_execution_scope())?;
     storage
-        .run_in_scope(scope, async {
-            let Some(poll) = storage.claim_history_archive_retrieval_poll(permit).await? else {
-                return Ok(None);
-            };
-            let observed = match observe(&poll).await {
-                Ok(observation) => observation,
-                Err(ArtifactError::NotFound) => HistoryArchiveRetrievalObservation::Missing,
-                Err(ArtifactError::Corrupt(_)) => HistoryArchiveRetrievalObservation::Corrupt,
-                Err(_) => HistoryArchiveRetrievalObservation::Unavailable,
-            };
-            storage
-                .record_history_archive_retrieval_observation(&poll, observed, permit)
-                .await?;
-            Ok(Some(observed))
-        })
+        .run_in_scope(
+            scope,
+            observe_due_retrieval(storage, destination, permit, observe),
+        )
         .await
+}
+
+async fn observe_due_retrieval(
+    storage: &StorageHandle,
+    destination: DestinationId,
+    permit: &HistoryArchiveExecutionPermit,
+    observe: impl AsyncFnOnce(
+        &HistoryArchiveRetrievalPoll,
+    ) -> ArtifactResult<HistoryArchiveRetrievalObservation>,
+) -> Result<Option<HistoryArchiveRetrievalObservation>, ApiError> {
+    let Some(poll) = storage
+        .claim_history_archive_retrieval_poll(destination, permit)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let observed = match observe(&poll).await {
+        Ok(observation) => observation,
+        Err(ArtifactError::NotFound) => HistoryArchiveRetrievalObservation::Missing,
+        Err(ArtifactError::Corrupt(_)) => HistoryArchiveRetrievalObservation::Corrupt,
+        Err(_) => HistoryArchiveRetrievalObservation::Unavailable,
+    };
+    storage
+        .record_history_archive_retrieval_observation(&poll, observed, permit)
+        .await?;
+    Ok(Some(observed))
 }
 
 /// Reader selection for immutable archive references captured by this process.

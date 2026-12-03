@@ -51,7 +51,7 @@ impl HistoryArchiveRetrievalState {
             Some(Observation::Temporary { until }) if until <= now => Self::TemporaryCopyExpired,
             Some(Observation::Temporary { until }) => Self::Readable { until: Some(until) },
             Some(Observation::Direct) => Self::Readable { until: None },
-            Some(Observation::Unavailable) => Self::Unavailable,
+            // A transport failure schedules another observation within the original budget.
             _ if exhausted => Self::Unavailable,
             _ => Self::Waiting,
         }
@@ -217,6 +217,23 @@ mod tests {
     use super::*;
     use chrono::Duration;
     use rstest::rstest;
+
+    #[rstest]
+    #[case::retry_due(false, HistoryArchiveRetrievalState::Waiting)]
+    #[case::last_poll_spent(true, HistoryArchiveRetrievalState::Unavailable)]
+    fn an_unreachable_provider_waits_for_its_remaining_polls(
+        #[case] exhausted: bool,
+        #[case] expected: HistoryArchiveRetrievalState,
+    ) {
+        assert_eq!(
+            HistoryArchiveRetrievalState::from_observation(
+                Some(HistoryArchiveRetrievalObservation::Unavailable),
+                exhausted,
+                DateTime::UNIX_EPOCH,
+            ),
+            expected
+        );
+    }
 
     #[rstest]
     #[case::after_one_day(25, true)]

@@ -15,7 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::artifacts::ArtifactReference;
+use crate::artifacts::{ArtifactReference, DestinationId};
 use crate::{
     ApplicationFence, StorageBackupHistorySection, StorageCollection, StorageError,
     StorageExecutionPermit, StorageIdentityEvidence, StorageRecordIdentity, StorageRecordMetadata,
@@ -1526,6 +1526,7 @@ pub trait HistoryArchiveStorage: Send + Sync {
     /// Lease one due physical observation under a current archive worker.
     async fn claim_history_archive_retrieval_poll(
         &self,
+        destination: DestinationId,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError>;
 

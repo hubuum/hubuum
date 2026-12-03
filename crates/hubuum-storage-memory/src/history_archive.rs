@@ -1,5 +1,5 @@
 use super::*;
-use hubuum_storage_core::artifacts::ArtifactReference;
+use hubuum_storage_core::artifacts::{ArtifactReference, DestinationId};
 use hubuum_storage_core::{
     HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess,
     HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState, HistoryArchiveTaskReview,
@@ -1282,11 +1282,15 @@ impl HistoryArchiveStorage for MemoryStorage {
 
     async fn claim_history_archive_retrieval_poll(
         &self,
+        destination: DestinationId,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
         let mut state = self.state.write_history_archive(permit).await?;
         entry(&state, permit)?;
-        state.history_archive.retrievals.claim(permit, Utc::now())
+        state
+            .history_archive
+            .retrievals
+            .claim(destination, permit, Utc::now())
     }
     async fn record_history_archive_retrieval_observation(
         &self,

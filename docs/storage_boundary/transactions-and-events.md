@@ -577,7 +577,8 @@ also releases those slots. Both paths retain shared physical byte reservations
 until the provider work can be reconciled.
 
 `HistoryArchiveStorage::claim_history_archive_retrieval_poll` leases one due
-attempt under the worker's current archive authority. PostgreSQL skips rows
+attempt for the worker's destination under its current archive authority. A poll
+for another destination leaves the ticket and its budget available. PostgreSQL skips rows
 locked by other workers. After the claim commits, the worker can reopen the
 exact publication and observe its saved provider version.
 `HistoryArchiveStorage::record_history_archive_retrieval_observation` then

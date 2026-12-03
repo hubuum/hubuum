@@ -155,11 +155,13 @@ pub(super) async fn reclaim_expired_captures(
 
 pub(super) async fn claim(
     storage: &PostgresStorage,
+    destination: DestinationId,
     permit: &HistoryArchiveExecutionPermit,
 ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
     storage.require_archive_owner(permit)?;
     storage.runtime().with_history_archive_transaction(permit, async |connection| {
-        archive_execution!(sql_query("SELECT * FROM public.hubuum_history_archive_claim_retrieval_poll($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz))"), permit)
+        archive_execution!(sql_query("SELECT * FROM public.hubuum_history_archive_claim_destination_poll($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12)"), permit)
+            .bind::<SqlUuid,_>(Uuid::from_bytes(*destination.as_bytes()))
             .get_result::<ClaimedPoll>(connection).await.optional()?.map(ClaimedPoll::into_poll).transpose()
     }).await.map_err(StorageError::from)
 }

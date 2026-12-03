@@ -15,6 +15,7 @@ use diesel::{OptionalExtension, QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId, TaskIdentity};
 use hubuum_storage_core::HistoryWarmArchiveReadback;
+use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveRetiredPrimary,
     HistoryArchiveRetiredSource, HistoryArchiveSettledPublication, HistoryArchiveSubmissionKey,
@@ -882,9 +883,10 @@ impl HistoryArchiveStorage for PostgresStorage {
 
     async fn claim_history_archive_retrieval_poll(
         &self,
+        destination: DestinationId,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
-        retrieval::claim(self, permit).await
+        retrieval::claim(self, destination, permit).await
     }
 
     async fn record_history_archive_retrieval_observation(
