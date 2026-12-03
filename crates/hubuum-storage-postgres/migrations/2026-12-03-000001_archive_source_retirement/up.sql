@@ -77,3 +77,30 @@ $function$;
 REVOKE ALL ON FUNCTION hubuum_control.guard_archive_retirement_window() FROM PUBLIC;
 CREATE TRIGGER guard_archive_retirement_window BEFORE INSERT ON hubuum_control.history_archive_retired_sources
     FOR EACH ROW EXECUTE FUNCTION hubuum_control.guard_archive_retirement_window();
+
+-- The queue is restorable independently of the physical removal receipt.
+-- Verify both under the current worker lease before reporting completion.
+CREATE FUNCTION public.hubuum_history_warm_source_retired(task_number integer, worker_lease uuid)
+RETURNS boolean LANGUAGE sql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $function$
+    SELECT EXISTS (
+        SELECT 1 FROM public.tasks t
+        JOIN hubuum_control.history_archive_reconciled_handoffs h
+          ON h.record #>> '{manifest,movement,run}' = t.logical_identity #>> '{subject,identity,identity}'
+         AND h.record #>> '{manifest,movement,task}' = t.id::text
+         AND h.record #> '{manifest,movement,assignment}' = t.request_payload
+        JOIN hubuum_control.history_archive_source_retirements r ON r.publication_id=h.publication_id
+        WHERE t.id=task_number AND t.kind='history_expiry' AND t.status IN ('validating','running')
+          AND t.request_payload->>'action'='archive_selected_warm_history'
+          AND t.request_payload->'version'='3'::jsonb AND t.deleted_at IS NULL
+          AND t.cancel_requested_at IS NULL AND t.lease_token=worker_lease
+          AND t.lease_expires_at>clock_timestamp() AT TIME ZONE 'UTC'
+          AND t.execution_deadline_at>clock_timestamp() AT TIME ZONE 'UTC'
+          AND r.resource_uuid::text=t.request_payload #>> '{sample,target,resource}'
+          AND r.version_uuid::text=t.request_payload #>> '{sample,target,version}'
+          AND r.policy=t.request_payload #> '{sample,policy}'
+          AND NOT EXISTS (SELECT 1 FROM public.collections_history v
+              WHERE v.logical_identity #>> '{subject,identity,identity}'=r.resource_uuid::text
+                AND v.logical_identity #>> '{subject,version}'=r.version_uuid::text)
+    );
+$function$;
+REVOKE ALL ON FUNCTION public.hubuum_history_warm_source_retired(integer,uuid) FROM PUBLIC;

@@ -500,11 +500,111 @@ async fn assert_worker_publishes(
             super::retired_source::assert_archived_row(&context, &user, request, row).await;
         }
         settle_reader(&source.storage, later).await;
+        assert_resume_after_removal(&source.storage, &context, admin, id, target).await;
     }
     if !scheduled_first {
         assert_scheduled_backlog(&source, &context, policy_record, &runtime).await;
     }
     source.lifetime.release();
+}
+
+async fn assert_resume_after_removal(
+    storage: &StorageHandle,
+    context: &AppContext,
+    admin: &PostgresPool,
+    id: hubuum_domain::TaskId,
+    target: StorageRecordIdentity,
+) {
+    #[derive(QueryableByName)]
+    struct Wait {
+        #[diesel(sql_type = sql_types::Uuid)]
+        wait_token: Uuid,
+    }
+    let token = with_connection(admin, async |c| {
+        sql_query("SELECT wait_token FROM public.tasks WHERE id=$1 AND status='waiting'")
+            .bind::<sql_types::Integer, _>(id.id())
+            .get_result::<Wait>(c)
+            .await
+            .map_err(PostgresStorageError::from)
+    })
+    .await
+    .unwrap();
+    let request = StorageTaskResumeRequest::new(
+        id,
+        StorageTaskWaitToken::try_new(token.wait_token.to_string()).unwrap(),
+    );
+    let resumed =
+        crate::tasks::history::run(storage, async { Ok(storage.resume_task(request).await?) })
+            .await
+            .unwrap();
+    assert!(matches!(resumed, StorageTaskResumeOutcome::Queued(_)));
+    // Lose a real claim after observing the removal but before completion.
+    // The original publication checkpoint must still be eligible for scheduling.
+    crate::tasks::history::run(storage, async {
+        let claim = storage
+            .claim_next_task(
+                StorageTaskClaimRequest::new(
+                    TaskWorkerId::generate(),
+                    StorageTaskLeaseDuration::from_milliseconds(60000).unwrap(),
+                )
+                .with_kinds(TaskWorkerKinds::new(&[StorageTaskKind::HistoryExpiry]).unwrap())
+                .with_warm_archive_destination(
+                    context.history_archive_readers().filesystem_destination(),
+                ),
+            )
+            .await?
+            .unwrap();
+        assert_eq!(claim.task().id(), id);
+        assert_eq!(claim.lease().retired_warm_source(), Some(target));
+        let published = claim.task().checkpoint().unwrap();
+        assert_eq!(published.format(), "hubuum.history_archive_published");
+        assert!(
+            storage
+                .renew_task_lease(
+                    claim.lease().clone(),
+                    StorageTaskLeaseDuration::from_milliseconds(1).unwrap()
+                )
+                .await?
+        );
+        sleep(std::time::Duration::from_millis(20)).await;
+        let requeued = storage
+            .recover_expired_task_leases(100)
+            .await?
+            .into_iter()
+            .find(|task| task.id() == id)
+            .unwrap();
+        assert_eq!(requeued.status(), StorageTaskStatus::Queued);
+        assert_eq!(requeued.checkpoint(), Some(published));
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(
+        crate::tasks::qualify_history_expiry_iteration(context)
+            .await
+            .unwrap()
+    );
+    let task = crate::tasks::history::run(storage, async {
+        Ok(storage.get_task_access(id).await?.into_parts().0)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        task.status(),
+        StorageTaskStatus::Succeeded,
+        "{:?}",
+        task.summary()
+    );
+    assert!(task.checkpoint().is_none());
+    let progress = task.progress();
+    assert_eq!(
+        (
+            progress.processed(),
+            progress.succeeded(),
+            progress.failed()
+        ),
+        (1, 1, 0)
+    );
 }
 
 async fn settle_reader(storage: &StorageHandle, reader: HistoryArchiveExecutionOwner) {

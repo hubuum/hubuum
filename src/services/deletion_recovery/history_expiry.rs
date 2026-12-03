@@ -309,6 +309,29 @@ async fn execute_warm(
         authorize_origin(context, task, work.origin(), true),
     )
     .await?;
+    if task.lease().retired_warm_source() == Some(work.sample().target()) {
+        let summary = "Verified archive retained and its closed hot source removed";
+        let finished = crate::tasks::history::retry_control(&storage, || async {
+            complete_task(
+                context,
+                task,
+                TaskStateChange::new(
+                    TaskStatus::Succeeded,
+                    TaskResultCounts::from_outcomes(1, 0)?,
+                )
+                .summary(summary),
+                NewTaskEventRecord {
+                    event_type: "succeeded".into(),
+                    message: summary.into(),
+                    data: None,
+                },
+                StorageTaskCompletionPayload::HistoryExpiry,
+            )
+            .await
+        })
+        .await?;
+        return TaskStatus::from_db(&finished.status);
+    }
     let published = work.publication_checkpoint()?;
     if let Some(current) = &task.checkpoint {
         if current != &published {

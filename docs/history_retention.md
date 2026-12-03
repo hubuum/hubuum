@@ -122,6 +122,12 @@ deadline can confirm the publication but grants no further execution time.
 A resumed worker with the original checkpoint skips file creation. Expiry and retained
 batch recovery continue to use their original version 1 and 2 payloads.
 
+When PostgreSQL has already confirmed physical removal, each new worker lease
+checks the receipt for the assigned version. The original publication checkpoint
+allows another worker to reclaim the task if the current worker stops. Completion
+rechecks the task, policy, version, removal receipt and absence of the hot row
+before recording one success.
+
 After a verified source retirement, collection archive reads use the original
 collection ID, name, and validity interval to authorize the historical version.
 PostgreSQL keeps the original operation, actor kind and ID, initiating user ID,
