@@ -442,11 +442,13 @@ async fn cancellation_interrupts_waiting_for_deletion_authority() {
 mod managed_cleanup {
     use super::*;
     use diesel::sql_types::{BigInt, Uuid as SqlUuid};
-    use hubuum_domain::{ResourceIdentity, VersionIdentity};
+    use hubuum_domain::{PrincipalIdentity, ResourceIdentity, VersionIdentity};
     use hubuum_storage_core::{
         ApplicationReapplication, DeletionAuditObservation, DeletionAuditProtection,
-        DeletionAuditTransition, DeletionCheckpointIdentity, HotObjectHistoryCleanup,
-        HotObjectHistoryDeletion, StorageIdentityEvidence, StorageRecordIdentity,
+        DeletionAuditTransition, DeletionCheckpointIdentity, HistoryLifecycleControl,
+        HistoryLifecycleStorage, HistoryPolicyKey, HistoryPolicyScope, HistoryRetentionHold,
+        HotObjectHistoryCleanup, HotObjectHistoryDeletion, StorageIdentityEvidence,
+        StorageIdentityHistoryKind, StorageRecordIdentity,
     };
     use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint, PostgresPool};
     use std::time::Duration;
@@ -676,6 +678,109 @@ mod managed_cleanup {
             .await
             .unwrap();
         }
+    }
+
+    async fn recover_history_control(pool: &PostgresPool, control: &HistoryLifecycleControl) {
+        with_transaction(pool, async |connection| {
+            assume_owner(connection).await?;
+            sql_query("UPDATE hubuum_control.history_lifecycle_control SET material=$1 WHERE id=1")
+                .bind::<Jsonb, _>(serde_json::to_value(control).unwrap())
+                .execute(connection)
+                .await?;
+            Ok::<_, PostgresStorageError>(())
+        })
+        .await
+        .unwrap();
+    }
+
+    #[rstest]
+    #[case::pending_cleanup(false)]
+    #[case::restored_after_removal(true)]
+    #[tokio::test]
+    async fn physical_erasure_waits_for_recovered_collection_hold(#[case] replay: bool) {
+        let _guard = CONTROL_TEST_LOCK.lock().await;
+        let fixture = Fixture::new(true).await;
+        let initial = fixture.storage().capture_history_lifecycle().await.unwrap();
+        let hold = HistoryRetentionHold::new(
+            Uuid::new_v4(),
+            HistoryPolicyKey::new(
+                StorageIdentityHistoryKind::Object,
+                HistoryPolicyScope::Collection {
+                    identity: fixture.collection,
+                },
+            )
+            .unwrap(),
+            initial.observed_at(),
+            None,
+            PrincipalIdentity::generate(),
+        )
+        .unwrap();
+        let recovered = initial
+            .control()
+            .create_hold(hold, initial.fence())
+            .unwrap();
+        let prepared = fixture.prepare().await;
+        let state = if replay {
+            let removed = fixture
+                .storage()
+                .cleanup_hot_object_history(fixture.cleanup(prepared))
+                .await
+                .unwrap();
+            fixture.insert(fixture.request.target(), true).await;
+            removed
+        } else {
+            prepared
+        };
+        let fence = fixture
+            .storage()
+            .read_application_control()
+            .await
+            .unwrap()
+            .fence();
+        let cleanup = fixture.cleanup(state.clone());
+        let expected = state.clone();
+        let storage = fixture.storage();
+        let controller =
+            PostgresFaultController::pausing(PostgresFaultPoint::TransactionBeforeCommit);
+        let hold_control = controller.clone();
+        let pool = fixture.pool.clone();
+        let holder = tokio::spawn(async move {
+            hold_control
+                .run(recover_history_control(&pool, recovered.next()))
+                .await
+        });
+        let reached = timeout(Duration::from_secs(5), controller.wait_until_reached())
+            .await
+            .unwrap();
+        let erasure = tokio::spawn(async move {
+            if replay {
+                storage
+                    .reapply_deletion_decisions(
+                        expected,
+                        fence,
+                        DeletionCheckpointIdentity::new("a".repeat(64)).unwrap(),
+                    )
+                    .await
+                    .map(|_| ())
+            } else {
+                storage
+                    .cleanup_hot_object_history(cleanup)
+                    .await
+                    .map(|_| ())
+            }
+        });
+        let blocked = wait_for_blocked_writer(&fixture.pool, reached.backend_pid().unwrap()).await;
+        controller.resume();
+        holder.await.unwrap();
+        let result = erasure.await.unwrap();
+        let retained = fixture.exists(fixture.request.target()).await;
+        let authority = fixture.storage().read_deletion_control().await.unwrap();
+        recover_history_control(&fixture.pool, initial.control()).await;
+        fixture.finish().await;
+        blocked.expect("erasure must wait for the racing history authority update");
+        assert_eq!(result.unwrap_err().kind(), StorageErrorKind::Conflict);
+        assert!(retained);
+        assert_eq!(authority, state);
     }
 
     #[rstest]

@@ -775,6 +775,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Managed erasure now preserves closed object-history rows under active
+  retention holds, including when a restore brings a previously removed row
+  back. Erasure also waits when historical ownership cannot rule out a hold.
+
 - Archive erasure reviews count retained provider retrievals against each
   affected version, including after the last consumer withdraws. A pending
   physical retrieval blocks segment rewrite and changes the review fingerprint.

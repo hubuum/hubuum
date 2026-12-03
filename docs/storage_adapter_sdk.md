@@ -1129,6 +1129,12 @@ history. Delete the exact copy and record its outcome atomically. A retained
 application restore can reintroduce that row. Never authorize cleanup from reused
 integers or infer a binding for an existing opaque obligation.
 
+Pin history retention authority through the transaction that admits, removes,
+or reapplies a closed object-history copy. Check its deployment, collection, and
+class holds against the row's captured scope at storage time. A matching hold
+or unresolved ownership needed to evaluate an active hold must leave the row
+and deletion receipts intact and return a conflict.
+
 `DeletionCheckpointIdentity` validates a content address; it is not evidence of
 independent publication or durability. Only the trusted administrator service
 holding the authenticated repository session may invoke managed cleanup. Final

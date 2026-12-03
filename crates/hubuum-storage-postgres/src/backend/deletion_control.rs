@@ -10,6 +10,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::PostgresStorage;
+use super::history_lifecycle::lock_history_control_on;
 use crate::{PostgresConnection, PostgresStorageError};
 
 #[derive(QueryableByName)]
@@ -64,6 +65,8 @@ struct HistoryCopyRow {
     logical_identity: Value,
     #[diesel(sql_type = Bool)]
     closed: bool,
+    #[diesel(sql_type = Timestamp)]
+    observed_at: NaiveDateTime,
 }
 
 #[derive(QueryableByName)]
@@ -218,6 +221,7 @@ pub(crate) async fn require_drained(
 async fn exact_closed_history_copy(
     connection: &mut PostgresConnection,
     request: &HotObjectHistoryDeletion,
+    history: &HistoryLifecycleControl,
 ) -> Result<Option<i64>, PostgresStorageError> {
     let unresolved=sql_query("SELECT EXISTS (SELECT 1 FROM public.hubuumobject WHERE logical_identity #>> '{subject,kind}' IS DISTINCT FROM 'resource' OR logical_identity #>> '{subject,identity,state}' IS DISTINCT FROM 'known' OR logical_identity #>> '{subject,identity,identity}' IS NULL OR (logical_identity #>> '{subject,identity,identity}')::uuid = '00000000-0000-0000-0000-000000000000'::uuid OR logical_identity #>> '{subject,version}' IS NULL OR (logical_identity #>> '{subject,version}')::uuid = '00000000-0000-0000-0000-000000000000'::uuid UNION ALL SELECT 1 FROM public.hubuumobject_history WHERE logical_identity #>> '{subject,kind}' IS DISTINCT FROM 'resource' OR logical_identity #>> '{subject,identity,state}' IS DISTINCT FROM 'known' OR logical_identity #>> '{subject,identity,identity}' IS NULL OR (logical_identity #>> '{subject,identity,identity}')::uuid = '00000000-0000-0000-0000-000000000000'::uuid OR logical_identity #>> '{subject,version}' IS NULL OR (logical_identity #>> '{subject,version}')::uuid = '00000000-0000-0000-0000-000000000000'::uuid) AS allowed")
         .get_result::<AllowedRow>(connection).await?;
@@ -234,7 +238,7 @@ async fn exact_closed_history_copy(
             "Retained deletion targets a live object version",
         ));
     }
-    let rows = sql_query("SELECT history_id, logical_identity, valid_to IS NOT NULL AS closed FROM public.hubuumobject_history WHERE (logical_identity #>> '{subject,version}')::uuid = $1 LIMIT 2 FOR UPDATE")
+    let rows = sql_query("SELECT history_id, logical_identity, valid_to IS NOT NULL AS closed, clock_timestamp() AT TIME ZONE 'UTC' AS observed_at FROM public.hubuumobject_history WHERE (logical_identity #>> '{subject,version}')::uuid = $1 LIMIT 2 FOR UPDATE")
         .bind::<SqlUuid, _>(Uuid::from_bytes(*request.target().version().as_bytes())).load::<HistoryCopyRow>(connection).await?;
     if rows.len() > 1 {
         return Err(PostgresStorageError::conflict(
@@ -258,6 +262,9 @@ async fn exact_closed_history_copy(
             "History cleanup requires the exact closed resource/version identity",
         ));
     }
+    history
+        .authority()
+        .check_object_erasure_holds(&identity, row.observed_at.and_utc())?;
     Ok(Some(row.history_id))
 }
 
@@ -509,7 +516,7 @@ impl DeletionControlStorage for PostgresStorage {
             let application = read_application_on(connection).await?;
             if application.fence()!=fence { return Err(PostgresStorageError::conflict("Application image changed before reapplication")); }
             require_drained(connection, fence).await?;
-            super::history_lifecycle::require_history_exposure_safe_on(connection).await?;
+            let history = super::history_lifecycle::require_history_exposure_safe_on(connection).await?;
             let mut targets = Vec::new();
             for (intent_id,intent) in expected.intents() {
                 if intent.bindings().len()!=intent.copies().len() || intent.bindings().is_empty() {
@@ -518,7 +525,7 @@ impl DeletionControlStorage for PostgresStorage {
                 for (copy,binding) in intent.bindings() {
                     let request=HotObjectHistoryDeletion::new(*intent_id,*copy,binding.target())?;
                     // Validate all obligations before any physical removal.
-                    let row=exact_closed_history_copy(connection,&request).await?;
+                    let row=exact_closed_history_copy(connection,&request,&history).await?;
                     targets.push((request,row));
                 }
             }
@@ -651,6 +658,7 @@ impl DeletionControlStorage for PostgresStorage {
         self.runtime()
             .with_control_transaction(async move |connection| {
                 lock_authority(connection, &expected).await?;
+                let history = lock_history_control_on(connection).await?;
                 let inventory = if request.requires_inventory(&expected) {
                     // Recovery settlement can retire records even under quarantine.
                     // Serialize inventory and physical result ownership through the decision commit.
@@ -670,7 +678,7 @@ impl DeletionControlStorage for PostgresStorage {
                 let mut change = expected
                     .record_hot_object_history_intent_with_inventory(&request, inventory.as_ref())
                     .map_err(|error| PostgresStorageError::conflict(error.to_string()))?;
-                let row = exact_closed_history_copy(connection, &request).await?;
+                let row = exact_closed_history_copy(connection, &request, &history).await?;
                 if row.is_none() && !expected.intents().contains_key(&request.intent()) {
                     return Err(PostgresStorageError::not_found(
                         "Exact closed history version was not found",
@@ -701,11 +709,12 @@ impl DeletionControlStorage for PostgresStorage {
     ) -> Result<DeletionControlState, StorageError> {
         self.runtime().with_control_transaction(async move |connection| {
             lock_authority(connection, request.expected()).await?;
+            let history = lock_history_control_on(connection).await?;
             let fence=read_application_on(connection).await?.fence();
             require_drained(connection, fence).await?;
             // Always inspect the physical copy, even for an existing Removed
             // receipt: primary recovery may have brought the old version back.
-            let row = exact_closed_history_copy(connection, request.request()).await?;
+            let row = exact_closed_history_copy(connection, request.request(), &history).await?;
             let change = request.expected().record_hot_object_history_removed(&request, audit_time(connection).await?)
                 .map_err(|error| PostgresStorageError::conflict(error.to_string()))?;
             if let Some(id) = row {

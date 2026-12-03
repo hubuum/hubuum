@@ -681,6 +681,9 @@ impl MemoryState {
                     "Object-history copy is open, ambiguous, or has different identity evidence",
                 ));
             }
+            self.history_lifecycle
+                .authority()
+                .check_object_erasure_holds(&entry.logical_identity, Utc::now())?;
             found = Some(index);
         }
         Ok(found)

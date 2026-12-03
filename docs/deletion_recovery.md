@@ -303,6 +303,14 @@ Completion describes this one managed hot copy, not erasure of every possible
 copy of the data. Existing opaque copy obligations cannot be guessed into an
 executable target.
 
+An active object-history retention hold blocks erasure at admission, cleanup, and
+restore replay. Deployment holds cover every version. Collection and class holds
+use the ownership UUIDs captured with the historical row. If an older row lacks
+the evidence needed to exclude an active hold, the server preserves the row and
+returns a conflict. Retry after the hold expires or is released, or after
+recovering the missing ownership evidence. A conflict during replay keeps the
+restored application quarantined.
+
 Before upgrading, stop every older API and worker process. Apply the managed
 cleanup migration and reconcile split-role grants, then start only matching
 binaries. Its UUID index rejects malformed or ambiguous historical version
