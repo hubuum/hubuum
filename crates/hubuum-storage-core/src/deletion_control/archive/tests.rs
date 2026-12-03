@@ -73,12 +73,21 @@ fn physical_retirement_requires_current_copy_evidence_and_the_original_issuer(
     }
     let mut scan = targets.begin_inventory(fence);
     scan.record(observed).unwrap();
-    let approved = request.authorize(scan.finish().unwrap());
+    let approved = request.plan(scan.finish().unwrap());
+    if condition == "capture" {
+        assert!(
+            matches!(approved, Ok(ArchiveSegmentRetirementPlan::ReclaimExpiredInputs(ids)) if ids.len() == 1)
+        );
+        assert!(ArchiveSegmentRetirementOutcome::after_input_reclamation(0).is_err());
+        return;
+    }
     if condition != "available" {
         assert!(approved.is_err());
         return;
     }
-    let approved = approved.unwrap();
+    let ArchiveSegmentRetirementPlan::Authorize(approved) = approved.unwrap() else {
+        panic!("An unused segment must be authorized");
+    };
     assert!(
         approved
             .record_archive_segment_removal(

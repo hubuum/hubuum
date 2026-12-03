@@ -320,6 +320,47 @@ pub(crate) fn require_publishable_warm_source(
     }
 }
 
+impl MemoryHistoryArchive {
+    pub(super) fn reclaim_expired_inputs(
+        &mut self,
+        now: DateTime<Utc>,
+        selected: impl Fn(&Uuid) -> bool,
+    ) -> usize {
+        let expired: Vec<_> = self
+            .captures
+            .iter()
+            .filter(|(id, c)| {
+                c.available_until() <= now
+                    && selected(id)
+                    && !self
+                        .claims
+                        .values()
+                        .any(|claim| claim.manifest().capture() == **id)
+            })
+            .take(16)
+            .map(|(id, _)| *id)
+            .collect();
+        let count = expired.len();
+        for id in expired {
+            if let Some(old) = self.captures.remove(&id) {
+                self.retrievals.reclaim(id);
+                if let Some(descriptor) = old.archive() {
+                    let identity = descriptor.identity();
+                    self.historical
+                        .entry((identity.resource(), identity.version()))
+                        .or_default()
+                        .insert(descriptor.location().clone());
+                }
+                self.staging_bytes -= self
+                    .capture_reservations
+                    .remove(&old.id())
+                    .expect("capture reservation");
+            }
+        }
+        count
+    }
+}
+
 pub(super) fn capture_on_admission(
     state: &mut MemoryState,
     mut request: HistoryArchiveCaptureRequest,
@@ -368,40 +409,7 @@ pub(super) fn capture_on_admission(
     let capture_bytes =
         history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
     state.require_archive_task_lease(permit.execution_scope().task_lease())?;
-    let expired: Vec<_> = state
-        .history_archive
-        .captures
-        .iter()
-        .filter(|(id, c)| {
-            c.available_until() <= now
-                && !state
-                    .history_archive
-                    .claims
-                    .values()
-                    .any(|claim| claim.manifest().capture() == **id)
-        })
-        .take(16)
-        .map(|(id, _)| *id)
-        .collect();
-    for id in expired {
-        if let Some(old) = state.history_archive.captures.remove(&id) {
-            state.history_archive.retrievals.reclaim(id);
-            if let Some(descriptor) = old.archive() {
-                let identity = descriptor.identity();
-                state
-                    .history_archive
-                    .historical
-                    .entry((identity.resource(), identity.version()))
-                    .or_default()
-                    .insert(descriptor.location().clone());
-            }
-            state.history_archive.staging_bytes -= state
-                .history_archive
-                .capture_reservations
-                .remove(&old.id())
-                .expect("capture reservation");
-        }
-    }
+    state.history_archive.reclaim_expired_inputs(now, |_| true);
     let bytes = state.history_archive.staging_bytes;
     if state.history_archive.captures.len() >= HISTORY_ARCHIVE_MAX_CAPTURES
         || bytes + capture_bytes > HISTORY_ARCHIVE_STAGING_BYTES

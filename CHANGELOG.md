@@ -24,7 +24,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the original issuer's verified removal receipt. The authorized erasure
   receipt retains the archive review fingerprint and original descriptor count.
   Segments awaiting a survivor handoff or publication-owner evidence report
-  as blocked. Other managed copies retain their own outstanding obligations.
+  as blocked. Offline retries reclaim expired source inputs for the selected
+  copy in bounded batches before retiring its bytes. Other managed copies
+  retain their own outstanding obligations.
   **Breaking for storage adapters and downgrade:** implement
   `DeletionControlStorage::prepare_archive_erasure`,
   `DeletionControlStorage::withdraw_archive_catalogs` and

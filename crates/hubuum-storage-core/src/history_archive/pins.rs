@@ -410,6 +410,10 @@ impl HistoryArchiveCopyHistory {
         self.source_captures.len()
     }
 
+    pub(crate) fn source_capture_ids(&self) -> &[Uuid] {
+        &self.source_captures
+    }
+
     /// Account for retained query pins by physical segment, including queries for a
     /// different logical version. Locations already have a canonical, bounded order.
     pub fn with_segment_readers(

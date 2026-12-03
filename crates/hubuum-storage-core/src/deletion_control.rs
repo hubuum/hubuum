@@ -794,7 +794,7 @@ pub trait DeletionControlStorage: Send + Sync {
     async fn authorize_archive_segment_retirement(
         &self,
         request: ArchiveSegmentRetirementRequest,
-    ) -> Result<DeletionControlState, StorageError>;
+    ) -> Result<ArchiveSegmentRetirementOutcome, StorageError>;
     /// Privileged offline admission. Lock authority and validate the closed copy.
     /// For a new reviewed intent, serialize an inventory read with publication
     /// and settlement through commit and provide it to the decision transition.

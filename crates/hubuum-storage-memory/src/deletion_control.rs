@@ -2,9 +2,10 @@ use super::*;
 use hubuum_storage_core::{
     ApplicationReapplication, ApplicationWorkAdmission, ArchiveCatalogWithdrawal,
     ArchiveCatalogWithdrawalOutcome, ArchiveErasureDecision, ArchiveErasureInspection,
-    ArchiveSegmentRetirementRequest, DeletionAuditObservation, DeletionCheckpointIdentity,
-    DeletionIntent, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
-    HotObjectHistoryCleanup, HotObjectHistoryDeletion, RuntimeRegistration, StorageExecutionPermit,
+    ArchiveSegmentRetirementOutcome, ArchiveSegmentRetirementPlan, ArchiveSegmentRetirementRequest,
+    DeletionAuditObservation, DeletionCheckpointIdentity, DeletionIntent,
+    HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets, HotObjectHistoryCleanup,
+    HotObjectHistoryDeletion, RuntimeRegistration, StorageExecutionPermit,
     StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
     StorageRecordIdentity,
 };
@@ -368,12 +369,21 @@ impl DeletionControlStorage for MemoryStorage {
     async fn authorize_archive_segment_retirement(
         &self,
         request: ArchiveSegmentRetirementRequest,
-    ) -> Result<DeletionControlState, StorageError> {
+    ) -> Result<ArchiveSegmentRetirementOutcome, StorageError> {
         let mut state = self.state.write_control().await;
         let inventory = state.archive_withdrawal_inventory(request.withdrawal())?;
-        let approved = request.authorize(inventory)?;
-        state.apply_deletion_authority(approved.clone())?;
-        Ok(approved)
+        match request.plan(inventory)? {
+            ArchiveSegmentRetirementPlan::ReclaimExpiredInputs(ids) => {
+                let count = state
+                    .history_archive
+                    .reclaim_expired_inputs(Utc::now(), |id| ids.contains(id));
+                ArchiveSegmentRetirementOutcome::after_input_reclamation(count)
+            }
+            ArchiveSegmentRetirementPlan::Authorize(approved) => {
+                state.apply_deletion_authority(approved.clone())?;
+                Ok(ArchiveSegmentRetirementOutcome::Authorized(approved))
+            }
+        }
     }
 
     async fn withdraw_archive_catalogs(

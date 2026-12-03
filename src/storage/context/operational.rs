@@ -2,9 +2,9 @@ use super::*;
 use hubuum_storage_core::{
     ApplicationControlState, ApplicationExposureProof, ApplicationFence, ApplicationReapplication,
     ApplicationWorkAdmission, ArchiveCatalogWithdrawal, ArchiveCatalogWithdrawalOutcome,
-    ArchiveErasureInspection, ArchiveSegmentRetirementRequest, DeletionAuditObservation,
-    DeletionCheckpointIdentity, HistoryArchiveRewriteTargets, HotObjectHistoryCleanup,
-    HotObjectHistoryDeletion, RuntimeIsolationDomain, RuntimeRegistration,
+    ArchiveErasureInspection, ArchiveSegmentRetirementOutcome, ArchiveSegmentRetirementRequest,
+    DeletionAuditObservation, DeletionCheckpointIdentity, HistoryArchiveRewriteTargets,
+    HotObjectHistoryCleanup, HotObjectHistoryDeletion, RuntimeIsolationDomain, RuntimeRegistration,
 };
 
 #[async_trait]
@@ -229,7 +229,7 @@ impl DeletionControlStorage for StorageHandle {
     async fn authorize_archive_segment_retirement(
         &self,
         request: ArchiveSegmentRetirementRequest,
-    ) -> Result<DeletionControlState, StorageError> {
+    ) -> Result<ArchiveSegmentRetirementOutcome, StorageError> {
         self.observe_storage_call(
             self.backend_name(),
             StorageCapability::DeletionControl,

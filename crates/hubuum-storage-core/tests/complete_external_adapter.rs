@@ -10,7 +10,7 @@ use hubuum_domain::PrincipalIdentity;
 use hubuum_storage_core::artifacts::{DestinationId, TaskArtifactCleanup};
 use hubuum_storage_core::{
     ArchiveCatalogWithdrawal, ArchiveCatalogWithdrawalOutcome, ArchiveErasureInspection,
-    ArchiveSegmentRetirementRequest,
+    ArchiveSegmentRetirementOutcome, ArchiveSegmentRetirementRequest,
 };
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
@@ -211,7 +211,7 @@ impl DeletionControlStorage for CompleteExternalAdapter {
     async fn authorize_archive_segment_retirement(
         &self,
         request: ArchiveSegmentRetirementRequest,
-    ) -> Result<DeletionControlState, StorageError> {
+    ) -> Result<ArchiveSegmentRetirementOutcome, StorageError> {
         fixture_result()
     }
     async fn withdraw_archive_catalogs(

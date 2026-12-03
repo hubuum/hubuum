@@ -57,6 +57,7 @@ struct ArchiveSegmentStatus {
 struct RetirementStep {
     copy: Uuid,
     physical_absence_verified: bool,
+    expired_source_inputs_reclaimed: usize,
 }
 
 pub(crate) async fn withdraw_archive_catalogs(
@@ -186,7 +187,7 @@ async fn retire_copy(
     filesystem: &HistoryArchiveFilesystem,
 ) -> Result<(CheckpointSession, RetirementStep), ApiError> {
     use chrono::Utc;
-    use hubuum_storage_core::ArchiveSegmentRetirementRequest;
+    use hubuum_storage_core::{ArchiveSegmentRetirementOutcome, ArchiveSegmentRetirementRequest};
 
     let expected = session.checkpoint().state();
     let source = expected
@@ -222,11 +223,24 @@ async fn retire_copy(
         checkpoint,
         storage.read_application_control().await?.fence(),
     )?;
-    let approved = storage
+    let admission = storage
         .authorize_archive_segment_retirement(ArchiveSegmentRetirementRequest::new(
             withdrawal, copy, challenge,
         )?)
         .await?;
+    let approved = match admission {
+        ArchiveSegmentRetirementOutcome::InputsReclaimed(count) => {
+            return Ok((
+                session,
+                RetirementStep {
+                    copy,
+                    physical_absence_verified: false,
+                    expired_source_inputs_reclaimed: count.get(),
+                },
+            ));
+        }
+        ArchiveSegmentRetirementOutcome::Authorized(approved) => approved,
+    };
     let session = publish_retirement(storage, session, &approved).await?;
     let receipt = provider
         .retire_retained_step(&reference, owner, operation)
@@ -242,6 +256,7 @@ async fn retire_copy(
             RetirementStep {
                 copy,
                 physical_absence_verified: false,
+                expired_source_inputs_reclaimed: 0,
             },
         ));
     };
@@ -270,6 +285,7 @@ async fn retire_copy(
         RetirementStep {
             copy,
             physical_absence_verified: true,
+            expired_source_inputs_reclaimed: 0,
         },
     ))
 }

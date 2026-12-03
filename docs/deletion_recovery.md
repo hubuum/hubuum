@@ -653,6 +653,12 @@ Each invocation removes up to 16 blocks. Repeat it until
 verify its durable tombstone and physical absence on every retry, including
 after restoring an older filesystem image.
 
+A publication can leave a stored query input for the selected version. The
+retirement command reclaims up to 16 expired, unclaimed inputs for that copy
+per invocation and reports `expired_source_inputs_reclaimed` before attempting
+filesystem removal on a later invocation. Live inputs retain their availability
+window. Existing reader pins and publication claims continue to fence removal.
+
 The report counts pending and blocked segments separately. A mixed segment
 reports `survivor_handoff_required`. A whole segment without an authenticated
 creation intent reports `publication_owner_unverified`. The authorized

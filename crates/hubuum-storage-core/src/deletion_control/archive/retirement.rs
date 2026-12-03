@@ -141,6 +141,26 @@ pub struct ArchiveSegmentRetirementRequest {
     commitment: [u8; 32],
 }
 
+/// An adapter holding the inventory and authority locks must finish this step
+/// before permitting any filesystem mutation.
+pub enum ArchiveSegmentRetirementPlan {
+    ReclaimExpiredInputs(BTreeSet<Uuid>),
+    Authorize(DeletionControlState),
+}
+
+pub enum ArchiveSegmentRetirementOutcome {
+    InputsReclaimed(NonZeroUsize),
+    Authorized(DeletionControlState),
+}
+
+impl ArchiveSegmentRetirementOutcome {
+    pub fn after_input_reclamation(count: usize) -> Result<Self, StorageError> {
+        NonZeroUsize::new(count).map(Self::InputsReclaimed).ok_or_else(|| {
+            StorageError::conflict("A retained source input still protects this segment. Retry after its availability window and outstanding publication end")
+        })
+    }
+}
+
 impl ArchiveSegmentRetirementRequest {
     pub fn new(
         withdrawal: ArchiveCatalogWithdrawal,
@@ -178,16 +198,26 @@ impl ArchiveSegmentRetirementRequest {
         &self.withdrawal
     }
 
-    pub fn authorize(
+    pub fn plan(
         self,
         inventory: HistoryArchiveRewriteInventory,
-    ) -> Result<DeletionControlState, StorageError> {
+    ) -> Result<ArchiveSegmentRetirementPlan, StorageError> {
         let decision = self.withdrawal.decision();
         let copy = &decision.copies()[&self.copy];
-        for member in decision.confirmed_observations(inventory, self.withdrawal.fence())? {
-            if copy.versions().contains(&member.target().version()) {
-                member.require_unused_segment(copy.location())?;
-            }
+        let observed = decision.confirmed_observations(inventory, self.withdrawal.fence())?;
+        let selected = || {
+            observed
+                .iter()
+                .filter(|member| copy.versions().contains(&member.target().version()))
+        };
+        let captures: BTreeSet<_> = selected()
+            .flat_map(|member| member.source_capture_ids().iter().copied())
+            .collect();
+        if !captures.is_empty() {
+            return Ok(ArchiveSegmentRetirementPlan::ReclaimExpiredInputs(captures));
+        }
+        for member in selected() {
+            member.require_unused_segment(copy.location())?;
         }
         let id = self.withdrawal.intent;
         let original = self.withdrawal.expected;
@@ -195,7 +225,7 @@ impl ArchiveSegmentRetirementRequest {
             .archive_retirements
             .contains_key(&self.copy)
         {
-            return Ok(original);
+            return Ok(ArchiveSegmentRetirementPlan::Authorize(original));
         }
         let mut next = original
             .successor()
@@ -214,7 +244,7 @@ impl ArchiveSegmentRetirementRequest {
                     completion: None,
                 },
             );
-        Ok(next)
+        Ok(ArchiveSegmentRetirementPlan::Authorize(next))
     }
 }
 

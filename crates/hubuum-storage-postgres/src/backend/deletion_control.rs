@@ -1,6 +1,8 @@
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDateTime, Utc};
-use diesel::sql_types::{BigInt, Bool, Jsonb, Nullable, Text, Timestamp, Uuid as SqlUuid};
+use diesel::sql_types::{
+    Array, BigInt, Bool, Integer, Jsonb, Nullable, Text, Timestamp, Uuid as SqlUuid,
+};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
 use futures_util::TryStreamExt;
@@ -17,6 +19,12 @@ use crate::{PostgresConnection, PostgresStorageError};
 struct AuditClock {
     #[diesel(sql_type = Timestamp)]
     recorded_at: NaiveDateTime,
+}
+
+#[derive(QueryableByName)]
+struct ReclaimedInputs {
+    #[diesel(sql_type = Integer)]
+    count: i32,
 }
 
 async fn audit_time(
@@ -739,14 +747,39 @@ impl DeletionControlStorage for PostgresStorage {
     async fn authorize_archive_segment_retirement(
         &self,
         request: ArchiveSegmentRetirementRequest,
-    ) -> Result<DeletionControlState, StorageError> {
+    ) -> Result<ArchiveSegmentRetirementOutcome, StorageError> {
         self.runtime()
             .with_control_transaction(async move |connection| {
                 let inventory =
                     archive_withdrawal_inventory(connection, request.withdrawal()).await?;
-                let approved = request.authorize(inventory)?;
-                store_control(connection, &approved).await?;
-                Ok::<_, PostgresStorageError>(approved)
+                match request.plan(inventory)? {
+                    ArchiveSegmentRetirementPlan::ReclaimExpiredInputs(ids) => {
+                        // Use normal capture expiry, including its pin-history and
+                        // retrieval triggers, under the protected inventory lock.
+                        sql_query("SELECT id FROM hubuum_control.history_archive_capture_capacity WHERE id=1 FOR UPDATE")
+                            .execute(connection).await?;
+                        let reclaimed = sql_query(
+                            "WITH expired AS (
+                                SELECT id FROM hubuum_control.history_archive_captures
+                                WHERE id=ANY($1) AND expires_at<=clock_timestamp() AND NOT publication_claimed
+                                ORDER BY expires_at,id LIMIT 16 FOR UPDATE
+                             ), removed AS (
+                                DELETE FROM hubuum_control.history_archive_captures c USING expired
+                                WHERE c.id=expired.id RETURNING c.bytes
+                             )
+                             UPDATE hubuum_control.history_archive_capture_capacity
+                             SET captures=captures-(SELECT count(*)::integer FROM removed),
+                                 bytes=bytes-(SELECT COALESCE(sum(bytes),0) FROM removed)
+                             WHERE id=1 RETURNING (SELECT count(*)::integer FROM removed) AS count"
+                        ).bind::<Array<SqlUuid>,_>(ids.into_iter().collect::<Vec<_>>())
+                         .get_result::<ReclaimedInputs>(connection).await?;
+                        Ok::<_, PostgresStorageError>(ArchiveSegmentRetirementOutcome::after_input_reclamation(reclaimed.count as usize)?)
+                    }
+                    ArchiveSegmentRetirementPlan::Authorize(approved) => {
+                        store_control(connection, &approved).await?;
+                        Ok(ArchiveSegmentRetirementOutcome::Authorized(approved))
+                    }
+                }
             })
             .await
             .map_err(StorageError::from)

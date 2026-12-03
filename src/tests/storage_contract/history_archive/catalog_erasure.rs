@@ -36,7 +36,7 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
         let (http_context, token) =
             erasure_receipt_http_context(&runtime, &repository.directory, &repository.key, false)
                 .await;
-        let (owned, filesystem, provider) =
+        let (owned, filesystem, provider, unrelated) =
             super::claim_crash::publish_owned_erasure_source(&repository, runtime).await;
         let selected = rows[0].identity();
         let before = status(
@@ -169,6 +169,15 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
         expected["archive_rewrite_fingerprint"] = value["archive_rewrite_fingerprint"].clone();
         assert_eq!(receipt, expected);
         assert_whole_source_retirement(&operator, &repository, owned, filesystem, provider).await;
+        let fence = operator.read_application_control().await.unwrap().fence();
+        assert_eq!(
+            operator
+                .history_archive_copy_history(unrelated, fence)
+                .await
+                .unwrap()
+                .retained_source_captures(),
+            1
+        );
     }
 }
 
@@ -229,6 +238,17 @@ async fn assert_whole_source_retirement(
     let objects = repository.root.join("provider/artifacts");
     let backup = repository.root.join("archived-objects-backup");
     copy_fixture_directory(&objects, &backup);
+    let reclaimed = apply(Some(copy)).await;
+    assert_eq!(
+        reclaimed["retirement_step"]["expired_source_inputs_reclaimed"],
+        1
+    );
+    assert_eq!(
+        reclaimed["retirement_step"]["physical_absence_verified"],
+        false
+    );
+    assert_eq!(reclaimed["pending_archive_segments"], 1);
+    assert_eq!(first_block().await, before);
     let result = apply(Some(copy)).await;
     assert_eq!(result["retirement_step"]["physical_absence_verified"], true);
     assert_eq!(result["pending_archive_segments"], 0);
