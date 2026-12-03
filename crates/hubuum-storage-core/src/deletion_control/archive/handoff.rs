@@ -69,6 +69,10 @@ impl ArchiveSurvivorHandoff {
         })
     }
 
+    pub(super) fn into_withdrawal(self) -> ArchiveCatalogWithdrawal {
+        self.withdrawal
+    }
+
     pub fn withdrawal(&self) -> &ArchiveCatalogWithdrawal {
         &self.withdrawal
     }

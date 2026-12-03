@@ -411,7 +411,7 @@ impl DeletionControlState {
     pub fn record_intent(
         &self,
         id: Uuid,
-        subject: DeletionSubject,
+        mut subject: DeletionSubject,
         copies: Vec<Uuid>,
     ) -> Result<DeletionControlChange, StorageValidationError> {
         if id.is_nil()
@@ -431,6 +431,19 @@ impl DeletionControlState {
         if copies.len() != count {
             return Err(invalid("Duplicate deletion copy identity"));
         }
+        let existing = self.intents.get(&id);
+        if existing.is_none_or(|original| original.subject != subject)
+            && let DeletionSubject::ArchiveCatalog { decision } = &mut subject
+        {
+            // Idempotent replays see only decisions that already existed at admission.
+            let original = existing.map(DeletionIntent::generation);
+            decision.account_for_prior_replacements(
+                self.intents.values().filter(|prior| {
+                    original.is_none_or(|generation| prior.generation() < generation)
+                }),
+                original,
+            )?;
+        }
         if let Some(existing) = self.intents.get(&id) {
             if existing.subject != subject || !existing.copies.keys().eq(copies.keys()) {
                 return Err(invalid(
@@ -448,8 +461,7 @@ impl DeletionControlState {
             ));
         }
         let mut next = self.successor()?;
-        if let DeletionSubject::ArchiveCatalog { decision } = &subject {
-            decision.account_for_prior_replacements(self.intents.values())?;
+        if matches!(&subject, DeletionSubject::ArchiveCatalog { .. }) {
             next.format = next.format.max(4);
         }
         next.intents.insert(

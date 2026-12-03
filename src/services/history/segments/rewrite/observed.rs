@@ -228,7 +228,7 @@ impl ObservedArchiveRewrite {
             .verified_relocations(
                 store.as_ref(),
                 candidates,
-                source.format_version(),
+                Some(source.format_version()),
                 row_limit,
                 budget,
             )
@@ -255,7 +255,7 @@ impl RetainedHistorySegment {
         &self,
         store: &S,
         candidates: impl IntoIterator<Item = &'a HistoryArchiveDescriptor>,
-        original_format: u16,
+        original_format: Option<u16>,
         row_limit: NonZeroUsize,
         budget: &mut ByteBudget,
     ) -> Result<(Vec<HistoryArchiveDescriptor>, usize), ApiError> {
@@ -272,7 +272,7 @@ impl RetainedHistorySegment {
             let position = self.versions.get(&key).ok_or_else(|| {
                 ApiError::Conflict("Replacement omits a current catalog member".into())
             })?;
-            if member.format_version() != original_format
+            if original_format.is_some_and(|format| member.format_version() != format)
                 || members.insert(*position, member).is_some()
             {
                 return Err(ApiError::Conflict(

@@ -3,7 +3,7 @@ use std::{num::NonZeroUsize, sync::Arc};
 
 use hubuum_artifacts::{ArtifactCreationIntent, OwnedArtifactAdmission, OwnedArtifactStore};
 use hubuum_budget::{ByteBudget, ByteLimit};
-use hubuum_storage_core::{ArchiveSegmentObligation, ArchiveSurvivorAttempt, DeletionControlState};
+use hubuum_storage_core::DeletionControlState;
 use uuid::Uuid;
 
 use crate::config::artifacts::{HistoryArchiveFilesystem, RegisteredHistoryStore};
@@ -22,13 +22,13 @@ use hubuum_storage_core::{
 pub(super) struct VerifiedSurvivors {
     pub(super) receipt: ArtifactPublicationReceipt,
     store: Arc<RegisteredHistoryStore>,
-    source_format: u16,
+    source_format: Option<u16>,
     budget: ByteBudget,
 }
 
 impl VerifiedSurvivors {
     pub(super) async fn handoff(
-        mut self,
+        &mut self,
         storage: &StorageHandle,
         withdrawal: ArchiveCatalogWithdrawal,
         copy: Uuid,
@@ -65,12 +65,18 @@ impl VerifiedSurvivors {
 pub(super) async fn publish_survivors(
     filesystem: &HistoryArchiveFilesystem,
     authority: &DeletionControlState,
-    source: &ArchiveSegmentObligation,
     erasure: Uuid,
-    attempt: &ArchiveSurvivorAttempt,
+    copy: Uuid,
     max_read_bytes: NonZeroUsize,
 ) -> Result<VerifiedSurvivors, ApiError> {
     let decision = authority.archive_erasure(erasure)?;
+    let source = decision
+        .copies()
+        .get(&copy)
+        .ok_or_else(|| ApiError::Conflict("Unknown archive source".into()))?;
+    let attempt = source
+        .survivor_attempt()
+        .ok_or_else(|| ApiError::Conflict("The source has no protected replacement".into()))?;
     let (destination, store) = filesystem.open().await?;
     let intent = ArtifactCreationIntent::decode(attempt.encoded()).map_err(artifact_error)?;
     if source.location().identity().destination() != destination
@@ -93,6 +99,26 @@ pub(super) async fn publish_survivors(
         ));
     }
     let mut budget = ByteLimit::new(max_read_bytes.get()).start();
+    // Retirement can already have removed the source index or payload. A replay must
+    // independently verify the protected destination before resuming physical removal.
+    let protected = &authority.intents()[&erasure];
+    if protected.archive_retirement(copy).is_some() {
+        let publication = protected.survivor_publication(copy).ok_or_else(|| {
+            ApiError::Conflict(
+                "Missing protected replacement for an authorized mixed source".into(),
+            )
+        })?;
+        let receipt = store
+            .verify_owned_publication(&intent, publication.reference())
+            .await
+            .map_err(artifact_error)?;
+        return Ok(VerifiedSurvivors {
+            receipt,
+            store,
+            source_format: None,
+            budget,
+        });
+    }
     let segment = RetainedHistorySegment::open(store.as_ref(), source.location(), &mut budget)
         .await
         .map_err(artifact_error)?;
@@ -157,7 +183,7 @@ pub(super) async fn publish_survivors(
     Ok(VerifiedSurvivors {
         receipt,
         store,
-        source_format: segment.format_version(),
+        source_format: Some(segment.format_version()),
         budget,
     })
 }

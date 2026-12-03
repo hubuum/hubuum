@@ -171,7 +171,7 @@ pub(crate) async fn withdraw_archive_catalogs(
     };
     let state = session.checkpoint().state();
     let decision = state.archive_erasure(options.intent)?;
-    let physical = state.intents()[&options.intent].copies();
+    let physical = &state.intents()[&options.intent];
     let receipt = state.intents()[&options.intent]
         .catalog_withdrawal()
         .ok_or_else(|| unavailable("Missing committed catalog withdrawal receipt"))?;
@@ -180,8 +180,10 @@ pub(crate) async fn withdraw_archive_catalogs(
         .iter()
         .map(|(&copy, source)| ArchiveSegmentStatus {
             copy,
-            state: source.retirement_state(physical[&copy]),
-            block_reason: source.whole_segment_owner().err(),
+            state: physical
+                .effective_copy_state(copy)
+                .expect("protected source has a copy state"),
+            block_reason: physical.archive_retirement_blocker(copy),
             selected_frames: source.versions().len(),
             surviving_frames_at_review: source.surviving_frames(),
             creation_intent_verified_at_handoff: source.creation_intent_digest().is_some(),
@@ -213,23 +215,26 @@ async fn retire_copy(
     use chrono::Utc;
     use hubuum_storage_core::{ArchiveSegmentRetirementOutcome, ArchiveSegmentRetirementRequest};
 
+    let mut session = session;
+    let mut step = RetirementStep {
+        copy,
+        physical_absence_verified: false,
+        expired_source_inputs_reclaimed: 0,
+        verified_surviving_frames: None,
+        survivor_handoff: None,
+    };
     let expected = session.checkpoint().state();
     let source = expected
         .archive_erasure(intent)?
         .copies()
         .get(&copy)
         .ok_or_else(|| ApiError::Conflict("Unknown physical archive copy".into()))?;
-    if let Some(attempt) = source.survivor_attempt() {
-        let verified = publish_survivors(
-            filesystem,
-            expected,
-            source,
-            intent,
-            attempt,
-            max_read_bytes,
-        )
-        .await?;
-        let frames = source.surviving_frames();
+    let reference = source.location().clone();
+    let (owner, survivors) = if source.survivor_attempt().is_some() {
+        let mut verified =
+            publish_survivors(filesystem, expected, intent, copy, max_read_bytes).await?;
+        let owner = source.creation_intent_digest();
+        step.verified_surviving_frames = Some(source.surviving_frames());
         let checkpoint =
             DeletionCheckpointIdentity::new(session.checkpoint().identity().to_owned())
                 .map_err(super::invalid_control)?;
@@ -243,7 +248,7 @@ async fn retire_copy(
         if change.previous() != &published {
             storage.commit_deletion_control(change).await?;
         }
-        let session = publish_archive_state(storage, session, &published).await?;
+        session = publish_archive_state(storage, session, &published).await?;
         let withdrawal = ArchiveCatalogWithdrawal::new(
             published,
             intent,
@@ -253,24 +258,25 @@ async fn retire_copy(
         )?;
         let (moved_descriptors, remaining_descriptors) =
             verified.handoff(storage, withdrawal, copy).await?;
-        return Ok((
-            session,
-            RetirementStep {
-                copy,
-                physical_absence_verified: false,
-                expired_source_inputs_reclaimed: 0,
-                verified_surviving_frames: Some(frames),
-                survivor_handoff: Some(SurvivorHandoff {
-                    moved_descriptors,
-                    remaining_descriptors,
-                }),
-            },
-        ));
-    }
-    let owner = source
-        .whole_segment_owner()
-        .map_err(hubuum_storage_core::StorageError::from)?;
-    let reference = source.location().clone();
+        step.survivor_handoff = Some(SurvivorHandoff {
+            moved_descriptors,
+            remaining_descriptors,
+        });
+        // Return the committed catalog result before attempting a separate physical step.
+        let Some(owner) = owner.filter(|_| moved_descriptors == 0 && remaining_descriptors == 0)
+        else {
+            return Ok((session, step));
+        };
+        (owner, Some(verified.receipt))
+    } else {
+        (
+            source
+                .whole_segment_owner()
+                .map_err(hubuum_storage_core::StorageError::from)?,
+            None,
+        )
+    };
+    let expected = session.checkpoint().state();
     let (destination, provider) = filesystem.open().await?;
     if destination != reference.identity().destination() {
         return Err(ApiError::Conflict(
@@ -295,23 +301,19 @@ async fn retire_copy(
         checkpoint,
         storage.read_application_control().await?.fence(),
     )?;
-    let admission = storage
-        .authorize_archive_segment_retirement(ArchiveSegmentRetirementRequest::new(
-            withdrawal, copy, challenge,
-        )?)
-        .await?;
-    let approved = match admission {
+    let request = match survivors {
+        Some(receipt) => {
+            ArchiveSegmentRetirementRequest::with_survivors(withdrawal, copy, challenge, &receipt)?
+        }
+        None => ArchiveSegmentRetirementRequest::new(withdrawal, copy, challenge)?,
+    };
+    let approved = match storage
+        .authorize_archive_segment_retirement(request)
+        .await?
+    {
         ArchiveSegmentRetirementOutcome::InputsReclaimed(count) => {
-            return Ok((
-                session,
-                RetirementStep {
-                    copy,
-                    physical_absence_verified: false,
-                    expired_source_inputs_reclaimed: count.get(),
-                    verified_surviving_frames: None,
-                    survivor_handoff: None,
-                },
-            ));
+            step.expired_source_inputs_reclaimed = count.get();
+            return Ok((session, step));
         }
         ArchiveSegmentRetirementOutcome::Authorized(approved) => approved,
     };
@@ -325,16 +327,7 @@ async fn retire_copy(
             )
         })?;
     let Some(receipt) = receipt else {
-        return Ok((
-            session,
-            RetirementStep {
-                copy,
-                physical_absence_verified: false,
-                expired_source_inputs_reclaimed: 0,
-                verified_surviving_frames: None,
-                survivor_handoff: None,
-            },
-        ));
+        return Ok((session, step));
     };
     if receipt.reference() != &reference
         || *receipt.intent_digest() != owner
@@ -356,16 +349,8 @@ async fn retire_copy(
     let removed = change.next().clone();
     storage.commit_deletion_control(change).await?;
     let session = publish_archive_state(storage, session, &removed).await?;
-    Ok((
-        session,
-        RetirementStep {
-            copy,
-            physical_absence_verified: true,
-            expired_source_inputs_reclaimed: 0,
-            verified_surviving_frames: None,
-            survivor_handoff: None,
-        },
-    ))
+    step.physical_absence_verified = true;
+    Ok((session, step))
 }
 
 #[cfg(unix)]

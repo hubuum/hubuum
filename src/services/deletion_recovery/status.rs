@@ -399,11 +399,11 @@ fn observe(
                 _ => None,
             };
             let (mut pending, mut blocked, mut removed) = (0, 0, 0);
-            for (id, &recorded) in intent.copies() {
-                let state = archive_decision.map_or(recorded, |decision| {
-                    decision.copies()[id].retirement_state(recorded)
-                });
-                match state {
+            for &id in intent.copies().keys() {
+                match intent
+                    .effective_copy_state(id)
+                    .expect("copy is in the protected intent")
+                {
                     DeletionCopyState::Pending => pending += 1,
                     DeletionCopyState::Blocked => blocked += 1,
                     DeletionCopyState::Removed => removed += 1,

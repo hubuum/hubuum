@@ -87,17 +87,20 @@ impl ArchiveSurvivorAttempt {
 }
 
 impl ArchiveErasureDecision {
-    /// An admitted filesystem attempt can have published even if its acknowledgement
-    /// was lost. A subsequent review must include that potential managed copy.
+    /// A reserved producer may already have published. Include its survivor versions in
+    /// subsequent reviews and bind the authentic original owner once the manifest is known.
     pub(in crate::deletion_control) fn account_for_prior_replacements<'a>(
-        &self,
+        &mut self,
         intents: impl Iterator<Item = &'a DeletionIntent>,
+        before_revision: Option<i64>,
     ) -> Result<(), StorageValidationError> {
+        use sha2::{Digest, Sha256};
+
         let selected: BTreeSet<_> = self.targets.iter().map(|target| target.version()).collect();
         let observed: BTreeMap<_, _> = self
             .copies
-            .values()
-            .map(|copy| (copy.location.identity(), copy))
+            .iter()
+            .map(|(id, copy)| (copy.location.identity().clone(), *id))
             .collect();
         for intent in intents {
             let DeletionSubject::ArchiveCatalog { decision } = intent.subject() else {
@@ -107,15 +110,37 @@ impl ArchiveErasureDecision {
                 let Some(attempt) = source.survivor_attempt() else {
                     continue;
                 };
-                for version in attempt.versions.intersection(&selected) {
-                    if observed.get(attempt.replacement()).is_none_or(|copy| {
-                        !copy.versions.contains(version)
-                            || intent
-                                .survivor_publication(*id)
-                                .is_some_and(|p| p.reference() != copy.location())
-                    }) {
+                let mut intersection = attempt.versions.intersection(&selected).peekable();
+                if intersection.peek().is_none() {
+                    continue;
+                }
+                let missing = || {
+                    invalid(
+                        "A prior survivor replacement for a selected version is missing from the reviewed archive inventory",
+                    )
+                };
+                let copy = self
+                    .copies
+                    .get_mut(observed.get(attempt.replacement()).ok_or_else(missing)?)
+                    .expect("copy is indexed by its verified identity");
+                if !intersection.all(|version| copy.versions.contains(version)) {
+                    return Err(missing());
+                }
+                if let Some(publication) = intent
+                    .survivor_publication(*id)
+                    .filter(|p| before_revision.is_none_or(|cutoff| p.revision() < cutoff))
+                {
+                    if publication.reference() != copy.location() {
+                        return Err(missing());
+                    }
+                    let digest = Sha256::digest(attempt.encoded()).into();
+                    if copy
+                        .creation_intent_digest
+                        .replace(digest)
+                        .is_some_and(|old| old != digest)
+                    {
                         return Err(invalid(
-                            "A prior survivor replacement for a selected version is missing from the reviewed archive inventory",
+                            "Review and prior survivor publication disagree on the original owner",
                         ));
                     }
                 }

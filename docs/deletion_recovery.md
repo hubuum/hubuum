@@ -672,13 +672,20 @@ erasure of a surviving version must account for that replacement. Each invocatio
 moves a bounded batch of current descriptors and records the old locations.
 The report exposes `survivor_handoff.moved_descriptors` and
 `survivor_handoff.remaining_descriptors` under `retirement_step`. Repeat the
-command until the remaining count reaches zero. The old source stays present
-while physical retirement and reader drain are outstanding. A decision recorded without a replacement
+command until the remaining count reaches zero. A subsequent invocation checks
+reader drain and retrieves a fresh proof of the replacement from its original
+issuer before retiring the old source. The source must have an authenticated
+creation intent, including when it was itself a replacement published by a
+previous protected erasure. Retries after physical removal recheck the replacement
+and the old issuer's removal receipt. A decision recorded without a replacement
 keeps its original scope after recovery.
 
 The report counts pending and blocked segments separately. A mixed segment
-reports `survivor_handoff_required`. A whole segment without an authenticated
-creation intent reports `publication_owner_unverified`. The authorized
+reports `survivor_handoff_required` before replacement publication.
+An owned source with a protected replacement reports `catalog_and_reader_check_required`
+until the catalog and reader checks authorize its retirement.
+A protected replacement with an unverified original source owner, or a whole
+segment without an authenticated creation intent, reports `publication_owner_unverified`. The authorized
 erasure receipt carries the original `archive_rewrite_fingerprint` and,
 after withdrawal, `archive_descriptors_withdrawn`. These fields let an
 operator match the review and catalog result after a restart. The receipt

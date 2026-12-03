@@ -1,3 +1,4 @@
+mod retirement;
 use super::*;
 use crate::config::artifacts::HistoryArchiveFilesystem;
 use crate::services::history::segments::RetainedHistorySegment;
@@ -11,14 +12,20 @@ use hubuum_budget::ByteLimit;
 pub(super) struct SurvivorFixture {
     root: ArchiveRoot,
     destination: Destination,
-    rows: [HistoryArchiveRow; 2],
+    rows: [HistoryArchiveRow; 3],
     original: ArtifactReference,
 }
 
 impl SurvivorFixture {
     pub(super) async fn publish(runtime: StorageHandle) -> Self {
         let mut ctx = TestContext::start(runtime).await;
-        let rows = [ctx.closed().await, ctx.closed().await];
+        // The second review later reclaims these exact, short-lived query inputs.
+        let ttl = TimeDelta::seconds(3);
+        let rows = [
+            ctx.closed_with_capture_ttl(ttl).await,
+            ctx.closed_with_capture_ttl(ttl).await,
+            ctx.closed_with_capture_ttl(ttl).await,
+        ];
         let root = ArchiveRoot::create();
         let store = FilesystemArtifactStore::open(&root.0).await.unwrap();
         let destination =
@@ -150,7 +157,7 @@ impl SurvivorFixture {
 
         let first =
             serde_json::to_value(apply(Some(copy), original_fs.clone()).await.unwrap()).unwrap();
-        assert_eq!(first["retirement_step"]["verified_surviving_frames"], 1);
+        assert_eq!(first["retirement_step"]["verified_surviving_frames"], 2);
         assert_eq!(first["retirement_step"]["physical_absence_verified"], false);
         let OwnedArtifactResolution::Established {
             phase: OwnedArtifactPhase::Published(reference),
@@ -202,7 +209,7 @@ impl SurvivorFixture {
         let retry = serde_json::to_value(apply(Some(copy), original_fs).await.unwrap()).unwrap();
         assert_eq!(
             first["retirement_step"]["survivor_handoff"]["moved_descriptors"],
-            1
+            2
         );
         assert_eq!(
             first["retirement_step"]["survivor_handoff"]["remaining_descriptors"],
@@ -271,5 +278,13 @@ impl SurvivorFixture {
                 .is_none()
         );
         assert!(provider.published_manifest(&self.original).await.is_ok());
+        self.retire_previously_protected_replacement(
+            operator,
+            repository,
+            config(&self.root),
+            &provider,
+            &reference,
+        )
+        .await;
     }
 }

@@ -8,6 +8,8 @@ struct HandoffFixture {
     handoff: ArchiveSurvivorHandoff,
     catalog: HistoryArchiveCatalog,
     reference: ArtifactReference,
+    receipt: ArtifactPublicationReceipt,
+    copy: Uuid,
 }
 
 impl HandoffFixture {
@@ -30,6 +32,7 @@ impl HandoffFixture {
         }
         let mut decision = decide(&reviewed, &targets);
         let (&copy, obligation) = decision.copies.iter_mut().next().unwrap();
+        obligation.creation_intent_digest = Some([9u8; 32]);
         let replacement = ArtifactIdentity::new(original.identity().destination());
         let response = [7u8; 32];
         let issuer: [u8; 32] = Sha256::digest(response).into();
@@ -91,6 +94,8 @@ impl HandoffFixture {
                 .unwrap(),
             catalog,
             reference: receipt.reference().clone(),
+            receipt,
+            copy,
         }
     }
 
@@ -193,4 +198,34 @@ fn another_erasure_accounts_for_a_published_survivor_before_catalog_handoff() {
         .expected()
         .record_archive_erasure(Uuid::new_v4(), incomplete);
     assert!(result.is_err_and(|error| error.to_string().contains("prior survivor replacement")));
+}
+
+#[rstest]
+#[case::ordinary_request("whole", false)]
+#[case::published_elsewhere("foreign", false)]
+#[case::original_issuer("verified", true)]
+fn mixed_retirement_requires_the_verified_survivor_publication(
+    #[case] proof: &str,
+    #[case] allowed: bool,
+) {
+    let fixture = HandoffFixture::new(1);
+    let source = fixture.handoff.into_withdrawal();
+    let challenge = [42u8; 32];
+    let result = match proof {
+        "whole" => ArchiveSegmentRetirementRequest::new(source, fixture.copy, challenge),
+        "foreign" => ArchiveSegmentRetirementRequest::with_survivors(
+            source,
+            fixture.copy,
+            challenge,
+            &HandoffFixture::new(1).receipt,
+        ),
+        "verified" => ArchiveSegmentRetirementRequest::with_survivors(
+            source,
+            fixture.copy,
+            challenge,
+            &fixture.receipt,
+        ),
+        _ => unreachable!(),
+    };
+    assert_eq!(result.is_ok(), allowed);
 }
