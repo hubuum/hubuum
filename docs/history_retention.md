@@ -83,7 +83,9 @@ claim for recovery.
 
 After a verified source retirement, collection archive reads use the original
 collection ID, name, and validity interval to authorize the historical version.
-PostgreSQL keeps this erasable projection separate from the handoff audit.
+PostgreSQL keeps the original operation, actor kind and ID, initiating user ID,
+and task ID alongside this erasable authorization record. Missing attribution in
+older rows stays absent. Erasing the record removes that attribution too.
 PostgreSQL confirms the removal only when the same transaction stages that
 projection and deletes the matching closed hot row. It pins the deletion authority,
 application incarnation, policy revision and catalog generation through commit.

@@ -110,6 +110,10 @@ pub(super) async fn read_after_hot_removal(
             assert!(error.to_string().contains(expected), "{error}");
             c.batch_execute("ROLLBACK TO SAVEPOINT stale_retirement").await?;
         }
+        // Split-role storage must preserve the original mutation even when the
+        // archive worker stages the removal under a different actor.
+        let original_mutation = sql_query("SELECT jsonb_build_array(op,actor_kind,actor_id,initiator_user_id,task_id) AS record FROM public.collections_history WHERE logical_identity #>> '{subject,version}'=$1")
+            .bind::<sql_types::Text,_>(version.to_string()).get_result::<Record>(c).await?.record;
         stage(material).execute(c).await?;
         // A concurrent policy or catalog writer cannot invalidate the selection
         // between staging the projection and committing the physical removal.
@@ -129,11 +133,21 @@ pub(super) async fn read_after_hot_removal(
         let premature = c.batch_execute("SET CONSTRAINTS ALL IMMEDIATE").await.unwrap_err();
         assert!(matches!(premature, diesel::result::Error::DatabaseError(diesel::result::DatabaseErrorKind::ForeignKeyViolation, _)));
         c.batch_execute("ROLLBACK TO SAVEPOINT check_missing_removal").await?;
+        c.batch_execute("SAVEPOINT changed_actor").await?;
+        sql_query("UPDATE public.collections_history SET actor_kind=CASE WHEN actor_kind='user' THEN 'system' ELSE 'user' END WHERE logical_identity #>> '{subject,version}'=$1")
+            .bind::<sql_types::Text,_>(version.to_string()).execute(c).await?;
+        let changed = sql_query("DELETE FROM public.collections_history WHERE logical_identity #>> '{subject,version}'=$1")
+            .bind::<sql_types::Text,_>(version.to_string()).execute(c).await.unwrap_err();
+        assert!(changed.to_string().contains("History mutation attribution changed"), "{changed}");
+        c.batch_execute("ROLLBACK TO SAVEPOINT changed_actor").await?;
         let removed = sql_query("DELETE FROM public.collections_history WHERE logical_identity #>> '{subject,identity,identity}'=$1 AND logical_identity #>> '{subject,version}'=$2 AND valid_from=$3 AND valid_to=$4")
             .bind::<sql_types::Text,_>(resource.to_string()).bind::<sql_types::Text,_>(version.to_string())
             .bind::<sql_types::Timestamptz,_>(row.valid_from()).bind::<sql_types::Timestamptz,_>(row.valid_to().unwrap())
             .execute(c).await?;
         assert_eq!(removed,1);
+        let retained_mutation = sql_query("SELECT jsonb_build_array(op,actor_kind,actor_id,initiator_user_id,task_id) AS record FROM hubuum_control.history_archive_retired_sources WHERE publication_id=$1")
+            .bind::<sql_types::Uuid,_>(publication).get_result::<Record>(c).await?.record;
+        assert_eq!(retained_mutation, original_mutation);
         Ok::<_,PostgresStorageError>(())
     }).await.unwrap();
 

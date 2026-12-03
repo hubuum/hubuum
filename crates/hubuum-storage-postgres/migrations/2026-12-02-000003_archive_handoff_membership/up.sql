@@ -20,12 +20,17 @@ REVOKE ALL ON hubuum_control.history_archive_source_retirements FROM PUBLIC;
 CREATE INDEX history_archive_latest_source_retirement
     ON hubuum_control.history_archive_source_retirements(resource_uuid, version_uuid, retired_at DESC, publication_id DESC); -- hubuum-compat: bounded-transactional-index
 
--- Keep erasable historical authorization apart from the permanent handoff record.
+-- Erase original authorization and mutation attribution together.
 CREATE TABLE hubuum_control.history_archive_retired_sources (
     resource_uuid UUID NOT NULL,
     version_uuid UUID NOT NULL,
     publication_id UUID NOT NULL UNIQUE,
     history_id BIGINT NOT NULL,
+    op VARCHAR NOT NULL,
+    actor_kind TEXT,
+    actor_id INTEGER,
+    initiator_user_id INTEGER,
+    task_id INTEGER,
     removal_xid XID8 NOT NULL,
     material JSONB NOT NULL,
     UNIQUE(history_id, removal_xid),
@@ -73,6 +78,11 @@ BEGIN
     PERFORM 1 FROM hubuum_control.history_archive_catalogs WHERE resource=NEW.resource_uuid
         AND generation=(NEW.material->>'catalog_generation')::bigint FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Archive removal catalog changed'; END IF;
+    -- Read attribution from the native row. The confirmation trigger compares it
+    -- with the row actually removed, including legacy NULLs.
+    SELECT h.op, h.actor_kind, h.actor_id, h.initiator_user_id, h.task_id
+      INTO STRICT NEW.op, NEW.actor_kind, NEW.actor_id, NEW.initiator_user_id, NEW.task_id
+      FROM public.collections_history h WHERE h.history_id=NEW.history_id;
     NEW.removal_xid := pg_current_xact_id();
     RETURN NEW;
 END
@@ -99,6 +109,10 @@ BEGIN
         OR OLD.valid_from IS DISTINCT FROM (staged.material #>> '{primary,valid_from}')::timestamptz
         OR OLD.valid_to IS DISTINCT FROM (staged.material #>> '{primary,valid_to}')::timestamptz THEN
         RAISE EXCEPTION 'Removed history differs from the staged archive source';
+    END IF;
+    IF (staged.op, staged.actor_kind, staged.actor_id, staged.initiator_user_id, staged.task_id)
+        IS DISTINCT FROM (OLD.op, OLD.actor_kind, OLD.actor_id, OLD.initiator_user_id, OLD.task_id) THEN
+        RAISE EXCEPTION 'History mutation attribution changed before archive removal';
     END IF;
     IF (clock_timestamp() >= (staged.material->>'selected_at')::timestamptz) IS NOT TRUE
         OR clock_timestamp() >= (staged.material->>'recheck_at')::timestamptz

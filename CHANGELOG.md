@@ -20,7 +20,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   permissions after a verified hot-source retirement. A missing hot row without
   a recorded retirement continues to report unavailable coverage. Exact-version
   control status identifies the removing publication, governing policy revision,
-  and whether historical authorization still needs erasure. Both transitions invalidate prior inventory reviews.
+  and whether historical authorization still needs erasure. Retirement preserves
+  the original operation and its actor, initiator and task in the erasable record.
+  Removing the source or erasing the record invalidates prior inventory reviews.
 - Administrators reviewing an exact archive version with `hubuum-admin --control-status`
   can see whether the producer or recovery settled the filesystem handoff, which
   lifecycle revisions it used, and whether the verified destination is still catalogued.
