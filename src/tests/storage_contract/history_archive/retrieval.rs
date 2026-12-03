@@ -11,6 +11,76 @@ pub(super) fn block(
 }
 
 #[actix_web::test]
+async fn erasure_review_tracks_the_physical_attempt_after_its_last_consumer_leaves() {
+    with_overflow_backend(async |ctx| {
+        let (source, HistoryArchivePoint::Exact { version }) = published(ctx).await else {
+            panic!("expected an archived version");
+        };
+        let target = StorageRecordIdentity::new(ctx.resource, version);
+        let other = ctx.closed().await.identity();
+        let targets = HistoryArchiveRewriteTargets::try_new([target, other]).unwrap();
+        let operator = pin_operator(ctx);
+        let fence = ctx.permit.fence();
+        let before = operator
+            .history_archive_copy_history(target, fence)
+            .await
+            .unwrap();
+        assert!(before.retrieval_attempts().is_empty());
+        let read = ctx.query(HistoryArchivePoint::Exact { version }).await;
+        let attempt = read
+            .reserve_retrieval(
+                &ctx.context,
+                &ctx.subject,
+                None,
+                block(&source, b"private-provider-ticket"),
+            )
+            .await
+            .unwrap();
+        read.withdraw_retrieval(&ctx.context, &ctx.subject, None)
+            .await
+            .unwrap();
+
+        let after = operator
+            .history_archive_copy_history(target, fence)
+            .await
+            .unwrap();
+        assert_eq!(after.retrieval_attempts(), &[attempt.id()]);
+        assert_ne!(
+            after.inventory_fingerprint(),
+            before.inventory_fingerprint()
+        );
+        let snapshot = || operator.history_archive_rewrite_inventory(&targets, fence);
+        let observations = snapshot()
+            .await
+            .unwrap()
+            .into_review(&targets, fence)
+            .unwrap();
+        assert_eq!(
+            observations.iter().find(|item| item.target() == target),
+            Some(&after)
+        );
+        assert!(
+            observations
+                .iter()
+                .find(|item| item.target() == other)
+                .unwrap()
+                .retrieval_attempts()
+                .is_empty()
+        );
+        assert_eq!(
+            snapshot()
+                .await
+                .unwrap()
+                .into_settled_observations(&targets, fence)
+                .unwrap_err()
+                .kind(),
+            StorageErrorKind::Conflict
+        );
+    })
+    .await;
+}
+
+#[actix_web::test]
 async fn withdrawing_the_last_consumer_preserves_the_physical_attempt() {
     with_overflow_backend(async |ctx| {
         let (source, point) = published(ctx).await;
@@ -514,19 +584,32 @@ pub(super) async fn replacement_reader(
 }
 
 pub(super) fn task_reader_context(ctx: &TestContext, storage: StorageHandle) -> AppContext {
+    archive_reader_context(
+        storage,
+        ctx.fixture.owned_group.as_ref().unwrap().id().id(),
+        ctx.fixture.collection.id().id(),
+    )
+    .with_task_receipts(ctx.context.task_receipts().clone())
+}
+
+pub(super) fn archive_reader_context(
+    storage: StorageHandle,
+    group: i32,
+    collection: i32,
+) -> AppContext {
     let policy = Arc::new(MockTreetopBackend::new());
-    policy.add_task_read_rule(ctx.fixture.owned_group.as_ref().unwrap().id().id(), None);
+    policy.add_task_read_rule(group, None);
     policy.add_rule(MockAllowRule {
-        group_id: ctx.fixture.owned_group.as_ref().unwrap().id().id(),
+        group_id: group,
         action: crate::models::Permissions::ReadCollection,
         resource_kind: ResourceKind::Collection,
         resource_id: None,
         attrs: ResourceFields {
-            collection_id: Some(ctx.fixture.collection.id().id()),
+            collection_id: Some(collection),
             ..Default::default()
         },
     });
-    AppContext::new(storage, policy).with_task_receipts(ctx.context.task_receipts().clone())
+    AppContext::new(storage, policy)
 }
 
 #[actix_web::test]

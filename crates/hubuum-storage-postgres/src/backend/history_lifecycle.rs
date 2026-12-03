@@ -216,10 +216,9 @@ pub(crate) async fn scope_known_on(
     Ok(exists)
 }
 
-/// Caller holds deletion authority. Pin application/history authority before
-/// any task/control or exact-row locks. Failure leaves exposure quarantined;
-/// this path never removes a current or protected-open payload.
-pub(crate) async fn require_history_exposure_safe_on(
+/// The caller holds deletion authority. Pin application and history authority
+/// before task/control or exact-row locks, through the final transaction commit.
+pub(super) async fn lock_history_control_on(
     connection: &mut PostgresConnection,
 ) -> Result<HistoryLifecycleControl, PostgresStorageError> {
     sql_query("SELECT id FROM hubuum_control.application_control WHERE id=1 FOR UPDATE")
@@ -231,9 +230,15 @@ pub(crate) async fn require_history_exposure_safe_on(
     .get_result::<MaterialRow>(connection)
     .await?
     .material;
-    let control: HistoryLifecycleControl = serde_json::from_value(material).map_err(|error| {
-        PostgresStorageError::invalid_persisted_value("history exposure authority", error)
-    })?;
+    serde_json::from_value(material).map_err(|error| {
+        PostgresStorageError::invalid_persisted_value("history lifecycle authority", error)
+    })
+}
+
+pub(crate) async fn require_history_exposure_safe_on(
+    connection: &mut PostgresConnection,
+) -> Result<HistoryLifecycleControl, PostgresStorageError> {
+    let control = lock_history_control_on(connection).await?;
     let undrained = sql_query(
         "SELECT EXISTS(SELECT 1 FROM hubuum_control.history_publication_owners) AS committed",
     )

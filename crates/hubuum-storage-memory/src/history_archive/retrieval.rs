@@ -43,6 +43,14 @@ pub(super) struct Reservations {
 }
 
 impl Reservations {
+    pub(super) fn inventory(&self) -> Result<HistoryArchiveRetrievalInventory, StorageError> {
+        HistoryArchiveRetrievalInventory::from_attempts(
+            self.attempts
+                .values()
+                .map(|attempt| (attempt.block.reference().identity().clone(), attempt.id)),
+        )
+    }
+
     pub(super) fn claim(
         &mut self,
         destination: DestinationId,
@@ -212,7 +220,7 @@ impl Reservations {
         }
         if self.consumers.len() >= 65_536
             || (existing.is_none()
-                && (self.attempts.len() >= 1024
+                && (self.attempts.len() >= HistoryArchiveRetrievalInventory::MAX_ATTEMPTS
                     || self.bytes + u64::from(block.byte_size()) > 1_073_741_824))
         {
             return Err(StorageError::unavailable(

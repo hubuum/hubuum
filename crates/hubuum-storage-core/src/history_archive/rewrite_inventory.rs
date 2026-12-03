@@ -4,8 +4,8 @@ use std::sync::Arc;
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
 
 use crate::{
-    ApplicationFence, HistoryArchiveCopyHistory, HistoryExpiryManifest, StorageError,
-    StorageRecordIdentity,
+    ApplicationFence, HISTORY_ARCHIVE_MAX_CAPTURES, HistoryArchiveCopyHistory,
+    HistoryArchiveRetrievalInventory, HistoryExpiryManifest, StorageError, StorageRecordIdentity,
 };
 
 /// Immutable exact versions shared by the storage observation and every segment in a rewrite.
@@ -55,6 +55,8 @@ impl HistoryArchiveRewriteTargets {
         HistoryArchiveInventoryScan {
             pending: targets.into_iter(),
             frames_left: HistoryExpiryManifest::MAX_MEMBERS,
+            captures_left: HISTORY_ARCHIVE_MAX_CAPTURES,
+            retrievals_left: HistoryArchiveRetrievalInventory::MAX_ATTEMPTS,
             inventory: HistoryArchiveRewriteInventory {
                 targets: self.clone(),
                 fence,
@@ -68,6 +70,8 @@ impl HistoryArchiveRewriteTargets {
 pub struct HistoryArchiveInventoryScan {
     pending: std::vec::IntoIter<StorageRecordIdentity>,
     frames_left: usize,
+    captures_left: usize,
+    retrievals_left: usize,
     inventory: HistoryArchiveRewriteInventory,
 }
 
@@ -84,12 +88,30 @@ impl HistoryArchiveInventoryScan {
                 "Archive copy observation differs from the requested version or fence",
             ));
         }
-        self.frames_left = self
+        let frames_left = self
             .frames_left
             .checked_sub(observation.locations().len() + observation.result_copies().len())
             .ok_or_else(|| {
                 StorageError::input_too_large("Too many selected physical history frames")
             })?;
+        let captures_left = self
+            .captures_left
+            .checked_sub(observation.retained_source_captures())
+            .ok_or_else(|| {
+                StorageError::input_too_large(
+                    "Too many retained source captures across selected history versions",
+                )
+            })?;
+        self.retrievals_left = self
+            .retrievals_left
+            .checked_sub(observation.retrieval_attempts().len())
+            .ok_or_else(|| {
+                StorageError::input_too_large(
+                    "Too many provider retrievals across selected history versions",
+                )
+            })?;
+        self.frames_left = frames_left;
+        self.captures_left = captures_left;
         self.pending.next();
         self.inventory.observations.push(observation);
         Ok(())
@@ -150,6 +172,14 @@ impl HistoryArchiveRewriteInventory {
                 "The selected history version has a retained task result",
             ));
         }
+        if observations
+            .iter()
+            .any(|item| !item.retrieval_attempts().is_empty())
+        {
+            return Err(StorageError::conflict(
+                "The selected history version has a retained provider retrieval",
+            ));
+        }
         Ok(observations)
     }
 }
@@ -208,6 +238,50 @@ mod tests {
                     .unwrap()
                     .len(),
                 2
+            );
+        } else {
+            assert_eq!(second.unwrap_err().kind(), StorageErrorKind::InputTooLarge);
+            assert!(scan.finish().is_err());
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::at_limit(512, true)]
+    #[case::over_limit(513, false)]
+    fn shared_segment_retrievals_are_bounded_across_the_review(
+        #[case] attempts: usize,
+        #[case] fits: bool,
+    ) {
+        let targets = HistoryArchiveRewriteTargets::try_new([target(), target()]).unwrap();
+        let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+        let source = ArtifactReference::from_catalog(
+            ArtifactIdentity::new(DestinationId::generate()),
+            [1; 32],
+        );
+        let index = HistoryArchiveRetrievalInventory::from_attempts(
+            (0..attempts).map(|_| (source.identity().clone(), Uuid::new_v4())),
+        )
+        .unwrap();
+        let mut scan = targets.begin_inventory(fence);
+        let copy = |member: StorageRecordIdentity| {
+            HistoryArchiveCopyHistory::from_locations(
+                member,
+                fence,
+                &HistoryArchiveCatalog::empty(member.resource()),
+                [source.clone()],
+            )
+            .unwrap()
+            .with_retrieval_inventory(&index)
+        };
+        scan.record(copy(scan.next_target().unwrap())).unwrap();
+        let second = scan.record(copy(scan.next_target().unwrap()));
+        if fits {
+            second.unwrap();
+            let entries = scan.finish().unwrap().into_review(&targets, fence).unwrap();
+            assert_eq!(entries[0].retrieval_attempts().len(), attempts);
+            assert_eq!(
+                entries[0].retrieval_attempts(),
+                entries[1].retrieval_attempts()
             );
         } else {
             assert_eq!(second.unwrap_err().kind(), StorageErrorKind::InputTooLarge);

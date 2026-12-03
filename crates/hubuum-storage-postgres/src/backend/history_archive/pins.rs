@@ -2,8 +2,8 @@ use super::*;
 use diesel::OptionalExtension;
 use diesel::sql_types::{Array, Integer};
 use hubuum_domain::VersionIdentity;
-use hubuum_storage_core::HistoryArchiveSourceRetirement;
 use hubuum_storage_core::artifacts::{ArtifactId, ArtifactReference};
+use hubuum_storage_core::{HistoryArchiveRetrievalInventory, HistoryArchiveSourceRetirement};
 
 #[derive(QueryableByName)]
 struct Pins {
@@ -20,6 +20,8 @@ struct Pins {
     #[diesel(sql_type=Array<Binary>)]
     pending: Vec<Vec<u8>>,
     #[diesel(sql_type=Array<SqlUuid>)]
+    source_captures: Vec<Uuid>,
+    #[diesel(sql_type=Array<SqlUuid>)]
     result_copies: Vec<Uuid>,
     #[diesel(sql_type=Nullable<Jsonb>)]
     settled_handoff: Option<Value>,
@@ -33,12 +35,47 @@ struct Pins {
     retirement_policy: Option<Value>,
 }
 
+#[derive(Default)]
+struct InventorySnapshot {
+    catalog: Option<HistoryArchiveCatalog>,
+    retrievals: Option<HistoryArchiveRetrievalInventory>,
+}
+
+/// Read the bounded provider ledger once per snapshot. A shared attempt survives
+/// removal of its last capture, so its immutable source is the join key.
+async fn retrieval_inventory_on(
+    connection: &mut PostgresConnection,
+) -> Result<HistoryArchiveRetrievalInventory, PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct Attempt {
+        #[diesel(sql_type=Jsonb)]
+        source: Value,
+        #[diesel(sql_type=SqlUuid)]
+        id: Uuid,
+    }
+    let attempts = sql_query(
+        "SELECT location->'identity' AS source, id
+        FROM hubuum_control.archive_retrieval_attempts LIMIT $1",
+    )
+    .bind::<Integer, _>((HistoryArchiveRetrievalInventory::MAX_ATTEMPTS + 1) as i32)
+    .load::<Attempt>(connection)
+    .await?;
+    let attempts = attempts
+        .into_iter()
+        .map(|attempt| serde_json::from_value(attempt.source).map(|source| (source, attempt.id)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            PostgresStorageError::invalid_persisted_value("archive retrieval source", error)
+        })?;
+    Ok(HistoryArchiveRetrievalInventory::from_attempts(attempts)?)
+}
+
 pub(in crate::backend) async fn read_on(
     connection: &mut PostgresConnection,
     target: StorageRecordIdentity,
     fence: ApplicationFence,
 ) -> Result<HistoryArchiveCopyHistory, PostgresStorageError> {
-    read_target(connection, target, fence, &mut None).await
+    read_target(connection, target, fence, &mut InventorySnapshot::default()).await
 }
 
 /// The caller holds one repeatable-read snapshot for this whole operation.
@@ -47,12 +84,12 @@ pub(super) async fn read_rewrite_inventory(
     targets: &HistoryArchiveRewriteTargets,
     fence: ApplicationFence,
 ) -> Result<HistoryArchiveRewriteInventory, PostgresStorageError> {
-    let mut catalog = None;
+    let mut snapshot = InventorySnapshot::default();
     let mut scan = targets.begin_inventory(fence);
     while let Some(target) = scan.next_target() {
         #[cfg(feature = "integration-test-support")]
-        let first = catalog.is_none();
-        scan.record(read_target(connection, target, fence, &mut catalog).await?)?;
+        let first = snapshot.catalog.is_none();
+        scan.record(read_target(connection, target, fence, &mut snapshot).await?)?;
         #[cfg(feature = "integration-test-support")]
         if first && scan.next_target().is_some() {
             crate::reach_fault_point(
@@ -69,11 +106,12 @@ async fn read_target(
     connection: &mut PostgresConnection,
     target: StorageRecordIdentity,
     fence: ApplicationFence,
-    cached: &mut Option<HistoryArchiveCatalog>,
+    snapshot: &mut InventorySnapshot,
 ) -> Result<HistoryArchiveCopyHistory, PostgresStorageError> {
     // Read protected catalog and history rows under one MVCC snapshot, including when
     // no runtime owner is available during recovery.
-    let load_catalog = cached
+    let load_catalog = snapshot
+        .catalog
         .as_ref()
         .is_none_or(|catalog| catalog.resource() != target.resource());
     let row = sql_query(
@@ -81,13 +119,14 @@ async fn read_target(
               pins AS (SELECT CASE WHEN octet_length((material #> '{archive,location}')::text) <= 1024
                                    THEN material #> '{archive,location}' END AS location
                        FROM hubuum_control.history_archive_captures
-                       WHERE material #>> '{archive,identity,resource}' = $1
-                         AND material #>> '{archive,identity,version}' = $2
+                       WHERE material #>> '{archive,identity,version}' IS NOT NULL
+                         AND (material #>> '{archive,identity,resource}')::uuid = $1
+                         AND (material #>> '{archive,identity,version}')::uuid = $2
                        LIMIT $5),
               reclaimed AS (
                   SELECT artifact, attempt, destination, object_version, manifest_digest
                   FROM hubuum_control.history_archive_reclaimed_pins
-                  WHERE resource=CAST($1::text AS uuid) AND version=CAST($2::text AS uuid) LIMIT $5
+                  WHERE resource=$1 AND version=$2 LIMIT $5
               )
          SELECT c.generation, CASE WHEN $7 THEN c.material::text END AS catalog,
                 CASE WHEN $7 THEN c.packed END AS packed,
@@ -99,33 +138,39 @@ async fn read_target(
                 )) FROM reclaimed),'[]'::jsonb) AS reclaimed,
                 ARRAY(SELECT pg_catalog.sha256(a.request_commitment || a.intent_commitment)
                       FROM hubuum_control.history_archive_publication_claims a
-                      WHERE (pg_catalog.convert_from(a.material,'UTF8')::jsonb -> 'identity')
-                            = jsonb_build_object('resource',$1::text,'version',$2::text)
+                      CROSS JOIN LATERAL jsonb_to_record(pg_catalog.convert_from(a.material,'UTF8')::jsonb -> 'identity')
+                           AS member(resource uuid, version uuid)
+                      WHERE member.resource=$1 AND member.version=$2
                       LIMIT $6) AS pending,
                 ARRAY(SELECT r.artifact_id FROM public.artifact_task_owners r
-                      WHERE r.archive_resource=CAST($1::text AS uuid) AND r.archive_version=CAST($2::text AS uuid)
+                      WHERE r.archive_resource=$1 AND r.archive_version=$2
                       ORDER BY r.artifact_id LIMIT $5) AS result_copies,
+                ARRAY(SELECT input.id FROM hubuum_control.history_archive_captures input
+                      WHERE input.material #>> '{authorization,identity,version}' IS NOT NULL
+                        AND (input.material #>> '{authorization,identity,resource}')::uuid = $1
+                        AND (input.material #>> '{authorization,identity,version}')::uuid = $2
+                      LIMIT $5) AS source_captures,
                 latest.record AS settled_handoff, r.publication_id AS removing_publication,
                 r.retired_at AS source_retired_at, r.policy AS retirement_policy, s.publication_id IS NOT NULL AS authorization_retained
-         FROM image LEFT JOIN hubuum_control.history_archive_catalogs c ON c.resource=CAST($1::text AS uuid)
+         FROM image LEFT JOIN hubuum_control.history_archive_catalogs c ON c.resource=$1
          LEFT JOIN LATERAL (
              SELECT h.record FROM hubuum_control.history_archive_reconciled_handoffs h
-             WHERE (h.record #>> '{manifest,identity,resource}')::uuid=CAST($1::text AS uuid)
-               AND (h.record #>> '{manifest,identity,version}')::uuid=CAST($2::text AS uuid)
+             WHERE (h.record #>> '{manifest,identity,resource}')::uuid=$1
+               AND (h.record #>> '{manifest,identity,version}')::uuid=$2
              ORDER BY (h.record->>'generation')::bigint DESC, h.publication_id DESC LIMIT 1
          ) latest ON true
          LEFT JOIN hubuum_control.history_archive_retired_sources s
-           ON s.resource_uuid=CAST($1::text AS uuid) AND s.version_uuid=CAST($2::text AS uuid)
+           ON s.resource_uuid=$1 AND s.version_uuid=$2
          LEFT JOIN hubuum_control.history_archive_source_retirements r
            ON r.publication_id=COALESCE(s.publication_id, (
                SELECT p.publication_id FROM hubuum_control.history_archive_source_retirements p
-               WHERE p.resource_uuid=CAST($1::text AS uuid) AND p.version_uuid=CAST($2::text AS uuid)
+               WHERE p.resource_uuid=$1 AND p.version_uuid=$2
                ORDER BY p.retired_at DESC, p.publication_id DESC LIMIT 1))
-         WHERE control->>'incarnation'=$3 AND (control->>'revision')::bigint=$4",
+         WHERE (control->>'incarnation')::uuid=$3 AND (control->>'revision')::bigint=$4",
     )
-    .bind::<Text, _>(Uuid::from_bytes(*target.resource().as_bytes()).to_string())
-    .bind::<Text, _>(Uuid::from_bytes(*target.version().as_bytes()).to_string())
-    .bind::<Text, _>(fence.incarnation().to_string())
+    .bind::<SqlUuid, _>(Uuid::from_bytes(*target.resource().as_bytes()))
+    .bind::<SqlUuid, _>(Uuid::from_bytes(*target.version().as_bytes()))
+    .bind::<SqlUuid, _>(fence.incarnation())
     .bind::<BigInt, _>(fence.revision())
     .bind::<Integer, _>((HISTORY_ARCHIVE_MAX_CAPTURES + 1) as i32)
     .bind::<Integer, _>((HistoryPublicationRegistry::MAX_OWNERS + 1) as i32)
@@ -149,9 +194,12 @@ async fn read_target(
                 ));
             }
         };
-        *cached = Some(catalog);
+        snapshot.catalog = Some(catalog);
     }
-    let catalog = cached.as_ref().expect("catalog loaded for this resource");
+    let catalog = snapshot
+        .catalog
+        .as_ref()
+        .expect("catalog loaded for this resource");
     if catalog.generation().value() != row.generation.unwrap_or(0) {
         return Err(PostgresStorageError::database(
             "Archive catalog generation mismatch",
@@ -195,8 +243,18 @@ async fn read_target(
         locations(row.reclaimed)?,
         pending,
     )?
+    .with_source_captures(row.source_captures)?
     .with_result_copies(result_copies)?
     .with_settled_handoff(settled.as_ref())?;
+    let inventory = if inventory.locations().is_empty() {
+        inventory
+    } else {
+        let retrievals = match &mut snapshot.retrievals {
+            Some(existing) => existing,
+            slot @ None => slot.insert(retrieval_inventory_on(connection).await?),
+        };
+        inventory.with_retrieval_inventory(retrievals)
+    };
     match (
         row.removing_publication,
         row.source_retired_at,

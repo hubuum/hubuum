@@ -3,10 +3,10 @@ use crate::services::archive::ClaimedFilesystemHistory;
 use hubuum_artifacts::{ArtifactStore, FilesystemArtifactStore};
 use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
 
-struct ArchiveRoot(PathBuf);
+pub(super) struct ArchiveRoot(pub(super) PathBuf);
 
 impl ArchiveRoot {
-    fn create() -> Self {
+    pub(super) fn create() -> Self {
         let path = std::env::temp_dir()
             .canonicalize()
             .unwrap()

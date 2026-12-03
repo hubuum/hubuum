@@ -34,6 +34,16 @@ API request rejection reasons keep their existing priority.
 **Breaking archive rewrite inventory change in SDK 0.20.** Implement
 `HistoryArchiveStorage::history_archive_rewrite_inventory` for operator reads.
 Hold one native snapshot from the first target through the last.
+Read retained provider retrievals in the same snapshot for single-version and
+batch reviews. Build `HistoryArchiveRetrievalInventory` from the immutable
+source identities and attempt UUIDs, and apply it to each version's recorded
+locations. Keep these attempts visible after consumer withdrawal and expiry.
+Include their membership when validating a reviewed deletion transaction.
+For each target, pass every physically retained query input whose captured
+authorization names that resource and version to `with_source_captures`.
+Include inputs with a full primary row, a verified projection, or authorization
+facts alone, even after the read deadline. A reviewed hot-copy deletion must
+account for these inputs before it can proceed.
 Use `HistoryArchiveRewriteTargets::begin_inventory`, record the observation for
 each requested target and finish the scan before returning. A target without a
 recorded location still needs a fenced observation. Retain unsettled publication
@@ -1123,6 +1133,12 @@ history. Delete the exact copy and record its outcome atomically. A retained
 `Removed` outcome still requires checking physical presence on retry: an older
 application restore can reintroduce that row. Never authorize cleanup from reused
 integers or infer a binding for an existing opaque obligation.
+
+Pin history retention authority through the transaction that admits, removes,
+or reapplies a closed object-history copy. Check its deployment, collection, and
+class holds against the row's captured scope at storage time. A matching hold
+or unresolved ownership needed to evaluate an active hold must leave the row
+and deletion receipts intact and return a conflict.
 
 `DeletionCheckpointIdentity` validates a content address; it is not evidence of
 independent publication or durability. Only the trusted administrator service

@@ -775,6 +775,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Archive erasure reviews now count query inputs that retain the selected
+  version's data or authorization, including hot-only and expired inputs.
+  PostgreSQL also recognizes pinned archive locations and unfinished publications
+  when a restore represents the same resource or version UUID in uppercase.
+  Reviewed cleanup and restore replay recheck for managed archive copies before
+  removing the hot row, including copies restored after the original approval.
+  **Breaking for storage SDK adapters.** Include retained query inputs and
+  provider attempts in archive inventories, then recheck managed copies and
+  holds in the removal transaction. Upgrade adapters, servers and workers
+  together and apply the archive capture erasure migration.
+
+- Managed erasure now preserves closed object-history rows under active
+  retention holds, including when a restore brings a previously removed row
+  back. Erasure also waits when historical ownership cannot rule out a hold.
+
+- Archive erasure reviews count retained provider retrievals against each
+  affected version, including after the last consumer withdraws. A pending
+  physical retrieval blocks segment rewrite and changes the review fingerprint.
+
 - PostgreSQL archive capture admission reclaims at most 16 expired source pins
   per cleanup pass, including when the planner uses a nested loop.
 

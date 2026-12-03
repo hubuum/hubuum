@@ -303,6 +303,14 @@ Completion describes this one managed hot copy, not erasure of every possible
 copy of the data. Existing opaque copy obligations cannot be guessed into an
 executable target.
 
+An active object-history retention hold blocks erasure at admission, cleanup, and
+restore replay. Deployment holds cover every version. Collection and class holds
+use the ownership UUIDs captured with the historical row. If an older row lacks
+the evidence needed to exclude an active hold, the server preserves the row and
+returns a conflict. Retry after the hold expires or is released, or after
+recovering the missing ownership evidence. A conflict during replay keeps the
+restored application quarantined.
+
 Before upgrading, stop every older API and worker process. Apply the managed
 cleanup migration and reconcile split-role grants, then start only matching
 binaries. Its UUID index rejects malformed or ambiguous historical version
@@ -356,6 +364,9 @@ recorded archive copy or unsettled publication blocks this hot-copy operation.
 Backups, replicas and unmanaged exports fall outside this review.
 
 Retry a committed reviewed intent with the original fingerprint and intent UUID.
+Before recording physical removal, cleanup and restore replay recheck whether
+any managed archive copy has appeared since admission. A recovered obligation
+preserves the hot row, its receipt, and quarantine until that copy is addressed.
 The independent checkpoint retains the review across recovery. After the first
 reviewed decision, all binaries reading that authority or its checkpoints must
 support reviewed inventories. Roll forward if restoring an older application.
@@ -502,6 +513,16 @@ optional `archive_copy_inventory` object identifies the exact target and catalog
 generation. `currently_catalogued` reports whether the current catalog names
 that version. `recorded_locations` counts distinct immutable locations in the
 current catalog, retained query captures and recorded prior locations.
+PostgreSQL matches the resource and version as UUIDs when reviewing restored
+query pins and outstanding publications. A change in capitalization preserves
+the original copy obligation.
+`retained_source_captures` counts stored query inputs that hold the version's
+row or historical authorization data. A hot-only query can create such a copy
+before its first archive publication. The count includes expired inputs until
+storage reclaims them. Changing the retained input identities changes the
+review fingerprint even if the count stays the same. Reviewed hot-copy cleanup
+blocks while the count is positive.
+
 `pending_publications` counts producer claims for that same resource and
 version awaiting settlement. It includes attempts whose bytes have yet to
 reach a catalog and can overlap a recorded location after handoff.
@@ -509,8 +530,15 @@ reach a catalog and can overlap a recorded location after handoff.
 The count begins when a worker reserves storage, before it writes any bytes.
 Cancelled and abandoned results stay in the count until physical cleanup
 finishes. An as-of result counts against the version it selected. Archive
-rewrite planning waits for unsettled publications and retained results before
-reading segment indexes. Cutover requires current deletion authority and
+review also reports `retained_provider_attempts`, the number of physical block
+retrievals recorded for any immutable segment containing the version. A shared
+attempt counts once for each affected version, including versions whose readers
+did not request it. Cancellation, capture expiry and a provider's temporary
+read deadline leave the physical reservation in the ledger. Its identity
+contributes to the review fingerprint. The report omits provider tickets.
+A batch review supports up to 1,024 retrieval memberships across its targets.
+Rewrite planning waits for unsettled publications, retained results and
+outstanding physical retrievals before reading segment indexes. Cutover requires current deletion authority and
 revalidation of the observed catalogs.
 
 When a publication settled for the selected version, `settled_handoff` reports

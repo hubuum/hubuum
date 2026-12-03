@@ -10,6 +10,7 @@ use diesel_async::SimpleAsyncConnection;
 use rstest::rstest;
 
 mod descriptions;
+mod pins;
 mod retrieval;
 
 #[rstest]

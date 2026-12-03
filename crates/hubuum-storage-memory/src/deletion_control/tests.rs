@@ -82,7 +82,7 @@ pub(crate) async fn fixture_on(
     (storage, request, entry)
 }
 
-pub(super) async fn prepare(
+pub(crate) async fn prepare(
     storage: &MemoryStorage,
     request: &HotObjectHistoryDeletion,
 ) -> DeletionControlState {
@@ -103,7 +103,7 @@ pub(super) async fn prepare(
         .unwrap()
 }
 
-pub(super) fn cleanup(
+pub(crate) fn cleanup(
     expected: DeletionControlState,
     request: HotObjectHistoryDeletion,
 ) -> HotObjectHistoryCleanup {
@@ -113,6 +113,72 @@ pub(super) fn cleanup(
         DeletionCheckpointIdentity::new("a".repeat(64)).unwrap(),
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn class_hold_blocks_intent_until_released() {
+    use hubuum_storage_core::{
+        HistoryLifecycleStorage, HistoryPolicyKey, HistoryPolicyScope, HistoryRetentionHold,
+        StorageIdentityHistoryKind,
+    };
+    let (storage, request, entry) = fixture(true).await;
+    let class = entry
+        .logical_identity
+        .resource_reference("/class_id", StorageIdentityResourceKind::Class)
+        .unwrap();
+    let initial = storage.capture_history_lifecycle().await.unwrap();
+    let actor = PrincipalIdentity::generate();
+    let hold = HistoryRetentionHold::new(
+        Uuid::new_v4(),
+        HistoryPolicyKey::new(
+            StorageIdentityHistoryKind::Object,
+            HistoryPolicyScope::Class { identity: class },
+        )
+        .unwrap(),
+        initial.observed_at(),
+        None,
+        actor,
+    )
+    .unwrap();
+    let id = hold.identity();
+    let held = storage
+        .commit_history_lifecycle(
+            initial
+                .control()
+                .create_hold(hold, initial.fence())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let before = storage.read_deletion_control().await.unwrap();
+    let rejected = storage
+        .prepare_hot_object_history_deletion(before.clone(), request.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.kind(), StorageErrorKind::Conflict);
+    assert_eq!(storage.read_deletion_control().await.unwrap(), before);
+    storage
+        .commit_history_lifecycle(
+            held.control()
+                .release_hold(id, actor, held.fence(), held.observed_at())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let prepared = prepare(&storage, &request).await;
+    storage
+        .cleanup_hot_object_history(cleanup(prepared, request))
+        .await
+        .unwrap();
+    assert!(
+        !storage
+            .state
+            .read_control()
+            .await
+            .history
+            .iter()
+            .any(|row| row.id == entry.id)
+    );
 }
 
 #[tokio::test]

@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::str::FromStr;
 use uuid::Uuid;
 
-use crate::artifacts::ArtifactId;
+use crate::artifacts::{ArtifactId, ArtifactIdentity};
 use crate::{HistoryPublicationRegistry, StorageValidationError};
 
 /// Canonical unpadded base64url SHA-256 commitment to one version's observed inventory.
@@ -91,6 +91,35 @@ impl HistoryArchiveSourceRetirement {
     }
 }
 
+/// Retained physical retrievals indexed by the immutable artifact they can restore.
+/// Consumer cancellation and the provider's readable deadline do not settle an attempt.
+pub struct HistoryArchiveRetrievalInventory(BTreeMap<ArtifactIdentity, Vec<Uuid>>);
+
+impl HistoryArchiveRetrievalInventory {
+    pub const MAX_ATTEMPTS: usize = 1024;
+
+    pub fn from_attempts(
+        attempts: impl IntoIterator<Item = (ArtifactIdentity, Uuid)>,
+    ) -> Result<Self, StorageError> {
+        let mut sources = BTreeMap::<_, Vec<_>>::new();
+        let mut seen = BTreeSet::new();
+        for (source, attempt) in attempts {
+            if seen.len() == Self::MAX_ATTEMPTS {
+                return Err(StorageError::input_too_large(
+                    "Too many retained provider retrievals",
+                ));
+            }
+            if attempt.is_nil() || !seen.insert(attempt) {
+                return Err(StorageError::conflict(
+                    "Invalid retained provider retrieval identity",
+                ));
+            }
+            sources.entry(source).or_default().push(attempt);
+        }
+        Ok(Self(sources))
+    }
+}
+
 /// Current and historical immutable locations observed in one catalog and application snapshot.
 /// A pin may outlive its query or original image. The observation grants no retirement authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -101,7 +130,9 @@ pub struct HistoryArchiveCopyHistory {
     current: Option<ArtifactReference>,
     locations: Vec<ArtifactReference>,
     pending_publications: Vec<[u8; 32]>,
+    source_captures: Vec<Uuid>,
     result_copies: Vec<ArtifactId>,
+    retrieval_attempts: Vec<Uuid>,
     settled_handoff: Option<HistoryArchiveHandoffAudit>,
     source_retirement: Option<HistoryArchiveSourceRetirement>,
 }
@@ -191,10 +222,61 @@ impl HistoryArchiveCopyHistory {
             current: current.cloned(),
             locations: distinct.into_values().collect(),
             pending_publications,
+            source_captures: Vec::new(),
             result_copies: Vec::new(),
+            retrieval_attempts: Vec::new(),
             settled_handoff: None,
             source_retirement: None,
         })
+    }
+
+    /// A durable query input retains historical data or its authorization projection
+    /// until the capture is physically reclaimed, even without an archive descriptor.
+    pub fn with_source_captures(
+        mut self,
+        captures: impl IntoIterator<Item = Uuid>,
+    ) -> Result<Self, StorageError> {
+        let mut ids: Vec<_> = captures
+            .into_iter()
+            .take(HISTORY_ARCHIVE_MAX_CAPTURES + 1)
+            .collect();
+        if ids.len() > HISTORY_ARCHIVE_MAX_CAPTURES {
+            return Err(StorageError::input_too_large(
+                "Too many retained archive source captures",
+            ));
+        }
+        ids.sort_unstable();
+        if ids.first().is_some_and(Uuid::is_nil) || ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(StorageError::conflict(
+                "Invalid retained archive capture identity",
+            ));
+        }
+        self.source_captures = ids;
+        Ok(self)
+    }
+
+    pub fn retained_source_captures(&self) -> usize {
+        self.source_captures.len()
+    }
+
+    /// Reviewed hot-copy removal covers a single closed primary. Recheck this
+    /// under the deletion transaction after restore, before recording removal.
+    pub fn require_reviewed_hot_copy_cleanup(&self) -> Result<(), StorageError> {
+        if !self.locations.is_empty()
+            || !self.source_captures.is_empty()
+            || !self.pending_publications.is_empty()
+            || !self.result_copies.is_empty()
+            || !self.retrieval_attempts.is_empty()
+            || self
+                .source_retirement
+                .as_ref()
+                .is_some_and(|r| r.authorization_retained())
+        {
+            return Err(StorageError::conflict(
+                "Recorded archive copies or unsettled publications block reviewed hot-copy cleanup",
+            ));
+        }
+        Ok(())
     }
 
     /// Task results are derived documents with independent physical lifetimes.
@@ -243,6 +325,27 @@ impl HistoryArchiveCopyHistory {
 
     pub fn result_copies(&self) -> &[ArtifactId] {
         &self.result_copies
+    }
+
+    /// A restored block can contain frames for several versions. Match its original
+    /// segment even when another version or a departed consumer requested the block.
+    pub fn with_retrieval_inventory(
+        mut self,
+        inventory: &HistoryArchiveRetrievalInventory,
+    ) -> Self {
+        self.retrieval_attempts = self
+            .locations
+            .iter()
+            .filter_map(|location| inventory.0.get(location.identity()))
+            .flatten()
+            .copied()
+            .collect();
+        self.retrieval_attempts.sort_unstable();
+        self
+    }
+
+    pub fn retrieval_attempts(&self) -> &[Uuid] {
+        &self.retrieval_attempts
     }
 
     pub fn inventory_fingerprint(&self) -> ArchiveInventoryFingerprint {
@@ -300,6 +403,26 @@ impl HistoryArchiveCopyHistory {
             bound.update([u8::from(retirement.authorization_retained)]);
             fingerprint = bound.finalize();
         }
+        if !self.retrieval_attempts.is_empty() {
+            let mut bound = Sha256::new();
+            bound.update(b"hubuum/archive-copy-inventory/v5\0");
+            bound.update(fingerprint);
+            bound.update((self.retrieval_attempts.len() as u64).to_be_bytes());
+            for attempt in &self.retrieval_attempts {
+                bound.update(attempt.as_bytes());
+            }
+            fingerprint = bound.finalize();
+        }
+        if !self.source_captures.is_empty() {
+            let mut bound = Sha256::new();
+            bound.update(b"hubuum/archive-copy-inventory/v6\0");
+            bound.update(fingerprint);
+            bound.update((self.source_captures.len() as u64).to_be_bytes());
+            for capture in &self.source_captures {
+                bound.update(capture.as_bytes());
+            }
+            fingerprint = bound.finalize();
+        }
         ArchiveInventoryFingerprint(URL_SAFE_NO_PAD.encode(fingerprint))
     }
 
@@ -344,6 +467,29 @@ mod tests {
             &HistoryArchiveCatalog::empty(target.resource()),
             locations,
         )
+    }
+
+    #[test]
+    fn reviewed_source_captures_bind_membership_and_ignore_order() {
+        let empty = observe([]).unwrap();
+        let ids = [Uuid::new_v4(), Uuid::new_v4()];
+        let fingerprint = |captures| {
+            empty
+                .clone()
+                .with_source_captures(captures)
+                .unwrap()
+                .inventory_fingerprint()
+        };
+        assert_eq!(fingerprint(ids), fingerprint([ids[1], ids[0]]));
+        assert_ne!(fingerprint(ids), fingerprint([ids[0], Uuid::new_v4()]));
+        assert_eq!(
+            empty.inventory_fingerprint(),
+            empty
+                .clone()
+                .with_source_captures([])
+                .unwrap()
+                .inventory_fingerprint()
+        );
     }
 
     #[rstest::rstest]

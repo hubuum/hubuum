@@ -652,7 +652,7 @@ async fn archive_capture_rechecks_the_original_worker_lease() {
 }
 
 async fn process_archive_request(
-    ctx: &TestContext,
+    storage: &StorageHandle,
     context: &AppContext,
     before: &StorageTask,
 ) -> StorageTask {
@@ -664,8 +664,7 @@ async fn process_archive_request(
                 .unwrap(),
             "the queued archive task should be claimable"
         );
-        let (stored, _) = ctx
-            .storage
+        let (stored, _) = storage
             .get_task_access(before.id())
             .await
             .unwrap()
@@ -794,7 +793,7 @@ async fn standard_worker_publishes_the_reviewed_archive_without_provider_wait(
         let runtime = ctx.storage.register_runtime().await.unwrap();
         let worker =
             task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
-        let stored = process_archive_request(ctx, &worker, &task).await;
+        let stored = process_archive_request(&ctx.storage, &worker, &task).await;
         assert_eq!(
             stored.status(),
             StorageTaskStatus::Succeeded,
@@ -838,7 +837,9 @@ async fn a_terminal_protected_receipt_allows_reading_the_published_archive_resul
         let worker =
             task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
         assert_eq!(
-            process_archive_request(ctx, &worker, &task).await.status(),
+            process_archive_request(&ctx.storage, &worker, &task)
+                .await
+                .status(),
             StorageTaskStatus::Succeeded
         );
         ctx.storage.unregister_runtime(runtime).await.unwrap();
@@ -856,6 +857,140 @@ async fn a_terminal_protected_receipt_allows_reading_the_published_archive_resul
         let document: serde_json::Value = serde_json::from_slice(download.bytes()).unwrap();
         assert_eq!(document["row"]["version"], json!(version));
         ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[actix_web::test]
+async fn releasing_a_hold_reclaims_only_the_expired_archive_result() {
+    use crate::services::deletion_recovery::{
+        TaskReceiptService, TaskRetentionAdminAction, administer_task_retention,
+        tests::after_repository_release,
+    };
+    use hubuum_storage_core::{TaskHoldId, TaskHoldReason, TaskPurgeScope};
+
+    TestContext::run(StorageHandle::memory(), async |ctx| {
+        let fixture = enable_receipts(ctx).await;
+        let options = fixture.options();
+        let receipts = TaskReceiptService::configured(&options).await.unwrap();
+        ctx.context = ctx.context.clone().with_task_receipts(receipts);
+        let (source, HistoryArchivePoint::Exact { version }) = published(ctx).await else {
+            panic!("expected an exact archived version");
+        };
+        let task = reviewed_result_task(ctx, version).await;
+        let stable = task.identity().unwrap();
+        let hold = TaskHoldId::generate();
+        after_repository_release(|| {
+            administer_task_retention(
+                &ctx.context,
+                &options,
+                TaskRetentionAdminAction::Hold {
+                    id: hold,
+                    task: stable,
+                    expires_at: None,
+                    reason: TaskHoldReason::Operator,
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+        let claimed = claim_archive_task(ctx, &task).await;
+        let (worker, runtime, owner) = replacement_reader(ctx).await;
+        let HistoryArchiveResumption::Read(read) = HistoryArchiveQuery::resume_retrieval(
+            &worker,
+            &ctx.subject,
+            None,
+            uuid::Uuid::from_bytes(*stable.as_bytes()),
+            owner,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a readable source")
+        };
+        let staged = read
+            .stage_task_result(&worker, &ctx.subject, None, &claimed)
+            .await
+            .unwrap();
+        let result = staged.sealed_result().reference();
+        staged
+            .publish(&worker, &ctx.subject, None, &claimed, 1)
+            .await
+            .unwrap();
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+        let (finished, _) = ctx
+            .storage
+            .get_task_access(task.id())
+            .await
+            .unwrap()
+            .into_parts();
+        let Some(TaskOutputMetadata::Produced { expires_at }) = finished
+            .metadata()
+            .and_then(|metadata| metadata.details().output())
+        else {
+            panic!("expected the original result expiry")
+        };
+        if let Ok(remaining) = (*expires_at - Utc::now()).to_std() {
+            tokio::time::sleep(remaining).await;
+        }
+        let store = ctx.storage.artifact_store();
+        let target = StorageRecordIdentity::new(ctx.resource, version);
+        let inventory = || {
+            ctx.storage
+                .history_archive_copy_history(target, ctx.permit.fence())
+        };
+        let sweep = || {
+            ctx.with_archive(
+                ctx.context
+                    .task_receipts()
+                    .sweep_task_retention(&ctx.context),
+            )
+        };
+        after_repository_release(sweep).await.unwrap();
+        ctx.with_archive(store.cleanup_batch()).await.unwrap();
+        assert!(
+            ctx.with_archive(ctx.storage.history_archive_task_result(
+                stable,
+                ctx.principal,
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap()
+            .is_none()
+        );
+        let held = inventory().await.unwrap();
+        assert_eq!(held.result_copies(), &[result.identity().artifact()]);
+        assert!(
+            ctx.with_archive(store.block(result.identity(), 0))
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        after_repository_release(|| {
+            administer_task_retention(
+                &ctx.context,
+                &options,
+                TaskRetentionAdminAction::ReleaseHold { id: hold },
+            )
+        })
+        .await
+        .unwrap();
+        after_repository_release(sweep).await.unwrap();
+        let cleared = inventory().await.unwrap();
+        assert!(cleared.result_copies().is_empty());
+        assert_eq!(cleared.current_location(), Some(source.reference()));
+        ctx.with_archive(hubuum_artifacts::verify(store.as_ref(), source.manifest()))
+            .await
+            .unwrap();
+        let control = ctx.storage.read_task_control().await.unwrap();
+        assert!(control.purge_batches().values().any(|decision| {
+            let manifest = decision.ticket().manifest();
+            manifest.scope() == TaskPurgeScope::ExpiredOutputs
+                && manifest.tasks().contains(&stable)
+                && decision.removed().is_some()
+        }));
     })
     .await;
 }
@@ -882,7 +1017,7 @@ async fn downloaded_archive_result_reports_its_original_catalog_generation() {
         let runtime = ctx.storage.register_runtime().await.unwrap();
         let worker =
             task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
-        let result = process_archive_request(ctx, &worker, &task).await;
+        let result = process_archive_request(&ctx.storage, &worker, &task).await;
         assert_eq!(
             result.status(),
             StorageTaskStatus::Succeeded,
@@ -947,7 +1082,7 @@ async fn replacement_worker_finishes_the_same_archive_after_lease_loss() {
         let runtime = ctx.storage.register_runtime().await.unwrap();
         let worker =
             task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
-        let result = process_archive_request(ctx, &worker, &requeued).await;
+        let result = process_archive_request(&ctx.storage, &worker, &requeued).await;
         assert_eq!(
             result.status(),
             StorageTaskStatus::Succeeded,
@@ -992,12 +1127,12 @@ async fn park_delayed_archive(
     let replay = submit_result_task(ctx, &context, version, key).await;
     assert_eq!(task.identity(), replay.identity());
     assert_eq!(
-        requests.issued.lock().unwrap().len(),
+        requests.issued.len(),
         source.manifest().block_count() as usize
     );
     let runtime = ctx.storage.register_runtime().await.unwrap();
     let worker = task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
-    let waiting = process_archive_request(ctx, &worker, &task).await;
+    let waiting = process_archive_request(&ctx.storage, &worker, &task).await;
     assert_eq!(
         waiting.status(),
         StorageTaskStatus::Waiting,
@@ -1055,7 +1190,54 @@ enum ProviderReply {
 
 struct DelayedRetrievals {
     ready_at: chrono::DateTime<Utc>,
-    issued: std::sync::Mutex<std::collections::BTreeSet<[u8; 32]>>,
+    issued: IssuedBlocks,
+}
+
+enum IssuedBlocks {
+    Memory(std::sync::Mutex<std::collections::BTreeSet<[u8; 32]>>),
+    #[cfg(unix)]
+    Directory(std::path::PathBuf),
+}
+
+impl Default for IssuedBlocks {
+    fn default() -> Self {
+        Self::Memory(Default::default())
+    }
+}
+
+impl IssuedBlocks {
+    #[cfg(unix)]
+    fn path(root: &std::path::Path, block: &[u8; 32]) -> std::path::PathBuf {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        root.join(URL_SAFE_NO_PAD.encode(block))
+    }
+
+    fn record(&self, block: [u8; 32]) {
+        match self {
+            Self::Memory(ids) => assert!(ids.lock().unwrap().insert(block), "duplicate restore"),
+            #[cfg(unix)]
+            Self::Directory(root) => {
+                std::fs::File::create_new(Self::path(root, &block))
+                    .expect("dispatch each restore only once");
+            }
+        }
+    }
+
+    fn contains(&self, block: &[u8; 32]) -> bool {
+        match self {
+            Self::Memory(ids) => ids.lock().unwrap().contains(block),
+            #[cfg(unix)]
+            Self::Directory(root) => Self::path(root, block).try_exists().unwrap(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Memory(ids) => ids.lock().unwrap().len(),
+            #[cfg(unix)]
+            Self::Directory(root) => std::fs::read_dir(root).unwrap().count(),
+        }
+    }
 }
 
 struct DelayedArchiveProvider {
@@ -1112,13 +1294,9 @@ impl hubuum_artifacts::ArchiveRetrievalProvider for DelayedArchiveProvider {
         attempts: Vec<HistoryArchiveRetrievalAttempt>,
     ) -> hubuum_artifacts::ArtifactResult<()> {
         let source = self.source(reference).await?;
-        let mut issued = self.requests.issued.lock().unwrap();
         for attempt in attempts {
             assert!(attempt.matches(&self.binding(&source, attempt.block().ordinal())?));
-            assert!(
-                issued.insert(*attempt.physical_identity()),
-                "physical restore dispatched twice"
-            );
+            self.requests.issued.record(*attempt.physical_identity());
         }
         Ok(())
     }
@@ -1136,13 +1314,7 @@ impl hubuum_artifacts::ArchiveRetrievalProvider for DelayedArchiveProvider {
         if !poll.matches(&self.binding(&source, poll.ordinal())?) {
             return Err(bad_ticket());
         }
-        if !self
-            .requests
-            .issued
-            .lock()
-            .unwrap()
-            .contains(poll.physical_identity())
-        {
+        if !self.requests.issued.contains(poll.physical_identity()) {
             return Ok(HistoryArchiveRetrievalObservation::Archived);
         }
         let ProviderReply::At(now) = self.reply else {
@@ -1336,7 +1508,7 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
 
         let runtime = ctx.storage.register_runtime().await.unwrap();
         let worker = worker_for(&runtime, destination, ProviderReply::Unreachable);
-        let retry = process_archive_request(ctx, &worker, &waiting).await;
+        let retry = process_archive_request(&ctx.storage, &worker, &waiting).await;
         assert_eq!(retry.status(), StorageTaskStatus::Waiting);
         assert_eq!(retry.checkpoint(), waiting.checkpoint());
         assert_eq!(retry.control().deadline(), waiting.control().deadline());
@@ -1353,7 +1525,7 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
 
         let runtime = ctx.storage.register_runtime().await.unwrap();
         let worker = worker_for(&runtime, destination, ProviderReply::At(ready_at));
-        let finished = process_archive_request(ctx, &worker, &retry).await;
+        let finished = process_archive_request(&ctx.storage, &worker, &retry).await;
         assert_eq!(
             finished.status(),
             StorageTaskStatus::Succeeded,

@@ -786,6 +786,73 @@ fn persisted_review_does_not_accept_renewed_expiry() {
     value["expires_at"] = serde_json::json!(at(500));
     assert!(serde_json::from_value::<HistoryPolicyPreview>(value).is_err());
 }
+#[rstest]
+#[case::deployment(
+    StorageIdentityHistoryKind::Object,
+    HistoryPolicyScope::Deployment,
+    false,
+    150,
+    false
+)]
+#[case::missing_class(StorageIdentityHistoryKind::Object, HistoryPolicyScope::Class { identity: resource() }, false, 150, false)]
+#[case::different_collection(StorageIdentityHistoryKind::Object, HistoryPolicyScope::Collection { identity: resource() }, true, 150, true)]
+#[case::missing_collection(StorageIdentityHistoryKind::Object, HistoryPolicyScope::Collection { identity: resource() }, false, 150, false)]
+#[case::another_family(
+    StorageIdentityHistoryKind::Class,
+    HistoryPolicyScope::Deployment,
+    false,
+    150,
+    true
+)]
+#[case::at_expiry(
+    StorageIdentityHistoryKind::Object,
+    HistoryPolicyScope::Deployment,
+    false,
+    200,
+    true
+)]
+fn object_erasure_checks_only_active_holds_on_the_relevant_scope(
+    #[case] family: StorageIdentityHistoryKind,
+    #[case] scope: HistoryPolicyScope,
+    #[case] known_collection: bool,
+    #[case] now: i64,
+    #[case] allowed: bool,
+) {
+    use crate::{StorageCapturedIdentity, StorageIdentityEvidence, StorageIdentityResourceKind};
+    use hubuum_domain::IdentityReference;
+    use std::collections::BTreeMap;
+    let mut references = BTreeMap::new();
+    if known_collection {
+        references.insert(
+            "/collection_id".into(),
+            StorageCapturedIdentity::Resource {
+                family: StorageIdentityResourceKind::Collection,
+                reference: IdentityReference::Known {
+                    identity: resource(),
+                },
+            },
+        );
+    }
+    let evidence = StorageIdentityEvidence::try_new(None, references).unwrap();
+    let hold = HistoryRetentionHold::new(
+        Uuid::new_v4(),
+        HistoryPolicyKey::new(family, scope).unwrap(),
+        at(100),
+        Some(at(200)),
+        PrincipalIdentity::generate(),
+    )
+    .unwrap();
+    let authority = HistoryLifecycleAuthority::empty()
+        .create_hold(hold)
+        .unwrap();
+    assert_eq!(
+        authority
+            .check_object_erasure_holds(&evidence, at(now))
+            .is_ok(),
+        allowed
+    );
+}
+
 #[test]
 fn persisted_authority_roundtrip_preserves_original_hold_clocks() {
     let hold = HistoryRetentionHold::new(

@@ -5,6 +5,7 @@ use std::ops::Bound::{Excluded, Included};
 use uuid::Uuid;
 
 use super::*;
+use crate::{StorageError, StorageIdentityEvidence, StorageIdentityResourceKind};
 
 /// Bounded immutable hold transitions. Expiry is interpreted from its original
 /// deadline; recording expiry never starts a new retention window.
@@ -388,6 +389,41 @@ impl HistoryLifecycleAuthority {
     }
     pub fn holds(&self, candidate: &HistoryExpiryCandidate, now: DateTime<Utc>) -> bool {
         self.current_holds().any(|hold| hold.covers(candidate, now))
+    }
+
+    /// The physical erasure transaction must pin this authority and the exact row.
+    /// Older rows can lack class or collection evidence. Only an active hold on
+    /// that particular scope needs the missing identity.
+    pub fn check_object_erasure_holds(
+        &self,
+        evidence: &StorageIdentityEvidence,
+        now: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        let captured = |path, kind| {
+            evidence.resource_reference(path, kind).ok_or_else(|| {
+                StorageError::conflict("Unresolved historical ownership prevents excluding an active object-history retention hold")
+            })
+        };
+        for hold in self
+            .current_holds()
+            .filter(|hold| hold.family == StorageIdentityHistoryKind::Object && hold.is_active(now))
+        {
+            let protects = match hold.scope {
+                HistoryPolicyScope::Deployment => true,
+                HistoryPolicyScope::Collection { identity } => {
+                    captured("/collection_id", StorageIdentityResourceKind::Collection)? == identity
+                }
+                HistoryPolicyScope::Class { identity } => {
+                    captured("/class_id", StorageIdentityResourceKind::Class)? == identity
+                }
+            };
+            if protects {
+                return Err(StorageError::conflict(
+                    "An active history retention hold protects this object version",
+                ));
+            }
+        }
+        Ok(())
     }
     pub fn inspect(
         &self,
