@@ -160,6 +160,19 @@ impl HistoryArchivePublicationManifest {
         Ok(self)
     }
 
+    pub(super) fn publication_response(
+        &self,
+        publication: &ArtifactPublicationReceipt,
+    ) -> Result<[u8; 32], StorageError> {
+        publication
+            .completion_response(self.live_publication_commitment)
+            .ok_or_else(|| {
+                StorageError::conflict(
+                    "Filesystem publication response differs from the original claim",
+                )
+            })
+    }
+
     fn validate(&self) -> Result<(), StorageError> {
         if let Some(movement) = &self.movement {
             movement.validate_source(
@@ -529,13 +542,7 @@ impl<'a> HistoryArchiveCatalogHandoff<'a> {
                 "Archive completion differs from the original producer or published copy",
             ));
         }
-        let provider_response = publication
-            .completion_response(claim.manifest().live_publication_commitment)
-            .ok_or_else(|| {
-                StorageError::conflict(
-                    "Filesystem publication response differs from the original claim",
-                )
-            })?;
+        let provider_response = claim.manifest().publication_response(publication)?;
         Ok(HistoryArchiveLiveHandoff {
             provider_response,
             request: claim.request().clone(),

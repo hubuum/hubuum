@@ -382,6 +382,9 @@ impl HistoryArchiveHandoffRecord {
                 "Retirement requires readback of the original published archive",
             ));
         }
+        if self.manifest.movement_task().is_some() {
+            self.manifest.publication_response(evidence)?;
+        }
         Ok(receipt)
     }
 

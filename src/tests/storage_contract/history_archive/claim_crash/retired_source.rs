@@ -492,4 +492,7 @@ pub(super) async fn assert_archived_row(
         .unwrap();
     assert_eq!(view.coverage(), HistoryArchiveCoverageState::Complete);
     assert_eq!(view.row(), Some(expected));
+    view.finish_in_process(&storage_handle(context))
+        .await
+        .unwrap();
 }

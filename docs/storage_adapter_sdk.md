@@ -340,6 +340,9 @@ Before retiring a verified source, load the settled handoff and use
 digest. Run `FilesystemArtifactStore::verify_retained_publication` outside the
 database transaction. Pass that receipt to `HistoryArchiveRetiredSource::from_primary`
 along with the locked source, handoff, current catalog and policy selection.
+For task-backed publications, the receipt must also answer the filesystem
+challenge committed by the original publisher. An older task handoff without
+that commitment retains its hot source.
 Preserve the earlier of the original and current policy recheck times.
 
 **Breaking shared admission capability:** implement

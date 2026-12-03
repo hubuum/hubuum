@@ -531,7 +531,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Source retirement also requires a fresh `ArtifactPublicationReceipt` in
   `HistoryArchiveRetiredSource::from_primary`. A replacement process can
   obtain it from the original filesystem using the settled handoff's reference
-  and intent digest.
+  and intent digest. For a task-backed handoff, the filesystem must also
+  reproduce the response to the original publication challenge.
 
 - Archive erasure planning now observes all selected versions in one storage
   snapshot, including when a publisher relocates a version during the scan.

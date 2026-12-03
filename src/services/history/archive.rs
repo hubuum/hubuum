@@ -1025,6 +1025,24 @@ pub struct HistoryArchiveView {
     charged_read_bytes: usize,
 }
 impl HistoryArchiveView {
+    /// A local test has consumed the result without handing bytes to a transport.
+    #[cfg(all(test, unix, feature = "integration-test-support"))]
+    pub(crate) async fn finish_in_process(
+        self,
+        storage: &StorageHandle,
+    ) -> Result<(), StorageError> {
+        let owner = self._owner;
+        let joined = self._task_joined.confirm(&owner);
+        drop(self.row);
+        let drained = owner
+            .after_drained(std::future::ready(Ok(())), std::future::ready(joined))
+            .await?;
+        storage.settle_history_producer(drained.producer()).await?;
+        storage
+            .settle_history_publication(drained.into_publication())
+            .await
+    }
+
     pub const fn capture_id(&self) -> Uuid {
         self.capture_id
     }

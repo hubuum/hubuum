@@ -1,5 +1,6 @@
 use super::*;
 use crate::errors::ApiError;
+use crate::middlewares::history_publication::tests::Observations;
 use crate::services::archive::{ClaimedFilesystemHistory, HistoryArchiveReaders};
 use crate::services::deletion_recovery::{
     ArchiveCopyReview, RuntimeRecoveryLifetime, reapply, recover, recover_with_archive_cleanup,
@@ -386,7 +387,7 @@ async fn assert_claim_blocks_release(fixture: &Fixture) {
     assert!(fixture.storage.admit_application_work().await.is_err());
 }
 
-async fn isolated_claim_database() -> (PostgresPool, StorageHandle) {
+async fn isolated_claim_database(observations: Arc<Observations>) -> (PostgresPool, StorageHandle) {
     let runtime = claim_test_runtime_database_url();
     let target = IsolatedRestoreTarget::new(&runtime, &integration_test_database_url()).unwrap();
     for unrelated in [
@@ -405,20 +406,29 @@ async fn isolated_claim_database() -> (PostgresPool, StorageHandle) {
         .validate_connection(&mut postgres_test_pool(&runtime, 1).get().await.unwrap())
         .await
         .unwrap();
+    let adapter = AdapterPostgresStorage::new(
+        postgres_test_pool(&runtime, 4),
+        Arc::new(RecordingPostgresObserver::default()),
+    );
     (
         admin,
-        StorageHandle::postgres(postgres_test_pool(&runtime, 4)),
+        StorageHandle::from_postgres_backend_with_storage_observer(adapter, observations),
     )
 }
 
 #[actix_web::test]
 async fn interrupted_filesystem_publication_requires_exact_cleanup_before_release() {
     let _guard = crate::test_support::RESTORE_TEST_LOCK.lock().await;
-    let (admin, runtime) = isolated_claim_database().await;
+    let observations = Arc::new(Observations::default());
+    let (admin, runtime) = isolated_claim_database(observations.clone()).await;
     let fixture = Fixture::with_storage(StorageHandle::postgres(admin.clone())).await;
     let provider = fixture.root.join("provider");
     fs::DirBuilder::new().mode(0o700).create(&provider).unwrap();
     let provider = provider.canonicalize().unwrap();
+    // Exercise normal reader settlement before injecting crashes that leave
+    // durable publication owners in this database.
+    movement::assert_native_worker_publishes(&fixture, runtime.clone(), &admin, &observations)
+        .await;
     // Keep the same independent repository through both recoveries. Its
     // authority advances after each release and must never be reinitialized.
     for sealed in [false, true] {
@@ -431,7 +441,6 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
     let root = fixture.root.canonicalize().unwrap();
     let live = archive_source_for_policy(runtime.clone(), &root, Some(&fixture)).await;
     assert_live_completion_rolls_back_and_replays(live, &admin, &fixture).await;
-    movement::assert_native_worker_publishes(&fixture, runtime.clone(), &admin).await;
     // This final scenario deliberately leaves a displaced producer outstanding.
     // Its durable ownership must survive the catalog conflict.
     let source = archive_source(runtime, &root).await;

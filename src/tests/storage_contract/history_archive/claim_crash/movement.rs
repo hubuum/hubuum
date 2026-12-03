@@ -8,13 +8,17 @@ use super::*;
 async fn lifecycle_worker_publishes_its_assigned_warm_version_before_waiting_for_retirement(
     #[case] scheduled_first: bool,
 ) {
-    let storage = StorageHandle::memory();
+    let observations = Arc::new(Observations::default());
+    let storage = StorageHandle::from_registered_backend_with_observer(
+        MemoryStorage::new(),
+        observations.clone(),
+    );
     let fixture = Fixture::with_storage(storage.clone()).await;
     fs::DirBuilder::new()
         .mode(0o700)
         .create(fixture.root.join("provider"))
         .unwrap();
-    assert_worker_publishes(&fixture, storage, scheduled_first, None).await;
+    assert_worker_publishes(&fixture, storage, scheduled_first, None, &observations).await;
 }
 
 /// Exercise the installed native write and replay gates while the real worker
@@ -23,6 +27,7 @@ pub(super) async fn assert_native_worker_publishes(
     fixture: &Fixture,
     runtime: StorageHandle,
     admin: &PostgresPool,
+    observations: &Observations,
 ) {
     use diesel_async::SimpleAsyncConnection;
     #[derive(QueryableByName)]
@@ -91,7 +96,7 @@ pub(super) async fn assert_native_worker_publishes(
         "#).await?;
         Ok::<_, PostgresStorageError>(())
     }).await.unwrap();
-    assert_worker_publishes(fixture, runtime, false, Some(admin)).await;
+    assert_worker_publishes(fixture, runtime, false, Some(admin), observations).await;
     with_connection(admin, async |c| {
         let coverage = sql_query("SELECT count(*)=6 AS valid FROM public.archive_lease_probe")
             .get_result::<ProbeCoverage>(c)
@@ -116,6 +121,7 @@ async fn submit_over_http(
     target: StorageRecordIdentity,
     bearer: &str,
     expected_statuses: [u16; 2],
+    observations: &Observations,
 ) -> crate::models::TaskResponse {
     use crate::middlewares::{actor_context, history_publication, reject_during_maintenance};
     use actix_web::{App, HttpServer, middleware::from_fn, web};
@@ -155,7 +161,11 @@ async fn submit_over_http(
         let body = response.bytes().await?;
         Ok::<_, reqwest::Error>((status, body))
     };
+    let expected = observations.settlements() + 2;
     let (first, second) = tokio::join!(submit(), submit());
+    // The driver and producer finish on the Actix worker. Keep it alive until
+    // both HTTP publications have released their native ownership.
+    observations.wait_for_settlements(expected).await;
     handle.stop(true).await;
     server.await.unwrap().unwrap();
     let (first, second) = (first.unwrap(), second.unwrap());
@@ -179,6 +189,7 @@ async fn assert_worker_publishes(
     runtime: StorageHandle,
     scheduled_first: bool,
     admin: Option<&PostgresPool>,
+    observations: &Observations,
 ) {
     // The persisted failure summary is intentionally sanitized. Capture worker
     // warnings in the test output so a failed lifecycle transition is diagnosable.
@@ -297,8 +308,14 @@ async fn assert_worker_publishes(
     } else {
         [200, 202]
     };
-    let submitted =
-        submit_over_http(context.clone(), target, &user.raw_token, expected_statuses).await;
+    let submitted = submit_over_http(
+        context.clone(),
+        target,
+        &user.raw_token,
+        expected_statuses,
+        observations,
+    )
+    .await;
     let id = hubuum_domain::TaskId::new(submitted.id).unwrap();
     let task = runtime.get_task_access(id).await.unwrap().into_parts().0;
     let assignment = HistoryWarmArchiveTask::decode(task.request_payload().unwrap())
