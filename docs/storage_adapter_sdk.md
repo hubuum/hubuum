@@ -362,7 +362,9 @@ Use `None` for legacy origins/metadata; new periodic requests should use
 Stop older API, worker, restore and administrator processes, back up the database,
 and apply the history lifecycle migration with refreshed grants before starting
 matching binaries. The policy revision adds the eighth kind and weight without
-resetting existing configuration. Policy edits must include all eight entries.
+resetting existing configuration. The archive retrieval migration adds
+`archive_query` as the ninth kind. Supply a capacity and a scheduling weight
+for each of the nine kinds when updating policy on this release.
 Rollback is refused after eighth-kind task/accounting/receipt evidence is retained; preserve
 independent recovery evidence and roll forward. Production manual/periodic admission and physical removal remain gated pending qualification.
 

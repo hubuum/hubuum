@@ -29,8 +29,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   destination has no available worker, the task stays queued.
   Recovery preserves the verified publication and attaches its checkpoint only
   to the original task with the same initiator, policy window and assigned file.
-  A restored task that predates its first claim adopts its verified publication
-  on the next claim under the original deadline.
+  Recovery caps a previously started task at its original publication deadline.
+  A restored task that predates its first claim adopts the verified publication
+  and deadline on its next claim.
 - Exact-version and as-of collection archive reads retain historical name-based
   permissions after a verified hot-source retirement. A missing hot row without
   a recorded retirement continues to report unavailable coverage. Exact-version

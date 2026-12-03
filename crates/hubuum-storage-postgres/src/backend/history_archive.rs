@@ -449,14 +449,16 @@ async fn handoff_catalog_on(
 async fn checkpoint_movement_on(
     connection: &mut PostgresConnection,
     movement: Option<(TaskId, TaskIdentity, &HistoryWarmArchiveTask)>,
-    live: bool,
+    recovery_cutoff: Option<DateTime<Utc>>,
 ) -> Result<(), PostgresStorageError> {
     let Some((id, run, work)) = movement else {
         return Ok(());
     };
     let checkpoint = work.publication_checkpoint()?;
     let updated = sql_query(
-        "UPDATE public.tasks SET task_checkpoint=$1 WHERE id=$2
+        "UPDATE public.tasks SET task_checkpoint=$1,
+            execution_deadline_at=least(execution_deadline_at,$5::timestamptz AT TIME ZONE 'UTC')
+        WHERE id=$2
         AND logical_identity #>> '{subject,identity,identity}'=$3 AND kind='history_expiry'
         AND request_payload=$4 AND status IN ('queued','validating','running','waiting')
         AND attempt_count>0 AND started_at IS NOT NULL AND execution_deadline_at IS NOT NULL
@@ -466,9 +468,10 @@ async fn checkpoint_movement_on(
     .bind::<Integer, _>(id.id())
     .bind::<Text, _>(Uuid::from_bytes(*run.as_bytes()).to_string())
     .bind::<Jsonb, _>(work.queue_payload()?)
+    .bind::<Nullable<Timestamptz>, _>(recovery_cutoff)
     .execute(connection)
     .await?;
-    if live && updated != 1 {
+    if recovery_cutoff.is_none() && updated != 1 {
         return Err(PostgresStorageError::conflict(
             "Warm archive task no longer owns its publication checkpoint",
         ));
@@ -883,7 +886,7 @@ impl HistoryArchiveStorage for PostgresStorage {
             if !saved.allowed {
                 return Err(PostgresStorageError::conflict("Original archive completion changed"));
             }
-            checkpoint_movement_on(connection,request.manifest().movement_task(),true).await?;
+            checkpoint_movement_on(connection,request.manifest().movement_task(),None).await?;
             require_archive_task_lease(connection, permit.execution_scope().task_lease()).await?;
             Ok(())
         }).await;

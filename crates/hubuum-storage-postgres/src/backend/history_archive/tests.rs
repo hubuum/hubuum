@@ -13,13 +13,15 @@ mod descriptions;
 mod retrieval;
 
 #[rstest]
-#[case::original(true, false, true)]
-#[case::changed_initiator(true, true, false)]
-#[case::never_started(false, false, false)]
+#[case::later_restored_deadline(true, false, 180, true)]
+#[case::earlier_restored_deadline(true, false, 90, true)]
+#[case::changed_initiator(true, true, 180, false)]
+#[case::never_started(false, false, 180, false)]
 #[tokio::test]
 async fn recovered_publication_checkpoints_only_the_original_assignment(
     #[case] previously_started: bool,
     #[case] changed_initiator: bool,
+    #[case] restored_minutes: i64,
     #[case] expected: bool,
 ) {
     use crate::operations::task_retention::task_identity_on;
@@ -41,6 +43,9 @@ async fn recovered_publication_checkpoints_only_the_original_assignment(
         },
         "selected_at": Utc::now(), "recheck_at": null, "location": ArtifactIdentity::new(destination)
     })).unwrap();
+    let cutoff = closed + chrono::Duration::hours(2);
+    let restored_deadline =
+        previously_started.then_some(closed + chrono::Duration::minutes(restored_minutes));
     let mut restored = work.queue_payload().unwrap();
     if changed_initiator {
         restored["origin"]["principal"] = json!(PrincipalIdentity::generate());
@@ -67,8 +72,7 @@ async fn recovered_publication_checkpoints_only_the_original_assignment(
                     tasks::started_at.eq(previously_started.then_some(closed.naive_utc())),
                     tasks::created_at.eq(closed.naive_utc()),
                     tasks::attempt_count.eq(i32::from(previously_started)),
-                    tasks::execution_deadline_at.eq(previously_started
-                        .then_some((closed + chrono::Duration::hours(2)).naive_utc())),
+                    tasks::execution_deadline_at.eq(restored_deadline.map(|at| at.naive_utc())),
                 ))
                 .returning(tasks::id)
                 .get_result::<i32>(connection)
@@ -77,13 +81,13 @@ async fn recovered_publication_checkpoints_only_the_original_assignment(
             checkpoint_movement_on(
                 connection,
                 Some((TaskId::new(id).unwrap(), run, &work)),
-                false,
+                Some(cutoff),
             )
             .await?;
             let checkpoint = tasks::table
                 .find(id)
-                .select(tasks::task_checkpoint)
-                .first::<Option<String>>(connection)
+                .select((tasks::task_checkpoint, tasks::execution_deadline_at))
+                .first::<(Option<String>, Option<chrono::NaiveDateTime>)>(connection)
                 .await?;
             Ok::<_, PostgresStorageError>(checkpoint)
         }
@@ -94,8 +98,13 @@ async fn recovered_publication_checkpoints_only_the_original_assignment(
     .await
     .unwrap();
     assert_eq!(
-        observed.as_deref(),
+        observed.0.as_deref(),
         expected.then_some(work.publication_checkpoint().unwrap().encoded())
+    );
+    let expected_deadline = restored_deadline.map(|at| if expected { at.min(cutoff) } else { at });
+    assert_eq!(
+        observed.1.map(|at| at.and_utc().timestamp_micros()),
+        expected_deadline.map(|at| at.timestamp_micros())
     );
 }
 

@@ -1188,11 +1188,13 @@ impl HistoryArchiveStorage for MemoryStorage {
             .history_publications
             .settle_isolated_handoff(&settlement)?;
         if let Some((id, checkpoint)) = movement {
-            state
+            let task = state
                 .tasks
                 .get_mut(&id)
-                .expect("verified archive task under state lock")
-                .checkpoint = Some(checkpoint);
+                .expect("verified archive task under state lock");
+            task.control
+                .cap_deadline(handoff.attempt().manifest().movement_resume_cutoff());
+            task.checkpoint = Some(checkpoint);
         }
         state.history_archive.record_handoff(record);
         state.history_archive.claims.remove(&id);

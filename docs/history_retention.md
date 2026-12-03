@@ -112,7 +112,9 @@ capturing the source. After readback and catalog handoff, the task enters
 `waiting` with a publication checkpoint. The hot source is still retained.
 Recovery attaches the checkpoint only if the restored task still has its original
 logical identity and complete assignment, including the initiator and policy
-cutoff. Recovery can settle the verified file when that task has changed.
+cutoff. Attaching the checkpoint to a previously started task also caps its
+restored execution deadline at the original handoff cutoff. Recovery can settle
+the verified file when that task has changed.
 A restored task that has never started keeps its queue state during recovery.
 Its next real claim adopts the matching settled publication and the earlier
 of the stored execution and capture cutoffs. A handoff without its original task
