@@ -260,7 +260,7 @@ mod tls_openssl {
         key_bytes: &[u8],
         pass: Option<&str>,
     ) -> std::io::Result<SslAcceptorBuilder> {
-        let mut builder = SslAcceptor::mozilla_intermediate(SslMethod::tls())
+        let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())
             .map_err(|e| std::io::Error::other(format!("unable to create SSL acceptor: {e}")))?;
 
         let pkey = match pass {
@@ -464,7 +464,7 @@ mod tests {
             configured_key: &PKey<Private>,
         ) -> SslAcceptorBuilder {
             let certificate = certificate_for(certificate_key);
-            let mut builder = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+            let mut builder = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
             builder.set_private_key(configured_key).unwrap();
             builder.set_certificate(&certificate).unwrap();
             builder

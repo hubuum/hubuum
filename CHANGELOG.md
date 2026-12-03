@@ -38,6 +38,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- The OpenSSL HTTPS listener now supports TLS 1.3 and hybrid key exchange
+  with compatible peers and OpenSSL builds. Its minimum TLS version is 1.2.
+  Upgrade clients that require TLS 1.0 or 1.1 before upgrading the server.
+
 - HTML export output is served with a sandboxed
   `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and
   `Cache-Control: private, no-store`, so template-authored markup cannot run

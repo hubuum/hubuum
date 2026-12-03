@@ -1453,6 +1453,13 @@ jobs:
             fi
             sleep 1
           done
+      - name: Verify packaged TLS listeners and negotiated hybrid group
+        env:
+          HUBUUM_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/hubuum_container_single_test?sslmode=disable
+        run: |
+          python3 -I -S tests/python/run.py integration tls-listener \
+            --server dist/release-smoke/hubuum-server \
+            --openssl-image postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
       - name: Export verified production image
         run: docker save --output "$RUNNER_TEMP/production-container.tar" hubuum-server:ci
       - name: Share verified production image
