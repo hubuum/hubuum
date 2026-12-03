@@ -548,8 +548,12 @@ A changed as-of selection leaves the submission key available for a fresh review
 and capacity transaction. A fresh submission records the task's logical
 principal and collection, pins the catalog selection with its task UUID, and
 emits the queued event or pending protection ticket atomically. Replays return
-the original submission outcome. A capture failure rolls back the task, its
-charge, the key and any queued event.
+the original submission outcome. For a delayed destination, the same
+transaction attaches the entire provider plan to the original capture.
+Previously reserved physical blocks retain their charge. A capture or block
+reservation failure rolls back the task, its charge, the key, newly attached
+consumers, new physical reservations and any queued event. Dispatch starts
+after commit and receipt activation.
 
 `HistoryArchiveStorage::capture_history_archive` persists bounded hot input and
 selected-location pins under the same catalog scope lock. Both use short
@@ -577,7 +581,8 @@ also releases those slots. Both paths retain shared physical byte reservations
 until the provider work can be reconciled.
 
 `HistoryArchiveStorage::claim_history_archive_retrieval_poll` leases one due
-attempt under the worker's current archive authority. PostgreSQL skips rows
+attempt for the worker's destination under its current archive authority. A poll
+for another destination leaves the ticket and its budget available. PostgreSQL skips rows
 locked by other workers. After the claim commits, the worker can reopen the
 exact publication and observe its saved provider version.
 `HistoryArchiveStorage::record_history_archive_retrieval_observation` then
@@ -673,6 +678,14 @@ published copy. It rechecks the retained primary row and exact catalog member
 under the resource lock. The durable receipt and the release of the original
 parent, child, capture pin and reservation commit together. A retry can confirm
 that receipt using the original ownership and intent commitments.
+
+Under a replacement worker lease, `HistoryArchiveStorage::review_warm_archive_retirement`
+reads the original assignment and waits for readers admitted through the handoff.
+The worker verifies the retained file after the transaction ends.
+`HistoryArchiveStorage::retire_warm_archive_source` then rechecks the lease,
+source, governing policy, catalog member and original issuer response. The
+transaction removes the exact hot version and records its archive authorization
+and removal receipt together. Completion counts this receipt on the original task.
 
 During isolated offline recovery, `HistoryArchiveStorage::load_history_archive_cleanup`
 reads the original claim, pinned capture and target version’s copy history under

@@ -2,7 +2,47 @@
 //! releasing execution capacity. Wake tokens are consumed under the state lock.
 
 use super::*;
-use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalPoll};
+use hubuum_storage_core::artifacts::DestinationId;
+use hubuum_storage_core::{
+    HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalPoll, HistoryWarmArchiveTask,
+};
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum ArchiveWaitQueue {
+    Retrieval,
+    Retirement(DestinationId),
+}
+
+type WaitTimes = BTreeMap<(DateTime<Utc>, TaskId), StorageTaskWaitToken>;
+
+#[derive(Clone, Default)]
+pub(super) struct ArchiveWaits(BTreeMap<ArchiveWaitQueue, WaitTimes>);
+
+impl ArchiveWaits {
+    fn due(
+        &self,
+        queue: ArchiveWaitQueue,
+        now: DateTime<Utc>,
+    ) -> Option<(&(DateTime<Utc>, TaskId), &StorageTaskWaitToken)> {
+        let interval = match queue {
+            ArchiveWaitQueue::Retrieval => HistoryArchiveRetrievalPoll::RECHECK_INTERVAL,
+            ArchiveWaitQueue::Retirement(_) => HistoryWarmArchiveTask::RETIREMENT_RECHECK_INTERVAL,
+        };
+        self.0
+            .get(&queue)?
+            .first_key_value()
+            .filter(|((started, _), _)| *started + interval <= now)
+    }
+
+    pub(super) fn remove(&mut self, queue: ArchiveWaitQueue, since: DateTime<Utc>, id: TaskId) {
+        if let Some(waits) = self.0.get_mut(&queue) {
+            waits.remove(&(since, id));
+            if waits.is_empty() {
+                self.0.remove(&queue);
+            }
+        }
+    }
+}
 
 impl MemoryStorage {
     pub(super) async fn enter_wait(
@@ -37,15 +77,15 @@ impl MemoryStorage {
                 "Only uncommitted export, backup, history expiry or archive query tasks may wait",
             ));
         }
+        let mut wait_queue = archive.as_ref().map(|_| ArchiveWaitQueue::Retrieval);
         if task.kind == StorageTaskKind::HistoryExpiry {
             let evidence = guard
                 .logical_identities
                 .record(StorageIdentityTarget::Task(lease.task_id()))?;
             let stored = task.projection()?;
             let original =
-                if hubuum_storage_core::HistoryWarmArchiveTask::from_task(&stored, &evidence)?
-                    .is_some()
-                {
+                if let Some(work) = HistoryWarmArchiveTask::from_task(&stored, &evidence)? {
+                    wait_queue = Some(ArchiveWaitQueue::Retirement(work.location().destination()));
                     stored.checkpoint().cloned()
                 } else {
                     Some(
@@ -115,10 +155,13 @@ impl MemoryStorage {
         task.claim_token = None;
         task.lease_expires_at = None;
         task.updated_at = now;
-        if archive.is_some() {
-            task.archive_wait_started_at = Some(now);
+        if let Some(queue) = wait_queue {
+            task.archive_wait = Some((queue, now));
             state
                 .archive_waits
+                .0
+                .entry(queue)
+                .or_default()
                 .insert((now, lease.task_id()), token.clone());
         }
         let waiting = StorageTaskWait::try_new(state.projected_task(lease.task_id())?, token)
@@ -155,19 +198,18 @@ impl MemoryState {
     /// worker uses the persisted capture and the same cumulative budgets.
     pub(super) fn resume_due_archive_wait(
         &mut self,
+        queue: ArchiveWaitQueue,
         now: DateTime<Utc>,
     ) -> Result<(), StorageError> {
-        if let Some((&(parked, id), token)) = self.archive_waits.first_key_value()
-            && parked + HistoryArchiveRetrievalPoll::RECHECK_INTERVAL <= now
-        {
+        if let Some((&(parked, id), token)) = self.archive_waits.due(queue, now) {
             if self.tasks.get(&id.id()).is_some_and(|task| {
-                task.kind == StorageTaskKind::ArchiveQuery
+                task.archive_wait == Some((queue, parked))
                     && task.status == StorageTaskStatus::Waiting
                     && task.wait_token.as_ref() == Some(token)
             }) {
                 self.resume_history_wait_on(id)?;
             }
-            self.archive_waits.remove(&(parked, id));
+            self.archive_waits.remove(queue, parked, id);
         }
         Ok(())
     }
@@ -190,8 +232,8 @@ impl MemoryState {
         }
         self.ensure_task_execution_allowed()?;
         let task = self.tasks.get_mut(&id.id()).expect("matched wait");
-        if let Some(started) = task.archive_wait_started_at.take() {
-            self.archive_waits.remove(&(started, id));
+        if let Some((queue, started)) = task.archive_wait.take() {
+            self.archive_waits.remove(queue, started, id);
         }
         task.status = StorageTaskStatus::Queued;
         task.wait_token = None;
@@ -224,6 +266,35 @@ mod tests {
 
     fn checkpoint() -> StorageTaskCheckpoint {
         StorageTaskCheckpoint::try_new("test.export", 1, serde_json::json!({"after": 7})).unwrap()
+    }
+
+    #[rstest]
+    #[case::before_interval(true, 29, false)]
+    #[case::at_interval(true, 30, true)]
+    #[case::other_destination(false, 3600, false)]
+    fn movement_wait_reopens_only_for_its_due_destination(
+        #[case] same_destination: bool,
+        #[case] age: i64,
+        #[case] due: bool,
+    ) {
+        let assigned = ArchiveWaitQueue::Retirement(DestinationId::generate());
+        let other = ArchiveWaitQueue::Retirement(DestinationId::generate());
+        let id = TaskId::new(1).unwrap();
+        let now = Utc::now();
+        let token = StorageTaskWaitToken::try_new(Uuid::new_v4().to_string()).unwrap();
+        let mut waits = ArchiveWaits::default();
+        waits
+            .0
+            .entry(assigned)
+            .or_default()
+            .insert((now, id), token);
+        let queue = if same_destination { assigned } else { other };
+        assert_eq!(
+            waits
+                .due(queue, now + Duration::seconds(age))
+                .map(|((_, id), _)| *id),
+            due.then_some(id)
+        );
     }
 
     fn lease_duration() -> StorageTaskLeaseDuration {

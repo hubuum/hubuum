@@ -160,6 +160,9 @@ pub async fn claim_next_task(
             // Older workers leave this unset. Each poll advertises the destination
             // opened by this process, including an empty value for hot-only workers.
             if request.kinds().contains(StorageTaskKind::HistoryExpiry) {
+                if let Some(destination) = request.warm_archive_destination() {
+                    super::task_control::resume_due_warm_wait(connection, destination).await?;
+                }
                 diesel::sql_query("SELECT set_config('hubuum.history_warm_archive_destination',$1,true)")
                     .bind::<Text,_>(request.warm_archive_destination().map(String::from).unwrap_or_default())
                     .execute(connection).await?;
@@ -185,12 +188,12 @@ pub async fn claim_next_task(
             .await
             .optional()?;
             let Some(row) = row else { return Ok(None); };
-            let row = if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
+            let (row, retired) = if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
                 // Reader validation shares the claim transaction. Corrupt or
                 // unsupported continuation cannot become a failed task whose
                 // terminal cleanup would discard the original checkpoint.
                 super::history_expiry_task::claim_continuation(connection, row, claim_token).await?
-            } else { row };
+            } else { (row, None) };
             append_task_lifecycle_event(
                 connection,
                 &row,
@@ -202,11 +205,11 @@ pub async fn claim_next_task(
             )
             .await?;
             let fence = record_task_execution_claim(connection, row.id, claim_token).await?;
-            Ok::<_, PostgresStorageError>(Some((row, fence)))
+            Ok::<_, PostgresStorageError>(Some((row, fence, retired)))
         })
         .await?;
 
-    row.map(|(row, fence)| {
+    row.map(|(row, fence, retired)| {
         let token = row.lease_token.ok_or_else(|| {
             PostgresStorageError::database("Claimed task did not include a backend claim token")
         })?;
@@ -225,6 +228,10 @@ pub async fn claim_next_task(
             StorageTaskClaimToken::new(token.to_string()),
         )
         .with_execution_fence(fence);
+        let lease = match retired {
+            Some(source) => lease.with_retired_warm_source(source),
+            None => lease,
+        };
         crate::validate_persisted(
             "task claim",
             StorageTaskClaim::try_new(row.into_storage()?, lease),
@@ -882,16 +889,16 @@ async fn finalize_task_connection(
             StorageTaskStatus::Succeeded | StorageTaskStatus::PartiallySucceeded
         )
     {
-        let checkpoint = super::history_expiry_task::checkpoint_for(connection, &row).await?;
-        let snapshot = crate::backend::capture_history_lifecycle_on(connection).await?;
-        checkpoint.validate_completion(&snapshot)?;
-        if update.status != StorageTaskStatus::Succeeded || !checkpoint.finished() {
+        if update.status != StorageTaskStatus::Succeeded {
             return Err(PostgresStorageError::invalid_input(
-                "History expiry task cannot complete while its admitted batch remains pending",
+                "History expiry requires successful completion of its admitted work",
             ));
         }
-        if update.counts.processed() != checkpoint.removed_count() as i32
-            || update.counts.succeeded() != checkpoint.removed_count() as i32
+        let removed =
+            super::history_expiry_task::completed_removal_count(connection, &row, claimed.token)
+                .await?;
+        if update.counts.processed() != removed
+            || update.counts.succeeded() != removed
             || update.counts.failed() != 0
         {
             return Err(PostgresStorageError::invalid_input(

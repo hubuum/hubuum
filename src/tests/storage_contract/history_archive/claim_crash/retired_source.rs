@@ -3,6 +3,136 @@ use super::*;
 use diesel_async::SimpleAsyncConnection;
 use hubuum_storage_postgres::with_transaction;
 
+#[derive(QueryableByName)]
+struct Record {
+    #[diesel(sql_type=sql_types::Jsonb)]
+    record: serde_json::Value,
+}
+
+/// Exercise native retirement with a genuine worker handoff on either side
+/// of the original reader's confirmed release.
+pub(super) async fn check_worker_retirement_window(
+    source: &ArchiveSource,
+    admin: &PostgresPool,
+    catalog: &HistoryArchiveCatalog,
+    run: hubuum_domain::TaskIdentity,
+    selection: &HistoryWarmArchiveSelection,
+    waiting_for_reader: bool,
+) {
+    let handoff: HistoryArchiveHandoffRecord = with_connection(admin, async |c| {
+        let found = sql_query(
+            "SELECT record FROM hubuum_control.history_archive_reconciled_handoffs
+            WHERE record #>> '{manifest,movement,run}'=$1",
+        )
+        .bind::<sql_types::Text, _>(run.to_string())
+        .get_result::<Record>(c)
+        .await?;
+        Ok::<_, PostgresStorageError>(serde_json::from_value(found.record).unwrap())
+    })
+    .await
+    .unwrap();
+    let (location, intent) = handoff.retained_artifact().unwrap();
+    let bytes = source
+        .store
+        .verify_retained_publication(&location, intent)
+        .await
+        .unwrap();
+    let row = source.capture.hot().unwrap();
+    let projection =
+        HistoryArchiveRetiredSource::from_primary(row, &handoff, &bytes, catalog, selection)
+            .unwrap();
+    if waiting_for_reader {
+        // The original reader is still registered and the filesystem receipt is
+        // genuine. Neither confers the worker's lease to remove the hot row.
+        let readback =
+            HistoryWarmArchiveReadback::verify(handoff.publication().clone(), bytes).unwrap();
+        source
+            .storage
+            .run_in_scope(source.permit.execution_scope().clone(), async {
+                let review = source
+                    .storage
+                    .review_warm_archive_retirement(&source.permit)
+                    .await;
+                assert!(review.is_err_and(|error| error.kind() == StorageErrorKind::Conflict));
+                let removal = source
+                    .storage
+                    .retire_warm_archive_source(&readback, &source.permit)
+                    .await;
+                assert_eq!(removal.unwrap_err().kind(), StorageErrorKind::Conflict);
+            })
+            .await;
+    }
+    let material = json!(projection);
+    let source_id = row.identity();
+    with_transaction(admin, async |c| {
+        let stage = |value| {
+            sql_query(
+                "INSERT INTO hubuum_control.history_archive_retired_sources
+            (resource_uuid, version_uuid, publication_id, material, history_id)
+            SELECT $1,$2,$3,$4,history_id FROM public.collections_history
+            WHERE logical_identity #>> '{subject,version}'=$2::text",
+            )
+            .bind::<sql_types::Uuid, _>(Uuid::from_bytes(*source_id.resource().as_bytes()))
+            .bind::<sql_types::Uuid, _>(Uuid::from_bytes(*source_id.version().as_bytes()))
+            .bind::<sql_types::Uuid, _>(handoff.manifest().publication_id())
+            .bind::<sql_types::Jsonb, _>(value)
+        };
+        let cutoff = handoff.manifest().movement_resume_cutoff();
+        if waiting_for_reader {
+            c.batch_execute("SAVEPOINT active_reader").await?;
+            let refused = stage(material).execute(c).await.unwrap_err();
+            assert!(refused.to_string().contains("waiting for readers admitted before handoff"), "{refused}");
+            c.batch_execute("ROLLBACK TO SAVEPOINT active_reader").await?;
+            return Ok::<_, PostgresStorageError>(());
+        }
+        for (field, invalid) in [
+            ("recheck_at", json!(null)),
+            ("recheck_at", json!(cutoff + TimeDelta::seconds(1))),
+            (
+                "selected_at",
+                json!(source.capture.captured_at() - TimeDelta::seconds(1)),
+            ),
+            ("selected_at", json!(cutoff)),
+        ] {
+            c.batch_execute("SAVEPOINT retirement_window").await?;
+            let mut changed = material.clone();
+            changed[field] = invalid;
+            let error = stage(changed).execute(c).await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("within the original movement window"),
+                "{error}"
+            );
+            c.batch_execute(
+                "ROLLBACK TO SAVEPOINT retirement_window; RELEASE SAVEPOINT retirement_window",
+            )
+            .await?;
+        }
+        // Pause between a valid stage and DELETE until the database clock
+        // reaches the issued cutoff. Physical removal must still roll back.
+        c.batch_execute("SAVEPOINT valid_window").await?;
+        let until = diesel::select(diesel::dsl::sql::<sql_types::Timestamptz>(
+            "clock_timestamp() + interval '1 second'",
+        )).get_result::<chrono::DateTime<Utc>>(c).await?;
+        assert!(until < cutoff);
+        let mut shortened = material.clone();
+        shortened["recheck_at"] = json!(until);
+        assert_eq!(stage(shortened).execute(c).await?, 1);
+        sql_query("SELECT pg_sleep_until($1)").bind::<sql_types::Timestamptz, _>(until)
+            .execute(c).await?;
+        let refused = sql_query("DELETE FROM public.collections_history WHERE logical_identity #>> '{subject,version}'=$1")
+            .bind::<sql_types::Text, _>(source_id.version().to_string()).execute(c).await.unwrap_err();
+        assert!(refused.to_string().contains("requires a new retention or dependency review"), "{refused}");
+        c.batch_execute("ROLLBACK TO SAVEPOINT valid_window")
+            .await?;
+        // Leave the source untouched. Only the ordinary worker performs the successful removal.
+        Ok::<_, PostgresStorageError>(())
+    })
+    .await
+    .unwrap();
+}
+
 pub(super) async fn install_policy(
     fixture: &Fixture,
     collection: ResourceIdentity,
@@ -69,11 +199,6 @@ pub(super) async fn read_after_hot_removal(
     let before = archive_inventory(fixture, id).await;
     assert!(before.get("source_retirement").is_none());
     let snapshot = source.storage.capture_history_lifecycle().await.unwrap();
-    #[derive(QueryableByName)]
-    struct Record {
-        #[diesel(sql_type=sql_types::Jsonb)]
-        record: serde_json::Value,
-    }
     let handoff: HistoryArchiveHandoffRecord = with_connection(admin, async |c| {
         let record = sql_query("SELECT record FROM hubuum_control.history_archive_reconciled_handoffs WHERE publication_id=$1")
             .bind::<sql_types::Uuid,_>(publication).get_result::<Record>(c).await?;
@@ -291,21 +416,7 @@ pub(super) async fn read_after_hot_removal(
             HistoryArchiveQuery::capture(&denied, &subject, None, read()).await,
             Err(ApiError::Forbidden(_))
         ));
-        let HistoryArchiveAdmission::Captured(query) =
-            HistoryArchiveQuery::capture(&allowed, &subject, None, read())
-                .await
-                .unwrap()
-        else {
-            panic!("Small retired source exceeded the archive budget")
-        };
-        let view = HistoryArchiveQuery::execute(*query, &allowed, &subject, None)
-            .await
-            .unwrap()
-            .access(&allowed, &subject, None)
-            .await
-            .unwrap();
-        assert_eq!(view.coverage(), HistoryArchiveCoverageState::Complete);
-        assert_eq!(view.row(), Some(row));
+        assert_archived_row(&allowed, &subject, read(), row).await;
     }
     let before_erasure = archive_inventory(fixture, id).await;
     with_connection(admin, async |c| {
@@ -374,6 +485,32 @@ pub(super) async fn read_after_hot_removal(
     source
         .storage
         .settle_history_publication(drained.into_publication())
+        .await
+        .unwrap();
+}
+
+pub(super) async fn assert_archived_row(
+    context: &AppContext,
+    subject: &impl crate::traits::AuthzSubject,
+    request: HistoryArchiveRequest,
+    expected: &HistoryArchiveRow,
+) {
+    let HistoryArchiveAdmission::Captured(query) =
+        HistoryArchiveQuery::capture(context, subject, None, request)
+            .await
+            .unwrap()
+    else {
+        panic!("Small retired source exceeded the archive budget")
+    };
+    let view = HistoryArchiveQuery::execute(*query, context, subject, None)
+        .await
+        .unwrap()
+        .access(context, subject, None)
+        .await
+        .unwrap();
+    assert_eq!(view.coverage(), HistoryArchiveCoverageState::Complete);
+    assert_eq!(view.row(), Some(expected));
+    view.finish_in_process(&storage_handle(context))
         .await
         .unwrap();
 }

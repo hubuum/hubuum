@@ -71,7 +71,7 @@ struct MemoryTaskRecord {
     control: StorageTaskControl,
     checkpoint: Option<StorageTaskCheckpoint>,
     wait_token: Option<StorageTaskWaitToken>,
-    archive_wait_started_at: Option<DateTime<Utc>>,
+    archive_wait: Option<(task_waits::ArchiveWaitQueue, DateTime<Utc>)>,
     id: TaskId,
     kind: StorageTaskKind,
     status: StorageTaskStatus,
@@ -385,7 +385,7 @@ struct MemoryRuntimeRegistration {
 #[derive(Clone)]
 struct MemoryState {
     history_archive: history_archive::MemoryHistoryArchive,
-    archive_waits: BTreeMap<(DateTime<Utc>, TaskId), StorageTaskWaitToken>,
+    archive_waits: task_waits::ArchiveWaits,
     api_requests: api_request_admission::MemoryApiRequests,
     artifacts: artifacts::Artifacts,
     task_control: TaskControlState,

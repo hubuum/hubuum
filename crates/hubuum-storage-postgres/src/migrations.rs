@@ -29,6 +29,7 @@ const OFFLINE_MIGRATIONS: &[&str] = &[
     "20261119000002",
     "20261201000001",
     "20261202000001",
+    "20261203000001",
 ];
 
 /// Whether pending migrations permit the previous API to remain online.

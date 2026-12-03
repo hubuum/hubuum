@@ -24,6 +24,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `HistoryLifecycleStorage::submit_history_warm_archive_task` and
   `discover_history_warm_archive_tasks` before upgrading. Pass the persisted
   task deadline to `HistoryArchiveCaptureRequest::authorize_movement`.
+  Implement `HistoryArchiveStorage::review_warm_archive_retirement` and
+  `retire_warm_archive_source`. Once earlier readers have drained, the worker
+  verifies the original file and removes its closed hot copy. If it loses its lease
+  after removal, its replacement counts the durable receipt once.
   Qualified filesystem workers also discover eligible versions in bounded
   periodic passes and retain the initiating policy revision on scheduled tasks.
   Workers assigned a warm collection version verify its filesystem publication
@@ -40,6 +44,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   control status identifies the removing publication, governing policy revision,
   and whether historical authorization still needs erasure. Retirement preserves
   the original operation and its actor, initiator and task in the erasable record.
+  For task-backed publications, PostgreSQL accepts a retirement review only
+  after handoff settlement and enforces the original deadline through hot-row removal.
+  It waits for readers admitted before the handoff to release their ownership.
+  A resumed PostgreSQL worker recognizes an already confirmed removal and reports
+  one success for its original task. A restored hot copy prevents completion.
+  Workers revisit the oldest published movement waiting for their filesystem
+  after 30 seconds, including after a restart.
+  Apply the source retirement migration and reconcile runtime grants during the
+  coordinated offline upgrade, before restarting API, worker and recovery processes.
   Removing the source or erasing the record invalidates prior inventory reviews.
 - Administrators reviewing an exact archive version with `hubuum-admin --control-status`
   can see whether the producer or recovery settled the filesystem handoff, which
@@ -113,7 +126,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `reserve_history_archive_retrieval` and `withdraw_history_archive_retrieval`
   to share one physical attempt across authorized consumers and detach each
   consumer independently on withdrawal or capture expiry. Workers use
-  `claim_history_archive_retrieval_poll` and
+  `claim_history_archive_retrieval_poll` with their configured destination and
   `record_history_archive_retrieval_observation` to resume provider checks
   after restart and retain the provider's temporary-copy deadline. Implement
   `resume_history_archive_retrieval` so a newly authorized reader can reopen
@@ -122,7 +135,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   until capture reclamation. Fence prepared reads after cancellation. Apply migration
   `2026-12-02-000001_archive_retrieval` and refresh runtime grants before
   deploying the matching server. Downgrade requires resolving outstanding
-  physical retrieval obligations. AWS cold retrieval remains disabled.
+  physical retrieval obligations. Apply the source retirement migration and reconcile
+  grants to use destination-specific polling. A transient provider outage keeps
+  the original task waiting while it has polls and time remaining.
+  **Breaking storage-adapter change.** Archive task admission now returns
+  `HistoryArchiveTaskOutcome`. Reserve every block of an optional retrieval
+  plan in the task creation transaction and return dispatch grants only for
+  new physical requests. Update external adapters before deploying this server.
+  AWS cold retrieval remains disabled.
 
 - Unscoped runtime administrators can look up offline erasure receipts by
   intent UUID at `GET /api/v1/lifecycle-receipts/{receipt_uuid}`. The response
@@ -528,7 +548,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Source retirement also requires a fresh `ArtifactPublicationReceipt` in
   `HistoryArchiveRetiredSource::from_primary`. A replacement process can
   obtain it from the original filesystem using the settled handoff's reference
-  and intent digest.
+  and intent digest. For a task-backed handoff, the filesystem must also
+  reproduce the response to the original publication challenge.
 
 - Archive erasure planning now observes all selected versions in one storage
   snapshot, including when a publisher relocates a version during the scan.

@@ -8,13 +8,17 @@ use super::*;
 async fn lifecycle_worker_publishes_its_assigned_warm_version_before_waiting_for_retirement(
     #[case] scheduled_first: bool,
 ) {
-    let storage = StorageHandle::memory();
+    let observations = Arc::new(Observations::default());
+    let storage = StorageHandle::from_registered_backend_with_observer(
+        MemoryStorage::new(),
+        observations.clone(),
+    );
     let fixture = Fixture::with_storage(storage.clone()).await;
     fs::DirBuilder::new()
         .mode(0o700)
         .create(fixture.root.join("provider"))
         .unwrap();
-    assert_worker_publishes(&fixture, storage, scheduled_first, None).await;
+    assert_worker_publishes(&fixture, storage, scheduled_first, None, &observations).await;
 }
 
 /// Exercise the installed native write and replay gates while the real worker
@@ -23,6 +27,7 @@ pub(super) async fn assert_native_worker_publishes(
     fixture: &Fixture,
     runtime: StorageHandle,
     admin: &PostgresPool,
+    observations: &Observations,
 ) {
     use diesel_async::SimpleAsyncConnection;
     #[derive(QueryableByName)]
@@ -91,7 +96,7 @@ pub(super) async fn assert_native_worker_publishes(
         "#).await?;
         Ok::<_, PostgresStorageError>(())
     }).await.unwrap();
-    assert_worker_publishes(fixture, runtime, false, Some(admin)).await;
+    assert_worker_publishes(fixture, runtime, false, Some(admin), observations).await;
     with_connection(admin, async |c| {
         let coverage = sql_query("SELECT count(*)=6 AS valid FROM public.archive_lease_probe")
             .get_result::<ProbeCoverage>(c)
@@ -116,6 +121,7 @@ async fn submit_over_http(
     target: StorageRecordIdentity,
     bearer: &str,
     expected_statuses: [u16; 2],
+    observations: &Observations,
 ) -> crate::models::TaskResponse {
     use crate::middlewares::{actor_context, history_publication, reject_during_maintenance};
     use actix_web::{App, HttpServer, middleware::from_fn, web};
@@ -155,7 +161,11 @@ async fn submit_over_http(
         let body = response.bytes().await?;
         Ok::<_, reqwest::Error>((status, body))
     };
+    let expected = observations.settlements() + 2;
     let (first, second) = tokio::join!(submit(), submit());
+    // The driver and producer finish on the Actix worker. Keep it alive until
+    // both HTTP publications have released their native ownership.
+    observations.wait_for_settlements(expected).await;
     handle.stop(true).await;
     server.await.unwrap().unwrap();
     let (first, second) = (first.unwrap(), second.unwrap());
@@ -179,6 +189,7 @@ async fn assert_worker_publishes(
     runtime: StorageHandle,
     scheduled_first: bool,
     admin: Option<&PostgresPool>,
+    observations: &Observations,
 ) {
     // The persisted failure summary is intentionally sanitized. Capture worker
     // warnings in the test output so a failed lifecycle transition is diagnosable.
@@ -218,6 +229,16 @@ async fn assert_worker_publishes(
     let user = owner_user(&runtime, &source.fixture).await;
     let policy = Arc::new(MockTreetopBackend::new());
     policy.add_admin_rule(source.fixture.owned_group.as_ref().unwrap().id().id());
+    policy.add_rule(MockAllowRule {
+        group_id: source.fixture.owned_group.as_ref().unwrap().id().id(),
+        action: crate::models::Permissions::ReadCollection,
+        resource_kind: ResourceKind::Collection,
+        resource_id: None,
+        attrs: ResourceFields {
+            collection_id: Some(source.fixture.collection.id().id()),
+            ..Default::default()
+        },
+    });
     let config = format!(
         "{}={}",
         String::from(source.location.destination()),
@@ -287,8 +308,14 @@ async fn assert_worker_publishes(
     } else {
         [200, 202]
     };
-    let submitted =
-        submit_over_http(context.clone(), target, &user.raw_token, expected_statuses).await;
+    let submitted = submit_over_http(
+        context.clone(),
+        target,
+        &user.raw_token,
+        expected_statuses,
+        observations,
+    )
+    .await;
     let id = hubuum_domain::TaskId::new(submitted.id).unwrap();
     let task = runtime.get_task_access(id).await.unwrap().into_parts().0;
     let assignment = HistoryWarmArchiveTask::decode(task.request_payload().unwrap())
@@ -363,7 +390,29 @@ async fn assert_worker_publishes(
             "policy": selected.sample().policy(),
         })
     );
+    let check_retirement = async |source: &ArchiveSource, admin: &PostgresPool, waiting: bool| {
+        let current = fixture.storage.capture_history_lifecycle().await.unwrap();
+        let candidate = scan
+            .candidates()
+            .iter()
+            .find(|member| member.target() == target)
+            .unwrap();
+        let review = current
+            .select_warm_archive(candidate, assignment.location().destination())
+            .unwrap()
+            .unwrap();
+        super::retired_source::check_worker_retirement_window(
+            source,
+            admin,
+            &catalog,
+            submitted.task_identity.unwrap(),
+            &review,
+            waiting,
+        )
+        .await;
+    };
     if let Some(admin) = admin {
+        check_retirement(&source, admin, true).await;
         // Rewind just the queue to its authentic pre-claim shape. The protected
         // handoff still owns the file and its original execution deadline.
         let changed = with_connection(admin, async |c| {
@@ -402,27 +451,229 @@ async fn assert_worker_publishes(
         .published_manifest(archived.location())
         .await
         .unwrap();
-    let drained = source
-        .owner
-        .take()
-        .unwrap()
-        .after_drained(ready(Ok(())), ready(Ok(())))
-        .await
-        .unwrap();
-    source
-        .storage
-        .settle_history_producer(drained.producer())
-        .await
-        .unwrap();
-    source
-        .storage
-        .settle_history_publication(drained.into_publication())
-        .await
-        .unwrap();
+    settle_reader(&source.storage, source.owner.take().unwrap()).await;
+    if admin.is_some() || scheduled_first {
+        // A later reader can use the settled catalog. Its lifetime must not
+        // indefinitely postpone retiring this version on a busy deployment.
+        let application = source.storage.admit_application_work().await.unwrap();
+        let later = source
+            .storage
+            .run_in_scope(
+                StorageExecutionScope::default().with_application_access(application),
+                source.storage.admit_history_archive_execution(),
+            )
+            .await
+            .unwrap();
+        if let Some(admin) = admin {
+            check_retirement(&source, admin, false).await;
+            assert_worker_retires_and_recovers(&source.storage, &context, admin, id, &assignment)
+                .await;
+        } else {
+            // Use the ordinary destination poll and worker dispatch on the memory adapter.
+            let due = stored.updated_at() + HistoryWarmArchiveTask::RETIREMENT_RECHECK_INTERVAL;
+            if let Ok(remaining) = (due - Utc::now()).to_std() {
+                sleep(remaining).await;
+            }
+            assert!(
+                crate::tasks::qualify_history_expiry_iteration(&context)
+                    .await
+                    .unwrap()
+            );
+            let task = runtime.get_task_access(id).await.unwrap().into_parts().0;
+            assert_eq!(
+                task.status(),
+                StorageTaskStatus::Succeeded,
+                "{:?}",
+                task.summary()
+            );
+            assert_eq!(task.progress().succeeded(), 1);
+        }
+        let retired = archive_inventory(fixture, target).await;
+        assert_eq!(
+            retired["source_retirement"]["publication"],
+            inventory["settled_handoff"]["publication"]
+        );
+        assert_eq!(retired["source_retirement"]["authorization_retained"], true);
+        let user = source
+            .storage
+            .run_in_scope(
+                later.permit().execution_scope().clone(),
+                source
+                    .storage
+                    .get_authentication_identity(user.principal_id),
+            )
+            .await
+            .unwrap()
+            .into_parts()
+            .0;
+        let row = source.capture.hot().unwrap();
+        for point in [
+            HistoryArchivePoint::Exact {
+                version: target.version(),
+            },
+            HistoryArchivePoint::AsOf {
+                at: row.valid_from(),
+            },
+        ] {
+            let request = HistoryArchiveRequest::collection(
+                row.collection().id(),
+                point,
+                Utc::now() + TimeDelta::hours(1),
+            );
+            super::retired_source::assert_archived_row(&context, &user, request, row).await;
+        }
+        settle_reader(&source.storage, later).await;
+    }
     if !scheduled_first {
         assert_scheduled_backlog(&source, &context, policy_record, &runtime).await;
     }
     source.lifetime.release();
+}
+
+async fn assert_worker_retires_and_recovers(
+    storage: &StorageHandle,
+    context: &AppContext,
+    admin: &PostgresPool,
+    id: hubuum_domain::TaskId,
+    assignment: &HistoryWarmArchiveTask,
+) {
+    let set_wait_age = async |seconds: i64| {
+        assert_eq!(
+            with_connection(admin, async |c| {
+                sql_query(
+                    "UPDATE public.tasks SET archive_wait_started_at=
+                (clock_timestamp() AT TIME ZONE 'UTC') - $2 * interval '1 second',
+                updated_at=clock_timestamp() AT TIME ZONE 'UTC'
+                WHERE id=$1 AND status='waiting' AND archive_wait_started_at IS NOT NULL",
+                )
+                .bind::<sql_types::Integer, _>(id.id())
+                .bind::<sql_types::BigInt, _>(seconds)
+                .execute(c)
+                .await
+                .map_err(PostgresStorageError::from)
+            })
+            .await
+            .unwrap(),
+            1
+        );
+    };
+    let poll = |destination| {
+        StorageTaskClaimRequest::new(
+            TaskWorkerId::generate(),
+            StorageTaskLeaseDuration::from_milliseconds(60000).unwrap(),
+        )
+        .with_kinds(TaskWorkerKinds::new(&[StorageTaskKind::HistoryExpiry]).unwrap())
+        .with_warm_archive_destination(destination)
+    };
+    let destination = context.history_archive_readers().filesystem_destination();
+    set_wait_age(0).await;
+    crate::tasks::history::run(storage, async {
+        assert!(storage.claim_next_task(poll(destination)).await?.is_none());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    set_wait_age(HistoryWarmArchiveTask::RETIREMENT_RECHECK_INTERVAL.num_seconds() + 1).await;
+    // A crash after the real worker removes the source leaves its task checkpoint intact.
+    let claim = crate::tasks::history::run(storage, async {
+        for other in [None, Some(DestinationId::generate())] {
+            assert!(storage.claim_next_task(poll(other)).await?.is_none());
+            assert_eq!(
+                storage.get_task_access(id).await?.into_parts().0.status(),
+                StorageTaskStatus::Waiting
+            );
+        }
+        Ok(storage.claim_next_task(poll(destination)).await?.unwrap())
+    })
+    .await
+    .unwrap();
+    assert_eq!(claim.task().id(), id);
+    assert_eq!(claim.lease().retired_warm_source(), None);
+    let (execution, _stop) =
+        hubuum_task_core::TaskExecutionContext::new(std::time::Duration::from_secs(60)).unwrap();
+    let scope = StorageExecutionScope::default()
+        .with_application_access(storage.admit_application_work().await.unwrap())
+        .with_task_execution(Some(execution))
+        .with_task_lease(claim.lease().clone());
+    assert!(
+        storage
+            .run_in_scope(
+                scope,
+                context.history_archive_readers().retire_selected(
+                    storage,
+                    assignment,
+                    claim.task().identity().unwrap()
+                )
+            )
+            .await
+            .unwrap()
+    );
+
+    crate::tasks::history::run(storage, async {
+        let published = claim.task().checkpoint().unwrap();
+        assert_eq!(published.format(), "hubuum.history_archive_published");
+        assert!(
+            storage
+                .renew_task_lease(
+                    claim.lease().clone(),
+                    StorageTaskLeaseDuration::from_milliseconds(1).unwrap()
+                )
+                .await?
+        );
+        sleep(std::time::Duration::from_millis(20)).await;
+        let requeued = storage
+            .recover_expired_task_leases(100)
+            .await?
+            .into_iter()
+            .find(|task| task.id() == id)
+            .unwrap();
+        assert_eq!(requeued.status(), StorageTaskStatus::Queued);
+        assert_eq!(requeued.checkpoint(), Some(published));
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(
+        crate::tasks::qualify_history_expiry_iteration(context)
+            .await
+            .unwrap()
+    );
+    let task = crate::tasks::history::run(storage, async {
+        Ok(storage.get_task_access(id).await?.into_parts().0)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        task.status(),
+        StorageTaskStatus::Succeeded,
+        "{:?}",
+        task.summary()
+    );
+    assert!(task.checkpoint().is_none());
+    let progress = task.progress();
+    assert_eq!(
+        (
+            progress.processed(),
+            progress.succeeded(),
+            progress.failed()
+        ),
+        (1, 1, 0)
+    );
+}
+
+async fn settle_reader(storage: &StorageHandle, reader: HistoryArchiveExecutionOwner) {
+    let drained = reader
+        .after_drained(ready(Ok(())), ready(Ok(())))
+        .await
+        .unwrap();
+    storage
+        .settle_history_producer(drained.producer())
+        .await
+        .unwrap();
+    storage
+        .settle_history_publication(drained.into_publication())
+        .await
+        .unwrap();
 }
 
 /// Close more versions than fit one poll. The scheduler has to cross a page

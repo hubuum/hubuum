@@ -12,6 +12,36 @@ use crate::storage::SpawnObservationContext;
 // reinspection separately from the multi-day lifetime of the durable task.
 const MAX_WAIT_RECHECKS: u8 = 3;
 
+/// Perform one due metadata read under an independent registered archive owner.
+/// Dropping the waiting worker cannot detach the physical read from its owner.
+pub(crate) async fn poll_provider(context: &AppContext) -> Result<bool, ApiError> {
+    let Some((destination, observer)) = context.archive_retrieval_provider().cloned() else {
+        return Ok(false);
+    };
+    let storage = storage_handle(context);
+    let owner = storage.admit_history_archive_execution().await?;
+    let scope = owner.permit().execution_scope().clone();
+    let observation = SpawnObservationContext::current();
+    tokio::spawn(observation.run(async move {
+        let result = storage
+            .run_in_scope_send(
+                scope,
+                observe_due_retrieval(&storage, destination, owner.permit(), async |poll| {
+                    observer.observe(poll).await
+                }),
+            )
+            .await;
+        let drained = owner.after_drained(ready(Ok(())), ready(Ok(()))).await?;
+        storage.settle_history_producer(drained.producer()).await?;
+        storage
+            .settle_history_publication(drained.into_publication())
+            .await?;
+        result.map(|observed| observed.is_some())
+    }))
+    .await
+    .map_err(|_| ApiError::ServiceUnavailable("Archive provider observation did not join".into()))?
+}
+
 pub(crate) async fn execute_task<S: AuthzSubject + ?Sized>(
     context: &AppContext,
     subject: &S,

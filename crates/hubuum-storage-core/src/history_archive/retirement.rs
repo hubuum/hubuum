@@ -2,6 +2,66 @@
 use super::*;
 use crate::{HistoryPolicyReference, HistoryWarmArchiveSelection};
 
+/// Independent filesystem verification bound to a particular worker publication.
+pub struct HistoryWarmArchiveReadback {
+    publication: HistoryArchiveSettledPublication,
+    evidence: crate::artifacts::ArtifactPublicationReceipt,
+    response: [u8; 32],
+}
+
+impl HistoryWarmArchiveReadback {
+    pub fn verify(
+        publication: HistoryArchiveSettledPublication,
+        evidence: crate::artifacts::ArtifactPublicationReceipt,
+    ) -> Result<Self, StorageError> {
+        publication.source_after_readback(&evidence)?;
+        if publication.manifest().movement_task().is_none() {
+            return Err(StorageError::conflict(
+                "Retirement requires a worker archive assignment",
+            ));
+        }
+        let response = publication.manifest().publication_response(&evidence)?;
+        Ok(Self {
+            publication,
+            evidence,
+            response,
+        })
+    }
+
+    pub const fn publication(&self) -> &HistoryArchiveSettledPublication {
+        &self.publication
+    }
+
+    pub const fn provider_response(&self) -> &[u8; 32] {
+        &self.response
+    }
+
+    pub fn review_source(
+        &self,
+        row: &HistoryArchiveRow,
+        catalog: &HistoryArchiveCatalog,
+        snapshot: &crate::HistoryLifecycleSnapshot,
+        candidate: &crate::HistoryExpiryCandidate,
+    ) -> Result<HistoryArchiveRetiredSource, StorageError> {
+        let selection = snapshot
+            .select_warm_archive(
+                candidate,
+                self.publication.manifest().location().destination(),
+            )
+            .map_err(|error| StorageError::invalid_input(error.to_string()))?
+            .ok_or_else(|| {
+                StorageError::conflict("Current policy or dependencies prevent archive retirement")
+            })?;
+        HistoryArchiveRetiredSource::from_publication(
+            row,
+            &self.publication,
+            &self.evidence,
+            catalog,
+            &selection,
+        )
+    }
+}
+
 /// Protected read state for an archived collection. Persist separately from the
 /// handoff audit and remove with the archived version during erasure.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -26,6 +86,17 @@ impl HistoryArchiveRetiredSource {
         catalog: &HistoryArchiveCatalog,
         selection: &HistoryWarmArchiveSelection,
     ) -> Result<Self, StorageError> {
+        Self::from_publication(row, handoff.publication(), evidence, catalog, selection)
+    }
+
+    /// Recheck the retained bytes and the current source under a fresh selection.
+    pub fn from_publication(
+        row: &HistoryArchiveRow,
+        handoff: &HistoryArchiveSettledPublication,
+        evidence: &crate::artifacts::ArtifactPublicationReceipt,
+        catalog: &HistoryArchiveCatalog,
+        selection: &HistoryWarmArchiveSelection,
+    ) -> Result<Self, StorageError> {
         let manifest = handoff.manifest();
         let facts = HistoryArchiveAuthorization::new(
             row.collection().id(),
@@ -42,7 +113,18 @@ impl HistoryArchiveRetiredSource {
             })?;
         let policy = selection.sample();
         let recheck_at = match manifest.movement_task() {
-            Some((_, _, assignment)) => assignment.retirement_cutoff(selection)?,
+            Some((_, _, assignment)) => {
+                let worker_cutoff = manifest.movement_resume_cutoff();
+                if selection.observed_at() < handoff.settled_at()
+                    || selection.observed_at() >= worker_cutoff
+                {
+                    return Err(StorageError::conflict(
+                        "Archive retirement requires a review after settlement and before the original cutoff",
+                    ));
+                }
+                let policy_cutoff = assignment.retirement_cutoff(selection)?;
+                Some(policy_cutoff.map_or(worker_cutoff, |policy| policy.min(worker_cutoff)))
+            }
             None => selection.recheck_at(),
         };
         if selection.fence() != manifest.original_history()
@@ -63,6 +145,10 @@ impl HistoryArchiveRetiredSource {
             recheck_at,
             primary,
         })
+    }
+
+    pub fn window_contains(&self, now: DateTime<Utc>) -> bool {
+        self.selected_at <= now && self.recheck_at.is_none_or(|cutoff| now < cutoff)
     }
 
     pub fn authorization(&self) -> &HistoryArchiveAuthorization {

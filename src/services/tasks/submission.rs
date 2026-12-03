@@ -1,9 +1,9 @@
 use hubuum_domain::{PrincipalId, PrincipalIdentity, TaskIdentity};
 use hubuum_storage_core::{
-    ExpiredTaskSubmission, HistoryArchiveExecutionPermit, HistoryArchiveTaskReview,
-    LogicalIdentityStorage, StorageIdentitySubject, StorageIdentityTarget,
-    StorageTaskSubmissionOutcome, TaskActivationOutcome, TaskAdmissionTicket, TaskReceiptBinding,
-    TaskSubmissionResolution,
+    ExpiredTaskSubmission, HistoryArchiveExecutionPermit, HistoryArchiveRetrievalAttempt,
+    HistoryArchiveTaskReview, LogicalIdentityStorage, StorageIdentitySubject,
+    StorageIdentityTarget, StorageTaskSubmissionOutcome, TaskActivationOutcome,
+    TaskAdmissionTicket, TaskReceiptBinding, TaskSubmissionResolution,
 };
 use hubuum_storage_core::{HistoryArchiveSubmissionKey, HistoryArchiveTaskQuery};
 use hubuum_task_core::IdempotencyKey;
@@ -169,6 +169,7 @@ impl TaskSubmissionAttempt {
     ) -> Result<TaskRecord, ApiError> {
         self.submit_with_review(context, requestor, submission, None)
             .await
+            .map(|(task, _)| task)
     }
 
     pub(crate) async fn submit_with_review<S: AuthzSubject + ?Sized>(
@@ -177,11 +178,12 @@ impl TaskSubmissionAttempt {
         requestor: &S,
         submission: TaskSubmission,
         archive: Option<(HistoryArchiveTaskReview, &HistoryArchiveExecutionPermit)>,
-    ) -> Result<TaskRecord, ApiError> {
+    ) -> Result<(TaskRecord, Vec<HistoryArchiveRetrievalAttempt>), ApiError> {
         let submission = submission
             .idempotency_key(self.key.clone())
             .receipt_binding(self.binding.clone());
-        match submit_task(context, submission, archive).await? {
+        let (outcome, dispatch) = submit_task(context, submission, archive).await?;
+        let task = match outcome {
             StorageTaskSubmissionOutcome::CreatedReady(task) => {
                 kick_task_worker(context.clone());
                 task_from_storage(task)
@@ -223,7 +225,8 @@ impl TaskSubmissionAttempt {
                 Err(ApiError::LegacyTaskRequestUnverifiable)
             }
             StorageTaskSubmissionOutcome::ExpiryProtectionRequired(_) => Err(protection_pending()),
-        }
+        }?;
+        Ok((task, dispatch))
     }
 
     async fn activate<S: AuthzSubject + ?Sized>(

@@ -45,6 +45,7 @@ pub(super) struct Reservations {
 impl Reservations {
     pub(super) fn claim(
         &mut self,
+        destination: DestinationId,
         permit: &HistoryArchiveExecutionPermit,
         now: DateTime<Utc>,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
@@ -59,7 +60,10 @@ impl Reservations {
         let next = self
             .attempts
             .values_mut()
-            .filter(|a| a.fence == permit.application().fence())
+            .filter(|a| {
+                a.fence == permit.application().fence()
+                    && a.block.reference().identity().destination() == destination
+            })
             .filter_map(|a| a.due(now).map(|due| ((due, a.id), a)))
             .min_by_key(|(key, _)| *key);
         let Some((_, attempt)) = next else {

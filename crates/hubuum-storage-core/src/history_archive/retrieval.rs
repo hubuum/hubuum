@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 mod resume;
 pub use resume::*;
@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{HistoryArchiveCapture, HistoryArchiveCoverageState, HistoryArchiveExecutionPermit};
 use crate::StorageError;
-use crate::artifacts::{ArtifactManifest, ArtifactReference};
+use crate::artifacts::{ArtifactError, ArtifactManifest, ArtifactReference, ArtifactResult};
 
 /// Compute the content commitment once, and derive every admitted ordinal and
 /// byte charge from that same manifest. Admission compares it with the capture.
@@ -211,6 +211,9 @@ impl HistoryArchiveRetrievalAdmission {
 }
 
 impl HistoryArchiveRetrievalAttempt {
+    pub const fn block(&self) -> &HistoryArchiveRetrievalBlock {
+        &self.block
+    }
     pub const fn id(&self) -> Uuid {
         self.id
     }
@@ -221,6 +224,64 @@ impl HistoryArchiveRetrievalAttempt {
     /// byte charge and private ticket before issuing a provider request.
     pub fn matches(&self, block: &HistoryArchiveRetrievalBlock) -> bool {
         self.block == *block
+    }
+}
+
+/// All physical bindings of one immutable publication, in manifest order.
+/// Admission either subscribes the new task to every block or rolls back.
+#[derive(Debug)]
+pub struct HistoryArchiveRetrievalPlan {
+    blocks: Vec<HistoryArchiveRetrievalBlock>,
+}
+
+impl HistoryArchiveRetrievalPlan {
+    pub fn from_manifest(
+        source: &HistoryArchiveRetrievalSource,
+        mut bind: impl FnMut(u32) -> ArtifactResult<HistoryArchiveRetrievalBlock>,
+    ) -> ArtifactResult<Self> {
+        let count = source.manifest().block_count();
+        // A complete request must fit the shared physical-attempt ledger.
+        if !(1..=1024).contains(&count) {
+            return Err(ArtifactError::Limit(
+                "Archive retrieval exceeds the block reservation limit".into(),
+            ));
+        }
+        let mut blocks = Vec::with_capacity(count as usize);
+        let mut identities = BTreeSet::new();
+        for ordinal in 0..count {
+            let block = bind(ordinal)?;
+            if block.reference() != source.reference()
+                || block.ordinal() != ordinal
+                || !identities.insert(*block.physical_identity())
+            {
+                return Err(ArtifactError::Corrupt(
+                    "Archive retrieval binding differs from its manifest".into(),
+                ));
+            }
+            blocks.push(block);
+        }
+        Ok(Self { blocks })
+    }
+
+    pub fn into_requests(
+        self,
+        capture: &HistoryArchiveCapture,
+        permit: &HistoryArchiveExecutionPermit,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<HistoryArchiveRetrievalRequest>, StorageError> {
+        if capture.task_id().is_none() {
+            return Err(StorageError::conflict(
+                "Retrieval plan requires an admitted archive task",
+            ));
+        }
+        self.blocks
+            .into_iter()
+            .map(|block| {
+                let request = HistoryArchiveRetrievalRequest::for_capture(capture, block)?;
+                request.validate_capture(capture, permit, now)?;
+                Ok(request)
+            })
+            .collect()
     }
 }
 

@@ -7,6 +7,7 @@ use hubuum_task_core::IdempotencyKey;
 
 use super::*;
 use crate::models::TaskKind;
+use crate::services::artifacts::error as artifact_error;
 use crate::services::tasks::{
     TaskSubmission, TaskSubmissionAttempt, TaskSubmissionOperation, task_scope_snapshot,
 };
@@ -114,7 +115,9 @@ impl ArchiveTaskSubmission {
                         ),
                         catalog.generation(),
                     );
-                    let review = storage.review_history_archive_task(request, permit).await?;
+                    let request = request.for_retained_read();
+                    let member = request.retained_member(&catalog);
+                    let mut review = storage.review_history_archive_task(request, permit).await?;
                     authorize(
                         context,
                         subject,
@@ -127,6 +130,22 @@ impl ArchiveTaskSubmission {
                     if principal(context, subject).await? != actor {
                         return Err(archive_unavailable());
                     }
+                    let provider =
+                        context
+                            .archive_retrieval_provider()
+                            .and_then(|(destination, provider)| {
+                                let member = member?;
+                                (member.location().identity().destination() == *destination
+                                    && review
+                                        .authorization()
+                                        .is_some_and(|facts| facts.identity() == member.identity()))
+                                .then_some((member.location(), provider))
+                            });
+                    if let Some((reference, provider)) = provider {
+                        review = review.with_retrieval(
+                            provider.plan(reference).await.map_err(artifact_error)?,
+                        );
+                    }
                     let submission = TaskSubmission::new(
                         TaskKind::ArchiveQuery,
                         subject.validated_principal_id()?,
@@ -135,9 +154,21 @@ impl ArchiveTaskSubmission {
                     )
                     .request_hash(Some(digest))
                     .scope_snapshot(task_scope_snapshot(Some(token_id), scopes));
-                    attempt
+                    let (task, dispatch) = attempt
                         .submit_with_review(context, subject, submission, Some((review, permit)))
-                        .await
+                        .await?;
+                    if let Some((reference, provider)) = provider
+                        && !dispatch.is_empty()
+                    {
+                        let blocks = dispatch.len();
+                        if provider.dispatch(reference, dispatch).await.is_err() {
+                            tracing::warn!(
+                                blocks,
+                                "Archive restore dispatch requires provider observation"
+                            );
+                        }
+                    }
+                    Ok(task)
                 }
                 .await;
                 let task = match outcome {

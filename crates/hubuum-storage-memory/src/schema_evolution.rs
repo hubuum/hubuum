@@ -587,7 +587,7 @@ impl MemoryState {
         let task = MemoryTaskRecord {
             checkpoint: None,
             wait_token: None,
-            archive_wait_started_at: None,
+            archive_wait: None,
             control: StorageTaskControl::new(StorageTaskKind::SchemaValidation),
             id: task_id,
             kind: StorageTaskKind::SchemaValidation,
