@@ -22,6 +22,7 @@ from support import SCRIPTS, SUITE
 sys.path.insert(1, str(SCRIPTS))
 
 INTEGRATION = {
+    "tls-listener": "integration.tls_listener",
     "monitoring": "integration.monitoring",
     "monitoring-fixture": "integration.monitoring_fixture",
     "event-transports": "integration.event_transports",

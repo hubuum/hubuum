@@ -1071,6 +1071,7 @@ assert_flag "$unknown_document" code true
 for python_container_input in tests/python/run.py tests/python/support/__init__.py \
   tests/python/support/installer.py tests/python/integration/__init__.py \
   tests/python/integration/monitoring.py tests/python/integration/monitoring_fixture.py \
+  tests/python/integration/tls_listener.py \
   tests/python/unit/deployment/test_new_installer_case.py \
   tests/python/unit/monitoring/test_new_panel_case.py; do
   python_output="$(bash "$classifier" "$python_container_input")"
