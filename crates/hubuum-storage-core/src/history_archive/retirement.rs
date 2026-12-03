@@ -42,7 +42,18 @@ impl HistoryArchiveRetiredSource {
             })?;
         let policy = selection.sample();
         let recheck_at = match manifest.movement_task() {
-            Some((_, _, assignment)) => assignment.retirement_cutoff(selection)?,
+            Some((_, _, assignment)) => {
+                let worker_cutoff = manifest.movement_resume_cutoff();
+                if selection.observed_at() < handoff.settled_at()
+                    || selection.observed_at() >= worker_cutoff
+                {
+                    return Err(StorageError::conflict(
+                        "Archive retirement requires a review after settlement and before the original cutoff",
+                    ));
+                }
+                let policy_cutoff = assignment.retirement_cutoff(selection)?;
+                Some(policy_cutoff.map_or(worker_cutoff, |policy| policy.min(worker_cutoff)))
+            }
             None => selection.recheck_at(),
         };
         if selection.fence() != manifest.original_history()

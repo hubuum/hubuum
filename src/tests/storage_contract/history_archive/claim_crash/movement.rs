@@ -364,6 +364,24 @@ async fn assert_worker_publishes(
         })
     );
     if let Some(admin) = admin {
+        let current = fixture.storage.capture_history_lifecycle().await.unwrap();
+        let candidate = scan
+            .candidates()
+            .iter()
+            .find(|member| member.target() == target)
+            .unwrap();
+        let review = current
+            .select_warm_archive(candidate, assignment.location().destination())
+            .unwrap()
+            .unwrap();
+        super::retired_source::check_worker_retirement_window(
+            &source,
+            admin,
+            &catalog,
+            submitted.task_identity.unwrap(),
+            &review,
+        )
+        .await;
         // Rewind just the queue to its authentic pre-claim shape. The protected
         // handoff still owns the file and its original execution deadline.
         let changed = with_connection(admin, async |c| {

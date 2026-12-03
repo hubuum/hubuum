@@ -326,6 +326,10 @@ enum HandoffSettlementPath {
 }
 
 impl HistoryArchiveHandoffRecord {
+    pub(super) const fn settled_at(&self) -> DateTime<Utc> {
+        self.reconciled_at
+    }
+
     pub const fn manifest(&self) -> &HistoryArchivePublicationManifest {
         &self.manifest
     }

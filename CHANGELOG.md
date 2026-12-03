@@ -40,6 +40,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   control status identifies the removing publication, governing policy revision,
   and whether historical authorization still needs erasure. Retirement preserves
   the original operation and its actor, initiator and task in the erasable record.
+  For task-backed publications, PostgreSQL accepts a retirement review only
+  after handoff settlement and enforces the original deadline through hot-row removal.
   Removing the source or erasing the record invalidates prior inventory reviews.
 - Administrators reviewing an exact archive version with `hubuum-admin --control-status`
   can see whether the producer or recovery settled the filesystem handoff, which

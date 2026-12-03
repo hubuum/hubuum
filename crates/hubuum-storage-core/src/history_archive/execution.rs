@@ -646,6 +646,10 @@ mod tests {
     }
 
     fn retirement_fixture() -> RetirementFixture {
+        retirement_fixture_at(chrono::Duration::zero())
+    }
+
+    fn retirement_fixture_at(review_delay: chrono::Duration) -> RetirementFixture {
         use crate::artifacts::{
             ArtifactIdentity, ArtifactLimits, ArtifactPublicationReceipt, DestinationId,
             ManifestBuilder,
@@ -707,7 +711,7 @@ mod tests {
             applied.next().clone(),
             permit.application().fence().incarnation(),
             base.fence().deletion_revision(),
-            capture.captured_at(),
+            capture.captured_at() + review_delay,
         )
         .unwrap();
         let candidate = HistoryExpiryCandidate::from_evidence(
@@ -813,6 +817,61 @@ mod tests {
         } else {
             assert_eq!(
                 effective.unwrap_err().kind(),
+                crate::StorageErrorKind::Conflict
+            );
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::before_cutoff(0, true, true)]
+    #[case::before_settlement(-1, true, false)]
+    #[case::at_cutoff(60, true, false)]
+    #[case::after_cutoff(61, true, false)]
+    #[case::legacy_without_task_deadline(0, false, false)]
+    fn retirement_cannot_outlive_the_original_worker_capture(
+        #[case] review_seconds: i64,
+        #[case] has_task_deadline: bool,
+        #[case] eligible: bool,
+    ) {
+        use crate::{
+            HistoryArchiveHandoffRecord, HistoryArchiveRetiredSource, HistoryExpiryOrigin,
+            HistoryWarmArchiveTask,
+        };
+        use serde_json::json;
+        let fixture = retirement_fixture_at(chrono::Duration::seconds(review_seconds));
+        let captured = fixture.capture.captured_at();
+        let cutoff = captured + chrono::Duration::minutes(1);
+        let task = HistoryWarmArchiveTask::new(
+            &fixture.selection,
+            HistoryExpiryOrigin::Manual {
+                principal: fixture.capture.principal(),
+            },
+        )
+        .unwrap();
+        let mut assignment = task.queue_payload().unwrap();
+        assignment["selected_at"] = json!(captured - chrono::Duration::seconds(2));
+        assignment["location"] = json!(fixture.handoff.manifest().location());
+        let mut record = json!(fixture.handoff);
+        let manifest = &mut record["manifest"];
+        manifest["execution"]["deadline"] = json!(cutoff);
+        manifest["available_until"] = json!(cutoff);
+        manifest["movement"] = json!({"task":1,"run":Uuid::new_v4(),"assignment":assignment});
+        if has_task_deadline {
+            manifest["movement"]["task_deadline"] = json!(cutoff + chrono::Duration::minutes(1));
+        }
+        let handoff: HistoryArchiveHandoffRecord = serde_json::from_value(record).unwrap();
+        let result = HistoryArchiveRetiredSource::from_primary(
+            fixture.capture.hot().unwrap(),
+            &handoff,
+            &fixture.readback,
+            &fixture.catalog,
+            &fixture.selection,
+        );
+        if eligible {
+            assert_eq!(json!(result.unwrap())["recheck_at"], json!(cutoff));
+        } else {
+            assert_eq!(
+                result.err().expect("expired handoff").kind(),
                 crate::StorageErrorKind::Conflict
             );
         }

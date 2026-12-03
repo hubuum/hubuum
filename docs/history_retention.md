@@ -131,6 +131,11 @@ PostgreSQL confirms the removal only when the same transaction stages that
 projection and deletes the matching closed hot row. It pins the deletion authority,
 application incarnation, policy revision and catalog generation through commit.
 A changed dependency or elapsed retention deadline requires a fresh selection.
+For a task-backed handoff, PostgreSQL requires a retirement review at or after
+handoff settlement. The review and the hot-row removal must both precede the
+earliest original task, execution, capture or policy deadline. A later review
+can shorten that window. A legacy handoff without a recorded task deadline
+retains its hot row.
 Exact-version control status retains the removing publication, governing policy
 and removal time after erasure. It also reports whether historical authorization
 remains under `source_retirement`. This also identifies the
