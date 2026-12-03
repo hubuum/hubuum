@@ -27,7 +27,8 @@ mod rewrite;
 use index::{IndexedEntry, KeyWidth, SegmentFormat, VersionKey};
 pub use rewrite::{
     AdmittedRewriteSources, FullySelectedHistorySegment, ObservedArchiveRewrite,
-    RewriteSourceAdmission, SegmentRewriteSelection, VerifiedSegmentRewrite,
+    RewriteSourceAdmission, SegmentRewriteSelection, SurvivorHandoffProgress,
+    VerifiedSegmentRewrite,
 };
 
 const MARKER_BYTES: usize = 5 + size_of::<u32>();

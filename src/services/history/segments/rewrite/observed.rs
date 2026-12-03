@@ -1,4 +1,6 @@
 //! Admit the archive inputs to an exact erasure batch before staging any output.
+use std::num::NonZeroUsize;
+
 use super::*;
 use crate::errors::ApiError;
 use crate::permissions::AppContext;
@@ -7,8 +9,9 @@ use crate::services::artifacts::error as artifact_error;
 use crate::storage::storage_handle;
 use hubuum_domain::ResourceIdentity;
 use hubuum_storage_core::{
-    ApplicationFence, HISTORY_ARCHIVE_BATCH_ROWS, HistoryArchiveCatalog,
-    HistoryArchiveCatalogGeneration, HistoryArchiveExecutionPermit, HistoryArchiveStorage,
+    ApplicationFence, HISTORY_ARCHIVE_BATCH_BYTES, HISTORY_ARCHIVE_BATCH_ROWS,
+    HistoryArchiveCatalog, HistoryArchiveCatalogGeneration, HistoryArchiveExecutionPermit,
+    HistoryArchivePublicationBudget, HistoryArchiveRow, HistoryArchiveStorage,
     StorageBackupHistorySection,
 };
 
@@ -19,6 +22,23 @@ pub struct ObservedArchiveRewrite {
     catalogs: BTreeMap<ResourceIdentity, HistoryArchiveCatalogGeneration>,
     locations: Vec<ArtifactReference>,
     admitted: AdmittedRewriteSources,
+}
+
+/// Result of one committed catalog handoff. A remaining member requires a fresh
+/// fenced observation and another step. Reader pins have their own lifetime.
+pub struct SurvivorHandoffProgress {
+    catalog: HistoryArchiveCatalog,
+    remaining_survivors: usize,
+}
+
+impl SurvivorHandoffProgress {
+    pub fn catalog(&self) -> &HistoryArchiveCatalog {
+        &self.catalog
+    }
+
+    pub fn remaining_survivors(&self) -> usize {
+        self.remaining_survivors
+    }
 }
 
 impl ObservedArchiveRewrite {
@@ -41,17 +61,18 @@ impl ObservedArchiveRewrite {
         self.admitted.for_source(source)
     }
 
-    /// Switch still-current survivors of a mixed collection segment in one
-    /// fenced publication. The adapter retains the displaced reference and
-    /// requires the primary rows. Selected members and reader pins stay intact.
-    pub async fn handoff_published_survivors(
+    /// Switch a bounded prefix of the still-current survivors. Each step validates
+    /// the observed generation and publishes atomically. Re-observe after a lost
+    /// response or partial handoff to continue from the remaining old locations.
+    pub async fn handoff_published_survivors_step(
         &self,
         context: &AppContext,
         permit: &HistoryArchiveExecutionPermit,
         source: &RetainedHistorySegment,
         rewrite: &VerifiedSegmentRewrite,
+        row_limit: NonZeroUsize,
         budget: &mut ByteBudget,
-    ) -> Result<HistoryArchiveCatalog, ApiError> {
+    ) -> Result<SurvivorHandoffProgress, ApiError> {
         let selection = self.for_source(source).map_err(artifact_error)?;
         let location = rewrite.published_reference().ok_or_else(|| {
             ApiError::Conflict("Replacement segment has not been published".into())
@@ -107,34 +128,60 @@ impl ObservedArchiveRewrite {
                     "Catalog member differs from the verified rewrite source".into(),
                 ));
             }
-            if members.len() > HISTORY_ARCHIVE_BATCH_ROWS {
-                return Err(ApiError::PayloadTooLarge(
-                    "Archive rewrite exceeds the catalog publication limit".into(),
-                ));
-            }
         }
-        if members.is_empty() {
-            return Ok(catalog);
+        let survivor_count = members.len();
+        if survivor_count == 0 {
+            return Ok(SurvivorHandoffProgress {
+                catalog,
+                remaining_survivors: 0,
+            });
         }
         let mut reader = SegmentBlockReader::new(store.as_ref(), &output.manifest, budget);
         reader.sequential = true;
-        let mut additions = Vec::with_capacity(members.len());
-        for (position, member) in members {
+        let row_limit = row_limit.get().min(HISTORY_ARCHIVE_BATCH_ROWS);
+        let mut additions = Vec::with_capacity(survivor_count.min(row_limit));
+        let mut publication = HistoryArchivePublicationBudget::default();
+        let mut frame_bytes = 0;
+        for (position, member) in members.into_iter().take(row_limit) {
             let entry = &output.entries[position];
+            if frame_bytes + entry.length as usize > HISTORY_ARCHIVE_BATCH_BYTES {
+                break;
+            }
+            frame_bytes += entry.length as usize;
             let bytes = reader
                 .range(u64::from(entry.offset), entry.length as usize)
                 .await
                 .map_err(artifact_error)?;
             let record = output.decode_frame(entry, &bytes).map_err(artifact_error)?;
-            additions.push(member.relocate_to_frame(
+            let replacement = member.relocate_to_frame(
                 &record.archive_frame(),
                 output.format_version(),
                 location,
-            )?);
+            )?;
+            let primary = HistoryArchiveRow::new(
+                member.identity(),
+                member.valid_from(),
+                Some(member.valid_to()),
+                record.payload,
+            )?;
+            if !publication.try_include(&replacement, &primary)? {
+                break;
+            }
+            additions.push(replacement);
         }
-        Ok(storage
+        if additions.is_empty() {
+            return Err(ApiError::PayloadTooLarge(
+                "A survivor cannot fit one archive publication".into(),
+            ));
+        }
+        let remaining_survivors = survivor_count - additions.len();
+        let catalog = storage
             .publish_history_archive(*expected, additions, permit)
-            .await?)
+            .await?;
+        Ok(SurvivorHandoffProgress {
+            catalog,
+            remaining_survivors,
+        })
     }
 }
 

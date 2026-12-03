@@ -174,6 +174,31 @@ fn review_of_an_independent_segment_is_available_when_other_manifests_conflict()
     assert_eq!(review.other_catalogued_versions(), 0);
 }
 
+#[test]
+fn a_shared_segment_with_more_than_one_thousand_survivors_needs_another_publication() {
+    let mut budget = HistoryArchivePublicationBudget::default();
+    let mut samples = Vec::new();
+    let resource = ResourceIdentity::generate();
+    let source =
+        ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [1; 32]);
+    for _ in 0..=HISTORY_ARCHIVE_BATCH_ROWS {
+        let mut row = row_in(resource);
+        row.valid_to = Some(at(20));
+        let descriptor = HistoryArchiveDescriptor::new(&row, vec![], 1, source.clone()).unwrap();
+        samples.push((descriptor, row));
+    }
+    let (last, first_batch) = samples.split_last().unwrap();
+    for (descriptor, row) in first_batch {
+        assert!(budget.try_include(descriptor, row).unwrap());
+    }
+    assert!(!budget.try_include(&last.0, &last.1).unwrap());
+    assert!(
+        HistoryArchivePublicationBudget::default()
+            .try_include(&last.0, &last.1)
+            .unwrap()
+    );
+}
+
 fn permit() -> StorageExecutionPermit {
     StorageExecutionPermit::new(
         Some(RuntimeRegistration::generate().owner()),

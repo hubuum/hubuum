@@ -1,5 +1,6 @@
 use super::*;
 use hubuum_storage_core::artifacts::{ArtifactReference, DestinationId};
+use hubuum_storage_core::history_archive_encoded_size;
 use hubuum_storage_core::{
     HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess,
     HistoryArchiveRetrievalInventory, HistoryArchiveRetrievalSnapshot,
@@ -535,16 +536,19 @@ enum SelectedPrimary<'a> {
     Inaccessible,
 }
 
-fn select_primary<'a>(
+/// Share the bounded resource scan between point reads and an entire publication batch.
+fn scan_collection_history<'a>(
     state: &'a MemoryState,
-    selection: &HistoryArchiveSelection,
+    resource: ResourceIdentity,
     examined: &mut usize,
-) -> Result<SelectedPrimary<'a>, StorageError> {
-    if expiry_pending(state, selection.resource()) {
-        return Ok(SelectedPrimary::Inaccessible);
-    }
-    if selection.family() != StorageBackupHistorySection::CollectionHistory {
-        return Ok(SelectedPrimary::Inaccessible);
+    mut visit: impl FnMut(
+        StorageRecordIdentity,
+        &'a MemoryHistoryEntry,
+        &'a StorageCollection,
+    ) -> Result<(), StorageError>,
+) -> Result<Option<DateTime<Utc>>, StorageError> {
+    if expiry_pending(state, resource) {
+        return Ok(None);
     }
     let mut created_at = None;
     for collection in state.collections.values() {
@@ -563,16 +567,15 @@ fn select_primary<'a>(
         if evidence
             .subject()
             .and_then(StorageIdentitySubject::record_identity)
-            .is_some_and(|id| id.resource() == selection.resource())
+            .is_some_and(|id| id.resource() == resource)
         {
             created_at = Some(collection.created_at());
             break;
         }
     }
-    let Some(created_at) = created_at else {
-        return Ok(SelectedPrimary::Inaccessible);
-    };
-    let mut selected = None;
+    if created_at.is_none() {
+        return Ok(None);
+    }
     for entry in &state.history {
         if *examined == HISTORY_ARCHIVE_MAX_VERSIONS {
             return Err(StorageError::input_too_large(
@@ -584,36 +587,53 @@ fn select_primary<'a>(
             .logical_identity
             .subject()
             .and_then(StorageIdentitySubject::record_identity)
-            .filter(|id| id.resource() == selection.resource())
+            .filter(|id| id.resource() == resource)
         else {
             continue;
         };
-        let matches = match selection.point() {
-            HistoryArchivePoint::Exact { version } => identity.version() == *version,
-            HistoryArchivePoint::AsOf { at } => {
-                entry.valid_from <= *at && entry.valid_to.is_none_or(|end| *at < end)
-            }
-        };
-        if !matches {
-            continue;
-        }
-        let MemoryHistoryValue::Collection(collection) = &entry.value else {
-            continue;
-        };
-        let facts = HistoryArchiveAuthorization::new(collection.id(), identity, collection.name())?;
-        if selected
-            .replace(SelectedPrimary::Row {
-                entry,
-                collection,
-                facts,
-            })
-            .is_some()
-        {
-            return Err(StorageError::backend_failure(
-                "Ambiguous collection history intervals",
-            ));
+        if let MemoryHistoryValue::Collection(collection) = &entry.value {
+            visit(identity, entry, collection)?;
         }
     }
+    Ok(created_at)
+}
+
+fn select_primary<'a>(
+    state: &'a MemoryState,
+    selection: &HistoryArchiveSelection,
+    examined: &mut usize,
+) -> Result<SelectedPrimary<'a>, StorageError> {
+    if selection.family() != StorageBackupHistorySection::CollectionHistory {
+        return Ok(SelectedPrimary::Inaccessible);
+    }
+    let mut selected = None;
+    let created_at = scan_collection_history(
+        state,
+        selection.resource(),
+        examined,
+        |identity, entry, collection| {
+            if selection.matches_interval(identity, entry.valid_from, entry.valid_to) {
+                if selected.is_some() {
+                    return Err(StorageError::backend_failure(
+                        "Ambiguous collection history intervals",
+                    ));
+                }
+                selected = Some(SelectedPrimary::Row {
+                    entry,
+                    collection,
+                    facts: HistoryArchiveAuthorization::new(
+                        collection.id(),
+                        identity,
+                        collection.name(),
+                    )?,
+                });
+            }
+            Ok(())
+        },
+    )?;
+    let Some(created_at) = created_at else {
+        return Ok(SelectedPrimary::Inaccessible);
+    };
     Ok(selected.unwrap_or_else(|| {
         if matches!(selection.point(),HistoryArchivePoint::AsOf{at} if *at<created_at) {
             SelectedPrimary::CompleteEmpty
@@ -1788,18 +1808,37 @@ impl HistoryArchiveStorage for MemoryStorage {
             .cloned()
             .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
         let publication = current.publication(expected, descriptors.clone())?;
-        let mut examined = 0;
-        let mut bytes =
-            history_archive_encoded_bytes(&descriptors, HISTORY_ARCHIVE_BATCH_BYTES)?.len();
+        // Many members of the same segment share a resource. Scan its primary
+        // history once and keep references only for requested versions.
+        let mut rows: BTreeMap<_, _> = descriptors
+            .iter()
+            .map(|descriptor| (descriptor.identity().version(), None))
+            .collect();
+        scan_collection_history(&state, resource, &mut 0, |identity, entry, collection| {
+            if let Some(slot) = rows.get_mut(&identity.version())
+                && slot.replace((entry, collection)).is_some()
+            {
+                return Err(StorageError::backend_failure(
+                    "Ambiguous collection history intervals",
+                ));
+            }
+            Ok(())
+        })?;
+        let mut bytes = history_archive_encoded_size(&descriptors, HISTORY_ARCHIVE_BATCH_BYTES)?;
         for descriptor in &descriptors {
-            let selection = HistoryArchiveSelection::new(
-                StorageBackupHistorySection::CollectionHistory,
-                resource,
-                HistoryArchivePoint::Exact {
-                    version: descriptor.identity().version(),
-                },
-            );
-            let hot = match select(&state, &selection, &mut examined)? {
+            let (entry, collection) = rows[&descriptor.identity().version()].ok_or_else(|| {
+                StorageError::conflict("Publication requires retained primary version")
+            })?;
+            let primary = SelectedPrimary::Row {
+                entry,
+                collection,
+                facts: HistoryArchiveAuthorization::new(
+                    collection.id(),
+                    descriptor.identity(),
+                    collection.name(),
+                )?,
+            };
+            let hot = match materialize_primary(primary)? {
                 HistoryArchiveInput::Available(row) => row,
                 HistoryArchiveInput::BudgetLimited(_) => {
                     return Err(StorageError::input_too_large(
@@ -1812,7 +1851,7 @@ impl HistoryArchiveStorage for MemoryStorage {
                     ));
                 }
             };
-            bytes += history_archive_encoded_bytes(&hot, HISTORY_ARCHIVE_ROW_BYTES)?.len();
+            bytes += history_archive_encoded_size(&hot, HISTORY_ARCHIVE_ROW_BYTES)?;
             if bytes > HISTORY_ARCHIVE_BATCH_BYTES {
                 return Err(StorageError::input_too_large(
                     "Publication input exceeds batch budget",

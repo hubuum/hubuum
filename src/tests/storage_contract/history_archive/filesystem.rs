@@ -378,6 +378,8 @@ enum SurvivorHandoffCase {
     CatalogChanged,
     DifferentSelection,
     PreviouslyDisplaced,
+    Interrupted,
+    BatchBytes,
 }
 
 #[cfg(feature = "integration-test-support")]
@@ -387,12 +389,33 @@ enum SurvivorHandoffCase {
 #[case::catalog_changed(SurvivorHandoffCase::CatalogChanged)]
 #[case::different_selection(SurvivorHandoffCase::DifferentSelection)]
 #[case::previously_displaced(SurvivorHandoffCase::PreviouslyDisplaced)]
+#[case::interrupted(SurvivorHandoffCase::Interrupted)]
+#[case::batch_bytes(SurvivorHandoffCase::BatchBytes)]
 #[actix_web::test]
 async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
     use hubuum_artifacts::{ArtifactCreationIntent, OwnedArtifactAdmission, OwnedArtifactStore};
+    use std::num::NonZeroUsize;
     use uuid::Uuid;
     with_overflow_backend(async |ctx| {
-        let rows = [ctx.closed().await, ctx.closed().await, ctx.closed().await];
+        let mut rows = vec![ctx.closed().await];
+        if scenario == SurvivorHandoffCase::BatchBytes {
+            for _ in 0..5 {
+                ctx.storage
+                    .collection_store()
+                    .update_collection(
+                        ctx.fixture.collection.id(),
+                        StorageCollectionUpdate::new(None, Some("a".repeat(3_500_000))),
+                        &EventContext::system(),
+                    )
+                    .await
+                    .unwrap()
+                    .into_value();
+                rows.push(ctx.closed().await);
+            }
+        } else {
+            rows.push(ctx.closed().await);
+            rows.push(ctx.closed().await);
+        }
         let root = ArchiveRoot::create();
         let destination = Destination::new(DestinationId::generate(), prefix("rewrite")).unwrap();
         let store = configure(ctx, &root, &destination).await;
@@ -406,7 +429,7 @@ async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
                 version: rows[1].identity().version(),
             })
             .await;
-        let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
+        let mut budget = ByteLimit::new(SEGMENT_BYTES * 8).start();
         let selection = SegmentRewriteSelection::new([rows[0].identity()]).unwrap();
         let operator = pin_operator(ctx);
         let review = operator
@@ -415,11 +438,7 @@ async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
             .unwrap();
         assert_eq!(
             review.other_catalogued_versions(),
-            if scenario == SurvivorHandoffCase::PreviouslyDisplaced {
-                1
-            } else {
-                2
-            }
+            rows.len() - 1 - usize::from(scenario == SurvivorHandoffCase::PreviouslyDisplaced)
         );
         let plan = selection
             .admit_observed_archive_copies(
@@ -479,12 +498,19 @@ async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
             )
         };
         let before = current().await.unwrap();
+        let limit = NonZeroUsize::new(if scenario == SurvivorHandoffCase::Interrupted {
+            1
+        } else {
+            1000
+        })
+        .unwrap();
         let result = ctx
-            .with_archive(plan.handoff_published_survivors(
+            .with_archive(plan.handoff_published_survivors_step(
                 &ctx.context,
                 &ctx.archive_permit,
                 &source,
                 &proof,
+                limit,
                 &mut budget,
             ))
             .await;
@@ -498,12 +524,61 @@ async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
             assert_eq!(current().await.unwrap(), before);
             return;
         }
-        let catalog = result.unwrap();
+        let mut progress = result.unwrap();
         let moved = proof.published_reference().unwrap();
+        let interrupted = matches!(
+            scenario,
+            SurvivorHandoffCase::Interrupted | SurvivorHandoffCase::BatchBytes
+        );
+        if interrupted {
+            assert_eq!(progress.remaining_survivors(), 1);
+            assert_eq!(
+                progress
+                    .catalog()
+                    .versions()
+                    .iter()
+                    .filter(|d| d.location() == moved)
+                    .count(),
+                rows.len() - 2
+            );
+            let stale = ctx
+                .with_archive(plan.handoff_published_survivors_step(
+                    &ctx.context,
+                    &ctx.archive_permit,
+                    &source,
+                    &proof,
+                    limit,
+                    &mut budget,
+                ))
+                .await;
+            assert!(matches!(stale, Err(crate::errors::ApiError::Conflict(_))));
+            let resumed = selection
+                .admit_observed_archive_copies(
+                    &operator,
+                    ctx.context.history_archive_readers(),
+                    ctx.permit.fence(),
+                    &mut budget,
+                )
+                .await
+                .unwrap();
+            progress = ctx
+                .with_archive(resumed.handoff_published_survivors_step(
+                    &ctx.context,
+                    &ctx.archive_permit,
+                    &source,
+                    &proof,
+                    limit,
+                    &mut budget,
+                ))
+                .await
+                .unwrap();
+        }
+        assert_eq!(progress.remaining_survivors(), 0);
+        let catalog = progress.catalog();
         assert_eq!(catalog.versions().len(), before.versions().len());
         assert_eq!(
             catalog.generation().value(),
-            before.generation().value() + 1
+            before.generation().value() + if interrupted { 2 } else { 1 }
         );
         for (old, new) in before.versions().iter().zip(catalog.versions()) {
             let expected = if old.location() == &original && old.identity() != rows[0].identity() {
@@ -538,16 +613,18 @@ async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
             .await
             .unwrap();
         let replay = ctx
-            .with_archive(retry.handoff_published_survivors(
+            .with_archive(retry.handoff_published_survivors_step(
                 &ctx.context,
                 &ctx.archive_permit,
                 &source,
                 &proof,
+                limit,
                 &mut budget,
             ))
             .await
             .unwrap();
-        assert_eq!(replay, catalog);
+        assert_eq!(replay.remaining_survivors(), 0);
+        assert_eq!(replay.catalog(), catalog);
     })
     .await;
 }

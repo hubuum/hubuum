@@ -1,6 +1,6 @@
 //! Stage a replacement for a mixed segment. The published source stays intact.
 mod observed;
-pub use observed::ObservedArchiveRewrite;
+pub use observed::{ObservedArchiveRewrite, SurvivorHandoffProgress};
 
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 

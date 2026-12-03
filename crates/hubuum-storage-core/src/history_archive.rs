@@ -1,6 +1,7 @@
 //! Collection-only archive query snapshots. These catalog values are not lifecycle
 //! authorization proofs. Source retirement requires independent evidence.
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
 use std::ops::Range;
 
 use async_trait::async_trait;
@@ -44,7 +45,23 @@ pub fn history_archive_encoded_bytes(
     value: &impl Serialize,
     limit: usize,
 ) -> Result<Vec<u8>, StorageError> {
-    let mut writer = LimitedWriter::new(Vec::new(), ByteLimit::new(limit));
+    Ok(encode_archive(value, limit, Vec::new())?.into_inner())
+}
+
+/// Count the canonical publication input without allocating a copy of the JSON.
+pub fn history_archive_encoded_size(
+    value: &impl Serialize,
+    limit: usize,
+) -> Result<usize, StorageError> {
+    Ok(encode_archive(value, limit, io::sink())?.budget().used())
+}
+
+fn encode_archive<W: Write>(
+    value: &impl Serialize,
+    limit: usize,
+    destination: W,
+) -> Result<LimitedWriter<W>, StorageError> {
+    let mut writer = LimitedWriter::new(destination, ByteLimit::new(limit));
     let encoded = serde_json::to_writer(&mut writer, value);
     if writer.budget().exceeded() {
         return Err(StorageError::input_too_large(
@@ -52,7 +69,7 @@ pub fn history_archive_encoded_bytes(
         ));
     }
     encoded.map_err(|_| invalid("History archive encoding failed"))?;
-    Ok(writer.into_inner())
+    Ok(writer)
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -123,7 +140,8 @@ impl HistoryArchiveSelection {
         self.matches_interval(row.identity, row.valid_from, row.valid_to)
     }
 
-    fn matches_interval(
+    /// Match an adapter candidate before materializing the stored payload.
+    pub fn matches_interval(
         &self,
         identity: StorageRecordIdentity,
         from: DateTime<Utc>,
@@ -524,7 +542,7 @@ impl HistoryArchiveCatalog {
                 return Err(invalid("Catalog identities are ambiguous"));
             }
         }
-        history_archive_encoded_bytes(self, HISTORY_ARCHIVE_CATALOG_BYTES)?;
+        history_archive_encoded_size(self, HISTORY_ARCHIVE_CATALOG_BYTES)?;
         Ok(())
     }
     pub fn publish(
@@ -550,7 +568,7 @@ impl HistoryArchiveCatalog {
         if additions.is_empty() || additions.len() > HISTORY_ARCHIVE_BATCH_ROWS {
             return Err(invalid("Archive publication requires 1..1000 versions"));
         }
-        history_archive_encoded_bytes(&additions, HISTORY_ARCHIVE_BATCH_BYTES)?;
+        history_archive_encoded_size(&additions, HISTORY_ARCHIVE_BATCH_BYTES)?;
         let mut submitted = BTreeMap::new();
         for descriptor in &additions {
             if let Some(previous) = submitted.insert(descriptor.identity.version(), descriptor)
@@ -603,6 +621,40 @@ impl HistoryArchiveCatalog {
             catalog: next,
             displaced,
         })
+    }
+}
+
+/// Accumulates the wire size of primary rows and the descriptor array for a catalog write.
+pub struct HistoryArchivePublicationBudget {
+    rows: usize,
+    bytes: usize,
+}
+
+impl Default for HistoryArchivePublicationBudget {
+    fn default() -> Self {
+        Self { rows: 0, bytes: 2 } // JSON array brackets
+    }
+}
+
+impl HistoryArchivePublicationBudget {
+    /// A candidate that would exceed either ceiling is left for a fresh batch.
+    pub fn try_include(
+        &mut self,
+        descriptor: &HistoryArchiveDescriptor,
+        primary: &HistoryArchiveRow,
+    ) -> Result<bool, StorageError> {
+        if self.rows == HISTORY_ARCHIVE_BATCH_ROWS {
+            return Ok(false);
+        }
+        let bytes = history_archive_encoded_size(primary, HISTORY_ARCHIVE_ROW_BYTES)?
+            + history_archive_encoded_size(descriptor, HISTORY_ARCHIVE_BATCH_BYTES)?
+            + usize::from(self.rows != 0);
+        if self.bytes + bytes > HISTORY_ARCHIVE_BATCH_BYTES {
+            return Ok(false);
+        }
+        self.rows += 1;
+        self.bytes += bytes;
+        Ok(true)
     }
 }
 

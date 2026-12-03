@@ -533,6 +533,14 @@ therefore have a positive count. After a survivor handoff, this count falls as
 the other versions move to the replacement. The review fingerprint binds their
 exact identities. Query captures can still retain the original segment.
 
+A mixed filesystem segment can contain more survivors than fit one catalog
+publication. Each handoff commits up to 1,000 survivors. Both the archive frames
+it examines and the primary rows plus catalog descriptors it submits have a
+16 MiB limit per step.
+After interruption, a fresh review selects the survivors still pointing to
+the original segment. Each committed batch preserves the selected versions,
+prior reader pins, and the history of displaced locations.
+
 `retained_segment_readers` counts stored queries pinned to any current or
 displaced segment containing the selected version. A query for another
 version in the same segment can still need the original bytes. A read

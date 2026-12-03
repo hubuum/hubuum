@@ -775,6 +775,7 @@ async fn operator_archive_copy_review_exposes_only_the_selected_version_inventor
                 // closed() captured the same version before and after closure.
                 "retained_source_captures": 2,
                 "retained_segment_readers": 0,
+                "other_catalogued_versions": 0,
                 "retained_result_copies": 0,
                 "retained_provider_attempts": 0,
                 "inventory_fingerprint": fingerprint,
@@ -1369,28 +1370,40 @@ async fn publish_shared_segment_to(
         .await
         .unwrap();
         let reference = store.publish(segment.proof()).await.unwrap();
-        let descriptors = rows
-            .iter()
-            .map(|row| {
-                HistoryArchiveDescriptor::new(
-                    row,
-                    vec![],
-                    segment.format_version(),
-                    reference.clone(),
-                )
-                .unwrap()
-            })
-            .collect();
-        let catalog = ctx
-            .storage
-            .publish_history_archive(
-                HistoryArchiveCatalogGeneration::default(),
-                descriptors,
-                &ctx.archive_permit,
+        let mut generation = HistoryArchiveCatalogGeneration::default();
+        let mut batch = Vec::new();
+        let mut budget = hubuum_storage_core::HistoryArchivePublicationBudget::default();
+        for row in rows {
+            let descriptor = HistoryArchiveDescriptor::new(
+                row,
+                vec![],
+                segment.format_version(),
+                reference.clone(),
             )
-            .await
             .unwrap();
-        (reference, catalog.generation())
+            if !budget.try_include(&descriptor, row).unwrap() {
+                generation = ctx
+                    .storage
+                    .publish_history_archive(
+                        generation,
+                        std::mem::take(&mut batch),
+                        &ctx.archive_permit,
+                    )
+                    .await
+                    .unwrap()
+                    .generation();
+                budget = hubuum_storage_core::HistoryArchivePublicationBudget::default();
+                assert!(budget.try_include(&descriptor, row).unwrap());
+            }
+            batch.push(descriptor);
+        }
+        generation = ctx
+            .storage
+            .publish_history_archive(generation, batch, &ctx.archive_permit)
+            .await
+            .unwrap()
+            .generation();
+        (reference, generation)
     })
     .await
 }
