@@ -125,6 +125,9 @@ pub(super) fn capture_on_admission(
     let now = Utc::now();
     let capture =
         HistoryArchiveCapture::capture_for_execution(request, &catalog, permit, input, now, task)?;
+    let capture_bytes =
+        history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
+    state.require_archive_task_lease(permit.execution_scope().task_lease())?;
     let expired: Vec<_> = state
         .history_archive
         .captures
@@ -160,8 +163,6 @@ pub(super) fn capture_on_admission(
         }
     }
     let bytes = state.history_archive.staging_bytes;
-    let capture_bytes =
-        history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
     if state.history_archive.captures.len() >= HISTORY_ARCHIVE_MAX_CAPTURES
         || bytes + capture_bytes > HISTORY_ARCHIVE_STAGING_BYTES
     {
@@ -950,6 +951,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             .ok_or_else(missing)?;
         completion.verify_catalog(catalog, recorded)?;
         let remaining = archive.remaining_after_claim(id)?;
+        state.require_archive_task_lease(permit.execution_scope().task_lease())?;
         let record =
             state
                 .history_publications
@@ -1055,6 +1057,7 @@ impl HistoryArchiveStorage for MemoryStorage {
                 "Archive catalog or expiry changed before checkpoint",
             ));
         }
+        state.require_archive_task_lease(permit.execution_scope().task_lease())?;
         let retained = state
             .history_archive
             .claims
@@ -1107,6 +1110,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
         let next = handoff.catalog_after(&current, recorded)?;
         if recorded.is_none() {
+            state.require_archive_task_lease(permit.execution_scope().task_lease())?;
             state
                 .history_archive
                 .claims
@@ -1163,6 +1167,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             })?;
         // The outer archive write gate checked this SAME original epoch while
         // holding the state lock. Never recapture application/API authority.
+        state.require_archive_task_lease(permit.execution_scope().task_lease())?;
         state
             .history_publications
             .claim_archive_producer(permit.producer(), permit.producer().parent().epoch())?;
@@ -1249,6 +1254,7 @@ impl HistoryArchiveStorage for MemoryStorage {
                 ));
             }
         }
+        state.require_archive_task_lease(permit.execution_scope().task_lease())?;
         for (version, location) in publication.displaced() {
             state
                 .history_archive

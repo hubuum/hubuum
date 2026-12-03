@@ -6,6 +6,7 @@ mod packed;
 mod submission;
 use super::*;
 use crate::PostgresConnection;
+use crate::operations::task_execution::require_archive_task_lease;
 use chrono::{DateTime, Utc};
 use diesel::sql_types::{
     BigInt, Binary, Bool, Integer, Jsonb, Nullable, Text, Timestamptz, Uuid as SqlUuid,
@@ -702,6 +703,7 @@ impl HistoryArchiveStorage for PostgresStorage {
             if !saved.allowed {
                 return Err(PostgresStorageError::conflict("Original archive completion changed"));
             }
+            require_archive_task_lease(connection, permit.execution_scope().task_lease()).await?;
             Ok(())
         }).await;
         if let Err(error) = result {
@@ -777,7 +779,8 @@ impl HistoryArchiveStorage for PostgresStorage {
         self.require_archive_owner(permit)?;
         self.runtime()
             .with_history_archive_transaction(permit, async |connection| {
-                checkpoint_on(connection, &checkpoint).await
+                checkpoint_on(connection, &checkpoint).await?;
+                require_archive_task_lease(connection, permit.execution_scope().task_lease()).await
             })
             .await
             .map_err(Into::into)
@@ -828,6 +831,7 @@ impl HistoryArchiveStorage for PostgresStorage {
             if !result.allowed {
                 return Err(PostgresStorageError::conflict("Original verified archive handoff is unavailable"));
             }
+            require_archive_task_lease(connection, permit.execution_scope().task_lease()).await?;
             Ok(next)
         }).await.map_err(Into::into)
     }
@@ -841,7 +845,10 @@ impl HistoryArchiveStorage for PostgresStorage {
         let request = self
             .runtime()
             .with_history_archive_claim_transaction(permit, async move |connection| {
-                publication_claim_on(connection, request, permit).await
+                let claim = publication_claim_on(connection, request, permit).await?;
+                require_archive_task_lease(connection, permit.execution_scope().task_lease())
+                    .await?;
+                Ok::<_, PostgresStorageError>(claim)
             })
             .await
             .map_err(StorageError::from)?;
@@ -926,6 +933,8 @@ impl HistoryArchiveStorage for PostgresStorage {
                     )
                     .await?;
                 }
+                require_archive_task_lease(connection, permit.execution_scope().task_lease())
+                    .await?;
                 Ok::<_, PostgresStorageError>(publication.into_catalog())
             })
             .await
@@ -940,7 +949,10 @@ impl HistoryArchiveStorage for PostgresStorage {
         let (capture, saved) = self
             .runtime()
             .with_history_archive_transaction(permit, async move |connection| {
-                capture_on_admission(connection, request, None, permit).await
+                let capture = capture_on_admission(connection, request, None, permit).await?;
+                require_archive_task_lease(connection, permit.execution_scope().task_lease())
+                    .await?;
+                Ok::<_, PostgresStorageError>(capture)
             })
             .await
             .map_err(StorageError::from)?;

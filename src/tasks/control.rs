@@ -129,7 +129,9 @@ where
             })
             .await
     }));
-    let scope = StorageExecutionScope::default().with_task_execution(Some(execution.clone()));
+    let scope = StorageExecutionScope::default()
+        .with_task_execution(Some(execution.clone()))
+        .with_task_lease(task.lease().clone());
     let original = execution.clone();
     let work = EXECUTION.scope(
         execution,

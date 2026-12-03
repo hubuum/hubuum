@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use super::PostgresStorage;
 use crate::operations::history::{history_version_visible, resource_identity_path};
+use crate::operations::task_execution::require_archive_task_lease;
 use crate::{PostgresConnection, PostgresStorageError};
 
 #[diesel::declare_sql_function]
@@ -658,6 +659,7 @@ impl HistoryLifecycleStorage for PostgresStorage {
                 )
                 .await?;
                 let child = admit_producer_on(connection, parent.context()).await?;
+                require_archive_task_lease(connection, scope.task_lease()).await?;
                 HistoryArchiveExecutionOwner::from_admitted(parent, child, scope)
                     .map_err(PostgresStorageError::from)
             })

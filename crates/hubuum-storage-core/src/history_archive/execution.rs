@@ -54,7 +54,9 @@ impl fmt::Debug for HistoryArchiveExecutionPermit {
 impl PartialEq for HistoryArchiveExecutionPermit {
     fn eq(&self, other: &Self) -> bool {
         // The admitted parent and single-assignment child identify one captured scope.
-        self.producer == other.producer && self.deadline == other.deadline
+        self.producer == other.producer
+            && self.deadline == other.deadline
+            && self.scope.task_lease() == other.scope.task_lease()
     }
 }
 impl HistoryArchiveExecutionPermit {
@@ -93,6 +95,11 @@ impl HistoryArchiveExecutionPermit {
             hash.update(deadline.timestamp_subsec_nanos().to_be_bytes());
         } else {
             hash.update([0]);
+        }
+        if let Some(lease) = self.scope.task_lease() {
+            hash.update(b"archive-task-lease-v1");
+            hash.update(lease.task_id().id().to_be_bytes());
+            hash.update(lease.token().adapter_value().as_bytes());
         }
         HistoryArchiveExecutionBinding {
             parent: parent.id(),
@@ -177,6 +184,14 @@ impl HistoryArchiveExecutionOwner {
             ));
         }
         parent.epoch().validate_scope(&scope)?;
+        if let Some(lease) = scope.task_lease()
+            && (scope.task_execution_override().is_none_or(Option::is_none)
+                || lease.execution_fence() != Some(parent.epoch().application().fence()))
+        {
+            return Err(StorageError::unavailable(
+                "Archive task requires its original execution and application generation",
+            ));
+        }
         let deadline = scope
             .task_execution_override()
             .and_then(Option::as_ref)
@@ -356,6 +371,7 @@ mod tests {
     #[case::diagnostic_only(7, true)]
     #[case::cleared_budget(8, false)]
     #[case::prior_callback(9, false)]
+    #[case::unrelated_worker_claim(10, false)]
     fn archive_permit_rejects_scope_refresh(#[case] change: u8, #[case] allowed: bool) {
         let (_, owner) = fixture();
         let permit = owner.permit();
@@ -383,6 +399,10 @@ mod tests {
             7 => original.with_call_site(StorageCallSite::TaskWorker),
             8 => original.with_query_budget(None),
             9 => original.with_storage_callback(),
+            10 => original.with_task_lease(crate::StorageTaskLease::new(
+                hubuum_domain::TaskId::new(1).unwrap(),
+                crate::StorageTaskClaimToken::new(Uuid::new_v4().to_string()),
+            )),
             _ => unreachable!(),
         };
         assert_eq!(permit.validate_scope(&current).is_ok(), allowed);

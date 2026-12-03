@@ -75,6 +75,12 @@ applying a review records the policy. Source retirement requires the worker to
 recheck active readers, current policy and holds, and the verified catalogued
 copy in its own transaction.
 
+The worker carries its original task lease into archive capture and publication.
+The storage adapter checks the lease, cancellation state and execution deadline
+when admitting a producer, recording a capture and publishing a filesystem
+handoff. A worker whose lease expires during file I/O must leave its outstanding
+claim for recovery.
+
 After a verified source retirement, collection archive reads use the original
 collection ID, name, and validity interval to authorize the historical version.
 PostgreSQL keeps this erasable projection separate from the handoff audit.

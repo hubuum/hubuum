@@ -1,6 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use hubuum_domain::{
     ClassId, ClassRelationId, CollectionId, ComputedFieldDefinitionId, EventSinkId,
@@ -12,6 +13,7 @@ use hubuum_task_core::TaskExecutionContext;
 
 use crate::{
     HistoryReadContext, StorageApiRequestPermit, StorageExecutionPermit, StorageQueryBudget,
+    StorageTaskLease,
 };
 
 /// Bounded attribution for storage work initiated by one application
@@ -144,6 +146,7 @@ pub struct StorageExecutionScope {
     revision_precondition: Option<Option<StorageRevisionPrecondition>>,
     query_budget: Option<Option<StorageQueryBudget>>,
     task_execution: Option<Option<TaskExecutionContext>>,
+    task_lease: Option<Arc<StorageTaskLease>>,
 }
 
 impl StorageExecutionScope {
@@ -162,6 +165,7 @@ impl StorageExecutionScope {
             .clone()
             .or(self.application_access);
         self.api_request = parent.api_request.clone().or(self.api_request);
+        self.task_lease = parent.task_lease.clone().or(self.task_lease);
         self.task_execution = self
             .task_execution
             .or_else(|| parent.task_execution.clone());
@@ -223,6 +227,9 @@ impl StorageExecutionScope {
         }
         if value.task_execution.is_none() {
             value.task_execution = original.task_execution.clone();
+        }
+        if value.task_lease.is_none() {
+            value.task_lease = original.task_lease.clone();
         }
         if value.query_budget.is_none() {
             value.query_budget = original.query_budget;
@@ -294,6 +301,17 @@ impl StorageExecutionScope {
     #[must_use]
     pub fn task_execution_override(&self) -> Option<&Option<TaskExecutionContext>> {
         self.task_execution.as_ref()
+    }
+
+    /// Preserve the exact native claim across worker continuations and spawned producers.
+    #[must_use]
+    pub fn with_task_lease(mut self, lease: StorageTaskLease) -> Self {
+        self.task_lease = Some(Arc::new(lease));
+        self
+    }
+
+    pub fn task_lease(&self) -> Option<&StorageTaskLease> {
+        self.task_lease.as_deref()
     }
 
     #[must_use]

@@ -1087,6 +1087,25 @@ pub(super) async fn runnable_claimed_task(
     Ok(row)
 }
 
+/// Validate the archive producer at the transaction's final productive step.
+/// A worker stop, replaced token, or elapsed lease rolls the transition back.
+pub(crate) async fn require_archive_task_lease(
+    connection: &mut PostgresConnection,
+    lease: Option<&StorageTaskLease>,
+) -> Result<(), PostgresStorageError> {
+    let Some(lease) = lease else { return Ok(()) };
+    let task = runnable_claimed_task(connection, claimed_task(lease)?).await?;
+    let now = database_now(connection).await?;
+    if task.lease_expires_at.is_none_or(|until| until <= now)
+        || task.execution_deadline_at.is_none_or(|until| until <= now)
+    {
+        return Err(PostgresStorageError::conflict(
+            "Archive producer no longer has an active task lease and execution deadline",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn find_task(
     runtime: &PostgresRuntime,
     task_id: i32,

@@ -146,6 +146,7 @@ impl HistoryLifecycleStorage for MemoryStorage {
             isolation,
         )?;
         let child = staged.admit_producer(&parent.context(), &epoch)?;
+        state.require_archive_task_lease(scope.task_lease())?;
         let admitted = HistoryArchiveExecutionOwner::from_admitted(parent, child, scope)?;
         state.history_publications = staged;
         Ok(admitted)
