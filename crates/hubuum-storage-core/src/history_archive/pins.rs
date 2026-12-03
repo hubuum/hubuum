@@ -131,6 +131,7 @@ pub struct HistoryArchiveCopyHistory {
     locations: Vec<ArtifactReference>,
     pending_publications: Vec<[u8; 32]>,
     source_captures: Vec<Uuid>,
+    segment_readers: BTreeMap<Uuid, u32>,
     result_copies: Vec<ArtifactId>,
     retrieval_attempts: Vec<Uuid>,
     settled_handoff: Option<HistoryArchiveHandoffAudit>,
@@ -223,6 +224,7 @@ impl HistoryArchiveCopyHistory {
             locations: distinct.into_values().collect(),
             pending_publications,
             source_captures: Vec::new(),
+            segment_readers: BTreeMap::new(),
             result_copies: Vec::new(),
             retrieval_attempts: Vec::new(),
             settled_handoff: None,
@@ -257,6 +259,41 @@ impl HistoryArchiveCopyHistory {
 
     pub fn retained_source_captures(&self) -> usize {
         self.source_captures.len()
+    }
+
+    /// Account for retained query pins by physical segment, including queries for a
+    /// different logical version. Locations already have a canonical, bounded order.
+    pub fn with_segment_readers(
+        mut self,
+        captures: impl IntoIterator<Item = (Uuid, ArtifactIdentity)>,
+    ) -> Result<Self, StorageError> {
+        let locations: BTreeMap<_, _> = self
+            .locations
+            .iter()
+            .enumerate()
+            .map(|(position, reference)| (reference.identity(), position as u32))
+            .collect();
+        let mut readers = BTreeMap::new();
+        for (index, (capture, source)) in captures.into_iter().enumerate() {
+            if index >= HISTORY_ARCHIVE_MAX_CAPTURES {
+                return Err(StorageError::input_too_large(
+                    "Too many archive segment readers",
+                ));
+            }
+            if let Some(&position) = locations.get(&source)
+                && (capture.is_nil() || readers.insert(capture, position).is_some())
+            {
+                return Err(StorageError::conflict(
+                    "Invalid archive segment reader identity",
+                ));
+            }
+        }
+        self.segment_readers = readers;
+        Ok(self)
+    }
+
+    pub fn retained_segment_readers(&self) -> usize {
+        self.segment_readers.len()
     }
 
     /// Reviewed hot-copy removal covers a single closed primary. Recheck this
@@ -423,6 +460,17 @@ impl HistoryArchiveCopyHistory {
             }
             fingerprint = bound.finalize();
         }
+        if !self.segment_readers.is_empty() {
+            let mut bound = Sha256::new();
+            bound.update(b"hubuum/archive-copy-inventory/v7\0");
+            bound.update(fingerprint);
+            bound.update((self.segment_readers.len() as u64).to_be_bytes());
+            for (capture, position) in &self.segment_readers {
+                bound.update(capture.as_bytes());
+                bound.update(position.to_be_bytes());
+            }
+            fingerprint = bound.finalize();
+        }
         ArchiveInventoryFingerprint(URL_SAFE_NO_PAD.encode(fingerprint))
     }
 
@@ -467,6 +515,27 @@ mod tests {
             &HistoryArchiveCatalog::empty(target.resource()),
             locations,
         )
+    }
+
+    #[test]
+    fn moving_a_reader_to_another_observed_segment_invalidates_the_review() {
+        let destination = DestinationId::generate();
+        let first = ArtifactIdentity::new(destination);
+        let second = ArtifactIdentity::new(destination);
+        let observation = observe(
+            [first.clone(), second.clone()]
+                .map(|source| ArtifactReference::from_catalog(source, [1; 32])),
+        )
+        .unwrap();
+        let reader = Uuid::new_v4();
+        let fingerprint = |source| {
+            observation
+                .clone()
+                .with_segment_readers([(reader, source)])
+                .unwrap()
+                .inventory_fingerprint()
+        };
+        assert_ne!(fingerprint(first), fingerprint(second));
     }
 
     #[test]

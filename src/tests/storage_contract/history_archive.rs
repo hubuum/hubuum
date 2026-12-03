@@ -774,6 +774,7 @@ async fn operator_archive_copy_review_exposes_only_the_selected_version_inventor
                 "pending_publications": 0,
                 // closed() captured the same version before and after closure.
                 "retained_source_captures": 2,
+                "retained_segment_readers": 0,
                 "retained_result_copies": 0,
                 "retained_provider_attempts": 0,
                 "inventory_fingerprint": fingerprint,
@@ -1323,6 +1324,139 @@ async fn rewrite_verifies_displaced_and_current_copies_without_a_query_id(
 }
 
 #[cfg(feature = "integration-test-support")]
+async fn publish_shared_segment(
+    ctx: &TestContext,
+    rows: &[HistoryArchiveRow],
+) -> (ArtifactReference, HistoryArchiveCatalogGeneration) {
+    let store = ctx.storage.artifact_store();
+    let scope = SegmentScope::new(StorageBackupHistorySection::CollectionHistory, ctx.resource);
+    let records: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            SegmentRecord::new(
+                scope.clone(),
+                VersionInterval::new(
+                    ctx.resource,
+                    row.identity().version(),
+                    row.valid_from(),
+                    row.valid_to().unwrap(),
+                )
+                .unwrap(),
+                row.payload().clone(),
+            )
+        })
+        .collect();
+    let destination =
+        Destination::new(DestinationId::generate(), prefix("shared_rewrite")).unwrap();
+    ctx.with_archive(async {
+        store.register_destination(&destination).await.unwrap();
+        let segment = HistorySegment::stage(
+            store.as_ref(),
+            ArtifactIdentity::new(destination.id()),
+            scope,
+            records,
+        )
+        .await
+        .unwrap();
+        let reference = store.publish(segment.proof()).await.unwrap();
+        let descriptors = rows
+            .iter()
+            .map(|row| {
+                HistoryArchiveDescriptor::new(
+                    row,
+                    vec![],
+                    segment.format_version(),
+                    reference.clone(),
+                )
+                .unwrap()
+            })
+            .collect();
+        let catalog = ctx
+            .storage
+            .publish_history_archive(
+                HistoryArchiveCatalogGeneration::default(),
+                descriptors,
+                &ctx.archive_permit,
+            )
+            .await
+            .unwrap();
+        (reference, catalog.generation())
+    })
+    .await
+}
+
+#[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::current_source(false, false)]
+#[case::displaced_source(true, false)]
+#[case::unrelated_reader(false, true)]
+#[actix_web::test]
+async fn erasure_review_accounts_for_other_versions_reading_a_shared_segment(
+    #[case] relocate_target: bool,
+    #[case] relocate_reader: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        let rows = [ctx.closed().await, ctx.closed().await];
+        let (_, mut generation) = publish_shared_segment(ctx, &rows).await;
+        if relocate_target || relocate_reader {
+            let row = if relocate_reader { &rows[1] } else { &rows[0] };
+            generation = ctx
+                .publish(ctx.descriptor(row, false, vec![]).await)
+                .await
+                .generation();
+        }
+        let target = rows[0].identity();
+        let operator = pin_operator(ctx);
+        let review = || operator.history_archive_copy_history(target, ctx.permit.fence());
+        let before = review().await.unwrap();
+        assert_eq!(before.retained_segment_readers(), 0);
+        let expiry = Utc::now() + TimeDelta::seconds(2);
+        let capture = ctx
+            .with_archive(ctx.storage.capture_history_archive(
+                HistoryArchiveCaptureRequest::new(
+                    ctx.principal,
+                    HistoryArchiveSelection::new(
+                        StorageBackupHistorySection::CollectionHistory,
+                        ctx.resource,
+                        HistoryArchivePoint::Exact {
+                            version: rows[1].identity().version(),
+                        },
+                    ),
+                    generation,
+                    expiry,
+                ),
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(capture.archive().unwrap().identity(), rows[1].identity());
+        if let Ok(wait) = (expiry - Utc::now()).to_std() {
+            tokio::time::sleep(wait).await;
+        }
+        let retained = review().await.unwrap();
+        assert_eq!(
+            retained.retained_source_captures(),
+            before.retained_source_captures()
+        );
+        assert_eq!(
+            retained.retained_segment_readers(),
+            usize::from(!relocate_reader)
+        );
+        assert_eq!(
+            before.inventory_fingerprint() == retained.inventory_fingerprint(),
+            relocate_reader
+        );
+        ctx.capture(HistoryArchivePoint::AsOf { at: Utc::now() })
+            .await;
+        assert_eq!(
+            review().await.unwrap().inventory_fingerprint(),
+            before.inventory_fingerprint()
+        );
+    })
+    .await;
+}
+
+#[cfg(feature = "integration-test-support")]
 #[rstest]
 #[case::shared_segment(false)]
 #[case::shared_segment_and_hot_only_version(true)]
@@ -1334,62 +1468,8 @@ async fn observed_rewrite_admits_shared_segments_once(#[case] include_hot_only: 
         if include_hot_only {
             selected.push(ctx.closed().await.identity());
         }
+        let (reference, generation) = publish_shared_segment(ctx, &rows).await;
         let store = ctx.storage.artifact_store();
-        let scope = SegmentScope::new(StorageBackupHistorySection::CollectionHistory, ctx.resource);
-        let records: Vec<_> = rows
-            .iter()
-            .map(|row| {
-                SegmentRecord::new(
-                    scope.clone(),
-                    VersionInterval::new(
-                        ctx.resource,
-                        row.identity().version(),
-                        row.valid_from(),
-                        row.valid_to().unwrap(),
-                    )
-                    .unwrap(),
-                    row.payload().clone(),
-                )
-            })
-            .collect();
-        let destination =
-            Destination::new(DestinationId::generate(), prefix("shared_rewrite")).unwrap();
-        let (reference, generation) = ctx
-            .with_archive(async {
-                store.register_destination(&destination).await.unwrap();
-                let segment = HistorySegment::stage(
-                    store.as_ref(),
-                    ArtifactIdentity::new(destination.id()),
-                    scope,
-                    records,
-                )
-                .await
-                .unwrap();
-                let reference = store.publish(segment.proof()).await.unwrap();
-                let descriptors = rows
-                    .iter()
-                    .map(|row| {
-                        HistoryArchiveDescriptor::new(
-                            row,
-                            vec![],
-                            segment.format_version(),
-                            reference.clone(),
-                        )
-                        .unwrap()
-                    })
-                    .collect();
-                let catalog = ctx
-                    .storage
-                    .publish_history_archive(
-                        HistoryArchiveCatalogGeneration::default(),
-                        descriptors,
-                        &ctx.archive_permit,
-                    )
-                    .await
-                    .unwrap();
-                (reference, catalog.generation())
-            })
-            .await;
         let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
         let plan = SegmentRewriteSelection::new(selected)
             .unwrap()

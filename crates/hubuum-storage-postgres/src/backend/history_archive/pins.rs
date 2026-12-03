@@ -70,6 +70,49 @@ async fn retrieval_inventory_on(
     Ok(HistoryArchiveRetrievalInventory::from_attempts(attempts)?)
 }
 
+/// Probe only the physical locations in this observation. Pins outlive their read
+/// deadline until reclaim commits, and can belong to a different logical version.
+async fn segment_readers_on(
+    connection: &mut PostgresConnection,
+    inventory: HistoryArchiveCopyHistory,
+) -> Result<HistoryArchiveCopyHistory, PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct Reader {
+        #[diesel(sql_type=SqlUuid)]
+        id: Uuid,
+        #[diesel(sql_type=Jsonb)]
+        source: Value,
+    }
+    let locations: Vec<_> = inventory
+        .locations()
+        .iter()
+        .map(ArtifactReference::identity)
+        .collect();
+    let readers = sql_query(
+        "SELECT c.id, requested.source FROM jsonb_array_elements($1) AS requested(source)
+         CROSS JOIN LATERAL (
+           SELECT id FROM hubuum_control.history_archive_captures
+           WHERE material #>> '{archive,location,identity,artifact}' IS NOT NULL
+             AND (material #>> '{archive,location,identity,artifact}')::uuid = (requested.source->>'artifact')::uuid
+             AND (material #>> '{archive,location,identity,attempt}')::uuid = (requested.source->>'attempt')::uuid
+             AND (material #>> '{archive,location,identity,destination}')::uuid = (requested.source->>'destination')::uuid
+             AND (material #>> '{archive,location,identity,version}')::uuid = (requested.source->>'version')::uuid
+           LIMIT $2
+         ) c LIMIT $2",
+    )
+    .bind::<Jsonb, _>(json(&locations, HISTORY_ARCHIVE_CATALOG_BYTES)?)
+    .bind::<Integer, _>((HISTORY_ARCHIVE_MAX_CAPTURES + 1) as i32)
+    .load::<Reader>(connection).await?;
+    let pins = readers
+        .into_iter()
+        .map(|reader| serde_json::from_value(reader.source).map(|source| (reader.id, source)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            PostgresStorageError::invalid_persisted_value("archive reader source", error)
+        })?;
+    Ok(inventory.with_segment_readers(pins)?)
+}
+
 pub(in crate::backend) async fn read_on(
     connection: &mut PostgresConnection,
     target: StorageRecordIdentity,
@@ -253,7 +296,7 @@ async fn read_target(
             Some(existing) => existing,
             slot @ None => slot.insert(retrieval_inventory_on(connection).await?),
         };
-        inventory.with_retrieval_inventory(retrievals)
+        segment_readers_on(connection, inventory.with_retrieval_inventory(retrievals)).await?
     };
     match (
         row.removing_publication,

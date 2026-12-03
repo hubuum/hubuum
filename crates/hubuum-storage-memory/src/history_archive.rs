@@ -775,7 +775,17 @@ fn copy_history_in_snapshot(
             Some(existing) => existing,
             slot @ None => slot.insert(state.history_archive.retrievals.inventory()?),
         };
-        copies.with_retrieval_inventory(index)
+        let readers = state
+            .history_archive
+            .captures
+            .values()
+            .filter_map(|capture| {
+                let source = capture.archive()?.location().identity();
+                Some((capture.id(), source.clone()))
+            });
+        copies
+            .with_retrieval_inventory(index)
+            .with_segment_readers(readers)?
     };
     Ok(
         match state

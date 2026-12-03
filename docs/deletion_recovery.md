@@ -526,6 +526,11 @@ blocks while the count is positive.
 `pending_publications` counts producer claims for that same resource and
 version awaiting settlement. It includes attempts whose bytes have yet to
 reach a catalog and can overlap a recorded location after handoff.
+`retained_segment_readers` counts stored queries pinned to any current or
+displaced segment containing the selected version. A query for another
+version in the same segment can still need the original bytes. A read
+deadline passing does not release the pin. Physical reclamation releases it.
+The review fingerprint includes which reader pins which physical segment.
 `retained_result_copies` counts archive task results derived from this version.
 The count begins when a worker reserves storage, before it writes any bytes.
 Cancelled and abandoned results stay in the count until physical cleanup

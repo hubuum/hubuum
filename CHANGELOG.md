@@ -775,6 +775,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Archive erasure review reports readers of other versions that still need a
+  shared segment, including after relocation. The review fingerprint changes
+  when one of those readers releases or moves its pin. **Breaking for storage
+  SDK adapters.** Include physical reader pins with `with_segment_readers`
+  when building erasure inventories. Apply the archive segment reader index
+  migration when upgrading PostgreSQL.
+
 - Archive erasure reviews now count query inputs that retain the selected
   version's data or authorization, including hot-only and expired inputs.
   PostgreSQL also recognizes pinned archive locations and unfinished publications
