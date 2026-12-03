@@ -185,12 +185,12 @@ pub async fn claim_next_task(
             .await
             .optional()?;
             let Some(row) = row else { return Ok(None); };
-            if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
+            let row = if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
                 // Reader validation shares the claim transaction. Corrupt or
                 // unsupported continuation cannot become a failed task whose
                 // terminal cleanup would discard the original checkpoint.
-                super::history_expiry_task::validated_task_checkpoint(connection, &row).await?;
-            }
+                super::history_expiry_task::claim_continuation(connection, row, claim_token).await?
+            } else { row };
             append_task_lifecycle_event(
                 connection,
                 &row,

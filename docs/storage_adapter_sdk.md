@@ -328,6 +328,13 @@ per destination across worker restarts. Limit the native page before filtering,
 restart after the captured upper position, and recheck eligibility on admission.
 Discovery returns scheduled observations carrying their original governing policy.
 
+Pass the task's storage-authoritative execution deadline to
+`HistoryArchiveCaptureRequest::authorize_movement`. Retain it with the
+publication. If recovery finds a matching task that has never started, settle
+the file and defer checkpoint attachment until the next real claim. Match
+the complete stored assignment, stable task UUID and local task ID, charge the
+checkpoint and preserve the earlier execution cutoff in the claim transaction.
+
 Before retiring a verified source, load the settled handoff and use
 `retained_artifact()` to obtain its immutable reference and ownership intent
 digest. Run `FilesystemArtifactStore::verify_retained_publication` outside the

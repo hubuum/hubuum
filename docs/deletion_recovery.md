@@ -516,7 +516,11 @@ revalidation of the observed catalogs.
 When a publication settled for the selected version, `settled_handoff` reports
 its publication UUID, committed catalog generation, original history fence and
 publication generation, settlement time, and whether the producer or offline
-recovery verified the destination. If several publications settled, the report
+recovery verified the destination. For a task-driven handoff, `movement` gives
+the stable task UUID, manual or scheduled trigger, initiating principal UUID,
+and governing policy scope and revision. These facts come from the original
+publication and survive task detail expiry. Handoffs without a recorded task
+omit this field. If several publications settled, the report
 selects the highest committed catalog generation, breaking ties by publication
 UUID. `destination_still_catalogued` compares the original immutable destination
 and verified manifest digest with the current version's catalog entry. The

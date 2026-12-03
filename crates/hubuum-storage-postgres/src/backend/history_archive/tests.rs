@@ -13,10 +13,12 @@ mod descriptions;
 mod retrieval;
 
 #[rstest]
-#[case::original(false, true)]
-#[case::changed_initiator(true, false)]
+#[case::original(true, false, true)]
+#[case::changed_initiator(true, true, false)]
+#[case::never_started(false, false, false)]
 #[tokio::test]
 async fn recovered_publication_checkpoints_only_the_original_assignment(
+    #[case] previously_started: bool,
     #[case] changed_initiator: bool,
     #[case] expected: bool,
 ) {
@@ -62,6 +64,11 @@ async fn recovered_publication_checkpoints_only_the_original_assignment(
                     tasks::kind.eq("history_expiry"),
                     tasks::status.eq("queued"),
                     tasks::request_payload.eq(restored),
+                    tasks::started_at.eq(previously_started.then_some(closed.naive_utc())),
+                    tasks::created_at.eq(closed.naive_utc()),
+                    tasks::attempt_count.eq(i32::from(previously_started)),
+                    tasks::execution_deadline_at.eq(previously_started
+                        .then_some((closed + chrono::Duration::hours(2)).naive_utc())),
                 ))
                 .returning(tasks::id)
                 .get_result::<i32>(connection)

@@ -1,6 +1,9 @@
 //! Offline reconciliation of a single interrupted publication.
 use super::*;
-use crate::{HistoryPublicationGeneration, HistoryReviewFence, RuntimeIsolationDomain};
+use crate::{
+    HistoryExpiryOrigin, HistoryPolicyReference, HistoryPublicationGeneration, HistoryReviewFence,
+    RuntimeIsolationDomain,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HistoryArchiveCleanupRequest {
@@ -289,6 +292,30 @@ pub struct HistoryArchiveHandoffAudit {
     settled_at: DateTime<Utc>,
     settled_by: HandoffSettlementPath,
     destination_still_catalogued: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    movement: Option<MovementAttribution>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct MovementAttribution {
+    task_identity: TaskIdentity,
+    trigger: &'static str,
+    initiator: PrincipalIdentity,
+    policy: HistoryPolicyReference,
+}
+
+impl MovementAttribution {
+    fn from_assignment(task_identity: TaskIdentity, assignment: &HistoryWarmArchiveTask) -> Self {
+        Self {
+            task_identity,
+            trigger: match assignment.origin() {
+                HistoryExpiryOrigin::Manual { .. } => "manual",
+                HistoryExpiryOrigin::Scheduled { .. } => "scheduled",
+            },
+            initiator: assignment.principal(),
+            policy: assignment.sample().policy().clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -372,6 +399,10 @@ impl HistoryArchiveHandoffRecord {
             publication_generation: self.manifest.publication_generation(),
             settled_at: self.reconciled_at,
             settled_by,
+            movement: self
+                .manifest
+                .movement_task()
+                .map(|(_, run, assignment)| MovementAttribution::from_assignment(run, assignment)),
             destination_still_catalogued: current.is_some_and(|reference| {
                 reference.identity() == self.manifest.location()
                     && reference.manifest_digest() == &self.verified_digest

@@ -358,7 +358,9 @@ one native page of policy-selected observations per destination and persist
 progress across polls. Accept `HistoryWarmArchiveSubmission` under the original
 history publication, enforce current exact-version eligibility, and coalesce
 both initiators in one capacity transaction. Claims advertise the filesystem
-destination configured on the worker.
+destination configured on the worker. Pass the task's persisted execution
+deadline to `HistoryArchiveCaptureRequest::authorize_movement` when capturing
+a warm version.
 
 The unreleased 0.20 contract also requires `submit_history_expiry_task`,
 `process_history_expiry_task` and `recover_history_expiry_task`. Shared admission

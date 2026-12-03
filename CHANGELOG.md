@@ -20,7 +20,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `POST /api/v1/admin/history-lifecycle/archive-runs`. Concurrent submissions
   return the original active task. **Breaking for storage SDK adapters.** Implement
   `HistoryLifecycleStorage::submit_history_warm_archive_task` and
-  `discover_history_warm_archive_tasks` before upgrading.
+  `discover_history_warm_archive_tasks` before upgrading. Pass the persisted
+  task deadline to `HistoryArchiveCaptureRequest::authorize_movement`.
   Qualified filesystem workers also discover eligible versions in bounded
   periodic passes and retain the initiating policy revision on scheduled tasks.
   Workers assigned a warm collection version verify its filesystem publication
@@ -28,6 +29,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   destination has no available worker, the task stays queued.
   Recovery preserves the verified publication and attaches its checkpoint only
   to the original task with the same initiator, policy window and assigned file.
+  A restored task that predates its first claim adopts its verified publication
+  on the next claim under the original deadline.
 - Exact-version and as-of collection archive reads retain historical name-based
   permissions after a verified hot-source retirement. A missing hot row without
   a recorded retirement continues to report unavailable coverage. Exact-version
@@ -38,6 +41,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Administrators reviewing an exact archive version with `hubuum-admin --control-status`
   can see whether the producer or recovery settled the filesystem handoff, which
   lifecycle revisions it used, and whether the verified destination is still catalogued.
+  For manual and scheduled archive tasks, the report includes the original task UUID,
+  initiating principal, trigger and policy revision.
 - Clients can submit exact-version and as-of collection queries to
   `POST /api/v1/archive-queries`, poll the returned task, and download its
   verified JSON result in a later authorized session, including when protected

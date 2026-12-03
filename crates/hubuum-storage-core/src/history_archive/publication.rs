@@ -316,6 +316,17 @@ impl HistoryArchivePublicationManifest {
             .map(|movement| movement.assignment().sample().policy())
     }
 
+    /// Earlier handoffs lacking the task's storage deadline can prove publication,
+    /// but cannot authorize more execution after restoring a pristine queue row.
+    pub fn movement_resume_cutoff(&self) -> DateTime<Utc> {
+        self.execution_deadline().min(
+            self.movement
+                .as_ref()
+                .and_then(|movement| movement.task_deadline)
+                .unwrap_or(self.captured_at),
+        )
+    }
+
     pub const fn publication_id(&self) -> Uuid {
         self.execution.parent
     }

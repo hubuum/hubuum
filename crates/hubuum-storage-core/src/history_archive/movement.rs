@@ -202,6 +202,8 @@ pub(super) struct HistoryArchiveMovement {
     task: TaskId,
     run: TaskIdentity,
     assignment: HistoryWarmArchiveTask,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) task_deadline: Option<DateTime<Utc>>,
 }
 
 impl HistoryArchiveMovement {
@@ -236,6 +238,9 @@ impl HistoryArchiveMovement {
             || assignment.sample.closed_at() != valid_to
             || assignment.fence != execution.history
             || assignment.selected_at > captured_at
+            || self
+                .task_deadline
+                .is_some_and(|cutoff| available_until > cutoff)
             || assignment
                 .recheck_at
                 .is_some_and(|cutoff| available_until > cutoff)
@@ -333,6 +338,7 @@ impl HistoryArchiveCaptureRequest {
                 task: lease.task_id(),
                 run,
                 assignment: assignment.clone(),
+                task_deadline: None,
             },
             execution: permit.binding(),
             reviewed_at: None,
@@ -349,6 +355,7 @@ impl HistoryArchiveCaptureRequest {
     pub fn authorize_movement(
         &mut self,
         stored: (TaskIdentity, Option<&Value>),
+        task_deadline: DateTime<Utc>,
         snapshot: &crate::HistoryLifecycleSnapshot,
         candidate: &crate::HistoryExpiryCandidate,
     ) -> Result<(), StorageError> {
@@ -386,12 +393,14 @@ impl HistoryArchiveCaptureRequest {
                 "Scheduled archive policy initiator differs from its retained root",
             ));
         }
-        if let Some(cutoff) = selected.recheck_at() {
-            self.available_until = Some(
-                self.available_until
-                    .map_or(cutoff, |original| original.min(cutoff)),
-            );
-        }
+        let cutoff = selected
+            .recheck_at()
+            .map_or(task_deadline, |at| at.min(task_deadline));
+        self.available_until = Some(
+            self.available_until
+                .map_or(cutoff, |original| original.min(cutoff)),
+        );
+        request.movement.task_deadline = Some(task_deadline);
         request.reviewed_at = Some(selected.observed_at());
         Ok(())
     }

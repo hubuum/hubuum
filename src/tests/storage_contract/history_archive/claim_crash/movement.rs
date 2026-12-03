@@ -1,15 +1,20 @@
 //! Exercise normal lifecycle claim and publication under a protected runtime.
 use super::*;
 
+#[rstest::rstest]
+#[case::manual(false)]
+#[case::scheduled(true)]
 #[actix_web::test]
-async fn lifecycle_worker_publishes_its_assigned_warm_version_before_waiting_for_retirement() {
+async fn lifecycle_worker_publishes_its_assigned_warm_version_before_waiting_for_retirement(
+    #[case] scheduled_first: bool,
+) {
     let storage = StorageHandle::memory();
     let fixture = Fixture::with_storage(storage.clone()).await;
     fs::DirBuilder::new()
         .mode(0o700)
         .create(fixture.root.join("provider"))
         .unwrap();
-    assert_worker_publishes(&fixture, storage).await;
+    assert_worker_publishes(&fixture, storage, scheduled_first, None).await;
 }
 
 /// Exercise the installed native write and replay gates while the real worker
@@ -86,7 +91,7 @@ pub(super) async fn assert_native_worker_publishes(
         "#).await?;
         Ok::<_, PostgresStorageError>(())
     }).await.unwrap();
-    assert_worker_publishes(fixture, runtime).await;
+    assert_worker_publishes(fixture, runtime, false, Some(admin)).await;
     with_connection(admin, async |c| {
         let coverage = sql_query("SELECT count(*)=6 AS valid FROM public.archive_lease_probe")
             .get_result::<ProbeCoverage>(c)
@@ -110,7 +115,8 @@ async fn submit_over_http(
     context: AppContext,
     target: StorageRecordIdentity,
     bearer: &str,
-) -> hubuum_domain::TaskId {
+    expected_statuses: [u16; 2],
+) -> crate::models::TaskResponse {
     use crate::middlewares::{actor_context, history_publication, reject_during_maintenance};
     use actix_web::{App, HttpServer, middleware::from_fn, web};
     let server = HttpServer::new(move || {
@@ -156,21 +162,24 @@ async fn submit_over_http(
     let mut statuses = [first.0.as_u16(), second.0.as_u16()];
     statuses.sort_unstable();
     assert_eq!(
-        statuses,
-        [200, 202],
+        statuses, expected_statuses,
         "Archive submissions returned {:?} and {:?}",
-        first.1,
-        second.1
+        first.1, second.1
     );
     let first: crate::models::TaskResponse = serde_json::from_slice(&first.1).unwrap();
     let second: crate::models::TaskResponse = serde_json::from_slice(&second.1).unwrap();
     assert_eq!(first.id, second.id);
     assert!(first.task_identity.is_some());
     assert_eq!(first.task_identity, second.task_identity);
-    hubuum_domain::TaskId::new(first.id).unwrap()
+    first
 }
 
-async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageHandle) {
+async fn assert_worker_publishes(
+    fixture: &Fixture,
+    runtime: StorageHandle,
+    scheduled_first: bool,
+    admin: Option<&PostgresPool>,
+) {
     // The persisted failure summary is intentionally sanitized. Capture worker
     // warnings in the test output so a failed lifecycle transition is diagnosable.
     let _diagnostics = tracing::subscriber::set_default(
@@ -261,7 +270,26 @@ async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageHandle) {
         )
         .await
         .unwrap();
-    let id = submit_over_http(context.clone(), target, &user.raw_token).await;
+    let submit_scheduled = || {
+        source.storage.run_in_scope(
+            scope.clone(),
+            crate::tasks::history::run(&source.storage, async {
+                Ok(source
+                    .storage
+                    .submit_history_warm_archive_task(scheduled.clone())
+                    .await?)
+            }),
+        )
+    };
+    let expected_statuses = if scheduled_first {
+        assert!(submit_scheduled().await.unwrap().created());
+        [200, 200]
+    } else {
+        [200, 202]
+    };
+    let submitted =
+        submit_over_http(context.clone(), target, &user.raw_token, expected_statuses).await;
+    let id = hubuum_domain::TaskId::new(submitted.id).unwrap();
     let task = runtime.get_task_access(id).await.unwrap().into_parts().0;
     let assignment = HistoryWarmArchiveTask::decode(task.request_payload().unwrap())
         .unwrap()
@@ -275,19 +303,7 @@ async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageHandle) {
         .iter()
         .find(|p| HistoryPolicyReference::from(*p) == *selected.sample().policy())
         .unwrap();
-    let coalesced = source
-        .storage
-        .run_in_scope(
-            scope,
-            crate::tasks::history::run(&source.storage, async {
-                Ok(source
-                    .storage
-                    .submit_history_warm_archive_task(scheduled)
-                    .await?)
-            }),
-        )
-        .await
-        .unwrap();
+    let coalesced = submit_scheduled().await.unwrap();
     assert!(!coalesced.created());
     assert_eq!(coalesced.task().id(), task.id());
     assert!(
@@ -337,6 +353,50 @@ async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageHandle) {
         .find(|entry| entry.identity() == target)
         .unwrap();
     assert_eq!(archived.location().identity(), assignment.location());
+    let inventory = archive_inventory(fixture, target).await;
+    assert_eq!(
+        inventory["settled_handoff"]["movement"],
+        json!({
+            "task_identity": submitted.task_identity.unwrap(),
+            "trigger": if scheduled_first { "scheduled" } else { "manual" },
+            "initiator": if scheduled_first { policy_record.principal() } else { assignment.principal() },
+            "policy": selected.sample().policy(),
+        })
+    );
+    if let Some(admin) = admin {
+        // Rewind just the queue to its authentic pre-claim shape. The protected
+        // handoff still owns the file and its original execution deadline.
+        let changed = with_connection(admin, async |c| {
+            sql_query(
+                "UPDATE public.tasks SET status='queued',task_checkpoint=NULL,wait_token=NULL,
+                    attempt_count=0,started_at=NULL,execution_deadline_at=NULL
+                    WHERE id=$1 AND status='waiting'",
+            )
+            .bind::<sql_types::Integer, _>(id.id())
+            .execute(c)
+            .await
+            .map_err(PostgresStorageError::from)
+        })
+        .await
+        .unwrap();
+        assert_eq!(changed, 1);
+        assert!(
+            crate::tasks::qualify_history_expiry_iteration(&context)
+                .await
+                .unwrap()
+        );
+        let resumed = runtime.get_task_access(id).await.unwrap().into_parts().0;
+        assert_eq!(
+            resumed.status(),
+            StorageTaskStatus::Waiting,
+            "{:?}",
+            resumed.summary()
+        );
+        assert_eq!(resumed.checkpoint(), stored.checkpoint());
+        assert!(resumed.control().deadline().unwrap() <= stored.control().deadline().unwrap());
+        let after = archive_inventory(fixture, target).await;
+        assert_eq!(after["settled_handoff"], inventory["settled_handoff"]);
+    }
     source
         .store
         .published_manifest(archived.location())
@@ -359,7 +419,9 @@ async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageHandle) {
         .settle_history_publication(drained.into_publication())
         .await
         .unwrap();
-    assert_scheduled_backlog(&source, &context, policy_record, &runtime).await;
+    if !scheduled_first {
+        assert_scheduled_backlog(&source, &context, policy_record, &runtime).await;
+    }
     source.lifetime.release();
 }
 

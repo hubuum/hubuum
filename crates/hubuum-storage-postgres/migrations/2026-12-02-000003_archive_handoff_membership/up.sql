@@ -5,6 +5,27 @@ CREATE INDEX history_archive_handoff_membership
     (((record #>> '{manifest,identity,resource}')::uuid), ((record #>> '{manifest,identity,version}')::uuid),
      ((record->>'generation')::bigint) DESC, publication_id DESC); -- hubuum-compat: bounded-transactional-index
 
+-- A restored queue row may predate its first claim. Its real next claim can
+-- recover the settled assignment without creating another artifact attempt.
+CREATE INDEX history_archive_handoff_task ON hubuum_control.history_archive_reconciled_handoffs
+    ((record #>> '{manifest,movement,run}')) WHERE record #>> '{manifest,movement,run}' IS NOT NULL; -- hubuum-compat: bounded-transactional-index
+
+CREATE FUNCTION public.hubuum_history_warm_claim_deadline(task_number integer, worker_lease uuid)
+RETURNS timestamptz LANGUAGE sql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $function$
+    SELECT min(least(coalesce((h.record #>> '{manifest,movement,task_deadline}')::timestamptz,
+                              (h.record #>> '{manifest,captured_at}')::timestamptz),
+                     (h.record #>> '{manifest,execution,deadline}')::timestamptz,
+                     (h.record #>> '{manifest,available_until}')::timestamptz))
+    FROM public.tasks t JOIN hubuum_control.history_archive_reconciled_handoffs h
+        ON h.record #>> '{manifest,movement,run}'=t.logical_identity #>> '{subject,identity,identity}'
+       AND h.record #>> '{manifest,movement,task}'=t.id::text
+       AND h.record #> '{manifest,movement,assignment}'=t.request_payload
+    WHERE t.id=task_number AND t.kind='history_expiry' AND t.status='validating'
+      AND t.lease_token=worker_lease AND t.lease_expires_at>clock_timestamp() AT TIME ZONE 'UTC'
+      AND t.cancel_requested_at IS NULL AND h.record #>> '{manifest,execution,deadline}' IS NOT NULL;
+$function$;
+REVOKE ALL ON FUNCTION public.hubuum_history_warm_claim_deadline(integer,uuid) FROM PUBLIC;
+
 -- Record physical removal without retaining a collection name or payload.
 CREATE TABLE hubuum_control.history_archive_source_retirements (
     publication_id UUID PRIMARY KEY REFERENCES hubuum_control.history_archive_reconciled_handoffs,
@@ -320,6 +341,7 @@ BEGIN
         WHERE t.id=original_id AND q.incarnation=(movement #>> '{assignment,fence,incarnation}')::uuid
         AND q.revision=(movement #>> '{assignment,fence,deletion_revision}')::bigint
         AND t.kind='history_expiry' AND t.status IN ('validating','running')
+        AND (NOT movement ? 'task_deadline' OR t.execution_deadline_at AT TIME ZONE 'UTC'=(movement->>'task_deadline')::timestamptz)
         AND t.cancel_requested_at IS NULL AND t.lease_token IS NOT NULL
         AND t.lease_expires_at > clock_timestamp() AT TIME ZONE 'UTC'
         AND t.execution_deadline_at > clock_timestamp() AT TIME ZONE 'UTC'
@@ -363,6 +385,7 @@ DECLARE movement JSONB := NEW.material->'movement'; selection JSONB := NEW.mater
 BEGIN
     NEW.movement_lease_digest := decode(current_setting('hubuum.archive_movement_lease',true),'hex');
     IF hubuum_control.archive_movement_lease_current(NEW.id,movement,NEW.movement_lease_digest) IS NOT TRUE
+        OR movement->>'task_deadline' IS NULL OR NEW.expires_at>(movement->>'task_deadline')::timestamptz
         OR selection #>> '{point,kind}' IS DISTINCT FROM 'exact'
         OR selection->'resource' IS DISTINCT FROM movement #> '{assignment,sample,target,resource}'
         OR selection #> '{point,version}' IS DISTINCT FROM movement #> '{assignment,sample,target,version}'

@@ -576,6 +576,12 @@ impl TaskExecutionStorage for MemoryStorage {
             return Ok(None);
         };
         let task_id = selection.id();
+        let continuation = state.history_archive.claim_continuation(&state, task_id)?;
+        // A restored checkpoint also consumes resident capacity. The claim,
+        // deadline and scheduling turn must roll back together if it cannot fit.
+        let mut guard = state;
+        let mut staged = continuation.as_ref().map(|_| guard.clone());
+        let state = staged.as_mut().unwrap_or(&mut guard);
         let expires_at = now
             .checked_add_signed(Duration::milliseconds(
                 request.lease_duration().milliseconds(),
@@ -599,6 +605,11 @@ impl TaskExecutionStorage for MemoryStorage {
         task.attempt_count = attempt_count;
         task.claim_token = Some(claim_token.clone());
         task.execution_fence = Some(fence);
+        if let Some((checkpoint, cutoff)) = continuation {
+            task.control.cap_deadline(cutoff);
+            task.checkpoint = Some(checkpoint);
+            state.account_task_checkpoint(task_id)?;
+        }
         let projection = state.projected_task(task_id)?;
         state
             .task_capacity
@@ -615,6 +626,9 @@ impl TaskExecutionStorage for MemoryStorage {
         )?;
         let claim = StorageTaskClaim::try_new(projection, lease).map_err(invalid_contract_value)?;
         state.task_capacity.scheduler.commit_selection(selection);
+        if let Some(recovered) = staged {
+            *guard = recovered;
+        }
         Ok(Some(claim))
     }
 

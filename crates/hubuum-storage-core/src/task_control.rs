@@ -110,6 +110,11 @@ impl StorageTaskControl {
         self.deadline.get_or_insert(deadline);
     }
 
+    /// Recover an earlier execution cutoff without extending a deadline already stored.
+    pub fn cap_deadline(&mut self, cutoff: DateTime<Utc>) {
+        self.deadline = Some(self.deadline.map_or(cutoff, |current| current.min(cutoff)));
+    }
+
     pub fn record_import_commit(
         &mut self,
         at: DateTime<Utc>,

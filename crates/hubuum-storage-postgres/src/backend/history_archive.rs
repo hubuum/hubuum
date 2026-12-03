@@ -459,6 +459,7 @@ async fn checkpoint_movement_on(
         "UPDATE public.tasks SET task_checkpoint=$1 WHERE id=$2
         AND logical_identity #>> '{subject,identity,identity}'=$3 AND kind='history_expiry'
         AND request_payload=$4 AND status IN ('queued','validating','running','waiting')
+        AND attempt_count>0 AND started_at IS NOT NULL AND execution_deadline_at IS NOT NULL
         AND (task_checkpoint IS NULL OR task_checkpoint=$1)",
     )
     .bind::<Text, _>(checkpoint.encoded())
@@ -577,14 +578,14 @@ pub(crate) async fn capture_on_admission(
     if let Some(id) = movement {
         use crate::schema::tasks::dsl as tasks;
         use diesel::{ExpressionMethods, QueryDsl};
-        let payload = tasks::tasks
+        let (payload, deadline) = tasks::tasks
             .filter(tasks::id.eq(id.id()))
             .filter(tasks::kind.eq("history_expiry"))
-            .select(tasks::request_payload)
-            .first::<Option<Value>>(connection)
+            .select((tasks::request_payload, tasks::execution_deadline_at))
+            .first::<(Option<Value>, Option<chrono::NaiveDateTime>)>(connection)
             .await
             .optional()?
-            .flatten();
+            .ok_or_else(|| PostgresStorageError::conflict("Archive task is unavailable"))?;
         let HistoryArchivePoint::Exact { version } = request.selection().point() else {
             return Err(PostgresStorageError::invalid_input(
                 "Warm archive movement requires an exact version",
@@ -601,6 +602,11 @@ pub(crate) async fn capture_on_admission(
                 crate::operations::task_retention::task_identity_on(connection, id.id()).await?,
                 payload.as_ref(),
             ),
+            deadline
+                .ok_or_else(|| {
+                    PostgresStorageError::conflict("Archive task lacks its original deadline")
+                })?
+                .and_utc(),
             &snapshot,
             &candidate,
         )?;

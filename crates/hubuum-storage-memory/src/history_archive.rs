@@ -43,6 +43,7 @@ pub(super) struct MemoryHistoryArchive {
     pub(super) claims: BTreeMap<Uuid, RetainedPublication>,
     pub(super) publication_claim_bytes: usize,
     handoff_records: BTreeMap<Uuid, HistoryArchiveHandoffRecord>,
+    task_handoffs: BTreeMap<TaskIdentity, BTreeSet<Uuid>>,
     latest_handoff: BTreeMap<(ResourceIdentity, VersionIdentity), (i64, Uuid)>,
     captures: BTreeMap<Uuid, HistoryArchiveCapture>,
     historical: BTreeMap<(ResourceIdentity, VersionIdentity), BTreeSet<ArtifactReference>>,
@@ -62,7 +63,40 @@ impl MemoryHistoryArchive {
             .entry((target.resource(), target.version()))
             .or_insert(order);
         *latest = (*latest).max(order);
+        if let Some((_, run, _)) = manifest.movement_task() {
+            self.task_handoffs.entry(run).or_default().insert(id);
+        }
         self.handoff_records.insert(id, record);
+    }
+
+    pub(super) fn claim_continuation(
+        &self,
+        state: &MemoryState,
+        id: TaskId,
+    ) -> Result<Option<(StorageTaskCheckpoint, DateTime<Utc>)>, StorageError> {
+        let task = &state.tasks[&id.id()];
+        if task.kind != StorageTaskKind::HistoryExpiry || task.checkpoint.is_some() {
+            return Ok(None);
+        }
+        let run = state.task_identity(id)?;
+        let Some(publications) = self.task_handoffs.get(&run) else {
+            return Ok(None);
+        };
+        let evidence = state
+            .logical_identities
+            .record(StorageIdentityTarget::Task(id))?;
+        let Some(work) = HistoryWarmArchiveTask::from_task(&task.projection()?, &evidence)? else {
+            return Ok(None);
+        };
+        let deadline = publications
+            .iter()
+            .map(|id| self.handoff_records[id].manifest())
+            .filter(|manifest| manifest.movement_task() == Some((id, run, &work)))
+            .map(HistoryArchivePublicationManifest::movement_resume_cutoff)
+            .min();
+        deadline
+            .map(|at| Ok((work.publication_checkpoint()?, at)))
+            .transpose()
     }
 
     pub(super) fn has_catalogued_version(&self, target: StorageRecordIdentity) -> bool {
@@ -208,6 +242,10 @@ pub(super) fn capture_on_admission(
                 state.task_identity(id)?,
                 task.and_then(|task| task.request_payload.as_ref()),
             ),
+            task.and_then(|task| task.control.deadline())
+                .ok_or_else(|| {
+                    StorageError::conflict("Archive task lacks its original deadline")
+                })?,
             &state.history_lifecycle_snapshot()?,
             &warm_candidate(state, &primary)?,
         )?;
@@ -480,6 +518,9 @@ fn movement_checkpoint(
     if let Some(task) = task
         && state.task_identity(id)? == run
         && task.request_payload.as_ref() == Some(&work.queue_payload()?)
+        && task.attempt_count > 0
+        && task.started_at.is_some()
+        && task.control.deadline().is_some()
     {
         let checkpoint = work.publication_checkpoint()?;
         if task

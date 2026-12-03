@@ -519,6 +519,7 @@ async fn assert_live_completion_rolls_back_and_replays(
     let audit = archive_inventory(fixture, catalog.versions()[0].identity()).await;
     assert_eq!(audit["settled_handoff"]["publication"], json!(id));
     assert_eq!(audit["settled_handoff"]["settled_by"], "live_producer");
+    assert!(audit["settled_handoff"].get("movement").is_none());
     assert_eq!(
         audit["settled_handoff"]["catalog_generation"],
         json!(catalog.generation())

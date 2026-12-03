@@ -113,6 +113,10 @@ capturing the source. After readback and catalog handoff, the task enters
 Recovery attaches the checkpoint only if the restored task still has its original
 logical identity and complete assignment, including the initiator and policy
 cutoff. Recovery can settle the verified file when that task has changed.
+A restored task that has never started keeps its queue state during recovery.
+Its next real claim adopts the matching settled publication and the earlier
+of the stored execution and capture cutoffs. A handoff without its original task
+deadline can confirm the publication but grants no further execution time.
 A resumed worker with the original checkpoint skips file creation. Expiry and retained
 batch recovery continue to use their original version 1 and 2 payloads.
 
@@ -133,7 +137,7 @@ the hot row or erasing its authorization changes the inventory fingerprint.
 Reviewed hot-only cleanup requires all such authorization records to be erased.
 A catalog entry alone cannot make a missing or restored row readable.
 
-The migration adds an exact-version lookup index on the handoff table. It waits
+The migration indexes handoffs by exact version and by stable task UUID. It waits
 up to two seconds for a lock and allows thirty seconds per statement. Apply it
 during a quiet period on installations with a large handoff history. A timeout
 rolls back the migration. Downgrade requires that no version 3 task, capture,
