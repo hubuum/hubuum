@@ -328,6 +328,13 @@ per destination across worker restarts. Limit the native page before filtering,
 restart after the captured upper position, and recheck eligibility on admission.
 Discovery returns scheduled observations carrying their original governing policy.
 
+Before retiring a verified source, load the settled handoff and use
+`retained_artifact()` to obtain its immutable reference and ownership intent
+digest. Run `FilesystemArtifactStore::verify_retained_publication` outside the
+database transaction. Pass that receipt to `HistoryArchiveRetiredSource::from_primary`
+along with the locked source, handoff, current catalog and policy selection.
+Preserve the earlier of the original and current policy recheck times.
+
 **Breaking shared admission capability:** implement
 `HistoryLifecycleStorage::submit_history_expiry_task` atomically under the history
 control and task-capacity locks. Preserve one active task per exact stable

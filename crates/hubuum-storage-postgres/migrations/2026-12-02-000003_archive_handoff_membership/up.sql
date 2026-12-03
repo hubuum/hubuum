@@ -47,7 +47,8 @@ REVOKE ALL ON hubuum_control.history_archive_retired_sources FROM PUBLIC;
 
 CREATE FUNCTION hubuum_control.stage_collection_archive_removal()
 RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $function$
-DECLARE manifest JSONB; history_fence JSONB; policy JSONB; reference JSONB;
+DECLARE manifest JSONB; history_fence JSONB; policy JSONB; reference JSONB; assignment JSONB;
+    original_cutoff TIMESTAMPTZ;
 BEGIN
     IF TG_OP='UPDATE' THEN RAISE EXCEPTION 'Retired archive source is immutable'; END IF;
     SELECT h.record->'manifest' INTO STRICT manifest
@@ -61,6 +62,19 @@ BEGIN
         AND incarnation=(history_fence->>'incarnation')::uuid FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Archive removal application incarnation changed'; END IF;
     reference := NEW.material->'policy';
+    assignment := manifest #> '{movement,assignment}';
+    IF assignment IS NOT NULL THEN
+        original_cutoff := (assignment->>'recheck_at')::timestamptz;
+        IF assignment #> '{sample,policy}' IS DISTINCT FROM reference
+            OR assignment->'fence' IS DISTINCT FROM history_fence
+            OR assignment->'location' IS DISTINCT FROM manifest->'location'
+            OR assignment #> '{sample,target}' IS DISTINCT FROM manifest->'identity'
+            OR ((NEW.material->>'selected_at')::timestamptz >= (assignment->>'selected_at')::timestamptz) IS NOT TRUE
+            OR (original_cutoff IS NOT NULL AND
+                ((NEW.material->>'recheck_at')::timestamptz <= original_cutoff) IS NOT TRUE) THEN
+            RAISE EXCEPTION 'Archive removal differs from the original movement assignment';
+        END IF;
+    END IF;
     SELECT (c.material #> '{authority,policies}')->((reference->>'revision')::integer - 1)
         INTO policy FROM hubuum_control.history_lifecycle_control c WHERE id=1
         AND authority_revision=(history_fence->>'authority_revision')::bigint FOR SHARE;

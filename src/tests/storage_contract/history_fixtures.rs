@@ -2,7 +2,18 @@ use super::*;
 use crate::models::Permissions;
 use crate::permissions::test_support::{MockAllowRule, MockTreetopBackend};
 use crate::permissions::{ResourceFields, ResourceKind};
+use chrono::{DateTime, Utc};
+use hubuum_storage_core::HistoryLifecycleStorage;
 use serde_json::json;
+
+/// Sample the clock that timestamps this adapter's history mutations.
+pub(super) async fn history_observation_time(backend: &StorageHandle) -> DateTime<Utc> {
+    backend
+        .capture_history_lifecycle()
+        .await
+        .unwrap()
+        .observed_at()
+}
 
 pub(super) async fn create_named(
     backend: &StorageHandle,

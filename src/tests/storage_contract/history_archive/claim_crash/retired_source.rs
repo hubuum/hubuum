@@ -74,6 +74,20 @@ pub(super) async fn read_after_hot_removal(
         #[diesel(sql_type=sql_types::Jsonb)]
         record: serde_json::Value,
     }
+    let handoff: HistoryArchiveHandoffRecord = with_connection(admin, async |c| {
+        let record = sql_query("SELECT record FROM hubuum_control.history_archive_reconciled_handoffs WHERE publication_id=$1")
+            .bind::<sql_types::Uuid,_>(publication).get_result::<Record>(c).await?;
+        Ok::<_, PostgresStorageError>(serde_json::from_value(record.record).unwrap())
+    }).await.unwrap();
+    let (reference, intent_digest) = handoff.retained_artifact().unwrap();
+    let readback = FilesystemArtifactStore::open_existing(
+        fixture.root.canonicalize().unwrap().join("provider"),
+    )
+    .await
+    .unwrap()
+    .verify_retained_publication(&reference, intent_digest)
+    .await
+    .unwrap();
     with_transaction(admin, async |c| {
         let record = sql_query("SELECT record FROM hubuum_control.history_archive_reconciled_handoffs WHERE publication_id=$1 FOR SHARE")
             .bind::<sql_types::Uuid,_>(publication).get_result::<Record>(c).await?;
@@ -93,7 +107,7 @@ pub(super) async fn read_after_hot_removal(
         let candidate = HistoryExpiryCandidate::from_evidence(StorageIdentityHistoryKind::Collection, &serde_json::from_value(native.evidence).unwrap(),
             Some(HistoryRetentionAnchor::Closed(native.valid_to)), native.dependency).unwrap().unwrap();
         let selection = snapshot.select_warm_archive(&candidate, source.location.destination()).unwrap().expect("applied collection policy selects this closed source");
-        let projection = HistoryArchiveRetiredSource::from_primary(row, &handoff, catalog, &selection)?;
+        let projection = HistoryArchiveRetiredSource::from_primary(row, &handoff, &readback, catalog, &selection)?;
         let insert = "INSERT INTO hubuum_control.history_archive_retired_sources(resource_uuid,version_uuid,publication_id,material,history_id) SELECT $1,$2,$3,$4,history_id FROM public.collections_history WHERE logical_identity #>> '{subject,version}'=$2::text";
         let stage = |material| sql_query(insert)
             .bind::<sql_types::Uuid,_>(resource).bind::<sql_types::Uuid,_>(version)

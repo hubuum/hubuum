@@ -636,22 +636,23 @@ mod tests {
         HistoryArchiveExecutionOwner::from_admitted(parent, child, scope).unwrap()
     }
 
-    #[rstest::rstest]
-    #[case::original(None, true)]
-    #[case::historical_name(Some("/primary/authorization/name"), false)]
-    #[case::historical_id(Some("/primary/authorization/collection"), false)]
-    #[case::payload(Some("/primary/payload_digest"), false)]
-    #[case::closure(Some("/primary/valid_to"), false)]
-    #[case::restored_image(Some("/image"), false)]
-    #[case::other_publication(Some("/publication"), false)]
-    fn retired_source_rechecks_its_original_handoff(
-        #[case] change: Option<&str>,
-        #[case] readable: bool,
-    ) {
-        use crate::artifacts::{ArtifactIdentity, ArtifactReference, DestinationId};
+    struct RetirementFixture {
+        owner: HistoryArchiveExecutionOwner,
+        capture: crate::HistoryArchiveCapture,
+        handoff: crate::HistoryArchiveHandoffRecord,
+        catalog: crate::HistoryArchiveCatalog,
+        readback: crate::artifacts::ArtifactPublicationReceipt,
+        selection: crate::HistoryWarmArchiveSelection,
+    }
+
+    fn retirement_fixture() -> RetirementFixture {
+        use crate::artifacts::{
+            ArtifactIdentity, ArtifactLimits, ArtifactPublicationReceipt, DestinationId,
+            ManifestBuilder,
+        };
         use crate::{
             HistoryArchiveCatalog, HistoryArchiveDescriptor, HistoryArchiveHandoffRecord,
-            HistoryArchivePublicationManifest, HistoryArchiveRetiredSource, RuntimeIsolationDomain,
+            HistoryArchivePublicationManifest, RuntimeIsolationDomain,
         };
         use crate::{
             HistoryExpiryCandidate, HistoryExpiryTrigger, HistoryPolicyApplication,
@@ -728,24 +729,123 @@ mod tests {
             capture.captured_at(),
         )
         .unwrap();
-        let descriptor = HistoryArchiveDescriptor::new(
-            row,
-            vec![],
-            1,
-            ArtifactReference::from_catalog(location, [1; 32]),
-        )
+        let response = [8_u8; 32];
+        let commitment: [u8; 32] = Sha256::digest(response).into();
+        let intent = serde_json::to_vec(&json!({"protocol":2, "identity":location,
+            "filesystem":{"cleanup_commitment":commitment}}))
         .unwrap();
+        let intent_digest: [u8; 32] = Sha256::digest(&intent).into();
+        let bytes = b"original archive";
+        let mut builder = ManifestBuilder::new(location, ArtifactLimits::default());
+        builder.push(bytes).unwrap();
+        let mut stream = builder.finish().unwrap().verifier();
+        stream.push(bytes).unwrap();
+        let readback =
+            ArtifactPublicationReceipt::from_provider(intent, response, stream.finish().unwrap())
+                .unwrap();
+        let descriptor =
+            HistoryArchiveDescriptor::new(row, vec![], 1, readback.reference().clone()).unwrap();
         let catalog = HistoryArchiveCatalog::empty(row.identity().resource());
         let catalog = catalog
             .publish(catalog.generation(), vec![descriptor])
             .unwrap();
         let handoff: HistoryArchiveHandoffRecord = serde_json::from_value(json!({
-            "manifest":manifest, "generation":catalog.generation(), "verified_digest":vec![1;32],
-            "intent_digest":vec![2;32],"live_producer":manifest.producer_id(),
+            "manifest":manifest, "generation":catalog.generation(), "verified_digest":readback.reference().manifest_digest(),
+            "intent_digest":intent_digest,"live_producer":manifest.producer_id(),
             "isolation":RuntimeIsolationDomain::new(Uuid::new_v4(),1,1).unwrap(), "reconciled_at":capture.captured_at()
         })).unwrap();
-        let source =
-            HistoryArchiveRetiredSource::from_primary(row, &handoff, &catalog, &selection).unwrap();
+        RetirementFixture {
+            owner,
+            capture,
+            handoff,
+            catalog,
+            readback,
+            selection,
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::intent("intent_digest")]
+    #[case::verified_stream("verified_digest")]
+    fn retirement_rejects_readback_from_a_different_handoff(#[case] field: &str) {
+        use crate::{HistoryArchiveHandoffRecord, HistoryArchiveRetiredSource};
+        let fixture = retirement_fixture();
+        let mut wire = serde_json::to_value(&fixture.handoff).unwrap();
+        wire[field] = serde_json::json!(vec![27; 32]);
+        let changed: HistoryArchiveHandoffRecord = serde_json::from_value(wire).unwrap();
+        let result = HistoryArchiveRetiredSource::from_primary(
+            fixture.capture.hot().unwrap(),
+            &changed,
+            &fixture.readback,
+            &fixture.catalog,
+            &fixture.selection,
+        );
+        assert!(matches!(result, Err(error) if error.kind() == crate::StorageErrorKind::Conflict));
+    }
+
+    #[rstest::rstest]
+    #[case::before_cutoff(1, true)]
+    #[case::at_cutoff(0, false)]
+    #[case::past_cutoff(-1, false)]
+    fn retirement_keeps_the_original_assignments_policy_cutoff(
+        #[case] seconds: i64,
+        #[case] eligible: bool,
+    ) {
+        use crate::{HistoryExpiryOrigin, HistoryWarmArchiveTask};
+        let fixture = retirement_fixture();
+        let selection = &fixture.selection;
+        let task = HistoryWarmArchiveTask::new(
+            selection,
+            HistoryExpiryOrigin::Manual {
+                principal: fixture.capture.principal(),
+            },
+        )
+        .unwrap();
+        let cutoff = selection.observed_at() + chrono::Duration::seconds(seconds);
+        let mut wire = serde_json::to_value(task).unwrap();
+        wire["selected_at"] =
+            serde_json::json!(selection.observed_at() - chrono::Duration::seconds(2));
+        wire["recheck_at"] = serde_json::json!(cutoff);
+        let stored: HistoryWarmArchiveTask = serde_json::from_value(wire).unwrap();
+        let effective = stored.retirement_cutoff(selection);
+        if eligible {
+            assert_eq!(effective.unwrap(), Some(cutoff));
+        } else {
+            assert_eq!(
+                effective.unwrap_err().kind(),
+                crate::StorageErrorKind::Conflict
+            );
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::original(None, true)]
+    #[case::historical_name(Some("/primary/authorization/name"), false)]
+    #[case::historical_id(Some("/primary/authorization/collection"), false)]
+    #[case::payload(Some("/primary/payload_digest"), false)]
+    #[case::closure(Some("/primary/valid_to"), false)]
+    #[case::restored_image(Some("/image"), false)]
+    #[case::other_publication(Some("/publication"), false)]
+    fn retired_source_rechecks_its_original_handoff(
+        #[case] change: Option<&str>,
+        #[case] readable: bool,
+    ) {
+        use crate::HistoryArchiveRetiredSource;
+        use serde_json::json;
+        let RetirementFixture {
+            owner,
+            capture,
+            handoff,
+            catalog,
+            readback,
+            selection,
+        } = retirement_fixture();
+        let permit = owner.permit();
+        let row = capture.hot().unwrap();
+        let source = HistoryArchiveRetiredSource::from_primary(
+            row, &handoff, &readback, &catalog, &selection,
+        )
+        .unwrap();
         let mut persisted = json!(source);
         if let Some(path) = change {
             let value = match path {

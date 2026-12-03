@@ -22,6 +22,7 @@ impl HistoryArchiveRetiredSource {
     pub fn from_primary(
         row: &HistoryArchiveRow,
         handoff: &HistoryArchiveHandoffRecord,
+        evidence: &crate::artifacts::ArtifactPublicationReceipt,
         catalog: &HistoryArchiveCatalog,
         selection: &HistoryWarmArchiveSelection,
     ) -> Result<Self, StorageError> {
@@ -32,16 +33,19 @@ impl HistoryArchiveRetiredSource {
             row.collection().name(),
         )?;
         manifest.verify_source(row, &facts)?;
-        let descriptor = handoff.source_receipt()?.retained_descriptor(catalog)?;
+        let descriptor = handoff
+            .source_after_readback(evidence)?
+            .retained_descriptor(catalog)?;
         let primary =
             VerifiedPrimary::from_observation(row, descriptor, &facts).ok_or_else(|| {
                 StorageError::conflict("Archive retirement source differs from its catalog")
             })?;
         let policy = selection.sample();
-        if manifest
-            .movement_policy()
-            .is_some_and(|original| original != policy.policy())
-            || selection.fence() != manifest.original_history()
+        let recheck_at = match manifest.movement_task() {
+            Some((_, _, assignment)) => assignment.retirement_cutoff(selection)?,
+            None => selection.recheck_at(),
+        };
+        if selection.fence() != manifest.original_history()
             || policy.target() != row.identity()
             || Some(policy.closed_at()) != row.valid_to()
             || policy.destination() != manifest.location().destination()
@@ -56,7 +60,7 @@ impl HistoryArchiveRetiredSource {
             policy: policy.policy().clone(),
             catalog_generation: catalog.generation(),
             selected_at: selection.observed_at(),
-            recheck_at: selection.recheck_at(),
+            recheck_at,
             primary,
         })
     }

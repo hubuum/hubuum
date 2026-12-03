@@ -821,6 +821,15 @@ closure obligations. Both adapters reject stale application images, maintenance,
 unknown scopes and unavailable admission capacity. Production workers remain
 gated until restore and resource qualification is complete.
 
+Warm archive runs share this admission budget.
+`HistoryLifecycleStorage::submit_history_warm_archive_task` rechecks the closed
+version, original policy and destination under the admission lock. Repeated
+manual and scheduled submissions share the active task and its original initiator.
+`HistoryLifecycleStorage::discover_history_warm_archive_tasks` advances a
+bounded cursor for the destination under the calling runtime's history
+publication. Discovery reserves no capacity. A later pass revisits eligible
+versions when capacity becomes available.
+
 ### Complete logical-size pressure observation
 
 `HistoryLifecycleStorage::observe_history_size` is a context-free workflow write

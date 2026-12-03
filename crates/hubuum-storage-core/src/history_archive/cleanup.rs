@@ -334,6 +334,26 @@ impl HistoryArchiveHandoffRecord {
             .source_receipt(self.generation, self.verified_digest))
     }
 
+    /// Coordinates for read-only verification after the original capture and claim are released.
+    pub fn retained_artifact(&self) -> Result<(ArtifactReference, [u8; 32]), StorageError> {
+        Ok((self.source_receipt()?.location, self.intent_digest))
+    }
+
+    pub(super) fn source_after_readback(
+        &self,
+        evidence: &crate::artifacts::ArtifactPublicationReceipt,
+    ) -> Result<HistoryArchiveSourceReceipt, StorageError> {
+        let receipt = self.source_receipt()?;
+        if receipt.location != *evidence.reference()
+            || self.intent_digest != <[u8; 32]>::from(Sha256::digest(evidence.encoded_intent()))
+        {
+            return Err(StorageError::conflict(
+                "Retirement requires readback of the original published archive",
+            ));
+        }
+        Ok(receipt)
+    }
+
     pub(super) fn audit(
         &self,
         target: StorageRecordIdentity,

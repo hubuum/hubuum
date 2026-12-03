@@ -238,6 +238,29 @@ async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageHandle) {
         .unwrap();
     let application = source.storage.admit_application_work().await.unwrap();
     let scope = StorageExecutionScope::default().with_application_access(application);
+    let scheduled = source
+        .storage
+        .run_in_scope(
+            scope.clone(),
+            crate::tasks::history::run(&source.storage, async {
+                for _ in 0..32 {
+                    let candidates = source
+                        .storage
+                        .discover_history_warm_archive_tasks(source.location.destination())
+                        .await?;
+                    assert!(candidates.len() <= HistoryWarmArchiveSubmission::SCAN_ROWS);
+                    if let Some(request) = candidates
+                        .into_iter()
+                        .find(|request| request.target() == target)
+                    {
+                        return Ok(request);
+                    }
+                }
+                panic!("Scheduled discovery missed the closed fixture version");
+            }),
+        )
+        .await
+        .unwrap();
     let id = submit_over_http(context.clone(), target, &user.raw_token).await;
     let task = runtime.get_task_access(id).await.unwrap().into_parts().0;
     let assignment = HistoryWarmArchiveTask::decode(task.request_payload().unwrap())
@@ -252,12 +275,6 @@ async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageHandle) {
         .iter()
         .find(|p| HistoryPolicyReference::from(*p) == *selected.sample().policy())
         .unwrap();
-    let scheduled = HistoryWarmArchiveSubmission::scheduled(
-        target,
-        source.location.destination(),
-        policy_record,
-    )
-    .unwrap();
     let coalesced = source
         .storage
         .run_in_scope(

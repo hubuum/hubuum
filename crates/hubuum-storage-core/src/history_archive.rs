@@ -670,7 +670,7 @@ pub struct HistoryArchiveCaptureRequest {
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
-    available_until: DateTime<Utc>,
+    available_until: Option<DateTime<Utc>>,
     retained_read: bool,
     reviewed_source: Option<(CollectionId, task::ReviewedArchiveSource)>,
     movement: Option<movement::WarmCaptureRequest>,
@@ -682,15 +682,31 @@ impl HistoryArchiveCaptureRequest {
         generation: HistoryArchiveCatalogGeneration,
         available_until: DateTime<Utc>,
     ) -> Self {
+        let mut request = Self::with_default_lifetime(principal, selection, generation);
+        request.available_until = Some(available_until);
+        request
+    }
+
+    /// Start the 48-hour source window at the adapter's first capture timestamp.
+    pub const fn with_default_lifetime(
+        principal: PrincipalIdentity,
+        selection: HistoryArchiveSelection,
+        generation: HistoryArchiveCatalogGeneration,
+    ) -> Self {
         Self {
             principal,
             selection,
             generation,
-            available_until,
+            available_until: None,
             retained_read: false,
             reviewed_source: None,
             movement: None,
         }
+    }
+
+    fn deadline_at(&self, captured_at: DateTime<Utc>) -> DateTime<Utc> {
+        self.available_until
+            .unwrap_or_else(|| captured_at + Duration::hours(48))
     }
     /// A retained query can reconstruct an already verified closed primary from
     /// its pinned segment. Publication and other callers still retain full rows.
@@ -788,7 +804,7 @@ impl HistoryArchiveBudgetEvidence {
         if self.principal != request.principal
             || self.selection != request.selection
             || self.generation != request.generation
-            || self.available_until != request.available_until
+            || self.available_until != request.deadline_at(self.captured_at)
             || self.fence != permit.fence()
             || permit
                 .owner()
@@ -969,7 +985,8 @@ impl HistoryArchiveCapture {
                 "History catalog changed before capture",
             ));
         }
-        if request.available_until <= now || request.available_until > now + Duration::hours(48) {
+        let available_until = request.deadline_at(now);
+        if available_until <= now || available_until > now + Duration::hours(48) {
             return Err(invalid(
                 "Archive result lifetime must be positive and at most 48 hours",
             ));
@@ -1152,7 +1169,7 @@ impl HistoryArchiveCapture {
             fence: permit.fence(),
             runtime: owner.id(),
             captured_at: now,
-            available_until: request.available_until,
+            available_until,
             hot,
             authorization,
             archive,

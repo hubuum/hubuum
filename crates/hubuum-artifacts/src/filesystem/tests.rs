@@ -1789,6 +1789,7 @@ async fn cancel_unstarted_partial_marker_excludes_create_and_reaping() {
 #[case::corrupt("corrupt", false)]
 #[case::unexpected_block("extra", false)]
 #[case::different_digest("digest", false)]
+#[case::other_owner("owner", false)]
 #[tokio::test]
 async fn published_readback_requires_the_original_complete_stream(
     #[case] scenario: &str,
@@ -1830,10 +1831,14 @@ async fn published_readback_requires_the_original_complete_stream(
         "digest" => reference = ArtifactReference::from_catalog(intent.identity().clone(), [9; 32]),
         _ => {}
     }
+    let mut commitment = Sha256::digest(intent.encode().unwrap()).into();
+    if scenario == "owner" {
+        commitment = [9; 32];
+    }
     let proof = fixture
         .reopen()
         .await
-        .verify_owned_publication(&intent, &reference)
+        .verify_retained_publication(&reference, commitment)
         .await;
     assert_eq!(proof.is_ok(), valid);
     if let Ok(proof) = proof {

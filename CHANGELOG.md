@@ -515,6 +515,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   collection version against the captured source before releasing the claim.
   Update callers of `HistoryArchiveRetainedHandoff::after_readback` to supply
   the decoded identity, interval, dependencies, and raw payload as a `HistoryArchiveFrame`.
+  Source retirement also requires a fresh `ArtifactPublicationReceipt` in
+  `HistoryArchiveRetiredSource::from_primary`. A replacement process can
+  obtain it from the original filesystem using the settled handoff's reference
+  and intent digest.
 
 - Archive erasure planning now observes all selected versions in one storage
   snapshot, including when a publisher relocates a version during the scan.
@@ -739,6 +743,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [0.7 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-06-to-07).
 
 ### Fixed
+
+- Archive query admission now measures its default 48-hour source window from
+  the storage capture timestamp. A difference between the API and database
+  clocks could previously reject a valid submission.
 
 - Filesystem archive transfers keep their original claim if another catalogued
   version overlaps the version being handed off. Live retries and offline

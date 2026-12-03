@@ -1,4 +1,3 @@
-use chrono::{Duration, Utc};
 use hubuum_domain::{TaskId, TaskIdentity, TokenId};
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReceiptReview, HistoryArchiveRetrievalAccess,
@@ -106,7 +105,7 @@ impl ArchiveTaskSubmission {
                         return Ok(task);
                     }
                     let catalog = storage.history_archive_catalog(resource, permit).await?;
-                    let request = HistoryArchiveCaptureRequest::new(
+                    let request = HistoryArchiveCaptureRequest::with_default_lifetime(
                         actor,
                         HistoryArchiveSelection::new(
                             StorageBackupHistorySection::CollectionHistory,
@@ -114,7 +113,6 @@ impl ArchiveTaskSubmission {
                             self.query.point().clone(),
                         ),
                         catalog.generation(),
-                        Utc::now() + Duration::hours(48),
                     );
                     let review = storage.review_history_archive_task(request, permit).await?;
                     authorize(

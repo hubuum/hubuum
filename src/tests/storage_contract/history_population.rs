@@ -206,7 +206,7 @@ async fn every_backend_population_filters_only_effective_versions(
                 .build(),
         )
         .await;
-        let at = Utc::now();
+        let at = history_observation_time(&backend).await;
         let (rows, total) = backend
             .list_class_objects_as_of(query(fixture.class.id(), at, &format!("limit=10&{filter}")))
             .await
@@ -235,7 +235,7 @@ async fn every_backend_population_pages_effective_versions(
             vec![json!({}); 5],
         )
         .await;
-        let at = Utc::now();
+        let at = history_observation_time(&backend).await;
         let mut query = query(
             fixture.class.id(),
             at,
@@ -310,7 +310,7 @@ async fn population_external_policy_checks_both_object_shapes(#[case] allowed_na
         let mut fixture =
             create_backend_object_fixture(&backend, &prefix("population_policy"), vec![]).await;
         let object = create_named(&backend, &fixture, "old").await;
-        let at = Utc::now();
+        let at = history_observation_time(&backend).await;
         fixture.objects.push(
             update(
                 &backend,
@@ -362,7 +362,7 @@ async fn population_api_binds_continuation_to_selection(#[case] change: &str) {
         .await;
         let user = owner_user(&backend, &fixture).await;
         let other = owner_user(&backend, &fixture).await;
-        let at = Utc::now();
+        let at = history_observation_time(&backend).await;
         let app = test::init_service(
             App::new()
                 .app_data(Data::new(AppContext::new(
@@ -444,7 +444,7 @@ async fn population_api_returns_matching_class_context(#[case] before_history: b
         let at = if before_history {
             DateTime::from_timestamp(0, 0).unwrap()
         } else {
-            Utc::now()
+            history_observation_time(&backend).await
         };
         let class = backend
             .class_store()
@@ -524,7 +524,7 @@ async fn population_service_preserves_deleted_resource_policy(
             create_backend_object_fixture(&backend, &prefix("population_deleted_policy"), vec![])
                 .await;
         let object = create_named(&backend, &fixture, "deleted").await;
-        let at = Utc::now();
+        let at = history_observation_time(&backend).await;
         delete(&backend, object.id()).await;
         let user = owner_user(&backend, &fixture).await;
         let principal = backend
@@ -617,7 +617,7 @@ async fn population_api_requires_both_class_shapes(#[case] allowed_name: &str) {
     for backend in available_backends() {
         let fixture =
             create_backend_object_fixture(&backend, &prefix("population_class_auth"), vec![]).await;
-        let at = Utc::now();
+        let at = history_observation_time(&backend).await;
         let class = backend
             .class_store()
             .resolve_class(StorageClassSelector::Id(fixture.class.id()))

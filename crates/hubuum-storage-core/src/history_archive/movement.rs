@@ -157,6 +157,20 @@ impl HistoryWarmArchiveTask {
         }
     }
 
+    /// A later review may shorten the original authorization window.
+    pub(super) fn retirement_cutoff(
+        &self,
+        current: &HistoryWarmArchiveSelection,
+    ) -> Result<Option<DateTime<Utc>>, StorageError> {
+        self.validate_selection(current)?;
+        Ok(self
+            .0
+            .recheck_at
+            .into_iter()
+            .chain(current.recheck_at())
+            .min())
+    }
+
     pub fn validate_selection(
         &self,
         current: &HistoryWarmArchiveSelection,
@@ -369,7 +383,10 @@ impl HistoryArchiveCaptureRequest {
             ));
         }
         if let Some(cutoff) = selected.recheck_at() {
-            self.available_until = self.available_until.min(cutoff);
+            self.available_until = Some(
+                self.available_until
+                    .map_or(cutoff, |original| original.min(cutoff)),
+            );
         }
         request.reviewed_at = Some(selected.observed_at());
         Ok(())

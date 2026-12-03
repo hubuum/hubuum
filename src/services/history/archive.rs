@@ -356,7 +356,7 @@ async fn authorize_retained_source<S: AuthzSubject + ?Sized>(
     let actor = principal(context, subject).await?;
     let resource = collection_resource(&storage, scope.collection()).await?;
     let catalog = storage.history_archive_catalog(resource, permit).await?;
-    let request = HistoryArchiveCaptureRequest::new(
+    let request = HistoryArchiveCaptureRequest::with_default_lifetime(
         actor,
         HistoryArchiveSelection::new(
             StorageBackupHistorySection::CollectionHistory,
@@ -364,7 +364,6 @@ async fn authorize_retained_source<S: AuthzSubject + ?Sized>(
             scope.point(),
         ),
         catalog.generation(),
-        Utc::now() + chrono::Duration::hours(48),
     );
     let review = || storage.review_history_archive_task(request.clone(), permit);
     let original = review().await?;
