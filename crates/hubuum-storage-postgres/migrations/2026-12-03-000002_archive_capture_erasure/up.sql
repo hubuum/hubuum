@@ -8,8 +8,7 @@ CREATE INDEX history_archive_capture_authorization_version ON hubuum_control.his
     INCLUDE (id)
     WHERE material #>> '{authorization,identity,version}' IS NOT NULL; -- hubuum-compat: bounded-transactional-index
 
--- Match restored archive references by UUID on the same capped capture table.
-DROP INDEX hubuum_control.history_archive_capture_version;
-CREATE INDEX history_archive_capture_version ON hubuum_control.history_archive_captures
+-- Older readers use the text index until every binary has been upgraded.
+CREATE INDEX history_archive_capture_uuid_version ON hubuum_control.history_archive_captures
     (((material #>> '{archive,identity,resource}')::uuid), ((material #>> '{archive,identity,version}')::uuid))
     WHERE material #>> '{archive,identity,version}' IS NOT NULL; -- hubuum-compat: bounded-transactional-index
