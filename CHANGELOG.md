@@ -23,6 +23,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `--retire-archive-segment` removes up to 16 blocks per invocation and records
   the original issuer's verified removal receipt. The authorized erasure
   receipt retains the archive review fingerprint and original descriptor count.
+  New mixed-segment decisions on a registered filesystem reserve one owned
+  replacement in the independent checkpoint. Retries publish and verify the
+  same surviving frames and report their count.
   Segments awaiting a survivor handoff or publication-owner evidence report
   as blocked. Offline retries reclaim expired source inputs for the selected
   copy in bounded batches before retiring its bytes. Other managed copies

@@ -1,0 +1,191 @@
+use super::*;
+use crate::config::artifacts::HistoryArchiveFilesystem;
+use crate::services::history::segments::RetainedHistorySegment;
+use crate::tests::storage_contract::history_archive::filesystem::ArchiveRoot;
+use hubuum_artifacts::{
+    ArtifactCreationIntent, ArtifactStore, FilesystemArtifactStore, OwnedArtifactPhase,
+    OwnedArtifactResolution, OwnedArtifactStore,
+};
+use hubuum_budget::ByteLimit;
+
+pub(super) struct SurvivorFixture {
+    root: ArchiveRoot,
+    destination: Destination,
+    rows: [HistoryArchiveRow; 2],
+    original: ArtifactReference,
+}
+
+impl SurvivorFixture {
+    pub(super) async fn publish(runtime: StorageHandle) -> Self {
+        let mut ctx = TestContext::start(runtime).await;
+        let rows = [ctx.closed().await, ctx.closed().await];
+        let root = ArchiveRoot::create();
+        let store = FilesystemArtifactStore::open(&root.0).await.unwrap();
+        let destination =
+            Destination::new(DestinationId::generate(), prefix("erasure-survivors")).unwrap();
+        let (original, _) = publish_shared_segment_to(&ctx, &rows, &store, &destination).await;
+        ctx.settle_direct_work().await;
+        ctx.storage
+            .unregister_runtime(ctx.registration.take().unwrap())
+            .await
+            .unwrap();
+        Self {
+            root,
+            destination,
+            rows,
+            original,
+        }
+    }
+
+    pub(super) async fn verify_after_restart(
+        &self,
+        operator: &StorageHandle,
+        repository: &Fixture,
+    ) {
+        let selected = self.rows[0].identity();
+        let survivor = self.rows[1].identity();
+        let config = |root: &ArchiveRoot| -> HistoryArchiveFilesystem {
+            format!(
+                "{}={}",
+                String::from(self.destination.id()),
+                root.0.display()
+            )
+            .parse()
+            .unwrap()
+        };
+        let original_fs = config(&self.root);
+        let before = status(
+            operator,
+            &repository.directory,
+            &repository.key,
+            Some(ArchiveCopyReview::Single(selected)),
+        )
+        .await
+        .unwrap();
+        let review: ArchiveRewriteFingerprint = serde_json::from_value(
+            serde_json::to_value(before).unwrap()["archive_rewrite_fingerprint"].clone(),
+        )
+        .unwrap();
+        let intent = uuid::Uuid::new_v4();
+        let apply = async |retire_copy, filesystem: HistoryArchiveFilesystem| {
+            withdraw_archive_catalogs(
+                operator,
+                &repository.directory,
+                &repository.key,
+                ArchiveWithdrawalOptions {
+                    intent,
+                    retire_copy,
+                    targets: HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
+                    review: review.clone(),
+                    max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
+                    filesystem: Some(filesystem),
+                },
+            )
+            .await
+        };
+        let first = serde_json::to_value(apply(None, original_fs.clone()).await.unwrap()).unwrap();
+        let copy = serde_json::from_value(first["archive_segments"][0]["copy"].clone()).unwrap();
+        let protected = operator.read_deletion_control().await.unwrap();
+        let plan = protected.archive_erasure(intent).unwrap().copies()[&copy]
+            .survivor_attempt()
+            .unwrap();
+        let provider_intent = ArtifactCreationIntent::decode(plan.encoded()).unwrap();
+        let provider = FilesystemArtifactStore::open_existing(&self.root.0)
+            .await
+            .unwrap();
+        assert!(matches!(
+            provider.resolve_owned(&provider_intent).await.unwrap(),
+            OwnedArtifactResolution::Pending
+        ));
+        let wrong_root = ArchiveRoot::create();
+        let other = FilesystemArtifactStore::open(&wrong_root.0).await.unwrap();
+        other.register_destination(&self.destination).await.unwrap();
+        assert!(apply(Some(copy), config(&wrong_root)).await.is_err());
+
+        let first =
+            serde_json::to_value(apply(Some(copy), original_fs.clone()).await.unwrap()).unwrap();
+        assert_eq!(first["retirement_step"]["verified_surviving_frames"], 1);
+        assert_eq!(first["retirement_step"]["physical_absence_verified"], false);
+        let OwnedArtifactResolution::Established {
+            phase: OwnedArtifactPhase::Published(reference),
+            ..
+        } = provider.resolve_owned(&provider_intent).await.unwrap()
+        else {
+            panic!("Missing protected replacement")
+        };
+        let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
+        let output = RetainedHistorySegment::open(&provider, &reference, &mut budget)
+            .await
+            .unwrap();
+        assert!(
+            output
+                .exact(
+                    &provider,
+                    selected.resource(),
+                    selected.version(),
+                    &mut budget
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            output
+                .exact(
+                    &provider,
+                    survivor.resource(),
+                    survivor.version(),
+                    &mut budget
+                )
+                .await
+                .unwrap()
+                .unwrap()
+                .payload(),
+            self.rows[1].payload()
+        );
+        let published = operator.read_deletion_control().await.unwrap();
+        assert!(published.covers(&protected));
+        assert!(!protected.covers(&published));
+        assert_eq!(
+            published.intents()[&intent]
+                .survivor_publication(copy)
+                .unwrap()
+                .reference(),
+            &reference
+        );
+        let retry = serde_json::to_value(apply(Some(copy), original_fs).await.unwrap()).unwrap();
+        assert_eq!(first["retirement_step"], retry["retirement_step"]);
+        assert_eq!(operator.read_deletion_control().await.unwrap(), published);
+        // A new erasure must include the reserved physical copy even while the
+        // surviving catalog descriptor still points at the original file.
+        let later = status(
+            operator,
+            &repository.directory,
+            &repository.key,
+            Some(ArchiveCopyReview::Single(survivor)),
+        )
+        .await
+        .unwrap();
+        let later_review = serde_json::from_value(
+            serde_json::to_value(later).unwrap()["archive_rewrite_fingerprint"].clone(),
+        )
+        .unwrap();
+        let outcome = withdraw_archive_catalogs(
+            operator,
+            &repository.directory,
+            &repository.key,
+            ArchiveWithdrawalOptions {
+                intent: uuid::Uuid::new_v4(),
+                retire_copy: None,
+                targets: HistoryArchiveRewriteTargets::try_new([survivor]).unwrap(),
+                review: later_review,
+                max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
+                filesystem: Some(config(&self.root)),
+            },
+        )
+        .await;
+        assert!(outcome.is_err_and(|e| e.to_string().contains("prior survivor replacement")));
+        assert_eq!(operator.read_deletion_control().await.unwrap(), published);
+        assert!(provider.published_manifest(&self.original).await.is_ok());
+    }
+}

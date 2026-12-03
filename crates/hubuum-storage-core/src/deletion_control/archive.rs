@@ -1,6 +1,7 @@
 //! Exact archive versions and their managed physical copies retained by an erasure decision.
 use super::*;
 mod retirement;
+mod survivor;
 use crate::artifacts::{ArtifactIdentity, ArtifactReference};
 use crate::{
     ArchiveRewriteFingerprint, HistoryArchiveCatalog, HistoryArchiveCatalogUpdate,
@@ -10,6 +11,10 @@ use crate::{
 pub(super) use retirement::validate_archive_retirements;
 pub use retirement::*;
 use std::{collections::btree_map::Entry, num::NonZeroUsize};
+pub(super) use survivor::validate_survivor_publications;
+pub use survivor::{
+    ArchiveSurvivorAttempt, ArchiveSurvivorPublication, ArchiveSurvivorRestrictions,
+};
 
 /// Once recorded, the scope survives a primary restore. The keys in `copies` are
 /// receipt identities, independent of provider object names and subject versions.
@@ -29,12 +34,15 @@ pub struct ArchiveSegmentObligation {
     physical_frames: NonZeroUsize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     creation_intent_digest: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    survivor_attempt: Option<ArchiveSurvivorAttempt>,
 }
 
 /// Frame counts obtained by reading every immutable source in one reviewed selection.
 pub struct ArchiveErasureInspection {
     review: ArchiveRewriteFingerprint,
     frames: BTreeMap<ArtifactReference, NonZeroUsize>,
+    survivor_attempts: BTreeMap<ArtifactReference, ArchiveSurvivorAttempt>,
 }
 
 impl ArchiveErasureInspection {
@@ -51,7 +59,29 @@ impl ArchiveErasureInspection {
                 "Inspected archive segments exceed the source or frame limit",
             ));
         }
-        Ok(Self { review, frames })
+        Ok(Self {
+            review,
+            frames,
+            survivor_attempts: BTreeMap::new(),
+        })
+    }
+
+    pub fn with_survivor_attempt(
+        mut self,
+        source: &ArtifactReference,
+        attempt: ArchiveSurvivorAttempt,
+    ) -> Result<Self, StorageError> {
+        if !self.frames.contains_key(source)
+            || self
+                .survivor_attempts
+                .insert(source.clone(), attempt)
+                .is_some()
+        {
+            return Err(StorageError::conflict(
+                "Survivor attempt must name a distinct inspected source",
+            ));
+        }
+        Ok(self)
     }
 
     pub fn fingerprint(&self) -> &ArchiveRewriteFingerprint {
@@ -81,6 +111,7 @@ impl TryFrom<ArchiveDecisionInput> for ArchiveErasureDecision {
             ));
         }
         let mut physical = BTreeSet::new();
+        let mut replacements = BTreeSet::new();
         let mut frames = 0;
         for (id, copy) in &input.copies {
             if id.is_nil()
@@ -106,12 +137,23 @@ impl TryFrom<ArchiveDecisionInput> for ArchiveErasureDecision {
             {
                 return Err(invalid("A protected archive segment cannot span resources"));
             }
+            if let Some(attempt) = &copy.survivor_attempt {
+                attempt.validate(copy, &targets)?;
+                if !replacements.insert(attempt.replacement()) {
+                    return Err(invalid("Multiple archive sources share a survivor attempt"));
+                }
+            }
             frames += copy.versions.len();
             if frames > HistoryExpiryManifest::MAX_MEMBERS {
                 return Err(invalid(
                     "Protected archive selection exceeds its frame budget",
                 ));
             }
+        }
+        if replacements.iter().any(|id| physical.contains(*id)) {
+            return Err(invalid(
+                "Survivor replacement aliases a reviewed archive source",
+            ));
         }
         if input.copies.is_empty() {
             return Err(invalid(
@@ -151,6 +193,7 @@ impl ArchiveErasureDecision {
                         location: location.clone(),
                         versions: BTreeSet::new(),
                         creation_intent_digest: None,
+                        survivor_attempt: inspected.survivor_attempts.remove(location),
                         physical_frames: inspected.frames.remove(location).ok_or_else(|| {
                             StorageError::conflict(
                                 "A protected archive source lacks a physical frame inspection",
@@ -302,6 +345,10 @@ impl ArchiveSegmentObligation {
 
     pub fn creation_intent_digest(&self) -> Option<[u8; 32]> {
         self.creation_intent_digest
+    }
+
+    pub fn survivor_attempt(&self) -> Option<&ArchiveSurvivorAttempt> {
+        self.survivor_attempt.as_ref()
     }
 
     pub fn surviving_frames(&self) -> usize {

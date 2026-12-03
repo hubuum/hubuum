@@ -74,6 +74,8 @@ pub struct DeletionIntent {
     catalog_withdrawal: Option<ArchiveCatalogWithdrawalReceipt>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     archive_retirements: BTreeMap<Uuid, ArchiveSegmentRetirement>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    survivor_publications: BTreeMap<Uuid, ArchiveSurvivorPublication>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +96,8 @@ struct IntentInput {
     catalog_withdrawal: Option<ArchiveCatalogWithdrawalReceipt>,
     #[serde(default)]
     archive_retirements: BTreeMap<Uuid, ArchiveSegmentRetirement>,
+    #[serde(default)]
+    survivor_publications: BTreeMap<Uuid, ArchiveSurvivorPublication>,
 }
 
 impl TryFrom<IntentInput> for DeletionIntent {
@@ -129,6 +133,7 @@ impl TryFrom<IntentInput> for DeletionIntent {
             ));
         }
         validate_archive_retirements(&value)?;
+        validate_survivor_publications(&value)?;
         for (copy, binding) in &value.bindings {
             if !value.copies.contains_key(copy)
                 || value.subject
@@ -188,6 +193,7 @@ impl TryFrom<IntentInput> for DeletionIntent {
             audit: value.audit,
             catalog_withdrawal: value.catalog_withdrawal,
             archive_retirements: value.archive_retirements,
+            survivor_publications: value.survivor_publications,
         })
     }
 }
@@ -272,6 +278,10 @@ impl TryFrom<ControlInput> for DeletionControlState {
         for (id, intent) in &value.intents {
             if id.is_nil()
                 || intent.generation > value.revision
+                || intent
+                    .survivor_publications
+                    .values()
+                    .any(|r| r.revision() > value.revision)
                 || intent
                     .archive_retirements
                     .values()
@@ -437,7 +447,8 @@ impl DeletionControlState {
             ));
         }
         let mut next = self.successor()?;
-        if matches!(subject, DeletionSubject::ArchiveCatalog { .. }) {
+        if let DeletionSubject::ArchiveCatalog { decision } = &subject {
+            decision.account_for_prior_replacements(self.intents.values())?;
             next.format = next.format.max(4);
         }
         next.intents.insert(
@@ -452,6 +463,7 @@ impl DeletionControlState {
                 audit: None,
                 catalog_withdrawal: None,
                 archive_retirements: BTreeMap::new(),
+                survivor_publications: BTreeMap::new(),
             },
         );
         Ok(DeletionControlChange {
@@ -544,6 +556,10 @@ impl DeletionControlState {
                         && current.generation == old.generation
                         && current.copies.keys().eq(old.copies.keys())
                         && current.bindings == old.bindings
+                        && old
+                            .survivor_publications
+                            .iter()
+                            .all(|(id, old)| current.survivor_publications.get(id) == Some(old))
                         && old.archive_retirements.iter().all(|(id, required)| {
                             current
                                 .archive_retirements

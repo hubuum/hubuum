@@ -1,4 +1,9 @@
 //! Offline withdrawal of selected archive descriptors and issuer-verified filesystem removal.
+#[cfg(unix)]
+mod survivors;
+#[cfg(unix)]
+use survivors::publish_survivors;
+
 use std::{num::NonZeroUsize, path::Path};
 
 use hubuum_storage_core::{
@@ -58,6 +63,8 @@ struct RetirementStep {
     copy: Uuid,
     physical_absence_verified: bool,
     expired_source_inputs_reclaimed: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_surviving_frames: Option<usize>,
 }
 
 pub(crate) async fn withdraw_archive_catalogs(
@@ -96,6 +103,7 @@ pub(crate) async fn withdraw_archive_catalogs(
             &options.review,
             options.max_read_bytes,
             options.filesystem.as_ref(),
+            Some(options.intent),
         )
         .await?;
         storage
@@ -140,8 +148,15 @@ pub(crate) async fn withdraw_archive_catalogs(
         let filesystem = options.filesystem.as_ref().ok_or_else(|| {
             unavailable("Select the registered archive filesystem for physical retirement")
         })?;
-        let (session, step) =
-            retire_copy(&storage, session, options.intent, copy, filesystem).await?;
+        let (session, step) = retire_copy(
+            &storage,
+            session,
+            options.intent,
+            copy,
+            filesystem,
+            options.max_read_bytes,
+        )
+        .await?;
         (session, Some(step))
     } else {
         (session, None)
@@ -185,6 +200,7 @@ async fn retire_copy(
     intent: Uuid,
     copy: Uuid,
     filesystem: &HistoryArchiveFilesystem,
+    max_read_bytes: NonZeroUsize,
 ) -> Result<(CheckpointSession, RetirementStep), ApiError> {
     use chrono::Utc;
     use hubuum_storage_core::{ArchiveSegmentRetirementOutcome, ArchiveSegmentRetirementRequest};
@@ -195,6 +211,37 @@ async fn retire_copy(
         .copies()
         .get(&copy)
         .ok_or_else(|| ApiError::Conflict("Unknown physical archive copy".into()))?;
+    if let Some(attempt) = source.survivor_attempt() {
+        let receipt = publish_survivors(
+            filesystem,
+            expected,
+            source,
+            intent,
+            attempt,
+            max_read_bytes,
+        )
+        .await?;
+        let frames = source.surviving_frames();
+        let checkpoint =
+            DeletionCheckpointIdentity::new(session.checkpoint().identity().to_owned())
+                .map_err(super::invalid_control)?;
+        let change =
+            expected.record_archive_survivor_publication(intent, copy, &receipt, checkpoint)?;
+        let published = change.next().clone();
+        if change.previous() != &published {
+            storage.commit_deletion_control(change).await?;
+        }
+        let session = publish_archive_state(storage, session, &published).await?;
+        return Ok((
+            session,
+            RetirementStep {
+                copy,
+                physical_absence_verified: false,
+                expired_source_inputs_reclaimed: 0,
+                verified_surviving_frames: Some(frames),
+            },
+        ));
+    }
     let owner = source
         .whole_segment_owner()
         .map_err(hubuum_storage_core::StorageError::from)?;
@@ -236,12 +283,13 @@ async fn retire_copy(
                     copy,
                     physical_absence_verified: false,
                     expired_source_inputs_reclaimed: count.get(),
+                    verified_surviving_frames: None,
                 },
             ));
         }
         ArchiveSegmentRetirementOutcome::Authorized(approved) => approved,
     };
-    let session = publish_retirement(storage, session, &approved).await?;
+    let session = publish_archive_state(storage, session, &approved).await?;
     let receipt = provider
         .retire_retained_step(&reference, owner, operation)
         .await
@@ -257,6 +305,7 @@ async fn retire_copy(
                 copy,
                 physical_absence_verified: false,
                 expired_source_inputs_reclaimed: 0,
+                verified_surviving_frames: None,
             },
         ));
     };
@@ -279,19 +328,20 @@ async fn retire_copy(
     )?;
     let removed = change.next().clone();
     storage.commit_deletion_control(change).await?;
-    let session = publish_retirement(storage, session, &removed).await?;
+    let session = publish_archive_state(storage, session, &removed).await?;
     Ok((
         session,
         RetirementStep {
             copy,
             physical_absence_verified: true,
             expired_source_inputs_reclaimed: 0,
+            verified_surviving_frames: None,
         },
     ))
 }
 
 #[cfg(unix)]
-async fn publish_retirement(
+async fn publish_archive_state(
     storage: &StorageHandle,
     session: CheckpointSession,
     expected: &hubuum_storage_core::DeletionControlState,
@@ -299,13 +349,13 @@ async fn publish_retirement(
     let capture = storage.capture_control_checkpoint().await?;
     if capture.deletion().state() != expected {
         return Err(unavailable(
-            "Physical retirement authority changed before checkpoint publication",
+            "Archive erasure authority changed before checkpoint publication",
         ));
     }
     let session = cleanup::publish(session, capture).await?;
     if session.checkpoint().state() != expected {
         return Err(unavailable(
-            "The independent checkpoint does not cover the physical retirement state",
+            "The independent checkpoint does not cover the archive erasure state",
         ));
     }
     Ok(session)
@@ -318,6 +368,7 @@ async fn retire_copy(
     _: Uuid,
     _: Uuid,
     _: &HistoryArchiveFilesystem,
+    _: NonZeroUsize,
 ) -> Result<(CheckpointSession, RetirementStep), ApiError> {
     Err(unavailable("Filesystem archive retirement requires Unix"))
 }

@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
@@ -43,6 +44,31 @@ impl HistoryArchiveRewriteTargets {
 
     pub fn versions(&self) -> &BTreeMap<VersionIdentity, ResourceIdentity> {
         &self.0
+    }
+
+    /// Stable provider request for this physical source and its part of the reviewed batch.
+    pub fn source_rewrite_commitment(
+        &self,
+        manifest: &[u8; 32],
+        selected: &BTreeSet<VersionIdentity>,
+    ) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        let single = selected.len() == self.versions().len();
+        if single {
+            // Retain the original wire commitment for existing single-source attempts.
+            hash.update(b"hubuum/history/subset-rewrite/v1\0");
+        } else {
+            hash.update(b"hubuum/history/subset-rewrite/v2\0");
+        }
+        hash.update(manifest);
+        for (version, resource) in self.versions() {
+            if !single {
+                hash.update([u8::from(selected.contains(version))]);
+            }
+            hash.update(resource.as_bytes());
+            hash.update(version.as_bytes());
+        }
+        hash.finalize().into()
     }
 
     pub fn begin_inventory(&self, fence: ApplicationFence) -> HistoryArchiveInventoryScan {

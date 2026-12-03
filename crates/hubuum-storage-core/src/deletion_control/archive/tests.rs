@@ -360,3 +360,115 @@ fn reapplying_a_restored_catalog_preserves_the_original_withdrawal_receipt() {
     let missing: DeletionControlState = serde_json::from_value(older).unwrap();
     assert!(!missing.covers(&restored));
 }
+
+#[rstest]
+#[case::same_decision("original", true)]
+#[case::new_provider("destination", false)]
+#[case::original_object("alias", false)]
+#[case::different_selection("commitment", false)]
+#[case::whole_source("whole", false)]
+#[case::missing_survivor("versions", false)]
+#[case::target_as_survivor("target", false)]
+#[case::missing_producer("empty", false)]
+fn protected_survivor_attempt_requires_the_original_mixed_source(
+    #[case] change: &str,
+    #[case] valid: bool,
+) {
+    let location = source();
+    let resource = ResourceIdentity::generate();
+    let first = member(resource, location.clone(), vec![]);
+    let second = member(resource, location.clone(), vec![]);
+    let targets = HistoryArchiveRewriteTargets::try_new([first.identity()]).unwrap();
+    let survivor = second.identity().version();
+    let empty = HistoryArchiveCatalog::empty(resource);
+    let catalog = empty
+        .publish(empty.generation(), vec![first, second])
+        .unwrap();
+    let decision = decide(&catalog, &targets);
+    let (&id, copy) = decision.copies.iter().next().unwrap();
+    let replacement = ArtifactIdentity::new(location.identity().destination());
+    let commitment = targets.source_rewrite_commitment(location.manifest_digest(), copy.versions());
+    let attempt =
+        ArchiveSurvivorAttempt::new(replacement, commitment, vec![1, 2, 3], [survivor].into())
+            .unwrap();
+    let mut encoded = serde_json::to_value(&decision).unwrap();
+    let copy = &mut encoded["copies"][id.to_string()];
+    copy["survivor_attempt"] = json!(attempt);
+    match change {
+        "original" => (),
+        "versions" => copy["survivor_attempt"]["versions"] = json!([]),
+        "target" => {
+            copy["survivor_attempt"]["versions"] =
+                json!(targets.versions().keys().collect::<Vec<_>>())
+        }
+        "destination" => copy["survivor_attempt"]["replacement"] = json!(source().identity()),
+        "alias" => copy["survivor_attempt"]["replacement"] = json!(location.identity()),
+        "commitment" => copy["survivor_attempt"]["commitment"] = json!(vec![1u8; 32]),
+        "whole" => copy["physical_frames"] = json!(1),
+        "empty" => copy["survivor_attempt"]["encoded"] = json!([]),
+        _ => unreachable!(),
+    }
+    assert_eq!(
+        serde_json::from_value::<ArchiveErasureDecision>(encoded).is_ok(),
+        valid
+    );
+}
+
+#[rstest]
+#[case::unrelated("unrelated", true)]
+#[case::another_version_erasure("version", false)]
+#[case::another_resource_erasure("resource", false)]
+#[case::dependency_under_erasure("dependency", false)]
+#[case::another_archive_erasure("archive", false)]
+fn publishing_survivors_honors_independent_erasures(#[case] scope: &str, #[case] permitted: bool) {
+    let resource = ResourceIdentity::generate();
+    let selected = member(resource, source(), vec![]);
+    let survivor = member(resource, source(), vec![]);
+    let dependency = VersionIdentity::generate();
+    let targets = HistoryArchiveRewriteTargets::try_new([selected.identity()]).unwrap();
+    let empty = HistoryArchiveCatalog::empty(resource);
+    let first = empty.publish(empty.generation(), vec![selected]).unwrap();
+    let intent = Uuid::new_v4();
+    let state = DeletionControlState::empty(Uuid::new_v4(), Uuid::new_v4())
+        .unwrap()
+        .record_archive_erasure(intent, decide(&first, &targets))
+        .unwrap()
+        .next()
+        .clone();
+    let change = if scope == "archive" {
+        let other = empty
+            .publish(empty.generation(), vec![survivor.clone()])
+            .unwrap();
+        state.record_archive_erasure(
+            Uuid::new_v4(),
+            decide(
+                &other,
+                &HistoryArchiveRewriteTargets::try_new([survivor.identity()]).unwrap(),
+            ),
+        )
+    } else {
+        let subject = match scope {
+            "version" => DeletionSubject::Version {
+                identity: survivor.identity().version(),
+            },
+            "resource" => DeletionSubject::Resource {
+                family: crate::StorageIdentityResourceKind::Collection,
+                identity: resource,
+            },
+            "dependency" => DeletionSubject::Version {
+                identity: dependency,
+            },
+            "unrelated" => DeletionSubject::Version {
+                identity: VersionIdentity::generate(),
+            },
+            _ => unreachable!(),
+        };
+        state.record_intent(Uuid::new_v4(), subject, vec![Uuid::new_v4()])
+    }
+    .unwrap();
+    let restrictions = change.next().archive_survivor_restrictions(intent).unwrap();
+    assert_eq!(
+        restrictions.permits(survivor.identity(), &[dependency]),
+        permitted
+    );
+}

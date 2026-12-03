@@ -659,6 +659,20 @@ per invocation and reports `expired_source_inputs_reclaimed` before attempting
 filesystem removal on a later invocation. Live inputs retain their availability
 window. Existing reader pins and publication claims continue to fence removal.
 
+For a mixed segment on a registered filesystem, supply
+`--history-archive-filesystem` when first withdrawing the catalog. The signed
+decision reserves one replacement for the surviving frames before opening a
+producer. Running `--retire-archive-segment` for that copy reopens the original
+source, verifies its membership against the entire erasure selection, and
+publishes the surviving frames to the reserved replacement. A retry checks
+the same producer and published bytes at the original filesystem. The report's
+`retirement_step.verified_surviving_frames` counts the verified replacement
+records. The signed checkpoint retains the exact published manifest. A later
+erasure of a surviving version must account for that replacement. Physical
+retirement still requires moving surviving catalog descriptors
+and draining readers of the original. A decision recorded without a replacement
+keeps its original scope after recovery.
+
 The report counts pending and blocked segments separately. A mixed segment
 reports `survivor_handoff_required`. A whole segment without an authenticated
 creation intent reports `publication_owner_unverified`. The authorized

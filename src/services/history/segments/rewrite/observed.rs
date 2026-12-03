@@ -55,6 +55,8 @@ pub(crate) struct VerifiedArchiveSegments {
     read_bytes: usize,
     #[serde(skip)]
     frames: BTreeMap<ArtifactReference, NonZeroUsize>,
+    #[serde(skip)]
+    attempts: BTreeMap<ArtifactReference, hubuum_storage_core::ArchiveSurvivorAttempt>,
 }
 
 impl VerifiedArchiveSegments {
@@ -62,7 +64,11 @@ impl VerifiedArchiveSegments {
         self,
         review: ArchiveRewriteFingerprint,
     ) -> Result<ArchiveErasureInspection, ApiError> {
-        Ok(ArchiveErasureInspection::new(review, self.frames)?)
+        let mut inspection = ArchiveErasureInspection::new(review, self.frames)?;
+        for (source, attempt) in self.attempts {
+            inspection = inspection.with_survivor_attempt(&source, attempt)?;
+        }
+        Ok(inspection)
     }
 }
 
@@ -90,20 +96,67 @@ impl ObservedArchiveRewrite {
         &self,
         readers: &HistoryArchiveReaders,
         budget: &mut ByteBudget,
+        erasure: Option<uuid::Uuid>,
     ) -> Result<VerifiedArchiveSegments, ApiError> {
         let mut verified = VerifiedArchiveSegments::default();
+        // Each version takes at least a quoted UUID in a signed JSON checkpoint.
+        let mut remaining =
+            hubuum_storage_core::DELETION_CONTROL_MAX_BYTES / (uuid::fmt::Hyphenated::LENGTH + 2);
         for reference in &self.locations {
             let store = readers.for_reference(reference);
             let source = RetainedHistorySegment::open(store.as_ref(), reference, budget)
                 .await
                 .map_err(artifact_error)?;
             let selection = self.for_source(&source).map_err(artifact_error)?;
-            source
-                .visit_survivors(store.as_ref(), selection, budget, async |_, _| Ok(()))
-                .await
-                .map_err(artifact_error)?;
             let selected = selection.source_versions.len();
             let survivors = source.entries.len() - selected;
+            let issuer = erasure
+                .zip(readers.filesystem_for_reference(reference))
+                .filter(|_| survivors > 0);
+            let mut versions = BTreeSet::new();
+            if issuer.is_some() {
+                remaining = remaining.checked_sub(survivors).ok_or_else(|| {
+                    ApiError::PayloadTooLarge(
+                        "Survivor membership exceeds the protected checkpoint capacity".into(),
+                    )
+                })?;
+            }
+            source
+                .visit_survivors(store.as_ref(), selection, budget, async |record, _| {
+                    if issuer.is_some() {
+                        versions.insert(record.interval.version);
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(artifact_error)?;
+            #[cfg(unix)]
+            if let Some((intent, store)) = issuer {
+                use hubuum_artifacts::ArtifactCreationIntent;
+                use hubuum_storage_core::ArchiveSurvivorAttempt;
+                let commitment = source.rewrite_commitment(selection);
+                let attempt = ArtifactCreationIntent::new(
+                    ArtifactIdentity::new(reference.identity().destination()),
+                    HistorySegment::write_limits().map_err(artifact_error)?,
+                    *intent.as_bytes(),
+                    *uuid::Uuid::new_v4().as_bytes(),
+                    commitment,
+                )
+                .map_err(artifact_error)?;
+                let attempt = store
+                    .bind_registered_intent(attempt)
+                    .await
+                    .map_err(artifact_error)?;
+                verified.attempts.insert(
+                    reference.clone(),
+                    ArchiveSurvivorAttempt::new(
+                        attempt.identity().clone(),
+                        commitment,
+                        attempt.encode().map_err(artifact_error)?,
+                        versions,
+                    )?,
+                );
+            }
             let frames = NonZeroUsize::new(source.entries.len())
                 .ok_or_else(|| ApiError::Conflict("An inspected archive source is empty".into()))?;
             verified.frames.insert(reference.clone(), frames);

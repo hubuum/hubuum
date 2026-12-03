@@ -235,6 +235,7 @@ pub(crate) async fn status(
                     &expected,
                     max_read_bytes,
                     filesystem.as_ref(),
+                    None,
                 )
                 .await?;
                 report.record_rewrite_inventory(latest, &targets, fence)?;
@@ -252,6 +253,7 @@ pub(super) async fn verify_segments(
     expected: &ArchiveRewriteFingerprint,
     max_read_bytes: NonZeroUsize,
     filesystem: Option<&HistoryArchiveFilesystem>,
+    erasure: Option<Uuid>,
 ) -> Result<(HistoryArchiveRewriteInventory, VerifiedArchiveSegments), ApiError> {
     let inventory = storage
         .history_archive_rewrite_inventory(targets, fence)
@@ -263,7 +265,7 @@ pub(super) async fn verify_segments(
     let plan = SegmentRewriteSelection::from(targets.clone())
         .admit_reviewed_inventory(inventory, &readers, fence, expected, &mut budget)
         .await?;
-    let verified = plan.verify_contents(&readers, &mut budget).await?;
+    let verified = plan.verify_contents(&readers, &mut budget, erasure).await?;
     let latest = storage
         .history_archive_rewrite_inventory(targets, fence)
         .await?;
