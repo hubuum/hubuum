@@ -31,8 +31,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `DeletionControlStorage::prepare_archive_erasure`,
   `DeletionControlStorage::withdraw_archive_catalogs` and
   `DeletionControlStorage::authorize_archive_segment_retirement`. Upgrade the server
-  and migrator before the first archive withdrawal. Retained format 4 decisions
-  require the upgraded reader and prevent downgrade.
+  and migrator before the first archive withdrawal. The migrator reports an
+  offline upgrade while the archive-reader migration is pending. Stop API
+  servers, workers and recovery tools before applying it. Retained format 4
+  decisions require the upgraded reader and prevent downgrade.
 
 - The filesystem artifact adapter supports resumable retirement of an exact
   published object. **Breaking for mixed-version filesystem roots.** Upgrade

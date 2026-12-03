@@ -22,7 +22,8 @@ pub(super) enum RuntimePhase {
     Submit,
     Park(TaskId),
     Deliver(TaskId),
-    Denied(TaskId),
+    DeliverQueued(TaskId),
+    FailWaiting(TaskId),
     Read,
 }
 
@@ -171,7 +172,12 @@ async fn archive_runtime() {
             ready_at: settings.ready_at,
             issued: IssuedBlocks::Directory(root.join("provider-grants")),
         });
-        let observed = if matches!(phase, RuntimePhase::Deliver(_) | RuntimePhase::Denied(_)) {
+        let observed = if matches!(
+            phase,
+            RuntimePhase::Deliver(_)
+                | RuntimePhase::DeliverQueued(_)
+                | RuntimePhase::FailWaiting(_)
+        ) {
             settings.ready_at
         } else {
             settings.ready_at - TimeDelta::minutes(1)
@@ -198,7 +204,12 @@ async fn archive_runtime() {
             StorageTaskStatus::Waiting,
             StorageTaskStatus::Succeeded,
         )),
-        RuntimePhase::Denied(task) => {
+        RuntimePhase::DeliverQueued(task) => Some((
+            task,
+            StorageTaskStatus::Queued,
+            StorageTaskStatus::Succeeded,
+        )),
+        RuntimePhase::FailWaiting(task) => {
             Some((task, StorageTaskStatus::Waiting, StorageTaskStatus::Failed))
         }
     };
