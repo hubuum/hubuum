@@ -97,6 +97,18 @@ impl HistoryLifecycleStorage for MemoryStorage {
     ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
         expiry::submit(self, request).await
     }
+    async fn submit_history_warm_archive_task(
+        &self,
+        request: hubuum_storage_core::HistoryWarmArchiveSubmission,
+    ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
+        expiry::submit_warm(self, request).await
+    }
+    async fn discover_history_warm_archive_tasks(
+        &self,
+        destination: hubuum_storage_core::artifacts::DestinationId,
+    ) -> Result<Vec<hubuum_storage_core::HistoryWarmArchiveSubmission>, StorageError> {
+        crate::history_archive::scheduled::discover(self, destination).await
+    }
     async fn recover_history_expiry_task(
         &self,
         batch: Uuid,
@@ -146,6 +158,7 @@ impl HistoryLifecycleStorage for MemoryStorage {
             isolation,
         )?;
         let child = staged.admit_producer(&parent.context(), &epoch)?;
+        state.require_archive_task_lease(scope.task_lease())?;
         let admitted = HistoryArchiveExecutionOwner::from_admitted(parent, child, scope)?;
         state.history_publications = staged;
         Ok(admitted)
@@ -476,7 +489,7 @@ impl MemoryState {
     /// Admission and inspection retain one bounded inventory page. Recovery
     /// can verify the complete locked inventory under its original clock.
     /// Incomplete dependency evidence always protects the copy.
-    fn history_candidate_has_dependency(
+    pub(super) fn history_candidate_has_dependency(
         &self,
         family: StorageIdentityHistoryKind,
         evidence: &StorageIdentityEvidence,

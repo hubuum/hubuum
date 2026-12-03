@@ -411,6 +411,21 @@ impl From<DieselError> for PostgresStorageError {
                 if message == "hubuum_import_claim_expired" {
                     return Self::conflict("Import task claim expired before commit");
                 }
+                if message == "hubuum_archive_movement_pending" {
+                    return Self::conflict(
+                        "A previous archive producer still owns this collection version",
+                    );
+                }
+                if matches!(
+                    message,
+                    "Archive capture requires its original active task assignment"
+                        | "Archive claim differs from its captured movement"
+                        | "Archive publication lost its original task assignment"
+                ) {
+                    return Self::conflict(
+                        "Archive movement lost its original task lease or assignment",
+                    );
+                }
                 if message == "hubuum_graph_budget_exceeded" {
                     return Self::invalid_input(
                         "Graph traversal exceeded the server work budget; reduce depth or narrow the graph",

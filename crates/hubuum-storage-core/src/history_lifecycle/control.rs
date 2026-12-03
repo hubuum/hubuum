@@ -570,6 +570,19 @@ pub trait HistoryLifecycleStorage: Send + Sync {
         &self,
         request: HistoryExpiryTaskSubmission,
     ) -> Result<HistoryExpiryTaskAdmission, StorageError>;
+    /// Under original OnlineV1 admission, recheck the exact native candidate and
+    /// initiator. Coalesce active movement before charging shared capacity.
+    async fn submit_history_warm_archive_task(
+        &self,
+        request: crate::HistoryWarmArchiveSubmission,
+    ) -> Result<HistoryExpiryTaskAdmission, StorageError>;
+    /// Advance one bounded, durable page for this destination under the original
+    /// history publication. Restart at the beginning after each finite pass.
+    /// Observations reserve no task capacity and grant no movement authority.
+    async fn discover_history_warm_archive_tasks(
+        &self,
+        destination: crate::artifacts::DestinationId,
+    ) -> Result<Vec<crate::HistoryWarmArchiveSubmission>, StorageError>;
     /// Recover one retained batch under original OnlineV1 application admission.
     /// Wake its waiting owner without changing checkpoint/deadline, or atomically
     /// adopt a terminal/deleted owner's obligation into one internal cleanup task.

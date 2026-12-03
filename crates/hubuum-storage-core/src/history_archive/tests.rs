@@ -174,6 +174,38 @@ fn cumulative_work_is_persisted_and_cannot_wrap() {
 }
 
 #[test]
+fn default_archive_lifetime_uses_the_storage_capture_clock_once() {
+    let (original, permit) = capture();
+    let request = HistoryArchiveCaptureRequest::with_default_lifetime(
+        original.principal(),
+        original.selection().clone(),
+        original.generation(),
+    );
+    let catalog = HistoryArchiveCatalog::empty(original.selection().resource());
+    let now = at(50);
+    let capture = HistoryArchiveCapture::capture(
+        request.clone(),
+        &catalog,
+        &permit,
+        HistoryArchiveInput::Available(original.hot().unwrap().clone()),
+        now,
+    )
+    .unwrap();
+    let deadline = now + Duration::hours(48);
+    assert_eq!(capture.available_until(), deadline);
+    let error = capture.staging_budget_error();
+    let evidence = error.history_archive_budget_evidence().unwrap();
+    evidence
+        .validate_request(&request, &permit, deadline - Duration::seconds(1))
+        .unwrap();
+    assert!(
+        evidence
+            .validate_request(&request, &permit, deadline)
+            .is_err()
+    );
+}
+
+#[test]
 fn staging_budget_evidence_is_bounded_and_redacted() {
     let (capture, permit) = capture();
     let request = HistoryArchiveCaptureRequest::new(
@@ -219,7 +251,7 @@ fn staging_budget_evidence_rejects_changed_bindings(#[case] changed: &str) {
         "principal" => request.principal = PrincipalIdentity::generate(),
         "selection" => request.selection.resource = ResourceIdentity::generate(),
         "generation" => request.generation = HistoryArchiveCatalogGeneration(1),
-        "deadline" => request.available_until = at(101),
+        "deadline" => request.available_until = Some(at(101)),
         "owner" => {
             permit = StorageExecutionPermit::new(
                 Some(RuntimeRegistration::generate().owner()),

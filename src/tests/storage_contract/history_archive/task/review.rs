@@ -561,6 +561,79 @@ async fn reviewed_result_task(ctx: &TestContext, version: VersionIdentity) -> St
         .0
 }
 
+#[actix_web::test]
+async fn archive_capture_rechecks_the_original_worker_lease() {
+    use hubuum_task_core::{TaskExecutionContext, TaskExecutionLimit};
+    use std::future::ready;
+    use std::time::Duration;
+
+    with_overflow_backend(async |ctx| {
+        let version = ctx.closed().await.identity().version();
+        let task = reviewed_result_task(ctx, version).await;
+        let claimed = claim_archive_task(ctx, &task).await;
+        let lease = claimed.lease();
+        let limit = TaskExecutionLimit::from_milliseconds(60_000).unwrap();
+        ctx.storage
+            .admit_task_execution(StorageTaskExecutionAdmission::new(lease.clone(), limit))
+            .await
+            .unwrap();
+        let (execution, _stop) = TaskExecutionContext::new(Duration::from_secs(60)).unwrap();
+        let scope = StorageExecutionScope::default()
+            .with_application_access(ctx.permit.clone())
+            .with_task_execution(Some(execution.clone()))
+            .with_task_lease(lease.clone());
+        let owner = ctx
+            .storage
+            .run_in_scope(scope.clone(), ctx.storage.admit_history_archive_execution())
+            .await
+            .unwrap();
+        let permit = owner.permit();
+        let capture = || {
+            ctx.storage.run_in_scope(
+                permit.execution_scope().clone(),
+                ctx.storage.capture_history_archive(
+                    review_request(ctx, &HistoryArchivePoint::Exact { version }),
+                    permit,
+                ),
+            )
+        };
+        capture().await.unwrap();
+        ctx.storage
+            .renew_task_lease(
+                lease.clone(),
+                StorageTaskLeaseDuration::from_milliseconds(1).unwrap(),
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        execution.check().unwrap();
+        assert!(
+            capture().await.is_err(),
+            "expired worker issued another archive capture"
+        );
+        assert!(
+            ctx.storage
+                .run_in_scope(scope, ctx.storage.admit_history_archive_execution())
+                .await
+                .is_err(),
+            "expired worker admitted a replacement producer"
+        );
+        let drained = owner
+            .after_drained(ready(Ok(())), ready(Ok(())))
+            .await
+            .unwrap();
+        ctx.storage
+            .settle_history_producer(drained.producer())
+            .await
+            .unwrap();
+        ctx.storage
+            .settle_history_publication(drained.into_publication())
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
 async fn process_archive_request(
     ctx: &TestContext,
     context: &AppContext,

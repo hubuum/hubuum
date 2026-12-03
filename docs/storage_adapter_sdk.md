@@ -314,6 +314,34 @@ Reintroduced copies preserve that receipt and its original clock. Recheck policy
 holds, intervals and dependencies; never widen removal to a derived version.
 Exposure release must reject incomplete receipts or remaining excluded copies.
 
+**Breaking warm archive admission capability.** Implement
+`HistoryLifecycleStorage::submit_history_warm_archive_task`. Validate the
+original OnlineV1 publication and application permit, then recheck the exact
+closed version, current policy, holds, dependencies and initiator. Serialize
+manual and scheduled admission against the same task capacity and active
+version. Return the original compatible task on a retry. Its immutable attempt
+and initiator must survive coalescing. A worker may claim the task only when its
+registered filesystem destination matches the stored assignment.
+
+Implement `discover_history_warm_archive_tasks` to advance one finite scan
+per destination across worker restarts. Limit the native page before filtering,
+restart after the captured upper position, and recheck eligibility on admission.
+Discovery returns scheduled observations carrying their original governing policy.
+
+Pass the task's storage-authoritative execution deadline to
+`HistoryArchiveCaptureRequest::authorize_movement`. Retain it with the
+publication. If recovery finds a matching task that has never started, settle
+the file and defer checkpoint attachment until the next real claim. Match
+the complete stored assignment, stable task UUID and local task ID, charge the
+checkpoint and preserve the earlier execution cutoff in the claim transaction.
+
+Before retiring a verified source, load the settled handoff and use
+`retained_artifact()` to obtain its immutable reference and ownership intent
+digest. Run `FilesystemArtifactStore::verify_retained_publication` outside the
+database transaction. Pass that receipt to `HistoryArchiveRetiredSource::from_primary`
+along with the locked source, handoff, current catalog and policy selection.
+Preserve the earlier of the original and current policy recheck times.
+
 **Breaking shared admission capability:** implement
 `HistoryLifecycleStorage::submit_history_expiry_task` atomically under the history
 control and task-capacity locks. Preserve one active task per exact stable
@@ -334,7 +362,9 @@ Use `None` for legacy origins/metadata; new periodic requests should use
 Stop older API, worker, restore and administrator processes, back up the database,
 and apply the history lifecycle migration with refreshed grants before starting
 matching binaries. The policy revision adds the eighth kind and weight without
-resetting existing configuration. Policy edits must include all eight entries.
+resetting existing configuration. The archive retrieval migration adds
+`archive_query` as the ninth kind. Supply a capacity and a scheduling weight
+for each of the nine kinds when updating policy on this release.
 Rollback is refused after eighth-kind task/accounting/receipt evidence is retained; preserve
 independent recovery evidence and roll forward. Production manual/periodic admission and physical removal remain gated pending qualification.
 

@@ -352,7 +352,7 @@ impl HistoryArchiveCapture {
     /// Bind the storage observation to the same execution and optional logical task.
     /// Only a reviewed task admission carries a collection authorized for later replay.
     pub fn capture_for_execution(
-        request: HistoryArchiveCaptureRequest,
+        mut request: HistoryArchiveCaptureRequest,
         catalog: &HistoryArchiveCatalog,
         permit: &HistoryArchiveExecutionPermit,
         input: HistoryArchiveInput,
@@ -360,8 +360,25 @@ impl HistoryArchiveCapture {
         task: Option<(TaskId, &StorageIdentityEvidence)>,
     ) -> Result<Self, StorageError> {
         let collection = request.reviewed_source.as_ref().map(|(id, _)| *id);
-        let capture = Self::capture(request, catalog, permit.application(), input, now)?
+        let movement = request.movement.take();
+        if let Some(review) = &movement
+            && (review.execution != permit.binding()
+                || review.reviewed_at.is_none_or(|at| at > now)
+                || task.is_some()
+                || collection.is_some()
+                || request.retained_read)
+        {
+            return Err(StorageError::conflict(
+                "Archive movement belongs to another worker or operation",
+            ));
+        }
+        let mut capture = Self::capture(request, catalog, permit.application(), input, now)?
             .bind_execution(permit)?;
+        if let Some(review) = movement {
+            review.movement.validate_capture(&capture)?;
+            capture.movement = Some(review.movement);
+            capture.validate()?;
+        }
         match task {
             Some((id, evidence)) => capture.bind_task(id, evidence, collection),
             None => Ok(capture),

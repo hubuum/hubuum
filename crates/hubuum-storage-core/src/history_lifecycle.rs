@@ -28,6 +28,8 @@ pub use publication::*;
 mod producer;
 pub use producer::*;
 mod audit;
+mod warm;
+pub use warm::*;
 mod scan;
 pub use scan::*;
 mod control;
@@ -347,11 +349,7 @@ impl HistoryPolicyRecord {
         self.governs_at(anchor.at())
     }
     fn governs_at(&self, at: DateTime<Utc>) -> bool {
-        at > self.applied_at
-            || match self.proposal.application() {
-                HistoryPolicyApplication::Prospective => false,
-                HistoryPolicyApplication::Retrospective { closed_through } => at <= *closed_through,
-            }
+        self.proposal.application().governs_at(self.applied_at, at)
     }
 }
 impl TryFrom<RevisionInput> for HistoryPolicyRecord {
@@ -415,10 +413,10 @@ impl utoipa::PartialSchema for HistoryRetentionAnchor {
 #[cfg(feature = "openapi")]
 impl utoipa::ToSchema for HistoryRetentionAnchor {}
 
-fn deserialize_present_age<'de, D: serde::Deserializer<'de>>(
+fn deserialize_present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<HistoryRetentionSeconds>, D::Error> {
-    HistoryRetentionSeconds::deserialize(deserializer).map(Some)
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 fn serialize_count<S: serde::Serializer>(value: &u32, serializer: S) -> Result<S::Ok, S::Error> {

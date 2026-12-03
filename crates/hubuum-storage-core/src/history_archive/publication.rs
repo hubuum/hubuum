@@ -31,6 +31,8 @@ pub struct HistoryArchivePublicationManifest {
     authorization_digest: [u8; 32],
     location: ArtifactIdentity,
     #[serde(skip_serializing_if = "Option::is_none")]
+    movement: Option<super::movement::HistoryArchiveMovement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     live_publication_commitment: Option<[u8; 32]>,
 }
 #[derive(Deserialize)]
@@ -50,6 +52,7 @@ struct PublicationInput {
     source_digest: [u8; 32],
     authorization_digest: [u8; 32],
     location: ArtifactIdentity,
+    movement: Option<super::movement::HistoryArchiveMovement>,
     live_publication_commitment: Option<[u8; 32]>,
 }
 impl TryFrom<PublicationInput> for HistoryArchivePublicationManifest {
@@ -70,6 +73,7 @@ impl TryFrom<PublicationInput> for HistoryArchivePublicationManifest {
             source_digest: raw.source_digest,
             authorization_digest: raw.authorization_digest,
             location: raw.location,
+            movement: raw.movement,
             live_publication_commitment: raw.live_publication_commitment,
         };
         value.validate()?;
@@ -141,6 +145,7 @@ impl HistoryArchivePublicationManifest {
             )?)
             .into(),
             location,
+            movement: capture.movement.clone(),
             live_publication_commitment: None,
         };
         value.validate()?;
@@ -156,6 +161,23 @@ impl HistoryArchivePublicationManifest {
     }
 
     fn validate(&self) -> Result<(), StorageError> {
+        if let Some(movement) = &self.movement {
+            movement.validate_source(
+                &self.selection,
+                self.identity,
+                self.valid_to,
+                self.captured_at,
+                self.available_until,
+                &self.execution,
+            )?;
+            if movement.assignment().location() != &self.location
+                || movement.assignment().principal() != self.principal
+            {
+                return Err(invalid(
+                    "Archive movement differs from its assigned artifact attempt or initiator",
+                ));
+            }
+        }
         if self.capture.is_nil()
             || self.selection.family() != StorageBackupHistorySection::CollectionHistory
             || self.selection.resource() != self.identity.resource()
@@ -236,6 +258,75 @@ impl HistoryArchivePublicationManifest {
     pub(super) fn execution_matches_fence(&self, fence: ApplicationFence) -> bool {
         self.execution.valid_for(fence)
     }
+    fn matches_authorization(
+        &self,
+        facts: &HistoryArchiveAuthorization,
+    ) -> Result<bool, StorageError> {
+        let digest: [u8; 32] = Sha256::digest(history_archive_encoded_bytes(facts, 4096)?).into();
+        Ok(facts.identity() == self.identity && digest == self.authorization_digest)
+    }
+
+    pub(super) fn verify_source(
+        &self,
+        row: &HistoryArchiveRow,
+        facts: &HistoryArchiveAuthorization,
+    ) -> Result<(), StorageError> {
+        let bytes = history_archive_encoded_bytes(row, HISTORY_ARCHIVE_ROW_BYTES)?;
+        if row.identity() != self.identity
+            || row.valid_from() != self.valid_from
+            || row.valid_to() != Some(self.valid_to)
+            || bytes.len() as u64 != self.source_bytes
+            || <[u8; 32]>::from(Sha256::digest(bytes)) != self.source_digest
+            || !self.matches_authorization(facts)?
+        {
+            return Err(StorageError::conflict(
+                "Archive retirement differs from its original source",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn source_receipt(
+        &self,
+        generation: HistoryArchiveCatalogGeneration,
+        digest: [u8; 32],
+    ) -> HistoryArchiveSourceReceipt {
+        HistoryArchiveSourceReceipt {
+            publication: self.publication_id(),
+            identity: self.identity,
+            valid_from: self.valid_from,
+            valid_to: self.valid_to,
+            generation,
+            location: ArtifactReference::from_catalog(self.location.clone(), digest),
+            authorization_digest: self.authorization_digest,
+        }
+    }
+
+    pub fn movement_task(&self) -> Option<(TaskId, TaskIdentity, &HistoryWarmArchiveTask)> {
+        self.movement.as_ref().map(|movement| {
+            let (id, run) = movement.owner();
+            (id, run, movement.assignment())
+        })
+    }
+
+    /// The governing movement rule recorded by a leased lifecycle capture.
+    pub fn movement_policy(&self) -> Option<&crate::HistoryPolicyReference> {
+        self.movement
+            .as_ref()
+            .map(|movement| movement.assignment().sample().policy())
+    }
+
+    /// Earlier handoffs lacking the task's storage deadline can prove publication,
+    /// but cannot authorize more execution after restoring a pristine queue row.
+    pub fn movement_resume_cutoff(&self) -> DateTime<Utc> {
+        self.execution_deadline().min(
+            self.movement
+                .as_ref()
+                .and_then(|movement| movement.task_deadline)
+                .unwrap_or(self.captured_at),
+        )
+    }
+
     pub const fn publication_id(&self) -> Uuid {
         self.execution.parent
     }
@@ -453,7 +544,7 @@ impl<'a> HistoryArchiveCatalogHandoff<'a> {
         })
     }
 
-    /// A retry returns the current catalog while it retains the exact member from the recorded handoff.
+    /// A retry returns the current catalog while the original member remains unambiguous.
     pub fn catalog_after(
         &self,
         current: &HistoryArchiveCatalog,
@@ -465,13 +556,14 @@ impl<'a> HistoryArchiveCatalogHandoff<'a> {
             return Ok(current.clone());
         }
         if current.resource() != manifest.identity().resource()
-            || current
-                .versions()
-                .iter()
-                .any(|item| item.identity() == manifest.identity())
+            || current.member_in_interval(
+                self.descriptor.identity(),
+                self.descriptor.valid_from(),
+                Some(self.descriptor.valid_to()),
+            ) != (None, false)
         {
             return Err(StorageError::conflict(
-                "Claimed archive version already has a location or belongs to another resource",
+                "Claimed archive version has a conflicting resource, location or validity interval",
             ));
         }
         current.publish(manifest.generation(), vec![self.descriptor.clone()])
@@ -522,7 +614,11 @@ fn verify_committed_member(
     if catalog.resource() == manifest.identity().resource()
         && catalog.generation().value() >= recorded.value()
         && manifest.generation().value().checked_add(1) == Some(recorded.value())
-        && catalog.versions().iter().any(|member| member == descriptor)
+        && catalog.member_in_interval(
+            descriptor.identity(),
+            descriptor.valid_from(),
+            Some(descriptor.valid_to()),
+        ) == (Some(descriptor), false)
     {
         Ok(())
     } else {

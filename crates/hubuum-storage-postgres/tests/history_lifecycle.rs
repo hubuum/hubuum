@@ -243,18 +243,79 @@ fn proposal(snapshot: &HistoryLifecycleSnapshot) -> HistoryPolicyChange {
     .unwrap()
 }
 
+#[rstest::rstest]
+#[case::expiry_only(false)]
+#[case::warm_archive(true)]
 #[tokio::test]
-async fn runtime_applies_only_an_issued_revision_bound_review() {
+async fn runtime_applies_only_an_issued_revision_bound_review(#[case] warm: bool) {
+    use hubuum_storage_core::artifacts::DestinationId;
     let _guard = CONTROL_LOCK.lock().await;
-    let fixture = Fixture::new().await;
+    let (fixture, warm_scope) = if warm {
+        let (fixture, key, id) = expiry_fixture(StorageIdentityHistoryKind::Collection, 1).await;
+        (fixture, Some((key, id)))
+    } else {
+        (Fixture::new().await, None)
+    };
     let snapshot = fixture.storage.capture_history_lifecycle().await.unwrap();
     let principal = PrincipalIdentity::generate();
+    let destination = DestinationId::generate();
+    let movement = HistoryWarmArchiveBinding::Archive {
+        destination,
+        trigger: HistoryExpiryTrigger::Age {
+            age_seconds: HistoryRetentionSeconds::new(0).unwrap(),
+            deleted_age_seconds: None,
+        },
+    };
+    let proposal = if let Some((key, _)) = warm_scope {
+        HistoryPolicyChange::new(
+            key,
+            snapshot
+                .control()
+                .authority()
+                .policies()
+                .current_revision(key),
+            HistoryPolicyBinding::Indefinite,
+            HistoryPolicyApplication::Retrospective {
+                closed_through: snapshot.observed_at(),
+            },
+        )
+        .unwrap()
+        .with_warm_archive(movement.clone())
+        .unwrap()
+    } else {
+        proposal(&snapshot)
+    };
+    let authority = snapshot.control().authority();
+    let proposed = authority
+        .policies()
+        .append(proposal.clone(), principal, snapshot.observed_at())
+        .unwrap();
+    let scan = if let Some((_, id)) = warm_scope {
+        // This test exercises durable review issuance and application. Its
+        // closed fixture can lie beyond the public scan's bounded native page.
+        review_closed_collection(id).await
+    } else {
+        fixture
+            .storage
+            .scan_history_lifecycle(HistoryLifecycleScan::new(proposal.key(), 16).unwrap())
+            .await
+            .unwrap()
+    };
+    let impact = scan
+        .review(
+            proposal.key(),
+            &proposed,
+            authority,
+            snapshot.observed_at(),
+            Some(destination),
+        )
+        .unwrap();
     let preview = HistoryPolicyPreview::issue(
         principal,
-        proposal(&snapshot),
+        proposal,
         snapshot.fence(),
         snapshot.observed_at(),
-        HistoryPreviewImpact::new(HistoryPreviewCoverage::Bounded, 0, 0, Vec::new()).unwrap(),
+        impact,
     )
     .unwrap();
     let issued = fixture
@@ -284,9 +345,72 @@ async fn runtime_applies_only_an_issued_revision_bound_review() {
         .commit_history_lifecycle(change.clone())
         .await;
     let stale = fixture.storage.commit_history_lifecycle(change).await;
-    fixture.restore().await;
+    let saved = fixture.storage.capture_control_checkpoint().await.unwrap();
+    if let Some((_, id)) = warm_scope {
+        cleanup_expiry_fixture(fixture, id, Uuid::nil()).await;
+        let movement_review = preview.impact().warm_archive().unwrap();
+        let sample = movement_review
+            .samples()
+            .first()
+            .expect("a trigger-closed native collection version matched");
+        let (record, rule) = saved
+            .history_lifecycle()
+            .unwrap()
+            .policies()
+            .warm_archive_at(
+                sample.target().resource(),
+                HistoryRetentionAnchor::Closed(sample.closed_at()),
+            )
+            .unwrap();
+        assert_eq!(rule, &movement);
+        assert_eq!(record.review().unwrap().reference(), preview.reference());
+    } else {
+        fixture.restore().await;
+    }
     assert!(result.is_ok());
     assert!(matches!(stale, Err(error) if error.kind() == StorageErrorKind::Conflict));
+}
+
+async fn review_closed_collection(id: i32) -> HistoryLifecycleScanResult {
+    use diesel::sql_types::{Bool, Integer, Timestamptz};
+    #[derive(QueryableByName)]
+    struct Closed {
+        #[diesel(sql_type = Jsonb)]
+        logical_identity: Value,
+        #[diesel(sql_type = Timestamptz)]
+        valid_from: chrono::DateTime<Utc>,
+        #[diesel(sql_type = Timestamptz)]
+        valid_to: chrono::DateTime<Utc>,
+        #[diesel(sql_type = Bool)]
+        dependency: bool,
+    }
+    let row =
+        hubuum_storage_postgres::with_connection(&integration_test_pool(1), async |connection| {
+            sql_query(
+                "SELECT logical_identity, valid_from, valid_to,
+            public.hubuum_history_expiry_dependency('collection',logical_identity) AS dependency
+            FROM public.collections_history WHERE id=$1 AND op='I' AND valid_to IS NOT NULL
+            AND public.hubuum_history_version_visible('collection',logical_identity)",
+            )
+            .bind::<Integer, _>(id)
+            .get_result::<Closed>(connection)
+            .await
+            .map_err(PostgresStorageError::from)
+        })
+        .await
+        .unwrap();
+    let evidence = serde_json::from_value(row.logical_identity).unwrap();
+    let candidate = HistoryExpiryCandidate::from_evidence(
+        StorageIdentityHistoryKind::Collection,
+        &evidence,
+        Some(HistoryRetentionAnchor::Closed(row.valid_to)),
+        row.dependency,
+    )
+    .unwrap()
+    .unwrap()
+    .with_native_interval(row.valid_from, Some(row.valid_to))
+    .unwrap();
+    HistoryLifecycleScanResult::new(vec![candidate], 1, false, 0).unwrap()
 }
 
 #[rstest::rstest]

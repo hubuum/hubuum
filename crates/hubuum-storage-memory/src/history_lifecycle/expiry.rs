@@ -1,5 +1,5 @@
 mod admission;
-pub(super) use admission::submit;
+pub(super) use admission::{submit, submit_warm};
 mod recovery;
 pub(super) use recovery::recover_task;
 mod size;

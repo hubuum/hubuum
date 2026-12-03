@@ -43,7 +43,7 @@ use uuid::Uuid;
 
 use super::access::authorize_history_snapshot;
 use super::segments::{RetainedHistorySegment, SegmentScope};
-use crate::config::artifacts::HistoryArchiveFilesystem;
+use crate::config::artifacts::{HistoryArchiveFilesystem, RegisteredHistoryStore};
 use crate::errors::ApiError;
 use crate::models::{HistoryAuthorizationSnapshot, Permissions, TokenScope};
 use crate::permissions::{AppContext, ResourceRef};
@@ -134,7 +134,7 @@ pub async fn reconcile_archive_retrieval(
 #[derive(Clone)]
 pub struct HistoryArchiveReaders {
     primary: Arc<dyn ArtifactStore>,
-    filesystem: Option<(DestinationId, Arc<dyn ArtifactStore>)>,
+    filesystem: Option<(DestinationId, Arc<RegisteredHistoryStore>)>,
 }
 
 impl HistoryArchiveReaders {
@@ -154,6 +154,12 @@ impl HistoryArchiveReaders {
             None => None,
         };
         Ok(())
+    }
+
+    pub(crate) fn filesystem_destination(&self) -> Option<DestinationId> {
+        self.filesystem
+            .as_ref()
+            .map(|(destination, _)| *destination)
     }
 
     pub fn for_reference(&self, reference: &ArtifactReference) -> Arc<dyn ArtifactStore> {
@@ -350,7 +356,7 @@ async fn authorize_retained_source<S: AuthzSubject + ?Sized>(
     let actor = principal(context, subject).await?;
     let resource = collection_resource(&storage, scope.collection()).await?;
     let catalog = storage.history_archive_catalog(resource, permit).await?;
-    let request = HistoryArchiveCaptureRequest::new(
+    let request = HistoryArchiveCaptureRequest::with_default_lifetime(
         actor,
         HistoryArchiveSelection::new(
             StorageBackupHistorySection::CollectionHistory,
@@ -358,7 +364,6 @@ async fn authorize_retained_source<S: AuthzSubject + ?Sized>(
             scope.point(),
         ),
         catalog.generation(),
-        Utc::now() + chrono::Duration::hours(48),
     );
     let review = || storage.review_history_archive_task(request.clone(), permit);
     let original = review().await?;

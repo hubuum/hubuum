@@ -175,6 +175,28 @@ impl MemoryStorage {
 }
 
 impl MemoryState {
+    pub(super) fn require_archive_task_lease(
+        &self,
+        lease: Option<&StorageTaskLease>,
+    ) -> Result<(), StorageError> {
+        let Some(lease) = lease else { return Ok(()) };
+        self.ensure_task_lease_current(lease)?;
+        let task = self
+            .tasks
+            .get(&lease.task_id().id())
+            .filter(|task| task.status.is_active() && task.lease_matches(lease))
+            .ok_or_else(invalid_task_lease)?;
+        if task.control.deadline().is_none() {
+            return Err(StorageError::conflict(
+                "Archive producer lacks its task execution deadline",
+            ));
+        }
+        if let Some(reason) = task.control.stop_reason(Utc::now()) {
+            return Err(StorageError::task_stopped(reason));
+        }
+        Ok(())
+    }
+
     pub(super) fn ensure_task_lease_current(
         &self,
         lease: &StorageTaskLease,

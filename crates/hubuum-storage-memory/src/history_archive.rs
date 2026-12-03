@@ -12,6 +12,7 @@ use hubuum_storage_core::{
 };
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveSubmissionKey,
+    HistoryWarmArchiveTask,
 };
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
@@ -20,6 +21,7 @@ use hubuum_storage_core::{
 };
 use serde_json::json;
 mod retrieval;
+pub(super) mod scheduled;
 
 #[derive(Clone)]
 pub(super) struct RetainedPublication {
@@ -36,10 +38,13 @@ impl RetainedPublication {
 
 #[derive(Clone, Default)]
 pub(super) struct MemoryHistoryArchive {
+    scan_pages: BTreeMap<hubuum_storage_core::artifacts::DestinationId, scheduled::ScanPage>,
     catalogs: BTreeMap<ResourceIdentity, HistoryArchiveCatalog>,
     pub(super) claims: BTreeMap<Uuid, RetainedPublication>,
     pub(super) publication_claim_bytes: usize,
     handoff_records: BTreeMap<Uuid, HistoryArchiveHandoffRecord>,
+    task_handoffs: BTreeMap<TaskIdentity, BTreeSet<Uuid>>,
+    latest_handoff: BTreeMap<(ResourceIdentity, VersionIdentity), (i64, Uuid)>,
     captures: BTreeMap<Uuid, HistoryArchiveCapture>,
     historical: BTreeMap<(ResourceIdentity, VersionIdentity), BTreeSet<ArtifactReference>>,
     staging_bytes: usize,
@@ -48,6 +53,67 @@ pub(super) struct MemoryHistoryArchive {
 }
 
 impl MemoryHistoryArchive {
+    fn record_handoff(&mut self, record: HistoryArchiveHandoffRecord) {
+        let manifest = record.manifest();
+        let target = manifest.identity();
+        let id = manifest.publication_id();
+        let order = (manifest.generation().value(), id);
+        let latest = self
+            .latest_handoff
+            .entry((target.resource(), target.version()))
+            .or_insert(order);
+        *latest = (*latest).max(order);
+        if let Some((_, run, _)) = manifest.movement_task() {
+            self.task_handoffs.entry(run).or_default().insert(id);
+        }
+        self.handoff_records.insert(id, record);
+    }
+
+    pub(super) fn claim_continuation(
+        &self,
+        state: &MemoryState,
+        id: TaskId,
+    ) -> Result<Option<(StorageTaskCheckpoint, DateTime<Utc>)>, StorageError> {
+        let task = &state.tasks[&id.id()];
+        if task.kind != StorageTaskKind::HistoryExpiry || task.checkpoint.is_some() {
+            return Ok(None);
+        }
+        let run = state.task_identity(id)?;
+        let Some(publications) = self.task_handoffs.get(&run) else {
+            return Ok(None);
+        };
+        let evidence = state
+            .logical_identities
+            .record(StorageIdentityTarget::Task(id))?;
+        let Some(work) = HistoryWarmArchiveTask::from_task(&task.projection()?, &evidence)? else {
+            return Ok(None);
+        };
+        let deadline = publications
+            .iter()
+            .map(|id| self.handoff_records[id].manifest())
+            .filter(|manifest| manifest.movement_task() == Some((id, run, &work)))
+            .map(HistoryArchivePublicationManifest::movement_resume_cutoff)
+            .min();
+        deadline
+            .map(|at| Ok((work.publication_checkpoint()?, at)))
+            .transpose()
+    }
+
+    pub(super) fn has_catalogued_version(&self, target: StorageRecordIdentity) -> bool {
+        self.catalogs
+            .get(&target.resource())
+            .is_some_and(|catalog| catalog.versions().iter().any(|v| v.identity() == target))
+    }
+    pub(super) fn warm_version_owner(
+        &self,
+        target: StorageRecordIdentity,
+    ) -> Option<(TaskId, TaskIdentity, &HistoryWarmArchiveTask)> {
+        self.claims
+            .values()
+            .map(RetainedPublication::manifest)
+            .filter(|manifest| manifest.identity() == target)
+            .find_map(HistoryArchivePublicationManifest::movement_task)
+    }
     pub(super) fn receipt_scope_for_task(
         &self,
         task: hubuum_domain::TaskIdentity,
@@ -93,13 +159,97 @@ impl MemoryHistoryArchive {
     }
 }
 
+fn warm_candidate(
+    state: &MemoryState,
+    primary: &SelectedPrimary<'_>,
+) -> Result<HistoryExpiryCandidate, StorageError> {
+    let SelectedPrimary::Row { entry, .. } = primary else {
+        return Err(StorageError::conflict(
+            "Warm archive movement requires a closed collection version",
+        ));
+    };
+    let closed = entry
+        .valid_to
+        .filter(|_| entry.operation != StorageHistoryOperation::Delete)
+        .ok_or_else(|| {
+            StorageError::conflict("Warm archive movement requires a closed collection version")
+        })?;
+    if entry.logical_identity.has_unknown_restore_source() {
+        return Err(StorageError::conflict(
+            "Warm archive source has unresolved restore ancestry",
+        ));
+    }
+    HistoryExpiryCandidate::from_evidence(
+        StorageIdentityHistoryKind::Collection,
+        &entry.logical_identity,
+        Some(HistoryRetentionAnchor::Closed(closed)),
+        state.history_candidate_has_dependency(
+            StorageIdentityHistoryKind::Collection,
+            &entry.logical_identity,
+        ),
+    )
+    .map_err(invalid_contract_value)?
+    .ok_or_else(|| StorageError::conflict("Warm archive source has unresolved identity"))
+}
+fn warm_source(
+    state: &MemoryState,
+    target: StorageRecordIdentity,
+) -> Result<SelectedPrimary<'_>, StorageError> {
+    let selection = HistoryArchiveSelection::new(
+        StorageBackupHistorySection::CollectionHistory,
+        target.resource(),
+        HistoryArchivePoint::Exact {
+            version: target.version(),
+        },
+    );
+    select_primary(state, &selection, &mut 0)
+}
+
+pub(crate) fn warm_candidate_for(
+    state: &MemoryState,
+    target: StorageRecordIdentity,
+) -> Result<HistoryExpiryCandidate, StorageError> {
+    warm_candidate(state, &warm_source(state, target)?)
+}
+
+pub(crate) fn require_publishable_warm_source(
+    state: &MemoryState,
+    target: StorageRecordIdentity,
+) -> Result<(), StorageError> {
+    match materialize_primary(warm_source(state, target)?)? {
+        HistoryArchiveInput::Available(_) => Ok(()),
+        _ => Err(StorageError::conflict(
+            "Warm archive source is unavailable within publication limits",
+        )),
+    }
+}
+
 pub(super) fn capture_on_admission(
     state: &mut MemoryState,
-    request: HistoryArchiveCaptureRequest,
+    mut request: HistoryArchiveCaptureRequest,
     task: Option<(TaskId, &StorageIdentityEvidence)>,
     permit: &HistoryArchiveExecutionPermit,
 ) -> Result<HistoryArchiveCapture, StorageError> {
     entry(state, permit)?;
+    let primary = select_primary(state, request.selection(), &mut 0)?;
+    if let Some(id) = request.movement_task() {
+        let task = state
+            .tasks
+            .get(&id.id())
+            .filter(|task| task.kind == StorageTaskKind::HistoryExpiry);
+        request.authorize_movement(
+            (
+                state.task_identity(id)?,
+                task.and_then(|task| task.request_payload.as_ref()),
+            ),
+            task.and_then(|task| task.control.deadline())
+                .ok_or_else(|| {
+                    StorageError::conflict("Archive task lacks its original deadline")
+                })?,
+            &state.history_lifecycle_snapshot()?,
+            &warm_candidate(state, &primary)?,
+        )?;
+    }
     let resource = request.selection().resource();
     let catalog = state
         .history_archive
@@ -107,10 +257,13 @@ pub(super) fn capture_on_admission(
         .get(&resource)
         .cloned()
         .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
-    let input = select(state, request.selection(), &mut 0)?;
+    let input = materialize_primary(primary)?;
     let now = Utc::now();
     let capture =
         HistoryArchiveCapture::capture_for_execution(request, &catalog, permit, input, now, task)?;
+    let capture_bytes =
+        history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
+    state.require_archive_task_lease(permit.execution_scope().task_lease())?;
     let expired: Vec<_> = state
         .history_archive
         .captures
@@ -146,8 +299,6 @@ pub(super) fn capture_on_admission(
         }
     }
     let bytes = state.history_archive.staging_bytes;
-    let capture_bytes =
-        history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
     if state.history_archive.captures.len() >= HISTORY_ARCHIVE_MAX_CAPTURES
         || bytes + capture_bytes > HISTORY_ARCHIVE_STAGING_BYTES
     {
@@ -211,13 +362,8 @@ pub(super) fn expiry_pending(state: &MemoryState, resource: ResourceIdentity) ->
         .history_lifecycle
         .authority()
         .expiry()
-        .intents()
-        .iter()
-        .flat_map(|intent| intent.manifest().members())
-        .any(|member| {
-            member.family() == StorageIdentityHistoryKind::Collection
-                && member.target().resource() == resource
-        })
+        .archive_excluded_collections()
+        .any(|excluded| excluded == resource)
 }
 
 enum SelectedPrimary<'a> {
@@ -324,7 +470,11 @@ fn select(
     selection: &HistoryArchiveSelection,
     examined: &mut usize,
 ) -> Result<HistoryArchiveInput, StorageError> {
-    Ok(match select_primary(state, selection, examined)? {
+    materialize_primary(select_primary(state, selection, examined)?)
+}
+
+fn materialize_primary(primary: SelectedPrimary<'_>) -> Result<HistoryArchiveInput, StorageError> {
+    Ok(match primary {
         SelectedPrimary::Row {
             entry,
             collection,
@@ -349,6 +499,50 @@ fn select(
             HistoryArchiveInput::Unavailable
         }
     })
+}
+
+// Recovery can settle a verified copy even if restore or erasure removed the
+// original task. A reused integer ID must never receive its checkpoint.
+fn movement_checkpoint(
+    state: &MemoryState,
+    manifest: &HistoryArchivePublicationManifest,
+    live: bool,
+) -> Result<Option<(i32, StorageTaskCheckpoint)>, StorageError> {
+    let Some((id, run, work)) = manifest.movement_task() else {
+        return Ok(None);
+    };
+    let task = state
+        .tasks
+        .get(&id.id())
+        .filter(|task| !task.status.is_terminal() && task.kind == StorageTaskKind::HistoryExpiry);
+    if let Some(task) = task
+        && state.task_identity(id)? == run
+        && task.request_payload.as_ref() == Some(&work.queue_payload()?)
+        && task.attempt_count > 0
+        && task.started_at.is_some()
+        && task.control.deadline().is_some()
+    {
+        let checkpoint = work.publication_checkpoint()?;
+        if task
+            .checkpoint
+            .as_ref()
+            .is_some_and(|current| current != &checkpoint)
+        {
+            if !live {
+                return Ok(None);
+            }
+            return Err(StorageError::conflict(
+                "Warm archive task already has a different checkpoint",
+            ));
+        }
+        return Ok(Some((id.id(), checkpoint)));
+    }
+    if live {
+        return Err(StorageError::conflict(
+            "Original warm archive task is unavailable",
+        ));
+    }
+    Ok(None)
 }
 
 pub(super) fn copy_history(
@@ -387,8 +581,14 @@ pub(super) fn copy_history(
         .values()
         .filter(|claim| claim.manifest().identity() == target)
         .map(|claim| claim.request.inventory_commitment());
+    let settled = state
+        .history_archive
+        .latest_handoff
+        .get(&(target.resource(), target.version()))
+        .map(|(_, id)| &state.history_archive.handoff_records[id]);
     HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)?
-        .with_result_copies(state.artifacts.result_copies_for(target))
+        .with_result_copies(state.artifacts.result_copies_for(target))?
+        .with_settled_handoff(settled)
 }
 
 fn require_archive_recovery(
@@ -935,11 +1135,20 @@ impl HistoryArchiveStorage for MemoryStorage {
             .ok_or_else(missing)?;
         completion.verify_catalog(catalog, recorded)?;
         let remaining = archive.remaining_after_claim(id)?;
+        state.require_archive_task_lease(permit.execution_scope().task_lease())?;
+        let movement = movement_checkpoint(&state, manifest, true)?;
         let record =
             state
                 .history_publications
                 .complete_live_archive(completion, recorded, Utc::now())?;
-        state.history_archive.handoff_records.insert(id, record);
+        if let Some((id, checkpoint)) = movement {
+            state
+                .tasks
+                .get_mut(&id)
+                .expect("verified leased task under state lock")
+                .checkpoint = Some(checkpoint);
+        }
+        state.history_archive.record_handoff(record);
         state.history_archive.claims.remove(&id);
         state.history_archive.publication_claim_bytes = remaining;
         Ok(())
@@ -973,11 +1182,21 @@ impl HistoryArchiveStorage for MemoryStorage {
         }
         let id = request.publication();
         let remaining = state.history_archive.remaining_after_claim(id)?;
+        let movement = movement_checkpoint(&state, handoff.attempt().manifest(), false)?;
         let record = HistoryArchiveHandoffRecord::from_settlement(&settlement, Utc::now());
         state
             .history_publications
             .settle_isolated_handoff(&settlement)?;
-        state.history_archive.handoff_records.insert(id, record);
+        if let Some((id, checkpoint)) = movement {
+            let task = state
+                .tasks
+                .get_mut(&id)
+                .expect("verified archive task under state lock");
+            task.control
+                .cap_deadline(handoff.attempt().manifest().movement_resume_cutoff());
+            task.checkpoint = Some(checkpoint);
+        }
+        state.history_archive.record_handoff(record);
         state.history_archive.claims.remove(&id);
         state.history_archive.publication_claim_bytes = remaining;
         Ok(())
@@ -1040,6 +1259,7 @@ impl HistoryArchiveStorage for MemoryStorage {
                 "Archive catalog or expiry changed before checkpoint",
             ));
         }
+        state.require_archive_task_lease(permit.execution_scope().task_lease())?;
         let retained = state
             .history_archive
             .claims
@@ -1092,6 +1312,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
         let next = handoff.catalog_after(&current, recorded)?;
         if recorded.is_none() {
+            state.require_archive_task_lease(permit.execution_scope().task_lease())?;
             state
                 .history_archive
                 .claims
@@ -1125,6 +1346,16 @@ impl HistoryArchiveStorage for MemoryStorage {
             .get(&request.manifest().capture())
             .ok_or_else(|| StorageError::unavailable("Original archive capture is unavailable"))?;
         request.validate_capture(capture, permit, Utc::now())?;
+        if request.manifest().movement_task().is_some()
+            && state
+                .history_archive
+                .warm_version_owner(request.manifest().identity())
+                .is_some()
+        {
+            return Err(StorageError::conflict(
+                "Collection version already has a warm archive producer",
+            ));
+        }
         if state
             .history_archive
             .claims
@@ -1148,6 +1379,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             })?;
         // The outer archive write gate checked this SAME original epoch while
         // holding the state lock. Never recapture application/API authority.
+        state.require_archive_task_lease(permit.execution_scope().task_lease())?;
         state
             .history_publications
             .claim_archive_producer(permit.producer(), permit.producer().parent().epoch())?;
@@ -1234,6 +1466,7 @@ impl HistoryArchiveStorage for MemoryStorage {
                 ));
             }
         }
+        state.require_archive_task_lease(permit.execution_scope().task_lease())?;
         for (version, location) in publication.displaced() {
             state
                 .history_archive

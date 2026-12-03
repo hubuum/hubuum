@@ -11,10 +11,10 @@ use hubuum_storage_core::{
     HistoryLifecycleControlChange, HistoryLifecycleOperationEvidence, HistoryLifecycleScan,
     HistoryLifecycleSnapshot, HistoryLifecycleStorage, HistoryLogicalBytes,
     HistoryPolicyApplyError, HistoryPolicyApplyRequest, HistoryPolicyChange, HistoryPolicyPreview,
-    HistoryPolicyRecord, HistoryPolicyReference, HistoryPolicyReviewConflict,
-    HistoryPreviewCoverage, HistoryPreviewImpact, HistoryRetentionHold, HistorySizeAccounting,
-    HistorySizePressure, LogicalIdentityStorage, StorageIdentitySubject, StorageIdentityTarget,
-    StorageValidationErrorKind, TaskRetentionStorage,
+    HistoryPolicyRecord, HistoryPolicyReference, HistoryPolicyReviewConflict, HistoryPreviewImpact,
+    HistoryRetentionHold, HistorySizeAccounting, HistorySizePressure, LogicalIdentityStorage,
+    StorageIdentitySubject, StorageIdentityTarget, StorageValidationErrorKind,
+    TaskRetentionStorage,
 };
 
 use super::repository::{CheckpointRepository, CheckpointSession, repository_busy};
@@ -76,28 +76,15 @@ pub(crate) async fn preview(
     let scan = HistoryLifecycleScan::new(proposal.key(), HistoryPreviewImpact::MAX_SCANNED)
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let scanned = storage.scan_history_lifecycle(scan).await?;
-    let mut samples = Vec::new();
-    let mut eligible = 0;
-    for candidate in scanned.candidates() {
-        let decision = candidate
-            .inspect(&proposed, now, authority.holds(candidate, now), &[])
-            .map_err(|error| ApiError::BadRequest(error.to_string()))?;
-        eligible += u32::from(decision.eligible());
-        if samples.len() < HistoryPreviewImpact::MAX_SAMPLES {
-            samples.push(decision);
-        }
-    }
-    let impact = HistoryPreviewImpact::new(
-        if scanned.complete() {
-            HistoryPreviewCoverage::Complete
-        } else {
-            HistoryPreviewCoverage::Bounded
-        },
-        scanned.scanned(),
-        eligible,
-        samples,
-    )
-    .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    let impact = scanned
+        .review(
+            proposal.key(),
+            &proposed,
+            authority,
+            now,
+            context.history_archive_readers().filesystem_destination(),
+        )
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let preview = HistoryPolicyPreview::issue(principal, proposal, snapshot.fence(), now, impact)
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let change = snapshot
@@ -405,38 +392,28 @@ pub(crate) async fn inspect(
     principal(context, admin).await?;
     let storage = storage_handle(context);
     let snapshot = storage.capture_history_lifecycle().await?;
+    let key = scan.key();
     let scanned = storage.scan_history_lifecycle(scan).await?;
     if storage.capture_history_lifecycle().await?.fence() != snapshot.fence() {
         return Err(ApiError::Conflict(
             "History authority changed during inspection. Retry the inspection.".into(),
         ));
     }
-    let now = snapshot.observed_at();
-    let decisions = scanned
-        .candidates()
-        .iter()
-        .map(|candidate| snapshot.control().authority().inspect(candidate, now, &[]))
-        .collect::<Result<Vec<_>, _>>()
+    let authority = snapshot.control().authority();
+    let impact = scanned
+        .review(
+            key,
+            authority.policies(),
+            authority,
+            snapshot.observed_at(),
+            context.history_archive_readers().filesystem_destination(),
+        )
         .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     Ok(HistoryLifecycleInspection {
-        authority_revision: snapshot.control().authority().revision(),
+        authority_revision: authority.revision(),
         inspected_at: snapshot.observed_at(),
-        coverage: if scanned.complete() {
-            HistoryPreviewCoverage::Complete
-        } else {
-            HistoryPreviewCoverage::Bounded
-        },
-        scanned: scanned.scanned().to_string(),
         unresolved_identities: scanned.unresolved_identities().to_string(),
-        eligible_observed: decisions
-            .iter()
-            .filter(|decision| decision.eligible())
-            .count()
-            .to_string(),
-        samples: decisions
-            .into_iter()
-            .take(HistoryPreviewImpact::MAX_SAMPLES)
-            .collect(),
+        impact,
     })
 }
 

@@ -157,6 +157,13 @@ pub async fn claim_next_task(
                 .iter()
                 .map(StorageTaskKind::as_str)
                 .collect();
+            // Older workers leave this unset. Each poll advertises the destination
+            // opened by this process, including an empty value for hot-only workers.
+            if request.kinds().contains(StorageTaskKind::HistoryExpiry) {
+                diesel::sql_query("SELECT set_config('hubuum.history_warm_archive_destination',$1,true)")
+                    .bind::<Text,_>(request.warm_archive_destination().map(String::from).unwrap_or_default())
+                    .execute(connection).await?;
+            }
             let claim_token = Uuid::new_v4();
             // The materialized candidate runs once. Its lock, scheduler turn,
             // task lease and worker binding commit with the lifecycle event.
@@ -178,12 +185,12 @@ pub async fn claim_next_task(
             .await
             .optional()?;
             let Some(row) = row else { return Ok(None); };
-            if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
+            let row = if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
                 // Reader validation shares the claim transaction. Corrupt or
                 // unsupported continuation cannot become a failed task whose
                 // terminal cleanup would discard the original checkpoint.
-                super::history_expiry_task::checkpoint_for(connection, &row).await?;
-            }
+                super::history_expiry_task::claim_continuation(connection, row, claim_token).await?
+            } else { row };
             append_task_lifecycle_event(
                 connection,
                 &row,
@@ -1085,6 +1092,25 @@ pub(super) async fn runnable_claimed_task(
         return Err(PostgresStorageError::task_stopped(reason));
     }
     Ok(row)
+}
+
+/// Validate the archive producer at the transaction's final productive step.
+/// A worker stop, replaced token, or elapsed lease rolls the transition back.
+pub(crate) async fn require_archive_task_lease(
+    connection: &mut PostgresConnection,
+    lease: Option<&StorageTaskLease>,
+) -> Result<(), PostgresStorageError> {
+    let Some(lease) = lease else { return Ok(()) };
+    let task = runnable_claimed_task(connection, claimed_task(lease)?).await?;
+    let now = database_now(connection).await?;
+    if task.lease_expires_at.is_none_or(|until| until <= now)
+        || task.execution_deadline_at.is_none_or(|until| until <= now)
+    {
+        return Err(PostgresStorageError::conflict(
+            "Archive producer no longer has an active task lease and execution deadline",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn find_task(

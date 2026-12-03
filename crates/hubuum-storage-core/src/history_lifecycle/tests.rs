@@ -64,6 +64,8 @@ fn candidate(
     .unwrap()
 }
 
+mod warm;
+
 #[rstest]
 #[case::contiguous("1", "2", true)]
 #[case::missing_first("2", "3", false)]

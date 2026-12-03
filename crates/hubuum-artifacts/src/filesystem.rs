@@ -933,12 +933,31 @@ impl FilesystemArtifactStore {
         intent: &ArtifactCreationIntent,
         expected: &ArtifactReference,
     ) -> ArtifactResult<ArtifactPublicationReceipt> {
-        let intent = intent.clone();
+        if intent.identity() != expected.identity() {
+            return Err(ArtifactError::Conflict(
+                "Published identity differs from its intent".into(),
+            ));
+        }
+        self.verify_retained_publication(expected, Sha256::digest(intent.encode()?).into())
+            .await
+    }
+
+    /// Reopen the original owner's sealed intent from the published artifact itself.
+    /// The caller supplies the intent digest committed at handoff. Read the owner,
+    /// verify every block and sync under the same filesystem lock.
+    pub async fn verify_retained_publication(
+        &self,
+        expected: &ArtifactReference,
+        intent_digest: [u8; 32],
+    ) -> ArtifactResult<ArtifactPublicationReceipt> {
         let expected = expected.clone();
         self.run(move |store| {
-            let (binding, response) = store.filesystem_binding(&intent, false)?;
-            if intent.filesystem() != Some(&binding)
+            let (directory, state) = store.state(expected.identity())?;
+            let intent = state.owner.as_ref().ok_or_else(conflict)?;
+            let encoded = intent.encode()?;
+            if state.phase != Phase::Published
                 || expected.identity() != intent.identity()
+                || <[u8; 32]>::from(Sha256::digest(&encoded)) != intent_digest
                 || !store
                     .destinations()?
                     .iter()
@@ -946,8 +965,8 @@ impl FilesystemArtifactStore {
             {
                 return Err(conflict());
             }
-            let (directory, state) = store.state(intent.identity())?;
-            if state.owner.as_ref() != Some(&intent) || state.phase != Phase::Published {
+            let (binding, response) = store.filesystem_binding(intent, false)?;
+            if intent.filesystem() != Some(&binding) {
                 return Err(conflict());
             }
             store.check_identities(intent.identity(), true)?;
@@ -994,7 +1013,7 @@ impl FilesystemArtifactStore {
                 false,
             )?;
             Ok(ArtifactPublicationReceipt::from_provider_with_completion(
-                intent.encode()?,
+                encoded,
                 response,
                 verified,
                 publication_response,

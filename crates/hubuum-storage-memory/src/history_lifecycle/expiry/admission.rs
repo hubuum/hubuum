@@ -1,5 +1,8 @@
 //! Both initiation paths share the authority transaction and capacity accounting.
 use super::*;
+use hubuum_storage_core::{
+    HistoryLifecycleQueuePayload, HistoryWarmArchiveSubmission, HistoryWarmArchiveTask,
+};
 
 pub(crate) async fn submit(
     storage: &MemoryStorage,
@@ -57,7 +60,7 @@ pub(crate) async fn submit(
             None => HistoryExpiryTaskAdmission::new(
                 super::recovery::create_on(
                     &mut state,
-                    request.payload(),
+                    HistoryLifecycleQueuePayload::Expiry(request.payload()),
                     request.submitter(),
                     0,
                     0,
@@ -127,4 +130,72 @@ pub(super) fn active_on(
         }
     }
     Ok(None)
+}
+
+pub(crate) async fn submit_warm(
+    storage: &MemoryStorage,
+    request: HistoryWarmArchiveSubmission,
+) -> Result<HistoryExpiryTaskAdmission, StorageError> {
+    storage
+        .current_execution_scope()
+        .warm_archive_submission_permit()?;
+    let mut guard = storage.state.write().await?;
+    let mut state = guard.clone();
+    if state.restore_coordinator.maintenance_state() != MaintenanceState::Normal {
+        return Err(StorageError::unavailable(
+            "History task admission is paused during maintenance",
+        ));
+    }
+    state.ensure_task_execution_allowed()?;
+    if let Some(submitter) = request.submitter() {
+        let evidence = state
+            .logical_identities
+            .record(StorageIdentityTarget::Principal(submitter))?;
+        request.validate_principal(&evidence)?;
+        if !state.principals.contains_key(&submitter.id()) {
+            return Err(StorageError::not_found(
+                "Warm archive initiating principal was deleted",
+            ));
+        }
+    }
+    let target = request.target();
+    let selected = request.select(
+        &state.history_lifecycle_snapshot()?,
+        &crate::history_archive::warm_candidate_for(&state, target)?,
+    )?;
+    let wire_target = serde_json::to_value(target)
+        .map_err(|_| StorageError::internal("Cannot encode archive version"))?;
+    if let Some(task) = state
+        .tasks
+        .values()
+        .find(|task| task.active_warm_archive_target() == Some(&wire_target))
+    {
+        let stored = state.identified_task_projection(task)?;
+        let evidence = state
+            .logical_identities
+            .record(StorageIdentityTarget::Task(task.id))?;
+        let work = HistoryWarmArchiveTask::from_task(&stored, &evidence)?
+            .ok_or_else(|| StorageError::conflict("Active owner is not an archive movement"))?;
+        if stored.control().stop_reason(Utc::now()).is_none() {
+            work.validate_selection(&selected)?;
+            return Ok(HistoryExpiryTaskAdmission::new(stored, false));
+        }
+        state.finish_stopped_task(task.id, Utc::now(), None)?;
+    }
+    if state.history_archive.has_catalogued_version(target) {
+        return Err(StorageError::conflict(
+            "Version already has a catalogued archive",
+        ));
+    }
+    crate::history_archive::require_publishable_warm_source(&state, target)?;
+    let assignment = request.assign(&selected)?;
+    let task = super::recovery::create_on(
+        &mut state,
+        HistoryLifecycleQueuePayload::WarmArchive(&assignment),
+        request.submitter(),
+        1,
+        0,
+    )?;
+    *guard = state;
+    Ok(HistoryExpiryTaskAdmission::new(task, true))
 }

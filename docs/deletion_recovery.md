@@ -513,6 +513,20 @@ rewrite planning waits for unsettled publications and retained results before
 reading segment indexes. Cutover requires current deletion authority and
 revalidation of the observed catalogs.
 
+When a publication settled for the selected version, `settled_handoff` reports
+its publication UUID, committed catalog generation, original history fence and
+publication generation, settlement time, and whether the producer or offline
+recovery verified the destination. For a task-driven handoff, `movement` gives
+the stable task UUID, manual or scheduled trigger, initiating principal UUID,
+and governing policy scope and revision. These facts come from the original
+publication and survive task detail expiry. Handoffs without a recorded task
+omit this field. If several publications settled, the report
+selects the highest committed catalog generation, breaking ties by publication
+UUID. `destination_still_catalogued` compares the original immutable destination
+and verified manifest digest with the current version's catalog entry. The
+receipt remains visible after relocation. Verify current bytes, retention policy,
+holds and reader pins before retiring a hot source.
+
 Compare `inventory_fingerprint` across reviews of the same target. It changes
 when a pending claim changes or settles, a result reservation is created or
 released, or when the recorded locations,

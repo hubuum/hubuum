@@ -1023,6 +1023,8 @@ async fn policy_preview_requires_an_unscoped_administrator(
     assert_eq!(response.status().as_u16(), status);
 }
 
+mod warm;
+
 #[actix_web::test]
 async fn policy_preview_rejects_unknown_write_fields_at_http_boundary() {
     use actix_web::{App, http::StatusCode, test, web};

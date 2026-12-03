@@ -15,7 +15,7 @@ use hubuum_events_core::{EventContext, MutationProvenance, TraceLink};
 use hubuum_storage_core::{
     HistoryArchiveExecutionPermit, HistoryProducerContext, HistoryReadContext, RuntimeOwner,
     StorageApiRequestPermit, StorageCallSite, StorageErrorKind, StorageExecutionPermit,
-    StorageExecutionScope, StorageQueryBudget, StorageRevisionPrecondition,
+    StorageExecutionScope, StorageQueryBudget, StorageRevisionPrecondition, StorageTaskLease,
 };
 use hubuum_task_core::{TaskExecutionContext, TaskStopReason};
 use tracing::{debug, warn};
@@ -823,6 +823,9 @@ pub(crate) fn current_execution_scope() -> StorageExecutionScope {
     if let Ok(execution) = AMBIENT_TASK_EXECUTION.try_with(Clone::clone) {
         scope = scope.with_task_execution(execution);
     }
+    if let Ok(lease) = AMBIENT_TASK_LEASE.try_with(Clone::clone) {
+        scope = scope.with_task_lease(lease);
+    }
     if let Ok(budget) = AMBIENT_QUERY_BUDGET.try_with(|value| *value) {
         scope = scope.with_query_budget(budget);
     }
@@ -900,14 +903,20 @@ pub(crate) fn run_in_scope_sync<F: FnOnce() -> R, R>(
         || AMBIENT_STORAGE_CALLBACK
             .try_with(|active| *active)
             .unwrap_or(false);
-    AMBIENT_STORAGE_CALLBACK.sync_scope(callback, || {
-        AMBIENT_HISTORY_READ.sync_scope(history, || {
-            AMBIENT_API_REQUEST.sync_scope(request, || match application {
-                Some(permit) => AMBIENT_APPLICATION_ACCESS.sync_scope(permit, inner),
-                None => inner(),
+    let run = || {
+        AMBIENT_STORAGE_CALLBACK.sync_scope(callback, || {
+            AMBIENT_HISTORY_READ.sync_scope(history, || {
+                AMBIENT_API_REQUEST.sync_scope(request, || match application {
+                    Some(permit) => AMBIENT_APPLICATION_ACCESS.sync_scope(permit, inner),
+                    None => inner(),
+                })
             })
         })
-    })
+    };
+    match scope.task_lease().cloned() {
+        Some(lease) => AMBIENT_TASK_LEASE.sync_scope(lease, run),
+        None => run(),
+    }
 }
 
 tokio::task_local! {
@@ -983,6 +992,7 @@ tokio::task_local! {
 
 tokio::task_local! {
     static AMBIENT_TASK_EXECUTION: Option<TaskExecutionContext>;
+    pub(crate) static AMBIENT_TASK_LEASE: StorageTaskLease;
 }
 
 pub(crate) async fn with_task_execution<F: Future>(

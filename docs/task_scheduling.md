@@ -110,7 +110,8 @@ The administrator task-capacity policy now requires a `scheduling` object:
     {"kind": "remote_call", "weight": 1},
     {"kind": "schema_validation", "weight": 1},
     {"kind": "schema_profiling", "weight": 1},
-    {"kind": "history_expiry", "weight": 1}
+    {"kind": "history_expiry", "weight": 1},
+    {"kind": "archive_query", "weight": 1}
   ]
 }
 ```

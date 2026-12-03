@@ -13,6 +13,102 @@ mod descriptions;
 mod retrieval;
 
 #[rstest]
+#[case::later_restored_deadline(true, false, 180, true)]
+#[case::earlier_restored_deadline(true, false, 90, true)]
+#[case::changed_initiator(true, true, 180, false)]
+#[case::never_started(false, false, 180, false)]
+#[tokio::test]
+async fn recovered_publication_checkpoints_only_the_original_assignment(
+    #[case] previously_started: bool,
+    #[case] changed_initiator: bool,
+    #[case] restored_minutes: i64,
+    #[case] expected: bool,
+) {
+    use crate::operations::task_retention::task_identity_on;
+    use crate::schema::tasks;
+    use diesel::{ExpressionMethods, QueryDsl};
+    use hubuum_storage_core::artifacts::{ArtifactIdentity, DestinationId};
+    use serde_json::json;
+
+    let destination = DestinationId::generate();
+    let closed = Utc::now() - chrono::Duration::hours(1);
+    let work: HistoryWarmArchiveTask = serde_json::from_value(json!({
+        "version": 3, "action": "archive_selected_warm_history",
+        "origin": {"kind": "manual", "principal": PrincipalIdentity::generate()},
+        "fence": {"incarnation": Uuid::new_v4(), "authority_revision": "1", "deletion_revision": "0"},
+        "sample": {
+            "target": {"resource": Uuid::new_v4(), "version": Uuid::new_v4()}, "closed_at": closed,
+            "policy": {"key": {"family": "collection", "scope": {"kind": "deployment"}}, "revision": "1"},
+            "destination": destination, "trigger": {"kind": "age", "age_seconds": "1"}
+        },
+        "selected_at": Utc::now(), "recheck_at": null, "location": ArtifactIdentity::new(destination)
+    })).unwrap();
+    let cutoff = closed + chrono::Duration::hours(2);
+    let restored_deadline =
+        previously_started.then_some(closed + chrono::Duration::minutes(restored_minutes));
+    let mut restored = work.queue_payload().unwrap();
+    if changed_initiator {
+        restored["origin"]["principal"] = json!(PrincipalIdentity::generate());
+    }
+    let pool = if database_role_tests_enabled() {
+        integration_test_migration_pool(1)
+    } else {
+        integration_test_pool(1)
+    };
+    let observed = crate::with_connection(&pool, async |connection| {
+        connection.batch_execute("BEGIN").await?;
+        let result = async {
+            if database_role_tests_enabled() {
+                sql_query("SELECT set_config('role',$1,true)")
+                    .bind::<Text, _>(integration_test_database_roles().owner().as_str())
+                    .execute(connection)
+                    .await?;
+            }
+            let id = diesel::insert_into(tasks::table)
+                .values((
+                    tasks::kind.eq("history_expiry"),
+                    tasks::status.eq("queued"),
+                    tasks::request_payload.eq(restored),
+                    tasks::started_at.eq(previously_started.then_some(closed.naive_utc())),
+                    tasks::created_at.eq(closed.naive_utc()),
+                    tasks::attempt_count.eq(i32::from(previously_started)),
+                    tasks::execution_deadline_at.eq(restored_deadline.map(|at| at.naive_utc())),
+                ))
+                .returning(tasks::id)
+                .get_result::<i32>(connection)
+                .await?;
+            let run = task_identity_on(connection, id).await?;
+            checkpoint_movement_on(
+                connection,
+                Some((TaskId::new(id).unwrap(), run, &work)),
+                Some(cutoff),
+            )
+            .await?;
+            let checkpoint = tasks::table
+                .find(id)
+                .select((tasks::task_checkpoint, tasks::execution_deadline_at))
+                .first::<(Option<String>, Option<chrono::NaiveDateTime>)>(connection)
+                .await?;
+            Ok::<_, PostgresStorageError>(checkpoint)
+        }
+        .await;
+        connection.batch_execute("ROLLBACK").await?;
+        result
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        observed.0.as_deref(),
+        expected.then_some(work.publication_checkpoint().unwrap().encoded())
+    );
+    let expected_deadline = restored_deadline.map(|at| if expected { at.min(cutoff) } else { at });
+    assert_eq!(
+        observed.1.map(|at| at.and_utc().timestamp_micros()),
+        expected_deadline.map(|at| at.timestamp_micros())
+    );
+}
+
+#[rstest]
 #[case::retained_collection("collection", true, false)]
 #[case::other_collection("collection", false, true)]
 #[case::other_family("object", true, true)]
@@ -174,10 +270,26 @@ async fn rejected_capture_preserves_expired_cleanup_accounting() {
             let before = sql_query(COUNTER)
                 .bind::<SqlUuid,_>(live.id()).get_result::<Counter>(connection).await?;
             connection.batch_execute("SAVEPOINT archive_capture_probe").await?;
+            connection.batch_execute("SET LOCAL enable_hashjoin=off; SET LOCAL enable_mergejoin=off;
+                SET LOCAL enable_hashagg=off; SET LOCAL enable_sort=off; SET LOCAL enable_material=off").await?;
             assert!(save_on(connection, &live, None, &permit).await?);
             // Simulate an elapsed stored metadata pin, not read coverage or
             // runtime/publication-owner expiry. The registration remains live.
             assert!(save_on(connection, &expired, None, &permit).await?);
+            // Use distinct expired captures so a nested-loop rescan can expose
+            // a second batch while the first batch's rows are being deleted.
+            sql_query("WITH copies AS (
+                    SELECT gen_random_uuid() AS id FROM generate_series(1,31)
+                ), added AS (
+                    INSERT INTO hubuum_control.history_archive_captures(id,principal,expires_at,material,bytes)
+                    SELECT c.id,h.principal,h.expires_at,jsonb_set(h.material,'{id}',to_jsonb(c.id)),h.bytes
+                    FROM copies c CROSS JOIN hubuum_control.history_archive_captures h WHERE h.id=$1
+                    RETURNING bytes
+                ) UPDATE hubuum_control.history_archive_capture_capacity SET captures=captures+(SELECT count(*) FROM added),
+                    bytes=bytes+(SELECT sum(bytes) FROM added) WHERE id=1")
+                .bind::<SqlUuid,_>(expired.id()).execute(connection).await?;
+            let filled = sql_query(COUNTER).bind::<SqlUuid,_>(live.id())
+                .get_result::<Counter>(connection).await?;
             let mut observations = Vec::new();
             for _ in 0..2 {
                 let allowed = fenced!(sql_query("SELECT public.hubuum_history_archive_capture_save($1,$2,$3,$4,$5,$6) AS allowed")
@@ -190,7 +302,7 @@ async fn rejected_capture_preserves_expired_cleanup_accounting() {
             connection.batch_execute("ROLLBACK TO SAVEPOINT archive_capture_probe").await?;
             let restored = sql_query(COUNTER).bind::<SqlUuid,_>(live.id())
                 .get_result::<Counter>(connection).await?;
-            Ok::<_,PostgresStorageError>((before,observations,restored))
+            Ok::<_,PostgresStorageError>((before,filled,observations,restored))
         }.await;
         connection.batch_execute("ROLLBACK").await?;
         result
@@ -222,7 +334,7 @@ async fn rejected_capture_preserves_expired_cleanup_accounting() {
         .await
         .unwrap();
     backend.unregister_runtime(registration).await.unwrap();
-    let (before, observations, restored) = outcome.unwrap();
+    let (before, filled, observations, restored) = outcome.unwrap();
     assert!(owner_still_live.is_ok());
     for (allowed, counter) in &observations {
         assert!(!allowed);
@@ -230,7 +342,8 @@ async fn rejected_capture_preserves_expired_cleanup_accounting() {
         assert_eq!(counter.bytes, counter.actual_bytes);
         assert!(counter.live_bytes > 0);
     }
-    assert_eq!(observations[0].1, observations[1].1);
+    assert_eq!(filled.captures - observations[0].1.captures, 16);
+    assert_eq!(observations[0].1.captures - observations[1].1.captures, 16);
     assert_eq!(restored, before);
 }
 

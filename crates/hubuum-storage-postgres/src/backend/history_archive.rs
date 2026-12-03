@@ -6,15 +6,17 @@ mod packed;
 mod submission;
 use super::*;
 use crate::PostgresConnection;
+use crate::operations::task_execution::require_archive_task_lease;
 use chrono::{DateTime, Utc};
 use diesel::sql_types::{
     BigInt, Binary, Bool, Integer, Jsonb, Nullable, Text, Timestamptz, Uuid as SqlUuid,
 };
-use diesel::{QueryableByName, sql_query};
+use diesel::{OptionalExtension, QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId, TaskIdentity};
 use hubuum_storage_core::{
-    HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
+    HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveRetiredPrimary,
+    HistoryArchiveRetiredSource, HistoryArchiveSubmissionKey, HistoryWarmArchiveTask,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -79,6 +81,7 @@ macro_rules! fenced {
 mod pins;
 mod result;
 mod retrieval;
+pub(super) mod scheduled;
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot, HistoryArchiveTaskReview,
 };
@@ -203,6 +206,43 @@ async fn hot_on(
         )),
     }
 }
+async fn retired_source_on(
+    connection: &mut PostgresConnection,
+    request: &HistoryArchiveCaptureRequest,
+    catalog: &HistoryArchiveCatalog,
+    permit: &StorageExecutionPermit,
+) -> Result<Option<HistoryArchiveRetiredPrimary>, PostgresStorageError> {
+    let Some(member) = request.retained_member(catalog) else {
+        return Ok(None);
+    };
+    #[derive(QueryableByName)]
+    struct Retired {
+        #[diesel(sql_type=Jsonb)]
+        source: Value,
+        #[diesel(sql_type=Jsonb)]
+        handoff: Value,
+    }
+    let id = member.identity();
+    let result = fenced!(
+        sql_query("SELECT source, handoff FROM public.hubuum_history_archive_retired_source($1,$2,$3,$4,$5,$6)")
+            .bind::<SqlUuid,_>(Uuid::from_bytes(*id.resource().as_bytes()))
+            .bind::<SqlUuid,_>(Uuid::from_bytes(*id.version().as_bytes())),
+        permit
+    ).get_result::<Retired>(connection).await.optional()?;
+    result
+        .map(|row| {
+            let source: HistoryArchiveRetiredSource =
+                serde_json::from_value(row.source).map_err(|e| {
+                    PostgresStorageError::invalid_persisted_value("retired archive source", e)
+                })?;
+            let handoff = serde_json::from_value(row.handoff).map_err(|e| {
+                PostgresStorageError::invalid_persisted_value("archive source handoff", e)
+            })?;
+            Ok(source.observe(&handoff, catalog, request.selection(), permit)?)
+        })
+        .transpose()
+}
+
 async fn capture_on(
     connection: &mut PostgresConnection,
     id: Uuid,
@@ -406,12 +446,174 @@ async fn handoff_catalog_on(
     Ok(catalog)
 }
 
+async fn checkpoint_movement_on(
+    connection: &mut PostgresConnection,
+    movement: Option<(TaskId, TaskIdentity, &HistoryWarmArchiveTask)>,
+    recovery_cutoff: Option<DateTime<Utc>>,
+) -> Result<(), PostgresStorageError> {
+    let Some((id, run, work)) = movement else {
+        return Ok(());
+    };
+    let checkpoint = work.publication_checkpoint()?;
+    let updated = sql_query(
+        "UPDATE public.tasks SET task_checkpoint=$1,
+            execution_deadline_at=least(execution_deadline_at,$5::timestamptz AT TIME ZONE 'UTC')
+        WHERE id=$2
+        AND logical_identity #>> '{subject,identity,identity}'=$3 AND kind='history_expiry'
+        AND request_payload=$4 AND status IN ('queued','validating','running','waiting')
+        AND attempt_count>0 AND started_at IS NOT NULL AND execution_deadline_at IS NOT NULL
+        AND (task_checkpoint IS NULL OR task_checkpoint=$1)",
+    )
+    .bind::<Text, _>(checkpoint.encoded())
+    .bind::<Integer, _>(id.id())
+    .bind::<Text, _>(Uuid::from_bytes(*run.as_bytes()).to_string())
+    .bind::<Jsonb, _>(work.queue_payload()?)
+    .bind::<Nullable<Timestamptz>, _>(recovery_cutoff)
+    .execute(connection)
+    .await?;
+    if recovery_cutoff.is_none() && updated != 1 {
+        return Err(PostgresStorageError::conflict(
+            "Warm archive task no longer owns its publication checkpoint",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn has_catalogued_version(
+    connection: &mut PostgresConnection,
+    target: StorageRecordIdentity,
+    permit: &StorageExecutionPermit,
+) -> Result<bool, PostgresStorageError> {
+    Ok(catalog::load(connection, target.resource(), true, permit)
+        .await?
+        .versions()
+        .iter()
+        .any(|v| v.identity() == target))
+}
+
+pub(crate) async fn require_publishable_warm_source(
+    connection: &mut PostgresConnection,
+    target: StorageRecordIdentity,
+) -> Result<(), PostgresStorageError> {
+    let selection = HistoryArchiveSelection::new(
+        StorageBackupHistorySection::CollectionHistory,
+        target.resource(),
+        HistoryArchivePoint::Exact {
+            version: target.version(),
+        },
+    );
+    match hot_on(connection, &selection, None).await? {
+        HistoryArchiveInput::Available(_) => Ok(()),
+        _ => Err(PostgresStorageError::conflict(
+            "Warm archive source is unavailable within publication limits",
+        )),
+    }
+}
+
+#[derive(QueryableByName)]
+struct ClosedMember {
+    #[diesel(sql_type=Jsonb)]
+    evidence: Value,
+    #[diesel(sql_type=Timestamptz)]
+    closed_at: DateTime<Utc>,
+    #[diesel(sql_type=Bool)]
+    dependency: bool,
+}
+
+impl ClosedMember {
+    fn candidate(self) -> Result<Option<HistoryExpiryCandidate>, PostgresStorageError> {
+        let evidence: StorageIdentityEvidence =
+            serde_json::from_value(self.evidence).map_err(|e| {
+                PostgresStorageError::invalid_persisted_value("archive movement identity", e)
+            })?;
+        if evidence.has_unknown_restore_source() {
+            return Ok(None);
+        }
+        Ok(HistoryExpiryCandidate::from_evidence(
+            StorageIdentityHistoryKind::Collection,
+            &evidence,
+            Some(HistoryRetentionAnchor::Closed(self.closed_at)),
+            self.dependency,
+        )?)
+    }
+}
+
+pub(crate) async fn warm_candidate_on(
+    connection: &mut PostgresConnection,
+    target: StorageRecordIdentity,
+) -> Result<HistoryExpiryCandidate, PostgresStorageError> {
+    let source = sql_query(
+        "WITH matching AS MATERIALIZED (
+             SELECT h.id,h.logical_identity,h.valid_to,h.op
+             FROM public.collections_history h
+             WHERE h.logical_identity #>> '{subject,identity,identity}'=$1
+               AND h.logical_identity #>> '{subject,version}'=$2 LIMIT 2)
+         SELECT h.logical_identity AS evidence, h.valid_to AS closed_at,
+             public.hubuum_history_expiry_dependency('collection',h.logical_identity) AS dependency
+         FROM matching h JOIN public.collections c ON c.id=h.id
+         WHERE (SELECT count(*) FROM matching)=1 AND h.valid_to IS NOT NULL AND h.op<>'D'
+           AND c.logical_identity #>> '{subject,identity,identity}'=$1
+           AND octet_length(h.logical_identity::text)<=1048576
+           AND public.hubuum_history_version_visible('collection',h.logical_identity)",
+    )
+    .bind::<Text, _>(Uuid::from_bytes(*target.resource().as_bytes()).to_string())
+    .bind::<Text, _>(Uuid::from_bytes(*target.version().as_bytes()).to_string())
+    .get_result::<ClosedMember>(connection)
+    .await
+    .optional()?
+    .ok_or_else(|| {
+        PostgresStorageError::conflict(
+            "Warm archive movement requires one visible closed collection version",
+        )
+    })?;
+    source.candidate()?.ok_or_else(|| {
+        PostgresStorageError::conflict("Warm archive source has unresolved identity")
+    })
+}
+
 pub(crate) async fn capture_on_admission(
     connection: &mut PostgresConnection,
-    request: HistoryArchiveCaptureRequest,
+    mut request: HistoryArchiveCaptureRequest,
     task: Option<(TaskId, &StorageIdentityEvidence)>,
     permit: &HistoryArchiveExecutionPermit,
 ) -> Result<(HistoryArchiveCapture, bool), PostgresStorageError> {
+    let movement = request.movement_task();
+    if let Some(id) = movement {
+        use crate::schema::tasks::dsl as tasks;
+        use diesel::{ExpressionMethods, QueryDsl};
+        let (payload, deadline) = tasks::tasks
+            .filter(tasks::id.eq(id.id()))
+            .filter(tasks::kind.eq("history_expiry"))
+            .select((tasks::request_payload, tasks::execution_deadline_at))
+            .first::<(Option<Value>, Option<chrono::NaiveDateTime>)>(connection)
+            .await
+            .optional()?
+            .ok_or_else(|| PostgresStorageError::conflict("Archive task is unavailable"))?;
+        let HistoryArchivePoint::Exact { version } = request.selection().point() else {
+            return Err(PostgresStorageError::invalid_input(
+                "Warm archive movement requires an exact version",
+            ));
+        };
+        let candidate = warm_candidate_on(
+            connection,
+            StorageRecordIdentity::new(request.selection().resource(), *version),
+        )
+        .await?;
+        let snapshot = crate::backend::capture_history_lifecycle_on(connection).await?;
+        request.authorize_movement(
+            (
+                crate::operations::task_retention::task_identity_on(connection, id.id()).await?,
+                payload.as_ref(),
+            ),
+            deadline
+                .ok_or_else(|| {
+                    PostgresStorageError::conflict("Archive task lacks its original deadline")
+                })?
+                .and_utc(),
+            &snapshot,
+            &candidate,
+        )?;
+    }
     let catalog = catalog::load(
         connection,
         request.selection().resource(),
@@ -420,13 +622,39 @@ pub(crate) async fn capture_on_admission(
     )
     .await?;
     let projection = request.retained_primary_descriptor(&catalog);
-    let input = hot_on(connection, request.selection(), projection).await?;
+    let mut input = hot_on(connection, request.selection(), projection).await?;
+    if matches!(input, HistoryArchiveInput::Unavailable)
+        && let Some(source) =
+            retired_source_on(connection, &request, &catalog, permit.application()).await?
+    {
+        input = HistoryArchiveInput::RetiredPrimary(source);
+    }
     let now = sql_query("SELECT clock_timestamp() AS recorded_at")
         .get_result::<Clock>(connection)
         .await?
         .recorded_at;
     let capture =
         HistoryArchiveCapture::capture_for_execution(request, &catalog, permit, input, now, task)?;
+    if let Some(id) = movement {
+        let lease = permit
+            .execution_scope()
+            .task_lease()
+            .filter(|lease| lease.task_id() == id)
+            .ok_or_else(|| {
+                PostgresStorageError::conflict("Archive capture lost its worker lease")
+            })?;
+        // The capture trigger independently compares this one-capture commitment
+        // with the locked native task. Neither the setting nor the stored pin
+        // contains a usable lease token.
+        sql_query(
+            "SELECT set_config('hubuum.archive_movement_lease',
+            encode(sha256(uuid_send($1) || uuid_send($2::text::uuid)), 'hex'), true)",
+        )
+        .bind::<SqlUuid, _>(capture.id())
+        .bind::<Text, _>(lease.token().adapter_value())
+        .execute(connection)
+        .await?;
+    }
     let saved = save_on(connection, &capture, None, permit.application()).await?;
     // Capacity rejection must commit the bounded expired-pin cleanup
     // so later admissions can reclaim the next batch.
@@ -496,10 +724,25 @@ impl HistoryArchiveStorage for PostgresStorage {
                         "Ambiguous collection history intervals",
                     ));
                 }
+                let request = request.for_retained_read();
+                let original = if let Some(facts) = facts.pop() {
+                    Some(facts)
+                } else if rows.known_empty {
+                    None
+                } else {
+                    let catalog = catalog::load(
+                        connection,
+                        request.selection().resource(),
+                        false,
+                        permit.application(),
+                    )
+                    .await?;
+                    retired_source_on(connection, &request, &catalog, permit.application())
+                        .await?
+                        .map(|source| source.authorization().clone())
+                };
                 Ok::<_, PostgresStorageError>(HistoryArchiveTaskReview::from_observation(
-                    request,
-                    facts.pop(),
-                    permit,
+                    request, original, permit,
                 )?)
             })
             .await
@@ -643,6 +886,8 @@ impl HistoryArchiveStorage for PostgresStorage {
             if !saved.allowed {
                 return Err(PostgresStorageError::conflict("Original archive completion changed"));
             }
+            checkpoint_movement_on(connection,request.manifest().movement_task(),None).await?;
+            require_archive_task_lease(connection, permit.execution_scope().task_lease()).await?;
             Ok(())
         }).await;
         if let Err(error) = result {
@@ -718,7 +963,8 @@ impl HistoryArchiveStorage for PostgresStorage {
         self.require_archive_owner(permit)?;
         self.runtime()
             .with_history_archive_transaction(permit, async |connection| {
-                checkpoint_on(connection, &checkpoint).await
+                checkpoint_on(connection, &checkpoint).await?;
+                require_archive_task_lease(connection, permit.execution_scope().task_lease()).await
             })
             .await
             .map_err(Into::into)
@@ -769,6 +1015,7 @@ impl HistoryArchiveStorage for PostgresStorage {
             if !result.allowed {
                 return Err(PostgresStorageError::conflict("Original verified archive handoff is unavailable"));
             }
+            require_archive_task_lease(connection, permit.execution_scope().task_lease()).await?;
             Ok(next)
         }).await.map_err(Into::into)
     }
@@ -782,7 +1029,10 @@ impl HistoryArchiveStorage for PostgresStorage {
         let request = self
             .runtime()
             .with_history_archive_claim_transaction(permit, async move |connection| {
-                publication_claim_on(connection, request, permit).await
+                let claim = publication_claim_on(connection, request, permit).await?;
+                require_archive_task_lease(connection, permit.execution_scope().task_lease())
+                    .await?;
+                Ok::<_, PostgresStorageError>(claim)
             })
             .await
             .map_err(StorageError::from)?;
@@ -867,6 +1117,8 @@ impl HistoryArchiveStorage for PostgresStorage {
                     )
                     .await?;
                 }
+                require_archive_task_lease(connection, permit.execution_scope().task_lease())
+                    .await?;
                 Ok::<_, PostgresStorageError>(publication.into_catalog())
             })
             .await
@@ -881,7 +1133,10 @@ impl HistoryArchiveStorage for PostgresStorage {
         let (capture, saved) = self
             .runtime()
             .with_history_archive_transaction(permit, async move |connection| {
-                capture_on_admission(connection, request, None, permit).await
+                let capture = capture_on_admission(connection, request, None, permit).await?;
+                require_archive_task_lease(connection, permit.execution_scope().task_lease())
+                    .await?;
+                Ok::<_, PostgresStorageError>(capture)
             })
             .await
             .map_err(StorageError::from)?;

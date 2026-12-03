@@ -791,6 +791,17 @@ copy. Replay preserves original receipts and canonical audit identities. A new
 application image cannot resume the old task. Release independently verifies
 complete first receipts and absence of every excluded exact or derived copy.
 
+`submit_history_warm_archive_task` retains the caller's publication and locks
+task capacity before the active version owner. It validates native eligibility
+and the original initiator before returning an existing task. A new assignment
+and its queued event commit together. The initial transaction issues no
+filesystem operations.
+
+`discover_history_warm_archive_tasks` advances a destination's traversal
+cursor in its own transaction under the current history publication. Replicas
+serialize page allocation. A crash before admission leaves the native source
+intact and the next finite pass revisits it. Cursor writes issue no audit event.
+
 `HistoryLifecycleStorage::submit_history_expiry_task` takes trusted typed service
 input, never a serialized permission grant. Acquire history authority, task
 capacity, then the existing task row in that order. Serialize both manual and
@@ -809,6 +820,15 @@ admission and cleanup adoption. A later prospective override does not erase olde
 closure obligations. Both adapters reject stale application images, maintenance,
 unknown scopes and unavailable admission capacity. Production workers remain
 gated until restore and resource qualification is complete.
+
+Warm archive runs share this admission budget.
+`HistoryLifecycleStorage::submit_history_warm_archive_task` rechecks the closed
+version, original policy and destination under the admission lock. Repeated
+manual and scheduled submissions share the active task and its original initiator.
+`HistoryLifecycleStorage::discover_history_warm_archive_tasks` advances a
+bounded cursor for the destination under the calling runtime's history
+publication. Discovery reserves no capacity. A later pass revisits eligible
+versions when capacity becomes available.
 
 ### Complete logical-size pressure observation
 

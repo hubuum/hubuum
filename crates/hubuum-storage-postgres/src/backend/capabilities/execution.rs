@@ -30,6 +30,9 @@ impl ExecutionStorage for PostgresStorage {
             let query_budget = scope.query_budget_override();
             let task_execution = scope.task_execution_override().cloned();
             let mut scoped: Pin<Box<dyn Future<Output = R> + 'a>> = Box::pin(future);
+            if let Some(lease) = scope.task_lease().cloned() {
+                scoped = Box::pin(crate::runtime::AMBIENT_TASK_LEASE.scope(lease, scoped));
+            }
             if scope.storage_callback_active() {
                 scoped = Box::pin(crate::runtime::with_storage_callback(scoped));
             }
@@ -79,6 +82,9 @@ impl ExecutionStorage for PostgresStorage {
             let query_budget = scope.query_budget_override();
             let task_execution = scope.task_execution_override().cloned();
             let mut scoped: Pin<Box<dyn Future<Output = R> + Send + 'a>> = Box::pin(future);
+            if let Some(lease) = scope.task_lease().cloned() {
+                scoped = Box::pin(crate::runtime::AMBIENT_TASK_LEASE.scope(lease, scoped));
+            }
             if scope.storage_callback_active() {
                 scoped = Box::pin(crate::runtime::with_storage_callback(scoped));
             }

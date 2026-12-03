@@ -874,6 +874,9 @@ pub struct HistoryPreviewImpact {
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     eligible_observed: u32,
     samples: Vec<HistoryExpiryDecision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    warm_archive: Option<HistoryWarmArchiveImpact>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -884,6 +887,8 @@ struct CoverageInput {
     #[serde(deserialize_with = "super::deserialize_count")]
     eligible_observed: u32,
     samples: Vec<HistoryExpiryDecision>,
+    #[serde(default, deserialize_with = "super::deserialize_present")]
+    warm_archive: Option<HistoryWarmArchiveImpact>,
 }
 impl HistoryPreviewImpact {
     pub const MAX_SCANNED: u32 = 1000;
@@ -922,7 +927,21 @@ impl HistoryPreviewImpact {
             scanned,
             eligible_observed,
             samples,
+            warm_archive: None,
         })
+    }
+    pub(super) fn with_warm_archive(
+        mut self,
+        warm: Option<HistoryWarmArchiveImpact>,
+    ) -> Result<Self, StorageValidationError> {
+        if let Some(impact) = &warm {
+            impact.validate_counts(self.scanned, self.eligible_observed)?;
+        }
+        self.warm_archive = warm;
+        Ok(self)
+    }
+    pub const fn warm_archive(&self) -> Option<&HistoryWarmArchiveImpact> {
+        self.warm_archive.as_ref()
     }
     pub const fn coverage(&self) -> HistoryPreviewCoverage {
         self.coverage
@@ -942,6 +961,18 @@ impl HistoryPreviewImpact {
         issued_at: DateTime<Utc>,
     ) -> Result<(), StorageValidationError> {
         proposal.validate_at(issued_at)?;
+        if let Some(warm) = &self.warm_archive {
+            if proposal.key().family() != StorageIdentityHistoryKind::Collection {
+                return Err(invalid(
+                    "Only collection history can include a warm archive review",
+                ));
+            }
+            warm.validate_at(issued_at, proposal, &self.samples)?;
+        } else if proposal.warm_archive().is_some() {
+            return Err(invalid(
+                "A warm archive policy preview requires movement coverage",
+            ));
+        }
         for sample in &self.samples {
             sample.validate_preview(proposal.key().family(), issued_at)?;
         }
@@ -956,7 +987,8 @@ impl TryFrom<CoverageInput> for HistoryPreviewImpact {
             value.scanned,
             value.eligible_observed,
             value.samples,
-        )
+        )?
+        .with_warm_archive(value.warm_archive)
     }
 }
 

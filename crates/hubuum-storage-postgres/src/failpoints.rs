@@ -25,6 +25,8 @@ use crate::{PostgresConnection, PostgresStorageError};
 pub enum PostgresFaultPoint {
     #[cfg(feature = "integration-test-support")]
     ArchiveInventoryAfterFirstTarget,
+    #[cfg(feature = "integration-test-support")]
+    WarmArchiveBeforeAdmissionLock,
     AuthenticationBeforeActivityUpdate,
     CredentialActivityBeforeWrite,
     CollectionCreateAfterRecords,
@@ -53,6 +55,7 @@ impl PostgresFaultPoint {
     const fn as_str(self) -> &'static str {
         match self {
             Self::ArchiveInventoryAfterFirstTarget => "archive_inventory_after_first_target",
+            Self::WarmArchiveBeforeAdmissionLock => "warm_archive_before_admission_lock",
             Self::AuthenticationBeforeActivityUpdate => "authentication_before_activity_update",
             Self::CredentialActivityBeforeWrite => "credential_activity_before_write",
             Self::CollectionCreateAfterRecords => "collection_create_after_records",

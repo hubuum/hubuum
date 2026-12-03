@@ -54,7 +54,9 @@ impl fmt::Debug for HistoryArchiveExecutionPermit {
 impl PartialEq for HistoryArchiveExecutionPermit {
     fn eq(&self, other: &Self) -> bool {
         // The admitted parent and single-assignment child identify one captured scope.
-        self.producer == other.producer && self.deadline == other.deadline
+        self.producer == other.producer
+            && self.deadline == other.deadline
+            && self.scope.task_lease() == other.scope.task_lease()
     }
 }
 impl HistoryArchiveExecutionPermit {
@@ -93,6 +95,11 @@ impl HistoryArchiveExecutionPermit {
             hash.update(deadline.timestamp_subsec_nanos().to_be_bytes());
         } else {
             hash.update([0]);
+        }
+        if let Some(lease) = self.scope.task_lease() {
+            hash.update(b"archive-task-lease-v1");
+            hash.update(lease.task_id().id().to_be_bytes());
+            hash.update(lease.token().adapter_value().as_bytes());
         }
         HistoryArchiveExecutionBinding {
             parent: parent.id(),
@@ -177,6 +184,14 @@ impl HistoryArchiveExecutionOwner {
             ));
         }
         parent.epoch().validate_scope(&scope)?;
+        if let Some(lease) = scope.task_lease()
+            && (scope.task_execution_override().is_none_or(Option::is_none)
+                || lease.execution_fence() != Some(parent.epoch().application().fence()))
+        {
+            return Err(StorageError::unavailable(
+                "Archive task requires its original execution and application generation",
+            ));
+        }
         let deadline = scope
             .task_execution_override()
             .and_then(Option::as_ref)
@@ -280,10 +295,11 @@ mod tests {
         HistoryProducerOwner,
         StorageExecutionScope,
     ) {
-        parts_with_execution(None)
+        parts_with_execution(None, HistoryLifecycleControl::empty())
     }
     fn parts_with_execution(
         execution: Option<hubuum_task_core::TaskExecutionContext>,
+        control: HistoryLifecycleControl,
     ) -> (
         HistoryPublicationRegistry,
         HistoryPublicationOwner,
@@ -305,7 +321,7 @@ mod tests {
             scope = scope.with_task_execution(Some(execution));
         }
         let snapshot = HistoryLifecycleSnapshot::new(
-            HistoryLifecycleControl::empty(),
+            control,
             incarnation,
             HistoryDeletionRevision::new(0).unwrap(),
             chrono::Utc::now(),
@@ -355,6 +371,7 @@ mod tests {
     #[case::diagnostic_only(7, true)]
     #[case::cleared_budget(8, false)]
     #[case::prior_callback(9, false)]
+    #[case::unrelated_worker_claim(10, false)]
     fn archive_permit_rejects_scope_refresh(#[case] change: u8, #[case] allowed: bool) {
         let (_, owner) = fixture();
         let permit = owner.permit();
@@ -382,6 +399,10 @@ mod tests {
             7 => original.with_call_site(StorageCallSite::TaskWorker),
             8 => original.with_query_budget(None),
             9 => original.with_storage_callback(),
+            10 => original.with_task_lease(crate::StorageTaskLease::new(
+                hubuum_domain::TaskId::new(1).unwrap(),
+                crate::StorageTaskClaimToken::new(Uuid::new_v4().to_string()),
+            )),
             _ => unreachable!(),
         };
         assert_eq!(permit.validate_scope(&current).is_ok(), allowed);
@@ -610,8 +631,246 @@ mod tests {
         let (execution, _) =
             hubuum_task_core::TaskExecutionContext::new(std::time::Duration::from_secs(60))
                 .unwrap();
-        let (_, parent, child, scope) = parts_with_execution(Some(execution));
+        let (_, parent, child, scope) =
+            parts_with_execution(Some(execution), HistoryLifecycleControl::empty());
         HistoryArchiveExecutionOwner::from_admitted(parent, child, scope).unwrap()
+    }
+
+    struct RetirementFixture {
+        owner: HistoryArchiveExecutionOwner,
+        capture: crate::HistoryArchiveCapture,
+        handoff: crate::HistoryArchiveHandoffRecord,
+        catalog: crate::HistoryArchiveCatalog,
+        readback: crate::artifacts::ArtifactPublicationReceipt,
+        selection: crate::HistoryWarmArchiveSelection,
+    }
+
+    fn retirement_fixture() -> RetirementFixture {
+        use crate::artifacts::{
+            ArtifactIdentity, ArtifactLimits, ArtifactPublicationReceipt, DestinationId,
+            ManifestBuilder,
+        };
+        use crate::{
+            HistoryArchiveCatalog, HistoryArchiveDescriptor, HistoryArchiveHandoffRecord,
+            HistoryArchivePublicationManifest, RuntimeIsolationDomain,
+        };
+        use crate::{
+            HistoryExpiryCandidate, HistoryExpiryTrigger, HistoryPolicyApplication,
+            HistoryPolicyApplyRequest, HistoryPolicyBinding, HistoryPolicyChange, HistoryPolicyKey,
+            HistoryPolicyRevision, HistoryPolicyScope, HistoryRetentionAnchor,
+            HistoryRetentionSeconds, HistoryWarmArchiveBinding, StorageIdentityHistoryKind,
+        };
+        use serde_json::json;
+        let location = ArtifactIdentity::new(DestinationId::generate());
+        let start = chrono::DateTime::UNIX_EPOCH;
+        let base = HistoryLifecycleSnapshot::new(
+            HistoryLifecycleControl::empty(),
+            Uuid::new_v4(),
+            HistoryDeletionRevision::new(0).unwrap(),
+            start,
+        )
+        .unwrap();
+        let policy = HistoryPolicyChange::new(
+            HistoryPolicyKey::new(
+                StorageIdentityHistoryKind::Collection,
+                HistoryPolicyScope::Deployment,
+            )
+            .unwrap(),
+            HistoryPolicyRevision::new(0).unwrap(),
+            HistoryPolicyBinding::Indefinite,
+            HistoryPolicyApplication::Prospective,
+        )
+        .unwrap()
+        .with_warm_archive(HistoryWarmArchiveBinding::Archive {
+            destination: location.destination(),
+            trigger: HistoryExpiryTrigger::Age {
+                age_seconds: HistoryRetentionSeconds::new(0).unwrap(),
+                deleted_age_seconds: None,
+            },
+        })
+        .unwrap();
+        let applied = base
+            .control()
+            .apply(
+                HistoryPolicyApplyRequest::new(policy, None),
+                hubuum_domain::PrincipalIdentity::generate(),
+                base.fence(),
+                start,
+            )
+            .unwrap();
+        let (_, parent, child, scope) = parts_with_execution(None, applied.next().clone());
+        let owner = HistoryArchiveExecutionOwner::from_admitted(parent, child, scope).unwrap();
+        let capture = publication_capture(&owner, true, false);
+        let row = capture.hot().unwrap();
+        let permit = owner.permit();
+        let current = HistoryLifecycleSnapshot::new(
+            applied.next().clone(),
+            permit.application().fence().incarnation(),
+            base.fence().deletion_revision(),
+            capture.captured_at(),
+        )
+        .unwrap();
+        let candidate = HistoryExpiryCandidate::from_evidence(
+            StorageIdentityHistoryKind::Collection,
+            &serde_json::from_value(row.payload()["logical_identity"].clone()).unwrap(),
+            row.valid_to().map(HistoryRetentionAnchor::Closed),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let selection = current
+            .select_warm_archive(&candidate, location.destination())
+            .unwrap()
+            .unwrap();
+        let manifest = HistoryArchivePublicationManifest::from_capture(
+            &capture,
+            permit,
+            location.clone(),
+            capture.captured_at(),
+        )
+        .unwrap();
+        let response = [8_u8; 32];
+        let commitment: [u8; 32] = Sha256::digest(response).into();
+        let intent = serde_json::to_vec(&json!({"protocol":2, "identity":location,
+            "filesystem":{"cleanup_commitment":commitment}}))
+        .unwrap();
+        let intent_digest: [u8; 32] = Sha256::digest(&intent).into();
+        let bytes = b"original archive";
+        let mut builder = ManifestBuilder::new(location, ArtifactLimits::default());
+        builder.push(bytes).unwrap();
+        let mut stream = builder.finish().unwrap().verifier();
+        stream.push(bytes).unwrap();
+        let readback =
+            ArtifactPublicationReceipt::from_provider(intent, response, stream.finish().unwrap())
+                .unwrap();
+        let descriptor =
+            HistoryArchiveDescriptor::new(row, vec![], 1, readback.reference().clone()).unwrap();
+        let catalog = HistoryArchiveCatalog::empty(row.identity().resource());
+        let catalog = catalog
+            .publish(catalog.generation(), vec![descriptor])
+            .unwrap();
+        let handoff: HistoryArchiveHandoffRecord = serde_json::from_value(json!({
+            "manifest":manifest, "generation":catalog.generation(), "verified_digest":readback.reference().manifest_digest(),
+            "intent_digest":intent_digest,"live_producer":manifest.producer_id(),
+            "isolation":RuntimeIsolationDomain::new(Uuid::new_v4(),1,1).unwrap(), "reconciled_at":capture.captured_at()
+        })).unwrap();
+        RetirementFixture {
+            owner,
+            capture,
+            handoff,
+            catalog,
+            readback,
+            selection,
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::intent("intent_digest")]
+    #[case::verified_stream("verified_digest")]
+    fn retirement_rejects_readback_from_a_different_handoff(#[case] field: &str) {
+        use crate::{HistoryArchiveHandoffRecord, HistoryArchiveRetiredSource};
+        let fixture = retirement_fixture();
+        let mut wire = serde_json::to_value(&fixture.handoff).unwrap();
+        wire[field] = serde_json::json!(vec![27; 32]);
+        let changed: HistoryArchiveHandoffRecord = serde_json::from_value(wire).unwrap();
+        let result = HistoryArchiveRetiredSource::from_primary(
+            fixture.capture.hot().unwrap(),
+            &changed,
+            &fixture.readback,
+            &fixture.catalog,
+            &fixture.selection,
+        );
+        assert!(matches!(result, Err(error) if error.kind() == crate::StorageErrorKind::Conflict));
+    }
+
+    #[rstest::rstest]
+    #[case::before_cutoff(1, true)]
+    #[case::at_cutoff(0, false)]
+    #[case::past_cutoff(-1, false)]
+    fn retirement_keeps_the_original_assignments_policy_cutoff(
+        #[case] seconds: i64,
+        #[case] eligible: bool,
+    ) {
+        use crate::{HistoryExpiryOrigin, HistoryWarmArchiveTask};
+        let fixture = retirement_fixture();
+        let selection = &fixture.selection;
+        let task = HistoryWarmArchiveTask::new(
+            selection,
+            HistoryExpiryOrigin::Manual {
+                principal: fixture.capture.principal(),
+            },
+        )
+        .unwrap();
+        let cutoff = selection.observed_at() + chrono::Duration::seconds(seconds);
+        let mut wire = serde_json::to_value(task).unwrap();
+        wire["selected_at"] =
+            serde_json::json!(selection.observed_at() - chrono::Duration::seconds(2));
+        wire["recheck_at"] = serde_json::json!(cutoff);
+        let stored: HistoryWarmArchiveTask = serde_json::from_value(wire).unwrap();
+        let effective = stored.retirement_cutoff(selection);
+        if eligible {
+            assert_eq!(effective.unwrap(), Some(cutoff));
+        } else {
+            assert_eq!(
+                effective.unwrap_err().kind(),
+                crate::StorageErrorKind::Conflict
+            );
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::original(None, true)]
+    #[case::historical_name(Some("/primary/authorization/name"), false)]
+    #[case::historical_id(Some("/primary/authorization/collection"), false)]
+    #[case::payload(Some("/primary/payload_digest"), false)]
+    #[case::closure(Some("/primary/valid_to"), false)]
+    #[case::restored_image(Some("/image"), false)]
+    #[case::other_publication(Some("/publication"), false)]
+    fn retired_source_rechecks_its_original_handoff(
+        #[case] change: Option<&str>,
+        #[case] readable: bool,
+    ) {
+        use crate::HistoryArchiveRetiredSource;
+        use serde_json::json;
+        let RetirementFixture {
+            owner,
+            capture,
+            handoff,
+            catalog,
+            readback,
+            selection,
+        } = retirement_fixture();
+        let permit = owner.permit();
+        let row = capture.hot().unwrap();
+        let source = HistoryArchiveRetiredSource::from_primary(
+            row, &handoff, &readback, &catalog, &selection,
+        )
+        .unwrap();
+        let mut persisted = json!(source);
+        if let Some(path) = change {
+            let value = match path {
+                "/primary/authorization/name" => json!("a different collection name"),
+                "/primary/authorization/collection" => json!(91234),
+                "/primary/payload_digest" => json!(vec![9; 32]),
+                "/primary/valid_to" => {
+                    json!(row.valid_to().unwrap() + chrono::Duration::seconds(1))
+                }
+                _ => json!(Uuid::new_v4()),
+            };
+            *persisted.pointer_mut(path).unwrap() = value;
+        }
+        let saved: HistoryArchiveRetiredSource = serde_json::from_value(persisted).unwrap();
+        assert_eq!(
+            saved
+                .observe(
+                    &handoff.source_receipt().unwrap(),
+                    &catalog,
+                    capture.selection(),
+                    permit.application()
+                )
+                .is_ok(),
+            readable
+        );
     }
 
     #[test]

@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use super::PostgresStorage;
 use crate::operations::history::{history_version_visible, resource_identity_path};
+use crate::operations::task_execution::require_archive_task_lease;
 use crate::{PostgresConnection, PostgresStorageError};
 
 #[diesel::declare_sql_function]
@@ -658,6 +659,7 @@ impl HistoryLifecycleStorage for PostgresStorage {
                 )
                 .await?;
                 let child = admit_producer_on(connection, parent.context()).await?;
+                require_archive_task_lease(connection, scope.task_lease()).await?;
                 HistoryArchiveExecutionOwner::from_admitted(parent, child, scope)
                     .map_err(PostgresStorageError::from)
             })
@@ -817,6 +819,24 @@ impl HistoryLifecycleStorage for PostgresStorage {
         crate::operations::history_expiry_task::submit(self.runtime(), scope, request)
             .await
             .map_err(Into::into)
+    }
+    async fn submit_history_warm_archive_task(
+        &self,
+        request: hubuum_storage_core::HistoryWarmArchiveSubmission,
+    ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
+        let scope = self
+            .current_execution_scope()
+            .warm_archive_submission_permit()?
+            .clone();
+        crate::operations::history_expiry_task::submit_warm(self.runtime(), scope, request)
+            .await
+            .map_err(Into::into)
+    }
+    async fn discover_history_warm_archive_tasks(
+        &self,
+        destination: hubuum_storage_core::artifacts::DestinationId,
+    ) -> Result<Vec<HistoryWarmArchiveSubmission>, StorageError> {
+        super::history_archive::scheduled::discover(self, destination).await
     }
     async fn recover_history_expiry_task(
         &self,

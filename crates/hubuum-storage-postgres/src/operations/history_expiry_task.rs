@@ -1,6 +1,6 @@
 //! Exact task ownership and native admission share one authority transaction.
 mod admission;
-pub(crate) use admission::submit;
+pub(crate) use admission::{submit, submit_warm};
 mod recovery;
 pub(crate) use recovery::recover;
 
@@ -147,9 +147,77 @@ pub(super) async fn checkpoint_for(
     connection: &mut crate::PostgresConnection,
     row: &super::task_rows::TaskRow,
 ) -> Result<HistoryExpiryTaskCheckpoint, PostgresStorageError> {
+    let evidence = task_evidence(connection, row.id).await?;
+    HistoryExpiryTaskCheckpoint::from_task(&row.clone().into_storage()?, &evidence)
+        .map_err(Into::into)
+}
+
+pub(super) async fn validated_task_checkpoint(
+    connection: &mut crate::PostgresConnection,
+    row: &super::task_rows::TaskRow,
+) -> Result<Option<hubuum_storage_core::StorageTaskCheckpoint>, PostgresStorageError> {
+    let stored = row.clone().into_storage()?;
+    let evidence = task_evidence(connection, row.id).await?;
+    if hubuum_storage_core::HistoryWarmArchiveTask::from_task(&stored, &evidence)?.is_some() {
+        return Ok(stored.checkpoint().cloned());
+    }
+    Ok(Some(
+        HistoryExpiryTaskCheckpoint::from_task(&stored, &evidence)?.encode()?,
+    ))
+}
+
+/// Recovery can settle the file while an older queue image still has no
+/// attempt or deadline. Only an actual claim can adopt its original checkpoint.
+pub(super) async fn claim_continuation(
+    connection: &mut crate::PostgresConnection,
+    row: super::task_rows::TaskRow,
+    lease_token: Uuid,
+) -> Result<super::task_rows::TaskRow, PostgresStorageError> {
+    use crate::schema::tasks::dsl as tasks;
+    use diesel::sql_types::{Integer, Timestamptz, Uuid as SqlUuid};
+    use hubuum_storage_core::HistoryWarmArchiveTask;
+
+    let stored = row.clone().into_storage()?;
+    let evidence = task_evidence(connection, row.id).await?;
+    let Some(work) = HistoryWarmArchiveTask::from_task(&stored, &evidence)? else {
+        HistoryExpiryTaskCheckpoint::from_task(&stored, &evidence)?.encode()?;
+        return Ok(row);
+    };
+    if stored.checkpoint().is_some() {
+        return Ok(row);
+    }
+    let cutoff = diesel::select(
+        sql::<Nullable<Timestamptz>>("public.hubuum_history_warm_claim_deadline(")
+            .bind::<Integer, _>(row.id)
+            .sql(",")
+            .bind::<SqlUuid, _>(lease_token)
+            .sql(")"),
+    )
+    .get_result::<Option<chrono::DateTime<chrono::Utc>>>(connection)
+    .await?;
+    let Some(cutoff) = cutoff else {
+        return Ok(row);
+    };
+    let cutoff = cutoff.naive_utc();
+    Ok(diesel::update(tasks::tasks.find(row.id))
+        .set((
+            tasks::task_checkpoint.eq(work.publication_checkpoint()?.encoded()),
+            tasks::execution_deadline_at.eq(row
+                .execution_deadline_at
+                .map_or(cutoff, |current| current.min(cutoff))),
+        ))
+        .returning(super::task_rows::TaskRow::as_returning())
+        .get_result(connection)
+        .await?)
+}
+
+async fn task_evidence(
+    connection: &mut crate::PostgresConnection,
+    id: i32,
+) -> Result<StorageIdentityEvidence, PostgresStorageError> {
     use crate::schema::tasks::dsl as tasks;
     let evidence = tasks::tasks
-        .filter(tasks::id.eq(row.id))
+        .filter(tasks::id.eq(id))
         .select(tasks::logical_identity)
         .first::<Option<serde_json::Value>>(connection)
         .await?
@@ -159,6 +227,5 @@ pub(super) async fn checkpoint_for(
     let evidence: StorageIdentityEvidence = serde_json::from_value(evidence).map_err(|error| {
         PostgresStorageError::invalid_persisted_value("expiry task identity", error)
     })?;
-    HistoryExpiryTaskCheckpoint::from_task(&row.clone().into_storage()?, &evidence)
-        .map_err(Into::into)
+    Ok(evidence)
 }

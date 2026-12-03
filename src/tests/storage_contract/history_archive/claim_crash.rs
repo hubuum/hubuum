@@ -28,6 +28,9 @@ use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+mod movement;
+mod retired_source;
+
 #[tokio::test]
 #[ignore = "subprocess for a committed archive claim interrupted during file staging"]
 async fn archive_producer() {
@@ -96,6 +99,7 @@ async fn run_archive_producer(sealed: bool) {
 }
 
 struct ArchiveSource {
+    fixture: BackendObjectFixture,
     storage: StorageHandle,
     lifetime: RuntimeRecoveryLifetime,
     permit: HistoryArchiveExecutionPermit,
@@ -106,6 +110,14 @@ struct ArchiveSource {
 }
 
 async fn archive_source(storage: StorageHandle, root: &Path) -> ArchiveSource {
+    archive_source_for_policy(storage, root, None).await
+}
+
+async fn archive_source_for_policy(
+    storage: StorageHandle,
+    root: &Path,
+    retirement: Option<&Fixture>,
+) -> ArchiveSource {
     let options = serde_json::from_value(json!({
         "directory": root.join("repository"),
         "key": root.join("key"),
@@ -128,6 +140,10 @@ async fn archive_source(storage: StorageHandle, root: &Path) -> ArchiveSource {
         .subject()
         .and_then(StorageIdentitySubject::record_identity)
         .unwrap();
+    let destination = Destination::new(DestinationId::generate(), prefix("claim-crash")).unwrap();
+    if let Some(fixture) = retirement {
+        retired_source::install_policy(fixture, identity.resource(), destination.id()).await;
+    }
     storage
         .collection_store()
         .update_collection(
@@ -178,9 +194,9 @@ async fn archive_source(storage: StorageHandle, root: &Path) -> ArchiveSource {
     let store = FilesystemArtifactStore::open(root.join("provider"))
         .await
         .unwrap();
-    let destination = Destination::new(DestinationId::generate(), prefix("claim-crash")).unwrap();
     store.register_destination(&destination).await.unwrap();
     ArchiveSource {
+        fixture,
         storage,
         lifetime: isolation,
         permit: permit.clone(),
@@ -395,7 +411,7 @@ async fn isolated_claim_database() -> (PostgresPool, StorageHandle) {
     )
 }
 
-#[tokio::test]
+#[actix_web::test]
 async fn interrupted_filesystem_publication_requires_exact_cleanup_before_release() {
     let _guard = crate::test_support::RESTORE_TEST_LOCK.lock().await;
     let (admin, runtime) = isolated_claim_database().await;
@@ -413,15 +429,17 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
         reconcile_committed_native_handoff(&fixture, &admin, &provider, legacy).await;
     }
     let root = fixture.root.canonicalize().unwrap();
-    let live = archive_source(runtime.clone(), &root).await;
-    assert_live_completion_rolls_back_and_replays(live, &admin).await;
-    let source = archive_source(runtime, &root).await;
+    let live = archive_source_for_policy(runtime.clone(), &root, Some(&fixture)).await;
+    assert_live_completion_rolls_back_and_replays(live, &admin, &fixture).await;
+    let source = archive_source(runtime.clone(), &root).await;
     assert_catalog_rollback_can_resume(&source, &admin).await;
+    movement::assert_native_worker_publishes(&fixture, runtime, &admin).await;
 }
 
 async fn assert_live_completion_rolls_back_and_replays(
     mut source: ArchiveSource,
     admin: &PostgresPool,
+    fixture: &Fixture,
 ) {
     let id = source.permit.producer().parent().id();
     let capture = source.capture.id();
@@ -482,11 +500,34 @@ async fn assert_live_completion_rolls_back_and_replays(
         sql_query("DROP FUNCTION public.reject_live_archive_release() CASCADE").execute(connection).await?;
         Ok::<_,PostgresStorageError>(())
     }).await.unwrap();
-    // The original failed settlement kept the pin. A later legacy generation may
-    // complete it only while the original member is still present.
-    install_legacy_catalog_generation(admin, &source, &catalog).await;
+    // A later legacy catalog may retain the exact member but make its interval ambiguous.
+    let published = handoff_next_closed_version(&source, &catalog).await;
+    let legacy_successor = |previous: &HistoryArchiveCatalog, start| {
+        let mut legacy = serde_json::to_value(previous).unwrap();
+        legacy["generation"] = json!(previous.generation().value() + 1);
+        legacy["versions"][1]["valid_from"] = json!(start);
+        serde_json::from_value(legacy).unwrap()
+    };
+    let overlapping = legacy_successor(&published, published.versions()[0].valid_from());
+    store_legacy_catalog(admin, &source, &published, &overlapping).await;
+    assert!(matches!(drained.settle().await, Err(ApiError::Conflict(_))));
+    assert_eq!(retained_claim(admin, id).await.1, capture);
+    let repaired = legacy_successor(&overlapping, published.versions()[1].valid_from());
+    store_legacy_catalog(admin, &source, &overlapping, &repaired).await;
     drained.settle().await.unwrap();
     drained.settle().await.unwrap();
+    let audit = archive_inventory(fixture, catalog.versions()[0].identity()).await;
+    assert_eq!(audit["settled_handoff"]["publication"], json!(id));
+    assert_eq!(audit["settled_handoff"]["settled_by"], "live_producer");
+    assert!(audit["settled_handoff"].get("movement").is_none());
+    assert_eq!(
+        audit["settled_handoff"]["catalog_generation"],
+        json!(catalog.generation())
+    );
+    assert_eq!(
+        audit["settled_handoff"]["destination_still_catalogued"],
+        true
+    );
     let check=with_connection(admin,async |connection| {
         sql_query("SELECT EXISTS(SELECT 1 FROM hubuum_control.history_archive_reconciled_handoffs r
                 JOIN public.collections_history h ON h.logical_identity #>> '{subject,version}'=r.record #>> '{manifest,identity,version}'
@@ -498,6 +539,7 @@ async fn assert_live_completion_rolls_back_and_replays(
             .bind::<sql_types::Uuid,_>(id).bind::<sql_types::Uuid,_>(capture).get_result::<Check>(connection).await.map_err(PostgresStorageError::from)
     }).await.unwrap();
     assert!(check.valid);
+    retired_source::read_after_hot_removal(&source, admin, &repaired, fixture).await;
 }
 
 async fn reconcile_committed_native_handoff(
@@ -583,6 +625,11 @@ async fn reconcile_committed_native_handoff(
             .bind::<sql_types::Uuid,_>(id).bind::<sql_types::Uuid,_>(capture).get_result::<Check>(c).await.map_err(PostgresStorageError::from)
     }).await.unwrap();
     assert!(released.valid);
+    let review = archive_inventory(fixture, identity).await;
+    let audit = &review["settled_handoff"];
+    assert_eq!(audit["publication"], json!(id));
+    assert_eq!(audit["settled_by"], "recovery");
+    assert_eq!(audit["destination_still_catalogued"], true);
     assert_eq!(archive_inventory_counts(fixture, identity).await, (1, 0));
     assert_eq!(
         store
@@ -809,8 +856,6 @@ async fn handoff_next_closed_version(
     published
 }
 
-// Seed the legacy JSON representation through the ordinary protected writer. All locations
-// are unchanged. The next filesystem producer must decode it before appending its version.
 async fn install_legacy_catalog_generation(
     admin: &PostgresPool,
     source: &ArchiveSource,
@@ -819,6 +864,17 @@ async fn install_legacy_catalog_generation(
     let next = previous
         .publish(previous.generation(), previous.versions().to_vec())
         .unwrap();
+    store_legacy_catalog(admin, source, previous, &next).await;
+    next
+}
+
+// Exercise the protected legacy JSON writer. Fixtures preserve all physical locations.
+async fn store_legacy_catalog(
+    admin: &PostgresPool,
+    source: &ArchiveSource,
+    previous: &HistoryArchiveCatalog,
+    next: &HistoryArchiveCatalog,
+) {
     let app = source.permit.application();
     let owner = app.owner().unwrap();
     let resource = Uuid::from_bytes(*previous.resource().as_bytes());
@@ -830,7 +886,7 @@ async fn install_legacy_catalog_generation(
     hubuum_storage_postgres::with_transaction(admin, async |conn| {
         let stored = sql_query("SELECT public.hubuum_history_archive_catalog_store($1,$2,$3,NULL,NULL,$4,$5,$6,$7) AS committed")
             .bind::<sql_types::Uuid,_>(resource).bind::<sql_types::BigInt,_>(previous.generation().value())
-            .bind::<sql_types::Jsonb,_>(serde_json::to_value(&next).unwrap())
+            .bind::<sql_types::Jsonb,_>(serde_json::to_value(next).unwrap())
             .bind::<sql_types::Uuid,_>(owner.id()).bind::<sql_types::Uuid,_>(owner.ownership_token())
             .bind::<sql_types::Uuid,_>(app.fence().incarnation()).bind::<sql_types::BigInt,_>(app.fence().revision())
             .get_result::<Outcome>(conn).await?;
@@ -843,7 +899,6 @@ async fn install_legacy_catalog_generation(
         assert!(accounted.committed);
         Ok::<_,PostgresStorageError>(())
     }).await.unwrap();
-    next
 }
 
 async fn recover_interrupted_claim(
@@ -1065,6 +1120,7 @@ async fn assert_pending_rewrite(
         .finalize()
         .into();
     assert_eq!(observed.pending_publications(), &[commitment]);
+    assert!(observed.settled_handoff().is_none());
     assert_eq!(
         archive_inventory_counts(fixture, target).await,
         (catalogued_locations, 1)
@@ -1095,7 +1151,7 @@ async fn assert_rewrite_admission(fixture: &Fixture, target: StorageRecordIdenti
     assert_eq!(budget.used(), 0);
 }
 
-async fn archive_inventory_counts(fixture: &Fixture, target: StorageRecordIdentity) -> (u64, u64) {
+async fn archive_inventory(fixture: &Fixture, target: StorageRecordIdentity) -> serde_json::Value {
     let report = status(
         &fixture.storage,
         &fixture.directory,
@@ -1104,7 +1160,11 @@ async fn archive_inventory_counts(fixture: &Fixture, target: StorageRecordIdenti
     )
     .await
     .unwrap();
-    let inventory = &serde_json::to_value(report).unwrap()["archive_copy_inventory"];
+    serde_json::to_value(report).unwrap()["archive_copy_inventory"].take()
+}
+
+async fn archive_inventory_counts(fixture: &Fixture, target: StorageRecordIdentity) -> (u64, u64) {
+    let inventory = archive_inventory(fixture, target).await;
     (
         inventory["recorded_locations"].as_u64().unwrap(),
         inventory["pending_publications"].as_u64().unwrap(),
@@ -1345,6 +1405,74 @@ async fn memory_source() -> (Fixture, ArchiveSource) {
         .unwrap();
     let source = archive_source(fixture.storage.clone(), &root).await;
     (fixture, source)
+}
+
+#[rstest]
+#[case::same_destination(true)]
+#[case::relocated(false)]
+#[tokio::test]
+async fn exact_version_handoff_report_tracks_the_original_destination(#[case] retained: bool) {
+    let (fixture, mut source) = memory_source().await;
+    let id = source.permit.producer().parent().id();
+    let catalog = ClaimedFilesystemHistory::transfer(
+        &source.storage,
+        &source.store,
+        source.owner.take().unwrap(),
+        source.capture.clone(),
+        source.location.clone(),
+    )
+    .await
+    .unwrap();
+    let target = catalog.versions()[0].identity();
+    let application = source.storage.admit_application_work().await.unwrap();
+    let successor = source
+        .storage
+        .run_in_scope(
+            StorageExecutionScope::default().with_application_access(application),
+            source.storage.admit_history_archive_execution(),
+        )
+        .await
+        .unwrap();
+    source.permit = successor.permit().clone();
+    republish_member(&source, &catalog, retained).await;
+    let settled = successor
+        .after_drained(ready(Ok(())), ready(Ok(())))
+        .await
+        .unwrap();
+    source
+        .storage
+        .settle_history_producer(settled.producer())
+        .await
+        .unwrap();
+    source
+        .storage
+        .settle_history_publication(settled.into_publication())
+        .await
+        .unwrap();
+    let unrelated = StorageRecordIdentity::new(target.resource(), VersionIdentity::generate());
+    let review = ArchiveCopyReview::from_targets(vec![target, unrelated]).unwrap();
+    let report = status(&fixture.storage, &fixture.directory, &fixture.key, review)
+        .await
+        .unwrap();
+    let report = serde_json::to_value(report).unwrap();
+    let entries = report["archive_copy_inventories"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        if entry["target"] == json!(unrelated) {
+            assert!(entry.get("settled_handoff").is_none());
+            continue;
+        }
+        assert_eq!(entry["target"], json!(target));
+        let audit = &entry["settled_handoff"];
+        assert_eq!(audit["publication"], json!(id));
+        assert_eq!(audit["catalog_generation"], json!(catalog.generation()));
+        assert_eq!(audit["destination_still_catalogued"], retained);
+        assert_eq!(audit["settled_by"], "live_producer");
+        assert!(audit["settled_at"].is_string());
+        assert!(audit["history_fence"].is_object());
+        assert!(audit["publication_generation"].is_string());
+        assert_eq!(audit.as_object().unwrap().len(), 7);
+    }
 }
 
 #[tokio::test]
@@ -1604,6 +1732,136 @@ async fn handoff_recovery_checks_the_member_after_a_later_catalog_publication(
     );
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ArchiveMemberMismatch {
+    Payload,
+    Interval,
+    Dependency,
+    Family,
+}
+
+#[rstest]
+#[case::changed_payload(ArchiveMemberMismatch::Payload)]
+#[case::shifted_interval(ArchiveMemberMismatch::Interval)]
+#[case::unexpected_dependency(ArchiveMemberMismatch::Dependency)]
+#[case::wrong_family(ArchiveMemberMismatch::Family)]
+#[tokio::test]
+async fn recovery_keeps_the_claim_when_the_published_member_differs_from_the_source(
+    #[case] mismatch: ArchiveMemberMismatch,
+) {
+    use crate::services::history::segments::encode_claimed_record;
+    use hubuum_artifacts::verify;
+
+    let (fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    let claim = attempt.claim();
+    let intent = ArtifactCreationIntent::decode(claim.request().intent().encoded()).unwrap();
+    let OwnedArtifactAdmission::Created(receipt) =
+        source.store.create_owned(&intent).await.unwrap()
+    else {
+        panic!("fresh claim");
+    };
+    let (scope, original) = original_record(&source);
+    let interval = original.interval();
+    let record = match mismatch {
+        ArchiveMemberMismatch::Payload => {
+            let mut changed = original.payload().clone();
+            changed["name"] = json!("different archived name");
+            SegmentRecord::new(scope, interval.clone(), changed)
+        }
+        ArchiveMemberMismatch::Interval => SegmentRecord::new(
+            scope,
+            VersionInterval::new(
+                interval.resource(),
+                interval.version(),
+                interval.valid_from(),
+                interval.valid_to() + TimeDelta::seconds(1),
+            )
+            .unwrap(),
+            original.payload().clone(),
+        ),
+        ArchiveMemberMismatch::Dependency => original
+            .with_dependencies(vec![VersionIdentity::generate()])
+            .unwrap(),
+        ArchiveMemberMismatch::Family => SegmentRecord::new(
+            SegmentScope::new(
+                StorageBackupHistorySection::ObjectHistory,
+                interval.resource(),
+            ),
+            interval.clone(),
+            original.payload().clone(),
+        ),
+    };
+    // Create a checkpoint through the adapter boundary. The provider and
+    // catalog agree on these bytes, but the decoded member differs from its source.
+    let bytes = encode_claimed_record(
+        record,
+        ByteLimit::new(intent.limits().artifact_bytes() as usize),
+    )
+    .unwrap();
+    let session = receipt.session(&source.store);
+    let mut writer = ArtifactWriter::new(&session, intent.identity().clone(), intent.limits())
+        .await
+        .unwrap();
+    writer.write(&bytes).await.unwrap();
+    let manifest = writer.seal().await.unwrap();
+    let verified = verify(&session, &manifest).await.unwrap();
+    let execution = source.permit.execution_scope();
+    source
+        .storage
+        .run_in_scope(
+            execution.clone(),
+            source
+                .storage
+                .checkpoint_verified_history_archive(claim.verified_checkpoint(&verified).unwrap()),
+        )
+        .await
+        .unwrap();
+    let reference = source
+        .store
+        .publish_owned(&receipt, &verified)
+        .await
+        .unwrap();
+    let handoff = HistoryArchiveCatalogHandoff::from_published(
+        claim,
+        &source.capture,
+        &verified,
+        &reference,
+        2,
+        Utc::now(),
+    )
+    .unwrap();
+    source
+        .storage
+        .run_in_scope(
+            execution.clone(),
+            source.storage.handoff_history_archive(handoff),
+        )
+        .await
+        .unwrap();
+    let id = claim.manifest().publication_id();
+    let provider = fixture.root.join("provider").canonicalize().unwrap();
+    source.lifetime.release();
+    let result = after_repository_release(|| {
+        recover_with_archive_cleanup(
+            &fixture.storage,
+            &fixture.directory,
+            &fixture.key,
+            Some((id, &provider)),
+        )
+    })
+    .await;
+    match mismatch {
+        ArchiveMemberMismatch::Family => {
+            assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
+            if message.contains("does not contain the claimed collection version")))
+        }
+        _ => assert!(matches!(result, Err(ApiError::Conflict(message))
+            if message.contains("differs from the recorded handoff"))),
+    }
+    assert_claim_blocks_release(&fixture).await;
+}
+
 #[tokio::test]
 async fn rotated_fence_preserves_a_published_handoff_after_physical_readback() {
     use hubuum_storage_core::{HistoryArchiveCleanupRequest, HistoryArchiveHandoffStatus};
@@ -1637,8 +1895,21 @@ async fn rotated_fence_preserves_a_published_handoff_after_physical_readback() {
         .verify_owned_publication(&intent, claim.reference())
         .await
         .unwrap();
+    let mut budget = ByteLimit::new(HISTORY_ARCHIVE_PUBLICATION_BYTES as usize).start();
+    let segment = RetainedHistorySegment::open(&source.store, claim.reference(), &mut budget)
+        .await
+        .unwrap();
+    let record = segment
+        .claimed_collection_member(
+            &source.store,
+            claim.attempt().manifest().identity(),
+            &mut budget,
+        )
+        .await
+        .unwrap()
+        .unwrap();
     let settlement = claim
-        .after_readback(&receipt, catalog.versions()[0].format_version())
+        .after_readback(&receipt, segment.format_version(), &record.archive_frame())
         .unwrap();
     drop(isolation);
     after_repository_release(recover_control).await.unwrap();
@@ -1657,6 +1928,142 @@ async fn rotated_fence_preserves_a_published_handoff_after_physical_readback() {
             .await
             .is_ok()
     );
+}
+
+#[rstest]
+#[case::adjacent(false)]
+#[case::overlapping(true)]
+#[tokio::test]
+async fn first_archive_handoff_checks_the_existing_version_interval(#[case] overlap: bool) {
+    let (_fixture, mut source) = memory_source().await;
+    let selection = source.capture.selection().clone();
+    let empty = HistoryArchiveCatalog::empty(selection.resource());
+    let previous = handoff_next_closed_version(&source, &empty).await;
+    source.capture = source
+        .storage
+        .run_in_scope(
+            source.permit.execution_scope().clone(),
+            source.storage.capture_history_archive(
+                HistoryArchiveCaptureRequest::new(
+                    source.capture.principal(),
+                    selection,
+                    previous.generation(),
+                    source.capture.available_until(),
+                ),
+                &source.permit,
+            ),
+        )
+        .await
+        .unwrap();
+    let attempt = source.reserve().await;
+    let sealed = attempt.seal(&source.store).await.unwrap();
+    let published = attempt.handoff(&source.store).await.unwrap();
+    let member = published.versions().last().unwrap();
+    let handoff = HistoryArchiveCatalogHandoff::from_published(
+        sealed.claim(),
+        &source.capture,
+        sealed.artifact(),
+        member.location(),
+        member.format_version(),
+        Utc::now(),
+    )
+    .unwrap();
+    let mut legacy = serde_json::to_value(&previous).unwrap();
+    if overlap {
+        legacy["versions"][0]["valid_from"] = json!(member.valid_from());
+    }
+    let observed = serde_json::from_value(legacy).unwrap();
+    let result = handoff.catalog_after(&observed, None);
+    if overlap {
+        assert_eq!(result.unwrap_err().kind(), StorageErrorKind::Conflict);
+    } else {
+        assert_eq!(result.unwrap(), published);
+    }
+}
+
+#[rstest]
+#[case::adjacent_before(0, 1, true)]
+#[case::adjacent_after(3, 4, true)]
+#[case::starts_before(0, 2, false)]
+#[case::ends_after(2, 4, false)]
+#[case::same_interval(1, 3, false)]
+#[case::contains_original(0, 4, false)]
+#[case::inside_original(1, 2, false)]
+#[tokio::test]
+async fn archive_handoff_requires_unambiguous_coverage_of_the_whole_version(
+    #[case] from: usize,
+    #[case] to: usize,
+    #[case] queryable: bool,
+) {
+    let (fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    let sealed = attempt.seal(&source.store).await.unwrap();
+    let original = attempt.handoff(&source.store).await.unwrap();
+    let member = &original.versions()[0];
+    let start = member.valid_from();
+    let end = member.valid_to();
+    let middle = start + (end - start) / 2;
+    assert!(start < middle && middle < end);
+    let boundaries = [
+        start - TimeDelta::seconds(1),
+        start,
+        middle,
+        end,
+        end + TimeDelta::seconds(1),
+    ];
+
+    // Legacy catalogs can contain distinct versions with overlapping intervals. Include
+    // two neighbors so overlaps disjoint from the original member stay readable.
+    let neighbors = (0..2)
+        .map(|_| {
+            let mut stored = serde_json::to_value(member).unwrap();
+            stored["identity"]["version"] = json!(VersionIdentity::generate());
+            stored["valid_from"] = json!(boundaries[from]);
+            stored["valid_to"] = json!(boundaries[to]);
+            serde_json::from_value(stored).unwrap()
+        })
+        .collect();
+    let observed = original.publish(original.generation(), neighbors).unwrap();
+    let handoff = HistoryArchiveCatalogHandoff::from_published(
+        sealed.claim(),
+        &source.capture,
+        sealed.artifact(),
+        member.location(),
+        member.format_version(),
+        Utc::now(),
+    )
+    .unwrap();
+    let replay = handoff.catalog_after(&observed, Some(original.generation()));
+    assert_eq!(replay.is_ok(), queryable);
+
+    let id = source.permit.producer().parent().id();
+    source.lifetime.release();
+    after_repository_release(|| recover(&fixture.storage, &fixture.directory, &fixture.key))
+        .await
+        .unwrap();
+    let isolation = fixture.exclusive_isolation().await;
+    let fence = fixture
+        .storage
+        .read_application_control()
+        .await
+        .unwrap()
+        .fence();
+    let request = HistoryArchiveCleanupRequest::new(id, fence, isolation.domain()).unwrap();
+    let HistoryArchiveHandoffStatus::Published(retained) = fixture
+        .storage
+        .load_history_archive_handoff(&request)
+        .await
+        .unwrap()
+    else {
+        panic!("expected the original published claim");
+    };
+    let recovered = HistoryArchiveRetainedHandoff::from_catalog(
+        retained.attempt().clone(),
+        &source.capture,
+        original.generation(),
+        &observed,
+    );
+    assert_eq!(recovered.is_ok(), queryable);
 }
 
 #[tokio::test]

@@ -1,6 +1,9 @@
 //! Offline reconciliation of a single interrupted publication.
 use super::*;
-use crate::RuntimeIsolationDomain;
+use crate::{
+    HistoryExpiryOrigin, HistoryPolicyReference, HistoryPublicationGeneration, HistoryReviewFence,
+    RuntimeIsolationDomain,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HistoryArchiveCleanupRequest {
@@ -182,8 +185,7 @@ pub struct HistoryArchiveRetainedHandoff {
     attempt: HistoryArchiveRecoveryAttempt,
     committed_generation: HistoryArchiveCatalogGeneration,
     observed_generation: HistoryArchiveCatalogGeneration,
-    reference: ArtifactReference,
-    format_version: u16,
+    descriptor: HistoryArchiveDescriptor,
 }
 
 impl HistoryArchiveRetainedHandoff {
@@ -205,17 +207,14 @@ impl HistoryArchiveRetainedHandoff {
         {
             return Err(conflict());
         }
-        let descriptor = catalog
-            .versions()
-            .iter()
-            .find(|v| v.identity() == manifest.identity())
-            .ok_or_else(conflict)?;
-        let expected = HistoryArchiveDescriptor::new(
-            capture.hot().ok_or_else(conflict)?,
-            Vec::new(),
-            descriptor.format_version(),
-            reference.clone(),
-        )?;
+        let row = capture.hot().ok_or_else(conflict)?;
+        let (Some(descriptor), false) =
+            catalog.member_in_interval(row.identity(), row.valid_from(), row.valid_to())
+        else {
+            return Err(conflict());
+        };
+        let expected =
+            HistoryArchiveDescriptor::new(row, Vec::new(), descriptor.format_version(), reference)?;
         if descriptor != &expected {
             return Err(conflict());
         }
@@ -223,8 +222,7 @@ impl HistoryArchiveRetainedHandoff {
             attempt,
             committed_generation,
             observed_generation: catalog.generation(),
-            reference,
-            format_version: descriptor.format_version(),
+            descriptor: expected,
         })
     }
 
@@ -232,7 +230,7 @@ impl HistoryArchiveRetainedHandoff {
         &self.attempt
     }
     pub fn reference(&self) -> &ArtifactReference {
-        &self.reference
+        self.descriptor.location()
     }
     pub const fn committed_generation(&self) -> HistoryArchiveCatalogGeneration {
         self.committed_generation
@@ -241,10 +239,12 @@ impl HistoryArchiveRetainedHandoff {
         self,
         evidence: &crate::artifacts::ArtifactPublicationReceipt,
         format_version: u16,
+        frame: &HistoryArchiveFrame<'_>,
     ) -> Result<HistoryArchiveHandoffSettlement, StorageError> {
         if self.attempt.encoded_intent() != evidence.encoded_intent()
-            || self.reference != *evidence.reference()
-            || self.format_version != format_version
+            || self.reference() != evidence.reference()
+            || self.descriptor.format_version() != format_version
+            || !self.descriptor.matches_frame(frame)?
         {
             return Err(StorageError::conflict(
                 "Published filesystem evidence differs from the recorded handoff",
@@ -282,7 +282,134 @@ pub struct HistoryArchiveHandoffRecord {
     reconciled_at: DateTime<Utc>,
 }
 
+/// Protected attribution for one settled publication, safe for an operator's exact-version report.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct HistoryArchiveHandoffAudit {
+    publication: Uuid,
+    catalog_generation: HistoryArchiveCatalogGeneration,
+    history_fence: HistoryReviewFence,
+    publication_generation: HistoryPublicationGeneration,
+    settled_at: DateTime<Utc>,
+    settled_by: HandoffSettlementPath,
+    destination_still_catalogued: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    movement: Option<MovementAttribution>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct MovementAttribution {
+    task_identity: TaskIdentity,
+    trigger: &'static str,
+    initiator: PrincipalIdentity,
+    policy: HistoryPolicyReference,
+}
+
+impl MovementAttribution {
+    fn from_assignment(task_identity: TaskIdentity, assignment: &HistoryWarmArchiveTask) -> Self {
+        Self {
+            task_identity,
+            trigger: match assignment.origin() {
+                HistoryExpiryOrigin::Manual { .. } => "manual",
+                HistoryExpiryOrigin::Scheduled { .. } => "scheduled",
+            },
+            initiator: assignment.principal(),
+            policy: assignment.sample().policy().clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum HandoffSettlementPath {
+    LiveProducer,
+    Recovery,
+}
+
 impl HistoryArchiveHandoffRecord {
+    pub const fn manifest(&self) -> &HistoryArchivePublicationManifest {
+        &self.manifest
+    }
+
+    fn settlement_path(&self) -> Option<HandoffSettlementPath> {
+        match self.origin {
+            HandoffOrigin::Recovery(fence)
+                if fence.incarnation() != self.manifest.original_history().incarnation() =>
+            {
+                Some(HandoffSettlementPath::Recovery)
+            }
+            HandoffOrigin::LiveProducer(id) if id == self.manifest.producer_id() => {
+                Some(HandoffSettlementPath::LiveProducer)
+            }
+            _ => None,
+        }
+    }
+
+    fn coherent(&self) -> bool {
+        self.manifest.generation().value().checked_add(1) == Some(self.generation.value())
+            && self.intent_digest != [0; 32]
+            && self.verified_digest != [0; 32]
+    }
+
+    pub fn source_receipt(&self) -> Result<HistoryArchiveSourceReceipt, StorageError> {
+        if !self.coherent() || self.settlement_path().is_none() {
+            return Err(StorageError::conflict(
+                "Archive source requires a settled handoff",
+            ));
+        }
+        Ok(self
+            .manifest
+            .source_receipt(self.generation, self.verified_digest))
+    }
+
+    /// Coordinates for read-only verification after the original capture and claim are released.
+    pub fn retained_artifact(&self) -> Result<(ArtifactReference, [u8; 32]), StorageError> {
+        Ok((self.source_receipt()?.location, self.intent_digest))
+    }
+
+    pub(super) fn source_after_readback(
+        &self,
+        evidence: &crate::artifacts::ArtifactPublicationReceipt,
+    ) -> Result<HistoryArchiveSourceReceipt, StorageError> {
+        let receipt = self.source_receipt()?;
+        if receipt.location != *evidence.reference()
+            || self.intent_digest != <[u8; 32]>::from(Sha256::digest(evidence.encoded_intent()))
+        {
+            return Err(StorageError::conflict(
+                "Retirement requires readback of the original published archive",
+            ));
+        }
+        Ok(receipt)
+    }
+
+    pub(super) fn audit(
+        &self,
+        target: StorageRecordIdentity,
+        current: Option<&ArtifactReference>,
+    ) -> Result<HistoryArchiveHandoffAudit, StorageError> {
+        let settled_by = self
+            .settlement_path()
+            .filter(|_| self.coherent() && self.manifest.identity() == target)
+            .ok_or_else(|| {
+                StorageError::conflict("Invalid archive handoff evidence for selected version")
+            })?;
+        Ok(HistoryArchiveHandoffAudit {
+            publication: self.manifest.publication_id(),
+            catalog_generation: self.generation,
+            history_fence: self.manifest.original_history(),
+            publication_generation: self.manifest.publication_generation(),
+            settled_at: self.reconciled_at,
+            settled_by,
+            movement: self
+                .manifest
+                .movement_task()
+                .map(|(_, run, assignment)| MovementAttribution::from_assignment(run, assignment)),
+            destination_still_catalogued: current.is_some_and(|reference| {
+                reference.identity() == self.manifest.location()
+                    && reference.manifest_digest() == &self.verified_digest
+            }),
+        })
+    }
+
     pub fn from_settlement(
         settlement: &HistoryArchiveHandoffSettlement,
         now: DateTime<Utc>,
@@ -337,16 +464,10 @@ impl HistoryArchiveHandoffRecord {
     /// after a recovery-fence rotation. It issues no new physical work.
     pub fn confirm(&self, request: &HistoryArchiveCleanupRequest) -> Result<(), StorageError> {
         let original = self.manifest.original_history().incarnation();
-        let valid_origin = match self.origin {
-            HandoffOrigin::Recovery(fence) => fence.incarnation() != original,
-            HandoffOrigin::LiveProducer(id) => id == self.manifest.producer_id(),
-        };
-        if !valid_origin
+        if self.settlement_path().is_none()
+            || !self.coherent()
             || self.manifest.publication_id() != request.publication()
-            || request.fence().incarnation() == self.manifest.original_history().incarnation()
-            || self.manifest.generation().value().checked_add(1) != Some(self.generation.value())
-            || self.intent_digest == [0; 32]
-            || self.verified_digest == [0; 32]
+            || request.fence().incarnation() == original
             || !self.isolation.same_lock(request.isolation())
         {
             return Err(StorageError::conflict(

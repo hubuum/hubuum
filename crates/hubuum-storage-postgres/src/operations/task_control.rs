@@ -82,11 +82,10 @@ pub async fn wait_task(
             ));
         }
         if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
-            let original = super::history_expiry_task::checkpoint_for(connection, &row)
-                .await?
-                .encode()?;
+            let original =
+                super::history_expiry_task::validated_task_checkpoint(connection, &row).await?;
             if row.task_checkpoint.as_deref() != Some(checkpoint.encoded())
-                || original != checkpoint
+                || original.as_ref() != Some(&checkpoint)
             {
                 return Err(PostgresStorageError::invalid_input(
                     "History expiry wait must preserve its committed checkpoint",

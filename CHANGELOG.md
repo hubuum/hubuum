@@ -9,6 +9,43 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Administrators can review collection movement to a registered filesystem
+  archive separately from final expiry. Inspection and policy previews report
+  the exact matching versions, their closure times and policy revisions, and
+  counts for unavailable accounting or destinations. Omitting `warm_archive`
+  preserves an existing movement rule. **Breaking for mixed-version deployments
+  that enable warm policies.** Upgrade API servers, workers and recovery tools
+  together before setting it. Older readers reject an explicit movement rule.
+- Administrators can submit a closed collection version to
+  `POST /api/v1/admin/history-lifecycle/archive-runs`. Concurrent submissions
+  return the original active task with its original policy cutoff, including
+  when an earlier submission reaches the queue second.
+  **Breaking for storage SDK adapters.** Implement
+  `HistoryLifecycleStorage::submit_history_warm_archive_task` and
+  `discover_history_warm_archive_tasks` before upgrading. Pass the persisted
+  task deadline to `HistoryArchiveCaptureRequest::authorize_movement`.
+  Qualified filesystem workers also discover eligible versions in bounded
+  periodic passes and retain the initiating policy revision on scheduled tasks.
+  Workers assigned a warm collection version verify its filesystem publication
+  and persist a checkpoint before waiting for source retirement. If the selected
+  destination has no available worker, the task stays queued.
+  Recovery preserves the verified publication and attaches its checkpoint only
+  to the original task with the same initiator, policy window and assigned file.
+  Recovery caps a previously started task at its original publication deadline.
+  A restored task that predates its first claim adopts the verified publication
+  and deadline on its next claim.
+- Exact-version and as-of collection archive reads retain historical name-based
+  permissions after a verified hot-source retirement. A missing hot row without
+  a recorded retirement continues to report unavailable coverage. Exact-version
+  control status identifies the removing publication, governing policy revision,
+  and whether historical authorization still needs erasure. Retirement preserves
+  the original operation and its actor, initiator and task in the erasable record.
+  Removing the source or erasing the record invalidates prior inventory reviews.
+- Administrators reviewing an exact archive version with `hubuum-admin --control-status`
+  can see whether the producer or recovery settled the filesystem handoff, which
+  lifecycle revisions it used, and whether the verified destination is still catalogued.
+  For manual and scheduled archive tasks, the report includes the original task UUID,
+  initiating principal, trigger and policy revision.
 - Clients can submit exact-version and as-of collection queries to
   `POST /api/v1/archive-queries`, poll the returned task, and download its
   verified JSON result in a later authorized session, including when protected
@@ -484,6 +521,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking storage SDK change.** Archive handoff recovery now checks the decoded
+  collection version against the captured source before releasing the claim.
+  Update callers of `HistoryArchiveRetainedHandoff::after_readback` to supply
+  the decoded identity, interval, dependencies, and raw payload as a `HistoryArchiveFrame`.
+  Source retirement also requires a fresh `ArtifactPublicationReceipt` in
+  `HistoryArchiveRetiredSource::from_primary`. A replacement process can
+  obtain it from the original filesystem using the settled handoff's reference
+  and intent digest.
+
 - Archive erasure planning now observes all selected versions in one storage
   snapshot, including when a publisher relocates a version during the scan.
   **Breaking storage SDK 0.20 change.** Custom adapters must implement
@@ -707,6 +753,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [0.7 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-06-to-07).
 
 ### Fixed
+
+- PostgreSQL archive capture admission reclaims at most 16 expired source pins
+  per cleanup pass, including when the planner uses a nested loop.
+
+- Archive query admission now measures its default 48-hour source window from
+  the storage capture timestamp. A difference between the API and database
+  clocks could previously reject a valid submission.
+
+- Filesystem archive transfers keep their original claim if another catalogued
+  version overlaps the version being handed off. Live retries and offline
+  recovery both require an unambiguous version before releasing the claim.
 
 - Version-pinned S3 artifact reads now reject a response whose object-version
   header is missing or differs from the requested version. Readers also reject

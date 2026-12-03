@@ -256,7 +256,31 @@ impl std::fmt::Debug for HistoryArchiveRow {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A decoded archive member before row construction normalizes its payload.
+pub struct HistoryArchiveFrame<'a> {
+    identity: StorageRecordIdentity,
+    interval: Range<DateTime<Utc>>,
+    dependencies: &'a [VersionIdentity],
+    payload: &'a Value,
+}
+
+impl<'a> HistoryArchiveFrame<'a> {
+    pub fn new(
+        identity: StorageRecordIdentity,
+        interval: Range<DateTime<Utc>>,
+        dependencies: &'a [VersionIdentity],
+        payload: &'a Value,
+    ) -> Self {
+        Self {
+            identity,
+            interval,
+            dependencies,
+            payload,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "DescriptorInput")]
 pub struct HistoryArchiveDescriptor {
     identity: StorageRecordIdentity,
@@ -342,6 +366,14 @@ impl HistoryArchiveDescriptor {
             && self.matches_payload(&row.payload)?)
     }
 
+    pub fn matches_frame(&self, frame: &HistoryArchiveFrame<'_>) -> Result<bool, StorageError> {
+        Ok(self.identity == frame.identity
+            && self.valid_from == frame.interval.start
+            && self.valid_to == frame.interval.end
+            && self.dependencies == frame.dependencies
+            && self.matches_payload(frame.payload)?)
+    }
+
     fn matches_payload(&self, payload: &Value) -> Result<bool, StorageError> {
         Ok(self.matches_primary_commitment(payload)?
             && self.payload_digest
@@ -386,8 +418,8 @@ pub enum HistoryArchiveCoverageState {
     Unsupported,
 }
 
-/// Catalog coverage is deliberately explicit: this slice requires retained hot
-/// primary copies. A catalog miss alone never proves a complete empty query.
+/// Coverage requires independent evidence of the original primary, either a
+/// hot row or its verified retirement. A catalog miss cannot prove an empty query.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum HistoryArchiveCatalogCoverage {
     PrimaryCopiesRequired,
@@ -439,6 +471,25 @@ impl HistoryArchiveCatalog {
     }
     pub fn versions(&self) -> &[HistoryArchiveDescriptor] {
         &self.versions
+    }
+
+    /// Find the version and detect other members intersecting its entire half-open interval.
+    fn member_in_interval(
+        &self,
+        identity: StorageRecordIdentity,
+        start: DateTime<Utc>,
+        end: Option<DateTime<Utc>>,
+    ) -> (Option<&HistoryArchiveDescriptor>, bool) {
+        let mut member = None;
+        let mut overlap = false;
+        for entry in &self.versions {
+            if entry.identity == identity {
+                member = Some(entry);
+            } else if start < entry.valid_to && end.is_none_or(|end| entry.valid_from < end) {
+                overlap = true;
+            }
+        }
+        (member, overlap)
     }
     pub fn validate(&self) -> Result<(), StorageError> {
         if self.versions.len() > HISTORY_ARCHIVE_MAX_VERSIONS {
@@ -606,6 +657,7 @@ impl HistoryArchiveAuthorization {
 /// Correlated source observations; an overflow retains only bounded auth facts.
 pub enum HistoryArchiveInput {
     ObservedPrimary(HistoryArchiveObservedPrimary),
+    RetiredPrimary(HistoryArchiveRetiredPrimary),
     CorruptPrimary(HistoryArchiveAuthorization),
     Available(HistoryArchiveRow),
     CompleteEmpty,
@@ -618,9 +670,10 @@ pub struct HistoryArchiveCaptureRequest {
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
-    available_until: DateTime<Utc>,
+    available_until: Option<DateTime<Utc>>,
     retained_read: bool,
     reviewed_source: Option<(CollectionId, task::ReviewedArchiveSource)>,
+    movement: Option<movement::WarmCaptureRequest>,
 }
 impl HistoryArchiveCaptureRequest {
     pub const fn new(
@@ -629,14 +682,31 @@ impl HistoryArchiveCaptureRequest {
         generation: HistoryArchiveCatalogGeneration,
         available_until: DateTime<Utc>,
     ) -> Self {
+        let mut request = Self::with_default_lifetime(principal, selection, generation);
+        request.available_until = Some(available_until);
+        request
+    }
+
+    /// Start the 48-hour source window at the adapter's first capture timestamp.
+    pub const fn with_default_lifetime(
+        principal: PrincipalIdentity,
+        selection: HistoryArchiveSelection,
+        generation: HistoryArchiveCatalogGeneration,
+    ) -> Self {
         Self {
             principal,
             selection,
             generation,
-            available_until,
+            available_until: None,
             retained_read: false,
             reviewed_source: None,
+            movement: None,
         }
+    }
+
+    fn deadline_at(&self, captured_at: DateTime<Utc>) -> DateTime<Utc> {
+        self.available_until
+            .unwrap_or_else(|| captured_at + Duration::hours(48))
     }
     /// A retained query can reconstruct an already verified closed primary from
     /// its pinned segment. Publication and other callers still retain full rows.
@@ -653,6 +723,15 @@ impl HistoryArchiveCaptureRequest {
         &self,
         catalog: &'a HistoryArchiveCatalog,
     ) -> Option<&'a HistoryArchiveDescriptor> {
+        self.retained_member(catalog)
+            .filter(|entry| entry.primary_commitment_v1.is_some())
+    }
+
+    /// The single supported member eligible for this retained read.
+    pub fn retained_member<'a>(
+        &self,
+        catalog: &'a HistoryArchiveCatalog,
+    ) -> Option<&'a HistoryArchiveDescriptor> {
         if !self.retained_read
             || self.generation != catalog.generation
             || self.selection.family != StorageBackupHistorySection::CollectionHistory
@@ -664,11 +743,8 @@ impl HistoryArchiveCaptureRequest {
             .iter()
             .filter(|entry| self.selection.covers_descriptor(entry));
         let entry = matches.next()?;
-        (matches.next().is_none()
-            && entry.primary_commitment_v1.is_some()
-            && entry.supported_format()
-            && entry.dependencies.is_empty())
-        .then_some(entry)
+        (matches.next().is_none() && entry.supported_format() && entry.dependencies.is_empty())
+            .then_some(entry)
     }
 
     pub const fn principal(&self) -> PrincipalIdentity {
@@ -728,7 +804,7 @@ impl HistoryArchiveBudgetEvidence {
         if self.principal != request.principal
             || self.selection != request.selection
             || self.generation != request.generation
-            || self.available_until != request.available_until
+            || self.available_until != request.deadline_at(self.captured_at)
             || self.fence != permit.fence()
             || permit
                 .owner()
@@ -816,6 +892,8 @@ pub struct HistoryArchiveCapture {
     task_id: Option<TaskId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt_scope: Option<HistoryArchiveReceiptScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    movement: Option<movement::HistoryArchiveMovement>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -839,6 +917,8 @@ struct CaptureInput {
     task_id: Option<TaskId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt_scope: Option<HistoryArchiveReceiptScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    movement: Option<movement::HistoryArchiveMovement>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -861,6 +941,7 @@ impl TryFrom<CaptureInput> for HistoryArchiveCapture {
             id: raw.id,
             task_id: raw.task_id,
             receipt_scope: raw.receipt_scope,
+            movement: raw.movement,
             principal: raw.principal,
             selection: raw.selection,
             generation: raw.generation,
@@ -888,6 +969,11 @@ impl HistoryArchiveCapture {
         input: HistoryArchiveInput,
         now: DateTime<Utc>,
     ) -> Result<Self, StorageError> {
+        if request.movement.is_some() {
+            return Err(StorageError::conflict(
+                "Warm archive capture requires its original worker execution",
+            ));
+        }
         let owner = permit.owner().ok_or_else(|| {
             StorageError::unavailable("Archive reads require their original registered runtime")
         })?;
@@ -899,7 +985,8 @@ impl HistoryArchiveCapture {
                 "History catalog changed before capture",
             ));
         }
-        if request.available_until <= now || request.available_until > now + Duration::hours(48) {
+        let available_until = request.deadline_at(now);
+        if available_until <= now || available_until > now + Duration::hours(48) {
             return Err(invalid(
                 "Archive result lifetime must be positive and at most 48 hours",
             ));
@@ -933,6 +1020,34 @@ impl HistoryArchiveCapture {
                 let facts = proof.authorization.clone();
                 (
                     Some(CapturedPrimary::Verified { proof }),
+                    Some(facts),
+                    HistoryArchiveCoverageState::Complete,
+                )
+            }
+            HistoryArchiveInput::RetiredPrimary(observed) => {
+                let (member, overlaps) = catalog.member_in_interval(
+                    observed.primary.authorization.identity(),
+                    observed.primary.valid_from,
+                    Some(observed.primary.valid_to),
+                );
+                if !request.retained_read
+                    || observed.image != permit.fence().incarnation()
+                    || observed.generation != request.generation
+                    || overlaps
+                    || member.is_none_or(|entry| {
+                        entry.location() != &observed.location
+                            || !observed.primary.matches(entry, &request.selection)
+                    })
+                {
+                    return Err(StorageError::conflict(
+                        "Retired primary does not cover this archive read",
+                    ));
+                }
+                let facts = observed.authorization().clone();
+                (
+                    Some(CapturedPrimary::Verified {
+                        proof: observed.primary,
+                    }),
                     Some(facts),
                     HistoryArchiveCoverageState::Complete,
                 )
@@ -986,18 +1101,7 @@ impl HistoryArchiveCapture {
         // be filled by the older primary's payload.
         let (hot_descriptor, retained_overlap) = hot.as_ref().map_or((None, false), |primary| {
             let (start, end) = primary.interval();
-            let mut own = None;
-            let mut overlap = false;
-            // A second bounded catalog pass checks the source's whole original
-            // interval, including newer retained intervals that already ended.
-            for entry in &catalog.versions {
-                if entry.identity == primary.identity() {
-                    own = Some(entry);
-                } else if start < entry.valid_to && end.is_none_or(|end| entry.valid_from < end) {
-                    overlap = true;
-                }
-            }
-            (own, overlap)
+            catalog.member_in_interval(primary.identity(), start, end)
         });
         let retained_closure_gap = hot_descriptor.is_some_and(|entry| {
             matches!(request.selection.point, HistoryArchivePoint::AsOf { at }
@@ -1058,13 +1162,14 @@ impl HistoryArchiveCapture {
             id: Uuid::new_v4(),
             task_id: None,
             receipt_scope: None,
+            movement: None,
             principal: request.principal,
             selection: request.selection,
             generation: catalog.generation,
             fence: permit.fence(),
             runtime: owner.id(),
             captured_at: now,
-            available_until: request.available_until,
+            available_until,
             hot,
             authorization,
             archive,
@@ -1122,11 +1227,12 @@ impl HistoryArchiveCapture {
             .as_ref()
             .ok_or_else(|| invalid("Missing pinned archive descriptor"))?;
         if self.coverage != HistoryArchiveCoverageState::Complete
-            || identity != descriptor.identity
-            || interval.start != descriptor.valid_from
-            || interval.end != descriptor.valid_to
-            || dependencies != descriptor.dependencies()
-            || !descriptor.matches_payload(&payload)?
+            || !descriptor.matches_frame(&HistoryArchiveFrame::new(
+                identity,
+                interval,
+                dependencies,
+                &payload,
+            ))?
         {
             return Err(invalid("Retained record differs from the pinned version"));
         }
@@ -1188,6 +1294,9 @@ impl HistoryArchiveCapture {
         }
     }
     fn validate(&self) -> Result<(), StorageError> {
+        if let Some(movement) = &self.movement {
+            movement.validate_capture(self)?;
+        }
         if let Some(scope) = self.receipt_scope
             && HistoryArchiveReceiptScope::from_capture(self, scope.collection())? != scope
         {
@@ -1292,7 +1401,12 @@ impl HistoryArchiveCapture {
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<(), StorageError> {
         self.validate_access(self.principal, permit.application())?;
-        if self.execution.as_ref() != Some(&permit.binding()) {
+        if self.execution.as_ref() != Some(&permit.binding())
+            || self
+                .movement
+                .as_ref()
+                .is_some_and(|decision| !decision.validates_worker(permit))
+        {
             return Err(StorageError::unavailable(
                 "Archive capture belongs to a different original producer",
             ));
@@ -1334,7 +1448,9 @@ impl HistoryArchiveCapture {
 }
 
 mod pins;
-pub use pins::{ArchiveInventoryFingerprint, HistoryArchiveCopyHistory};
+pub use pins::{
+    ArchiveInventoryFingerprint, HistoryArchiveCopyHistory, HistoryArchiveSourceRetirement,
+};
 mod rewrite_inventory;
 pub use rewrite_inventory::{
     HistoryArchiveInventoryScan, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
@@ -1422,9 +1538,10 @@ pub trait HistoryArchiveStorage: Send + Sync {
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<HistoryArchiveRetrievalAdmission, StorageError>;
 
-    /// Observe the catalog generation, current location, retained pins and displacements,
-    /// and pending producer claims for one exact version in a single operator snapshot
-    /// under the supplied application fence.
+    /// Observe one exact version in a single operator snapshot under the application fence.
+    /// Include its catalog, pins, displacements, pending claims, derived result copies,
+    /// source retirement and erasable authorization, and the settled handoff with the
+    /// greatest (committed catalog generation, publication UUID).
     async fn history_archive_copy_history(
         &self,
         target: StorageRecordIdentity,
@@ -1535,6 +1652,15 @@ pub use artifact_intent::{HistoryArchiveEncodedArtifactIntent, HistoryArchivePub
 
 mod cleanup;
 pub use cleanup::*;
+
+mod movement;
+pub use movement::HistoryWarmArchiveTask;
+mod movement_admission;
+pub use movement_admission::{HistoryLifecycleQueuePayload, HistoryWarmArchiveSubmission};
+mod retirement;
+pub use retirement::{
+    HistoryArchiveRetiredPrimary, HistoryArchiveRetiredSource, HistoryArchiveSourceReceipt,
+};
 
 mod receipt;
 pub use receipt::HistoryArchiveReceiptScope;

@@ -632,6 +632,93 @@
         ]
       }
     },
+    "/api/v1/admin/history-lifecycle/archive-runs": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Post Api V1 Admin History Lifecycle Archive Runs",
+        "description": "Auto-generated documentation for POST /api/v1/admin/history-lifecycle/archive-runs.",
+        "operationId": "postApiV1AdminHistoryLifecycleArchiveRuns",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageRecordIdentity"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Existing active archive task retains its original initiator and destination",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Archive task created for the exact closed collection version and its current warm policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unscoped human administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The source is unavailable, already archived, reserved by an unsettled archive producer, or ineligible under current policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Task capacity exhausted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A qualified runtime and registered destination are required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/history-lifecycle/holds": {
       "post": {
         "tags": [
@@ -35697,43 +35784,31 @@
         ]
       },
       "HistoryLifecycleInspection": {
-        "type": "object",
-        "required": [
-          "inspected_at",
-          "authority_revision",
-          "coverage",
-          "scanned",
-          "unresolved_identities",
-          "eligible_observed",
-          "samples"
-        ],
-        "properties": {
-          "authority_revision": {
-            "$ref": "#/components/schemas/HistoryAuthorityRevision"
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/HistoryPreviewImpact"
           },
-          "coverage": {
-            "$ref": "#/components/schemas/HistoryPreviewCoverage"
-          },
-          "eligible_observed": {
-            "type": "string"
-          },
-          "inspected_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "samples": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/HistoryExpiryDecision"
+          {
+            "type": "object",
+            "required": [
+              "inspected_at",
+              "authority_revision",
+              "unresolved_identities"
+            ],
+            "properties": {
+              "authority_revision": {
+                "$ref": "#/components/schemas/HistoryAuthorityRevision"
+              },
+              "inspected_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "unresolved_identities": {
+                "type": "string"
+              }
             }
-          },
-          "scanned": {
-            "type": "string"
-          },
-          "unresolved_identities": {
-            "type": "string"
           }
-        }
+        ]
       },
       "HistoryLifecycleInspectionRequest": {
         "type": "object",
@@ -36169,6 +36244,9 @@
           },
           "scope": {
             "$ref": "#/components/schemas/HistoryPolicyScope"
+          },
+          "warm_archive": {
+            "$ref": "#/components/schemas/HistoryWarmArchiveBinding"
           }
         }
       },
@@ -36200,6 +36278,9 @@
           },
           "scope": {
             "$ref": "#/components/schemas/HistoryPolicyScopeRequest"
+          },
+          "warm_archive": {
+            "$ref": "#/components/schemas/HistoryWarmArchiveBinding"
           }
         },
         "additionalProperties": false
@@ -36574,6 +36655,9 @@
           },
           "scanned": {
             "type": "string"
+          },
+          "warm_archive": {
+            "$ref": "#/components/schemas/HistoryWarmArchiveImpact"
           }
         }
       },
@@ -37697,6 +37781,125 @@
                 "type": "null"
               }
             ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoryWarmArchiveBinding": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "inherit"
+                ]
+              }
+            },
+            "maxProperties": 1
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "keep_hot"
+                ]
+              }
+            },
+            "maxProperties": 1
+          },
+          {
+            "type": "object",
+            "required": [
+              "destination",
+              "trigger",
+              "kind"
+            ],
+            "properties": {
+              "destination": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "archive"
+                ]
+              },
+              "trigger": {
+                "$ref": "#/components/schemas/HistoryExpiryTrigger"
+              }
+            },
+            "maxProperties": 3
+          }
+        ],
+        "description": "Movement out of hot storage is configured independently from final expiry."
+      },
+      "HistoryWarmArchiveImpact": {
+        "type": "object",
+        "required": [
+          "eligible_observed",
+          "accounting_unavailable",
+          "destination_unavailable",
+          "samples"
+        ],
+        "properties": {
+          "accounting_unavailable": {
+            "type": "string",
+            "description": "Size-dependent cases that a bounded scan could not decide."
+          },
+          "destination_unavailable": {
+            "type": "string",
+            "description": "Due records whose policy names a destination unavailable on this server."
+          },
+          "eligible_observed": {
+            "type": "string"
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoryWarmArchiveSample"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoryWarmArchiveSample": {
+        "type": "object",
+        "description": "A policy match observed at review time. A storage handoff requires its own\ncurrent claim, verified copy, reader fences and publication evidence.",
+        "required": [
+          "target",
+          "closed_at",
+          "policy",
+          "destination",
+          "trigger"
+        ],
+        "properties": {
+          "closed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "destination": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/HistoryPolicyReference"
+          },
+          "target": {
+            "$ref": "#/components/schemas/StorageRecordIdentity"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/HistoryExpiryTrigger"
           }
         },
         "additionalProperties": false

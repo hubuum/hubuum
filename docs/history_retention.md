@@ -38,6 +38,113 @@ upper threshold. Timestamps use valid RFC 3339 UTC with `Z` or `+00:00`. Preview
 hold clocks come from the adapter, using PostgreSQL time for database-backed
 history. Application-host clock skew does not move these cutovers.
 
+## Reviewing a collection's warm archive destination
+
+Collection policies accept an optional `warm_archive` member alongside the final
+expiry `binding`. The following rule selects a registered filesystem destination
+seven days after a retained version closes. Use the UUID configured for that
+destination on the server.
+
+```json
+{
+  "kind": "archive",
+  "destination": "cf74e5d4-c2c2-434f-8ef3-4414b90c8d6f",
+  "trigger": { "kind": "age", "age_seconds": "604800" }
+}
+```
+
+Omitting `warm_archive` preserves the last explicit movement rule governing the
+original closure at that scope. Use `{"kind":"inherit"}` to consult the deployment
+rule or `{"kind":"keep_hot"}` to keep the collection's versions in hot storage.
+The same prospective or reviewed retrospective application range governs edits
+to both bindings. Upgrade API servers, workers and recovery tools together
+before applying the first explicit warm archive rule. Older control readers
+reject the new field.
+
+Collection inspection and preview report `warm_archive.eligible_observed` and up
+to 16 matching exact versions when the catalog contains a movement rule. Each
+sample includes the original closure, policy revision, trigger and destination.
+The top-level eligibility count continues to describe final expiry. Open versions,
+deletion markers, unresolved ownership, holds, retained dependencies and versions
+already due for final expiry are excluded from movement samples. A retained expiry
+decision on any version excludes its collection’s archive catalog.
+`accounting_unavailable` counts records whose movement or continued retention
+depends on a complete size measurement. `destination_unavailable` counts due
+records whose destination is unavailable on the inspecting server. Issuing or
+applying a review records the policy. Source retirement requires the worker to
+recheck active readers, current policy and holds, and the verified catalogued
+copy in its own transaction.
+
+The worker carries its original task lease into archive capture and publication.
+The storage adapter checks the lease, cancellation state and execution deadline
+when admitting a producer, recording a capture and publishing a filesystem
+handoff. A worker whose lease expires during file I/O must leave its outstanding
+claim for recovery.
+
+PostgreSQL pins a digest of the original task lease to each movement capture.
+Claim, verification, catalog publication and live settlement check that same
+lease and assignment. Replacing the worker lease or requesting cancellation
+also closes the original producer to repeated publication calls. Offline
+settlement continues to require evidence that the original producer stopped.
+An outstanding publication reserves its exact version even if the queue task
+ends. A new movement task can acquire the version after reconciliation.
+
+An unscoped human administrator can submit an exact collection version from
+the inspection samples to `POST /api/v1/admin/history-lifecycle/archive-runs`.
+The JSON body contains the `resource` and `version` UUIDs. Admission checks the
+current policy, source, dependencies and configured destination. The response is
+202 for a new task or 200 for a compatible active task. Concurrent admissions
+preserve the original initiator, deadline and filesystem attempt.
+
+Qualified filesystem workers also check up to four native history positions per
+scheduler poll. Replicas that serve the same destination share a cursor. Each
+pass stops at the largest position visible when it began, then starts over so
+late commits and newly closed versions are reconsidered. The scheduler uses the
+policy and principal that governed the original closure. Admission checks the
+current holds, dependencies, source size and task capacity before queuing work.
+
+A version 3 lifecycle task identifies one closed collection version, its policy
+revision and initiator, and one immutable filesystem attempt. Only a worker
+configured with the selected filesystem destination can claim the task. If none
+is available, the task stays queued without consuming an attempt. The worker checks
+the stored task, current policy, dependencies and original cutoff before
+capturing the source. After readback and catalog handoff, the task enters
+`waiting` with a publication checkpoint. The hot source is still retained.
+Recovery attaches the checkpoint only if the restored task still has its original
+logical identity and complete assignment, including the initiator and policy
+cutoff. Attaching the checkpoint to a previously started task also caps its
+restored execution deadline at the original handoff cutoff. Recovery can settle
+the verified file when that task has changed.
+A restored task that has never started keeps its queue state during recovery.
+Its next real claim adopts the matching settled publication and the earlier
+of the stored execution and capture cutoffs. A handoff without its original task
+deadline can confirm the publication but grants no further execution time.
+A resumed worker with the original checkpoint skips file creation. Expiry and retained
+batch recovery continue to use their original version 1 and 2 payloads.
+
+After a verified source retirement, collection archive reads use the original
+collection ID, name, and validity interval to authorize the historical version.
+PostgreSQL keeps the original operation, actor kind and ID, initiating user ID,
+and task ID alongside this erasable authorization record. Missing attribution in
+older rows stays absent. Erasing the record removes that attribution too.
+PostgreSQL confirms the removal only when the same transaction stages that
+projection and deletes the matching closed hot row. It pins the deletion authority,
+application incarnation, policy revision and catalog generation through commit.
+A changed dependency or elapsed retention deadline requires a fresh selection.
+Exact-version control status retains the removing publication, governing policy
+and removal time after erasure. It also reports whether historical authorization
+remains under `source_retirement`. This also identifies the
+removing publication when a later handoff for that version exists. Removing
+the hot row or erasing its authorization changes the inventory fingerprint.
+Reviewed hot-only cleanup requires all such authorization records to be erased.
+A catalog entry alone cannot make a missing or restored row readable.
+
+The migration indexes handoffs by exact version and by stable task UUID. It waits
+up to two seconds for a lock and allows thirty seconds per statement. Apply it
+during a quiet period on installations with a large handoff history. A timeout
+rolls back the migration. Downgrade requires that no version 3 task, capture,
+or settled handoff remains and that no source retirement has been confirmed.
+
 ## Scope and original clocks
 
 Policy keys select a history family and deployment, collection or class scope.

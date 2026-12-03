@@ -1,4 +1,5 @@
 use super::*;
+use crate::artifacts::DestinationId;
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -7,7 +8,7 @@ pub struct HistoryAgeRule {
     age_seconds: HistoryRetentionSeconds,
     #[serde(
         default,
-        deserialize_with = "super::deserialize_present_age",
+        deserialize_with = "super::deserialize_present",
         skip_serializing_if = "Option::is_none"
     )]
     #[cfg_attr(feature = "openapi", schema(nullable = false))]
@@ -87,7 +88,7 @@ pub enum HistoryExpiryTrigger {
         age_seconds: HistoryRetentionSeconds,
         #[serde(
             default,
-            deserialize_with = "super::deserialize_present_age",
+            deserialize_with = "super::deserialize_present",
             skip_serializing_if = "Option::is_none"
         )]
         #[cfg_attr(feature = "openapi", schema(nullable = false))]
@@ -127,6 +128,16 @@ impl HistoryExpiryTrigger {
             Self::AgeOrSize { age, .. } | Self::AgeAndSize { age, .. } => Some(age.clone()),
         }
     }
+    /// A complete size measurement is needed only when age alone cannot decide.
+    pub(super) fn due(&self, age_due: bool, size_due: Option<bool>) -> Option<bool> {
+        match self {
+            Self::Age { .. } => Some(age_due),
+            Self::AgeOrSize { .. } if age_due => Some(true),
+            Self::AgeAndSize { .. } if !age_due => Some(false),
+            _ => size_due,
+        }
+    }
+
     pub fn size(&self) -> Option<HistorySizeRule> {
         match self {
             Self::Age { .. } => None,
@@ -160,6 +171,24 @@ impl HistoryPolicyBinding {
     }
 }
 
+/// Movement out of hot storage is configured independently from final expiry.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HistoryWarmArchiveBinding {
+    // All fields of each tagged variant are required, including the tag.
+    #[cfg_attr(feature = "openapi", schema(max_properties = 1))]
+    Inherit {},
+    #[cfg_attr(feature = "openapi", schema(max_properties = 1))]
+    KeepHot {},
+    #[cfg_attr(feature = "openapi", schema(max_properties = 3))]
+    Archive {
+        #[cfg_attr(feature = "openapi", schema(value_type = String, format = "uuid"))]
+        destination: DestinationId,
+        trigger: HistoryExpiryTrigger,
+    },
+}
+
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -170,6 +199,13 @@ pub enum HistoryPolicyApplication {
         #[cfg_attr(feature = "openapi", schema(value_type = String, format = DateTime))]
         closed_through: DateTime<Utc>,
     },
+}
+
+impl HistoryPolicyApplication {
+    pub(super) fn governs_at(&self, applied_at: DateTime<Utc>, at: DateTime<Utc>) -> bool {
+        at > applied_at
+            || matches!(self, Self::Retrospective { closed_through } if at <= *closed_through)
+    }
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -190,6 +226,9 @@ pub struct HistoryPolicyChange {
     scope: HistoryPolicyScope,
     expected_policy_revision: HistoryPolicyRevision,
     binding: HistoryPolicyBinding,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(nullable = false))]
+    warm_archive: Option<HistoryWarmArchiveBinding>,
     application: HistoryPolicyApplication,
 }
 #[derive(Deserialize)]
@@ -200,6 +239,8 @@ struct ChangeInput {
     scope: HistoryPolicyScope,
     expected_policy_revision: HistoryPolicyRevision,
     binding: HistoryPolicyBinding,
+    #[serde(default, deserialize_with = "super::deserialize_present")]
+    warm_archive: Option<HistoryWarmArchiveBinding>,
     application: HistoryPolicyApplication,
 }
 impl HistoryPolicyChange {
@@ -216,8 +257,28 @@ impl HistoryPolicyChange {
             scope: key.scope(),
             expected_policy_revision: expected,
             binding,
+            warm_archive: None,
             application,
         })
+    }
+    /// Omitted movement rules preserve the previous explicit rule at this scope.
+    pub fn with_warm_archive(
+        mut self,
+        binding: HistoryWarmArchiveBinding,
+    ) -> Result<Self, StorageValidationError> {
+        if self.family != StorageIdentityHistoryKind::Collection {
+            return Err(invalid(
+                "Warm archival currently supports only collection history",
+            ));
+        }
+        if let HistoryWarmArchiveBinding::Archive { trigger, .. } = &binding {
+            trigger.validate()?;
+        }
+        self.warm_archive = Some(binding);
+        Ok(self)
+    }
+    pub const fn warm_archive(&self) -> Option<&HistoryWarmArchiveBinding> {
+        self.warm_archive.as_ref()
     }
     pub fn key(&self) -> HistoryPolicyKey {
         HistoryPolicyKey {
@@ -264,12 +325,16 @@ impl TryFrom<ChangeInput> for HistoryPolicyChange {
     type Error = StorageValidationError;
     fn try_from(value: ChangeInput) -> Result<Self, Self::Error> {
         let HistoryPolicyAction::ReplacePolicy = value.action;
-        Self::new(
+        let change = Self::new(
             HistoryPolicyKey::new(value.family, value.scope)?,
             value.expected_policy_revision,
             value.binding,
             value.application,
-        )
+        )?;
+        match value.warm_archive {
+            Some(binding) => change.with_warm_archive(binding),
+            None => Ok(change),
+        }
     }
 }
 

@@ -2,6 +2,7 @@ use super::*;
 use diesel::OptionalExtension;
 use diesel::sql_types::{Array, Integer};
 use hubuum_domain::VersionIdentity;
+use hubuum_storage_core::HistoryArchiveSourceRetirement;
 use hubuum_storage_core::artifacts::{ArtifactId, ArtifactReference};
 
 #[derive(QueryableByName)]
@@ -20,6 +21,16 @@ struct Pins {
     pending: Vec<Vec<u8>>,
     #[diesel(sql_type=Array<SqlUuid>)]
     result_copies: Vec<Uuid>,
+    #[diesel(sql_type=Nullable<Jsonb>)]
+    settled_handoff: Option<Value>,
+    #[diesel(sql_type=Nullable<SqlUuid>)]
+    removing_publication: Option<Uuid>,
+    #[diesel(sql_type=Bool)]
+    authorization_retained: bool,
+    #[diesel(sql_type=Nullable<Timestamptz>)]
+    source_retired_at: Option<DateTime<Utc>>,
+    #[diesel(sql_type=Nullable<Jsonb>)]
+    retirement_policy: Option<Value>,
 }
 
 pub(in crate::backend) async fn read_on(
@@ -93,8 +104,23 @@ async fn read_target(
                       LIMIT $6) AS pending,
                 ARRAY(SELECT r.artifact_id FROM public.artifact_task_owners r
                       WHERE r.archive_resource=CAST($1::text AS uuid) AND r.archive_version=CAST($2::text AS uuid)
-                      ORDER BY r.artifact_id LIMIT $5) AS result_copies
+                      ORDER BY r.artifact_id LIMIT $5) AS result_copies,
+                latest.record AS settled_handoff, r.publication_id AS removing_publication,
+                r.retired_at AS source_retired_at, r.policy AS retirement_policy, s.publication_id IS NOT NULL AS authorization_retained
          FROM image LEFT JOIN hubuum_control.history_archive_catalogs c ON c.resource=CAST($1::text AS uuid)
+         LEFT JOIN LATERAL (
+             SELECT h.record FROM hubuum_control.history_archive_reconciled_handoffs h
+             WHERE (h.record #>> '{manifest,identity,resource}')::uuid=CAST($1::text AS uuid)
+               AND (h.record #>> '{manifest,identity,version}')::uuid=CAST($2::text AS uuid)
+             ORDER BY (h.record->>'generation')::bigint DESC, h.publication_id DESC LIMIT 1
+         ) latest ON true
+         LEFT JOIN hubuum_control.history_archive_retired_sources s
+           ON s.resource_uuid=CAST($1::text AS uuid) AND s.version_uuid=CAST($2::text AS uuid)
+         LEFT JOIN hubuum_control.history_archive_source_retirements r
+           ON r.publication_id=COALESCE(s.publication_id, (
+               SELECT p.publication_id FROM hubuum_control.history_archive_source_retirements p
+               WHERE p.resource_uuid=CAST($1::text AS uuid) AND p.version_uuid=CAST($2::text AS uuid)
+               ORDER BY p.retired_at DESC, p.publication_id DESC LIMIT 1))
          WHERE control->>'incarnation'=$3 AND (control->>'revision')::bigint=$4",
     )
     .bind::<Text, _>(Uuid::from_bytes(*target.resource().as_bytes()).to_string())
@@ -154,7 +180,14 @@ async fn read_target(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(HistoryArchiveCopyHistory::from_sources(
+    let settled = row
+        .settled_handoff
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| {
+            PostgresStorageError::invalid_persisted_value("archive handoff evidence", error)
+        })?;
+    let inventory = HistoryArchiveCopyHistory::from_sources(
         target,
         fence,
         catalog,
@@ -162,7 +195,31 @@ async fn read_target(
         locations(row.reclaimed)?,
         pending,
     )?
-    .with_result_copies(result_copies)?)
+    .with_result_copies(result_copies)?
+    .with_settled_handoff(settled.as_ref())?;
+    match (
+        row.removing_publication,
+        row.source_retired_at,
+        row.retirement_policy,
+        row.authorization_retained,
+    ) {
+        (Some(publication), Some(at), Some(policy), retained) => Ok(inventory
+            .with_source_retirement(HistoryArchiveSourceRetirement::new(
+                publication,
+                at,
+                serde_json::from_value(policy).map_err(|error| {
+                    PostgresStorageError::invalid_persisted_value(
+                        "archive retirement policy",
+                        error,
+                    )
+                })?,
+                retained,
+            )?)),
+        (None, None, None, false) => Ok(inventory),
+        _ => Err(PostgresStorageError::database(
+            "Incomplete archive source retirement",
+        )),
+    }
 }
 
 pub(super) async fn record_displacements(
