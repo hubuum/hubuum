@@ -777,6 +777,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Archive erasure reviews now count query inputs that retain the selected
   version's data or authorization, including hot-only and expired inputs.
+  PostgreSQL also recognizes pinned archive locations and unfinished publications
+  when a restore represents the same resource or version UUID in uppercase.
   Reviewed cleanup and restore replay recheck for managed archive copies before
   removing the hot row, including copies restored after the original approval.
 

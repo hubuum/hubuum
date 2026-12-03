@@ -513,6 +513,9 @@ optional `archive_copy_inventory` object identifies the exact target and catalog
 generation. `currently_catalogued` reports whether the current catalog names
 that version. `recorded_locations` counts distinct immutable locations in the
 current catalog, retained query captures and recorded prior locations.
+PostgreSQL matches the resource and version as UUIDs when reviewing restored
+query pins and outstanding publications. A change in capitalization preserves
+the original copy obligation.
 `retained_source_captures` counts stored query inputs that hold the version's
 row or historical authorization data. A hot-only query can create such a copy
 before its first archive publication. The count includes expired inputs until
