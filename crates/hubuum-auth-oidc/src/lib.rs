@@ -304,16 +304,22 @@ impl OidcAdapter {
         expected: Option<(&str, Option<DateTime<Utc>>)>,
     ) -> Result<Authentication, OidcError> {
         let token = response.id_token().ok_or(OidcError::InvalidResponse)?;
+        let algorithm = token
+            .signing_alg()
+            .map_err(|_| OidcError::InvalidResponse)?;
+        if !self
+            .definition
+            .signing_algorithms()
+            .iter()
+            .any(|configured| &SigningAlgorithm::from(configured) == algorithm)
+        {
+            return Err(OidcError::InvalidResponse);
+        }
         let now = Utc::now();
+        // The verifier also enforces the issuer's advertised signing algorithms.
         let verifier = discovered
             .client
             .id_token_verifier()
-            .set_allowed_algs(
-                self.definition
-                    .signing_algorithms()
-                    .iter()
-                    .map(SigningAlgorithm::from),
-            )
             .set_issue_time_verifier_fn(move |issued| {
                 if issued > now + chrono::Duration::seconds(60) {
                     Err("future issue time".into())

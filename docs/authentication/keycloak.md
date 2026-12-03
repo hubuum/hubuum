@@ -67,7 +67,10 @@ including the frontend backend and reverse proxy. From the network namespace
 of each client, check the next TLS peer. Include the provider's discovery,
 token, user profile and key hosts, GitHub's token and API hosts, and any
 external LDAP, PostgreSQL or Treetop service used in that deployment.
-Record plaintext segments separately. With OpenSSL 3.5 or later:
+The single-host installer's default Caddy upstreams use HTTP on the Docker
+network. Record that segment as plaintext. Deployments requiring encryption
+there must enable backend TLS, configure trust, and verify the upstream
+hostname in the proxy. With OpenSSL 3.5 or later:
 
 ```bash
 python3 -I -S tests/python/run.py integration auth-transport api.github.com

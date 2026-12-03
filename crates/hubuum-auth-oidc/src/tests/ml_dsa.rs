@@ -107,3 +107,21 @@ fn rejects_invalid_public_key(#[case] field: &str, #[case] invalid: Value) {
     key[field] = invalid;
     assert!(serde_json::from_value::<signing::VerificationKey>(key).is_err());
 }
+
+#[tokio::test]
+async fn configured_algorithm_must_also_be_advertised() {
+    let key = issuer_key("ML-DSA-65", "new", 3);
+    let mut config = serde_json::to_value(definition()).unwrap();
+    config["signing_algorithms"] = json!(["RS256", "ML-DSA-65"]);
+    let (adapter, discovered, context) = fixture_with(
+        serde_json::from_value(config).unwrap(),
+        json!({"keys":[public(&key)]}),
+        metadata(),
+    );
+    assert!(
+        adapter
+            .verify(&discovered, grant(&key, &claims()), "nonce", &context, None)
+            .await
+            .is_err()
+    );
+}
