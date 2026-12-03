@@ -144,7 +144,9 @@ async fn submit_warm_on(
     scope: &StorageExecutionPermit,
     request: &HistoryWarmArchiveSubmission,
 ) -> Result<HistoryExpiryTaskAdmission, PostgresStorageError> {
-    use crate::backend::history_archive::{has_catalogued_version, warm_candidate_on};
+    use crate::backend::history_archive::{
+        has_catalogued_version, require_publishable_warm_source, warm_candidate_on,
+    };
     let snapshot = crate::backend::capture_history_lifecycle_on(connection).await?;
     lock_admission(connection).await?;
     if let Some(submitter) = request.submitter() {
@@ -189,6 +191,7 @@ async fn submit_warm_on(
             "Version already has a catalogued archive",
         ));
     }
+    require_publishable_warm_source(connection, target).await?;
     let work = request.assign(&selected)?;
     let task = super::recovery::create_on(
         connection,

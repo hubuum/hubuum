@@ -21,6 +21,7 @@ use hubuum_storage_core::{
 };
 use serde_json::json;
 mod retrieval;
+pub(super) mod scheduled;
 
 #[derive(Clone)]
 pub(super) struct RetainedPublication {
@@ -37,6 +38,7 @@ impl RetainedPublication {
 
 #[derive(Clone, Default)]
 pub(super) struct MemoryHistoryArchive {
+    scan_pages: BTreeMap<hubuum_storage_core::artifacts::DestinationId, scheduled::ScanPage>,
     catalogs: BTreeMap<ResourceIdentity, HistoryArchiveCatalog>,
     pub(super) claims: BTreeMap<Uuid, RetainedPublication>,
     pub(super) publication_claim_bytes: usize,
@@ -138,6 +140,11 @@ fn warm_candidate(
         .ok_or_else(|| {
             StorageError::conflict("Warm archive movement requires a closed collection version")
         })?;
+    if entry.logical_identity.has_unknown_restore_source() {
+        return Err(StorageError::conflict(
+            "Warm archive source has unresolved restore ancestry",
+        ));
+    }
     HistoryExpiryCandidate::from_evidence(
         StorageIdentityHistoryKind::Collection,
         &entry.logical_identity,
@@ -150,10 +157,10 @@ fn warm_candidate(
     .map_err(invalid_contract_value)?
     .ok_or_else(|| StorageError::conflict("Warm archive source has unresolved identity"))
 }
-pub(crate) fn warm_candidate_for(
+fn warm_source(
     state: &MemoryState,
     target: StorageRecordIdentity,
-) -> Result<HistoryExpiryCandidate, StorageError> {
+) -> Result<SelectedPrimary<'_>, StorageError> {
     let selection = HistoryArchiveSelection::new(
         StorageBackupHistorySection::CollectionHistory,
         target.resource(),
@@ -161,7 +168,26 @@ pub(crate) fn warm_candidate_for(
             version: target.version(),
         },
     );
-    warm_candidate(state, &select_primary(state, &selection, &mut 0)?)
+    select_primary(state, &selection, &mut 0)
+}
+
+pub(crate) fn warm_candidate_for(
+    state: &MemoryState,
+    target: StorageRecordIdentity,
+) -> Result<HistoryExpiryCandidate, StorageError> {
+    warm_candidate(state, &warm_source(state, target)?)
+}
+
+pub(crate) fn require_publishable_warm_source(
+    state: &MemoryState,
+    target: StorageRecordIdentity,
+) -> Result<(), StorageError> {
+    match materialize_primary(warm_source(state, target)?)? {
+        HistoryArchiveInput::Available(_) => Ok(()),
+        _ => Err(StorageError::conflict(
+            "Warm archive source is unavailable within publication limits",
+        )),
+    }
 }
 
 pub(super) fn capture_on_admission(

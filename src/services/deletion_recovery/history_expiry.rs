@@ -88,6 +88,29 @@ pub(crate) async fn submit_periodic(context: &AppContext) -> Result<(), ApiError
         Ok(storage.capture_history_lifecycle().await?)
     })
     .await?;
+    if let Some(destination) = context.history_archive_readers().filesystem_destination()
+        && HistoryWarmArchiveSubmission::has_policy(&snapshot, destination)
+    {
+        let movement = crate::tasks::history::run(&storage, async {
+            let requests = storage.discover_history_warm_archive_tasks(destination).await?;
+            for request in requests {
+                crate::tasks::control::checkpoint()?;
+                let target = request.target();
+                if let Err(error) = storage.submit_history_warm_archive_task(request).await {
+                    match error.kind() {
+                        hubuum_storage_core::StorageErrorKind::Conflict => tracing::debug!(
+                            message = "Scheduled archive version is already owned or no longer eligible", ?target, %error
+                        ),
+                        _ => tracing::warn!(message = "Scheduled archive admission remains pending", ?target, %error),
+                    }
+                }
+            }
+            Ok(())
+        }).await;
+        if let Err(error) = movement {
+            tracing::warn!(message = "Scheduled archive discovery remains pending", %error);
+        }
+    }
     let mut roots = BTreeMap::new();
     for record in snapshot.control().authority().policies().records() {
         if matches!(

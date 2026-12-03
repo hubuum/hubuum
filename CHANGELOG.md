@@ -19,7 +19,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Administrators can submit a closed collection version to
   `POST /api/v1/admin/history-lifecycle/archive-runs`. Concurrent submissions
   return the original active task. **Breaking for storage SDK adapters.** Implement
-  `HistoryLifecycleStorage::submit_history_warm_archive_task` before upgrading.
+  `HistoryLifecycleStorage::submit_history_warm_archive_task` and
+  `discover_history_warm_archive_tasks` before upgrading.
+  Qualified filesystem workers also discover eligible versions in bounded
+  periodic passes and retain the initiating policy revision on scheduled tasks.
   Workers assigned a warm collection version verify its filesystem publication
   and persist a checkpoint before waiting for source retirement. If the selected
   destination has no available worker, the task stays queued.

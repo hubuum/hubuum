@@ -832,6 +832,12 @@ impl HistoryLifecycleStorage for PostgresStorage {
             .await
             .map_err(Into::into)
     }
+    async fn discover_history_warm_archive_tasks(
+        &self,
+        destination: hubuum_storage_core::artifacts::DestinationId,
+    ) -> Result<Vec<HistoryWarmArchiveSubmission>, StorageError> {
+        super::history_archive::scheduled::discover(self, destination).await
+    }
     async fn recover_history_expiry_task(
         &self,
         batch: Uuid,

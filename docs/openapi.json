@@ -682,7 +682,7 @@
             }
           },
           "409": {
-            "description": "The source is unavailable, already archived or ineligible under current policy",
+            "description": "The source is unavailable, already archived, reserved by an unsettled archive producer, or ineligible under current policy",
             "content": {
               "application/json": {
                 "schema": {

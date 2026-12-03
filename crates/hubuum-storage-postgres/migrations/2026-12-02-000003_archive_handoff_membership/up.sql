@@ -169,6 +169,55 @@ END
 $function$;
 REVOKE ALL ON FUNCTION public.hubuum_history_archive_retired_source(uuid,uuid,uuid,uuid,uuid,bigint) FROM PUBLIC;
 
+-- Traversal positions are disposable hints. Membership is rechecked at task
+-- admission. An allocation ID never establishes that all older rows committed.
+CREATE TABLE hubuum_control.history_warm_scan (
+    destination UUID PRIMARY KEY, image UUID NOT NULL,
+    after_id BIGINT NOT NULL CHECK (after_id >= 0),
+    through_id BIGINT NOT NULL CHECK (after_id <= through_id)
+);
+REVOKE ALL ON hubuum_control.history_warm_scan FROM PUBLIC;
+
+CREATE FUNCTION public.hubuum_history_warm_scan_page(
+    dest uuid, page_size integer, registration uuid, ownership uuid, image_id uuid, revision bigint
+) RETURNS SETOF bigint
+LANGUAGE plpgsql VOLATILE STRICT ROWS 4 SECURITY DEFINER SET search_path=pg_catalog AS $function$
+DECLARE cursor_row hubuum_control.history_warm_scan; positions bigint[];
+BEGIN
+    IF page_size NOT BETWEEN 1 AND 4 THEN RAISE EXCEPTION 'Invalid warm archive page size'; END IF;
+    IF public.hubuum_application_execution_allowed(registration,ownership,image_id,revision) IS NOT TRUE
+        OR public.hubuum_history_read_authority(registration,ownership,FALSE) IS DISTINCT FROM 1 THEN
+        RAISE EXCEPTION 'Warm archive discovery requires a current online runtime' USING ERRCODE='55000';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM hubuum_control.history_lifecycle_control c,
+        LATERAL jsonb_array_elements(c.material #> '{authority,policies}') p
+        WHERE p #>> '{proposal,warm_archive,destination}'=dest::text) THEN RETURN; END IF;
+
+    -- Serialize replicas sharing this destination. Reset the traversal after
+    -- image replacement even when the new history has lower allocated IDs.
+    INSERT INTO hubuum_control.history_warm_scan AS s VALUES(dest,image_id,0,0)
+        ON CONFLICT(destination) DO UPDATE SET image=EXCLUDED.image,
+            after_id=CASE WHEN s.image=EXCLUDED.image THEN s.after_id ELSE 0 END,
+            through_id=CASE WHEN s.image=EXCLUDED.image THEN s.through_id ELSE 0 END
+        RETURNING * INTO cursor_row;
+    IF cursor_row.through_id=0 THEN
+        SELECT coalesce(max(h.history_id),0) INTO cursor_row.through_id FROM public.collections_history h;
+    END IF;
+    SELECT array_agg(page.history_id ORDER BY page.history_id) INTO positions
+        FROM (SELECT h.history_id FROM public.collections_history h
+              WHERE h.history_id>cursor_row.after_id AND h.history_id<=cursor_row.through_id
+              ORDER BY h.history_id LIMIT page_size) page;
+    IF positions IS NULL OR cardinality(positions)<page_size OR positions[cardinality(positions)]=cursor_row.through_id THEN
+        DELETE FROM hubuum_control.history_warm_scan WHERE destination=dest;
+    ELSE
+        UPDATE hubuum_control.history_warm_scan SET after_id=positions[cardinality(positions)], through_id=cursor_row.through_id
+            WHERE destination=dest;
+    END IF;
+    RETURN QUERY SELECT unnest(positions);
+END
+$function$;
+REVOKE ALL ON FUNCTION public.hubuum_history_warm_scan_page(uuid,integer,uuid,uuid,uuid,bigint) FROM PUBLIC;
+
 -- A movement capture remembers its original task lease for live writes. The
 -- commitment is local to one capture and stays out of manifests and audit data.
 ALTER TABLE hubuum_control.history_archive_captures ADD COLUMN movement_lease_digest BYTEA;

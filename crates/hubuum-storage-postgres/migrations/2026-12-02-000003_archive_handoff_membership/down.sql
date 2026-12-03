@@ -14,6 +14,8 @@ BEGIN
 END
 $guard$;
 DROP FUNCTION public.hubuum_history_archive_retired_source(uuid,uuid,uuid,uuid,uuid,bigint);
+DROP FUNCTION public.hubuum_history_warm_scan_page(uuid,integer,uuid,uuid,uuid,bigint);
+DROP TABLE hubuum_control.history_warm_scan;
 DROP TRIGGER confirm_collection_archive_removal ON public.collections_history;
 DROP TRIGGER fence_live_archive_movement_receipt ON hubuum_control.history_archive_reconciled_handoffs;
 DROP FUNCTION hubuum_control.fence_live_archive_movement_receipt();

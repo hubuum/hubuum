@@ -96,6 +96,13 @@ current policy, source, dependencies and configured destination. The response is
 202 for a new task or 200 for a compatible active task. Concurrent admissions
 preserve the original initiator, deadline and filesystem attempt.
 
+Qualified filesystem workers also check up to four native history positions per
+scheduler poll. Replicas that serve the same destination share a cursor. Each
+pass stops at the largest position visible when it began, then starts over so
+late commits and newly closed versions are reconsidered. The scheduler uses the
+policy and principal that governed the original closure. Admission checks the
+current holds, dependencies, source size and task capacity before queuing work.
+
 A version 3 lifecycle task identifies one closed collection version, its policy
 revision and initiator, and one immutable filesystem attempt. Only a worker
 configured with the selected filesystem destination can claim the task. If none

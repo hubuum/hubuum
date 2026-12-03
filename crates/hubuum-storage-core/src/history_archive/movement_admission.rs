@@ -48,6 +48,39 @@ impl crate::StorageExecutionScope {
 }
 
 impl HistoryWarmArchiveSubmission {
+    /// Bound the native source page before filtering for eligible history.
+    pub const SCAN_ROWS: usize = 4;
+
+    pub fn has_policy(snapshot: &HistoryLifecycleSnapshot, destination: DestinationId) -> bool {
+        snapshot.control().authority().policies().records().iter().any(|record| {
+            matches!(record.proposal().warm_archive(), Some(crate::HistoryWarmArchiveBinding::Archive { destination: assigned, .. }) if *assigned == destination)
+        })
+    }
+
+    /// Resolve the policy that governed the original closure. Admission checks
+    /// this observation again under the current application and task authority.
+    pub fn discover(
+        snapshot: &HistoryLifecycleSnapshot,
+        candidate: &HistoryExpiryCandidate,
+        destination: DestinationId,
+    ) -> Result<Option<Self>, StorageError> {
+        let Some(selected) = snapshot
+            .select_warm_archive(candidate, destination)
+            .map_err(|e| invalid(&e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let policy = snapshot
+            .control()
+            .authority()
+            .policies()
+            .records()
+            .iter()
+            .find(|policy| HistoryPolicyReference::from(*policy) == *selected.sample().policy())
+            .ok_or_else(|| StorageError::conflict("Selected archive policy is unavailable"))?;
+        Self::scheduled(candidate.target(), destination, policy).map(Some)
+    }
+
     pub fn manual(
         target: StorageRecordIdentity,
         destination: DestinationId,

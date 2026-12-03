@@ -290,11 +290,17 @@ async fn runtime_applies_only_an_issued_revision_bound_review(#[case] warm: bool
         .policies()
         .append(proposal.clone(), principal, snapshot.observed_at())
         .unwrap();
-    let scan = fixture
-        .storage
-        .scan_history_lifecycle(HistoryLifecycleScan::new(proposal.key(), 16).unwrap())
-        .await
-        .unwrap();
+    let scan = if let Some((_, id)) = warm_scope {
+        // This test exercises durable review issuance and application. Its
+        // closed fixture can lie beyond the public scan's bounded native page.
+        review_closed_collection(id).await
+    } else {
+        fixture
+            .storage
+            .scan_history_lifecycle(HistoryLifecycleScan::new(proposal.key(), 16).unwrap())
+            .await
+            .unwrap()
+    };
     let impact = scan
         .review(
             proposal.key(),
@@ -363,6 +369,48 @@ async fn runtime_applies_only_an_issued_revision_bound_review(#[case] warm: bool
     }
     assert!(result.is_ok());
     assert!(matches!(stale, Err(error) if error.kind() == StorageErrorKind::Conflict));
+}
+
+async fn review_closed_collection(id: i32) -> HistoryLifecycleScanResult {
+    use diesel::sql_types::{Bool, Integer, Timestamptz};
+    #[derive(QueryableByName)]
+    struct Closed {
+        #[diesel(sql_type = Jsonb)]
+        logical_identity: Value,
+        #[diesel(sql_type = Timestamptz)]
+        valid_from: chrono::DateTime<Utc>,
+        #[diesel(sql_type = Timestamptz)]
+        valid_to: chrono::DateTime<Utc>,
+        #[diesel(sql_type = Bool)]
+        dependency: bool,
+    }
+    let row =
+        hubuum_storage_postgres::with_connection(&integration_test_pool(1), async |connection| {
+            sql_query(
+                "SELECT logical_identity, valid_from, valid_to,
+            public.hubuum_history_expiry_dependency('collection',logical_identity) AS dependency
+            FROM public.collections_history WHERE id=$1 AND op='I' AND valid_to IS NOT NULL
+            AND public.hubuum_history_version_visible('collection',logical_identity)",
+            )
+            .bind::<Integer, _>(id)
+            .get_result::<Closed>(connection)
+            .await
+            .map_err(PostgresStorageError::from)
+        })
+        .await
+        .unwrap();
+    let evidence = serde_json::from_value(row.logical_identity).unwrap();
+    let candidate = HistoryExpiryCandidate::from_evidence(
+        StorageIdentityHistoryKind::Collection,
+        &evidence,
+        Some(HistoryRetentionAnchor::Closed(row.valid_to)),
+        row.dependency,
+    )
+    .unwrap()
+    .unwrap()
+    .with_native_interval(row.valid_from, Some(row.valid_to))
+    .unwrap();
+    HistoryLifecycleScanResult::new(vec![candidate], 1, false, 0).unwrap()
 }
 
 #[rstest::rstest]

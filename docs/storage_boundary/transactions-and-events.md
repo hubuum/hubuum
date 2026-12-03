@@ -797,6 +797,11 @@ and the original initiator before returning an existing task. A new assignment
 and its queued event commit together. The initial transaction issues no
 filesystem operations.
 
+`discover_history_warm_archive_tasks` advances a destination's traversal
+cursor in its own transaction under the current history publication. Replicas
+serialize page allocation. A crash before admission leaves the native source
+intact and the next finite pass revisits it. Cursor writes issue no audit event.
+
 `HistoryLifecycleStorage::submit_history_expiry_task` takes trusted typed service
 input, never a serialized permission grant. Acquire history authority, task
 capacity, then the existing task row in that order. Serialize both manual and

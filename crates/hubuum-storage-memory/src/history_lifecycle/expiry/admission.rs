@@ -187,6 +187,7 @@ pub(crate) async fn submit_warm(
             "Version already has a catalogued archive",
         ));
     }
+    crate::history_archive::require_publishable_warm_source(&state, target)?;
     let assignment = request.assign(&selected)?;
     let task = super::recovery::create_on(
         &mut state,

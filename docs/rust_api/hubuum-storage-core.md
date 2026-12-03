@@ -352,8 +352,10 @@ without replacing that original selection cause. Missing witnesses cannot become
 new deletion permission. Matching 0.20 adapters and recovery readers are required
 before retaining these facts; preserve signed evidence and roll forward.
 
-The unreleased 0.20 contract requires `submit_history_warm_archive_task` on
-complete adapters. Accept `HistoryWarmArchiveSubmission` under the original
+The unreleased 0.20 contract requires `submit_history_warm_archive_task` and
+`discover_history_warm_archive_tasks` on complete adapters. Return at most
+one native page of policy-selected observations per destination and persist
+progress across polls. Accept `HistoryWarmArchiveSubmission` under the original
 history publication, enforce current exact-version eligibility, and coalesce
 both initiators in one capacity transaction. Claims advertise the filesystem
 destination configured on the worker.

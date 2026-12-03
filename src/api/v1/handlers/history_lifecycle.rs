@@ -84,7 +84,7 @@ pub async fn run(
     (status = 202, description = "Archive task created for the exact closed collection version and its current warm policy", body = crate::models::TaskResponse),
     (status = 200, description = "Existing active archive task retains its original initiator and destination", body = crate::models::TaskResponse),
     (status = 403, description = "Unscoped human administrator required", body = ApiErrorResponse),
-    (status = 409, description = "The source is unavailable, already archived or ineligible under current policy", body = ApiErrorResponse),
+    (status = 409, description = "The source is unavailable, already archived, reserved by an unsettled archive producer, or ineligible under current policy", body = ApiErrorResponse),
     (status = 429, description = "Task capacity exhausted", body = ApiErrorResponse),
     (status = 503, description = "A qualified runtime and registered destination are required", body = ApiErrorResponse)
 ))]

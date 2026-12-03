@@ -342,5 +342,95 @@ async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageHandle) {
         .settle_history_publication(drained.into_publication())
         .await
         .unwrap();
+    assert_scheduled_backlog(&source, &context, policy_record).await;
     source.lifetime.release();
+}
+
+/// Close more versions than fit one poll. The scheduler has to cross a page
+/// boundary and revisit the version that was open during the preceding pass.
+async fn assert_scheduled_backlog(
+    source: &ArchiveSource,
+    context: &AppContext,
+    policy: &HistoryPolicyRecord,
+) {
+    use std::collections::BTreeSet;
+    let storage = &source.storage;
+    let id = source.fixture.collection.id();
+    let application = storage.admit_application_work().await.unwrap();
+    let scope = StorageExecutionScope::default().with_application_access(application);
+    let poll = || {
+        storage.run_in_scope(
+            scope.clone(),
+            crate::services::deletion_recovery::history_expiry::submit_periodic(context),
+        )
+    };
+    poll().await.unwrap();
+    let mut expected = BTreeSet::new();
+    for index in 0..=HistoryWarmArchiveSubmission::SCAN_ROWS {
+        let version = storage
+            .resolve_logical_identity(StorageIdentityTarget::Resource {
+                kind: StorageIdentityResourceKind::Collection,
+                id: id.into(),
+            })
+            .await
+            .unwrap()
+            .subject()
+            .and_then(StorageIdentitySubject::record_identity)
+            .unwrap();
+        expected.insert(version.version());
+        storage
+            .collection_store()
+            .update_collection(
+                id,
+                StorageCollectionUpdate::new(None, Some(format!("scheduled version {index}"))),
+                &EventContext::system(),
+            )
+            .await
+            .unwrap()
+            .into_value();
+    }
+    let mut found = BTreeSet::new();
+    for _ in 0..32 {
+        poll().await.unwrap();
+        let query = StorageTaskListQuery::new(
+            None,
+            Some(StorageTaskKind::HistoryExpiry),
+            Some(StorageTaskStatus::Queued),
+            QueryOptions::new(vec![], vec![], Some(100), None, false).unwrap(),
+        );
+        let (tasks, _) = storage.list_tasks(query).await.unwrap().into_parts();
+        let previous = found.len();
+        for task in tasks {
+            let task = storage
+                .get_task_access(task.id())
+                .await
+                .unwrap()
+                .into_parts()
+                .0;
+            let Some(work) = task
+                .request_payload()
+                .and_then(|raw| HistoryWarmArchiveTask::decode(raw).unwrap())
+            else {
+                continue;
+            };
+            if expected.contains(&work.sample().target().version()) {
+                assert_eq!(
+                    work.origin(),
+                    &HistoryExpiryOrigin::Scheduled {
+                        policy: Some(policy.into()),
+                        initiator: Some(policy.principal()),
+                    }
+                );
+                found.insert(work.sample().target().version());
+            }
+        }
+        assert!(found.len() - previous <= HistoryWarmArchiveSubmission::SCAN_ROWS);
+        if found == expected {
+            break;
+        }
+    }
+    assert_eq!(
+        found, expected,
+        "Scheduled admission must reach all eligible closed versions"
+    );
 }

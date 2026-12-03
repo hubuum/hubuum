@@ -81,6 +81,7 @@ macro_rules! fenced {
 mod pins;
 mod result;
 mod retrieval;
+pub(super) mod scheduled;
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot, HistoryArchiveTaskReview,
 };
@@ -479,19 +480,57 @@ pub(crate) async fn has_catalogued_version(
         .any(|v| v.identity() == target))
 }
 
+pub(crate) async fn require_publishable_warm_source(
+    connection: &mut PostgresConnection,
+    target: StorageRecordIdentity,
+) -> Result<(), PostgresStorageError> {
+    let selection = HistoryArchiveSelection::new(
+        StorageBackupHistorySection::CollectionHistory,
+        target.resource(),
+        HistoryArchivePoint::Exact {
+            version: target.version(),
+        },
+    );
+    match hot_on(connection, &selection, None).await? {
+        HistoryArchiveInput::Available(_) => Ok(()),
+        _ => Err(PostgresStorageError::conflict(
+            "Warm archive source is unavailable within publication limits",
+        )),
+    }
+}
+
+#[derive(QueryableByName)]
+struct ClosedMember {
+    #[diesel(sql_type=Jsonb)]
+    evidence: Value,
+    #[diesel(sql_type=Timestamptz)]
+    closed_at: DateTime<Utc>,
+    #[diesel(sql_type=Bool)]
+    dependency: bool,
+}
+
+impl ClosedMember {
+    fn candidate(self) -> Result<Option<HistoryExpiryCandidate>, PostgresStorageError> {
+        let evidence: StorageIdentityEvidence =
+            serde_json::from_value(self.evidence).map_err(|e| {
+                PostgresStorageError::invalid_persisted_value("archive movement identity", e)
+            })?;
+        if evidence.has_unknown_restore_source() {
+            return Ok(None);
+        }
+        Ok(HistoryExpiryCandidate::from_evidence(
+            StorageIdentityHistoryKind::Collection,
+            &evidence,
+            Some(HistoryRetentionAnchor::Closed(self.closed_at)),
+            self.dependency,
+        )?)
+    }
+}
+
 pub(crate) async fn warm_candidate_on(
     connection: &mut PostgresConnection,
     target: StorageRecordIdentity,
 ) -> Result<HistoryExpiryCandidate, PostgresStorageError> {
-    #[derive(QueryableByName)]
-    struct ClosedMember {
-        #[diesel(sql_type=Jsonb)]
-        evidence: Value,
-        #[diesel(sql_type=Timestamptz)]
-        closed_at: DateTime<Utc>,
-        #[diesel(sql_type=Bool)]
-        dependency: bool,
-    }
     let source = sql_query(
         "WITH matching AS MATERIALIZED (
              SELECT h.id,h.logical_identity,h.valid_to,h.op
@@ -516,16 +555,9 @@ pub(crate) async fn warm_candidate_on(
             "Warm archive movement requires one visible closed collection version",
         )
     })?;
-    let evidence = serde_json::from_value(source.evidence).map_err(|error| {
-        PostgresStorageError::invalid_persisted_value("archive movement identity", error)
-    })?;
-    HistoryExpiryCandidate::from_evidence(
-        StorageIdentityHistoryKind::Collection,
-        &evidence,
-        Some(HistoryRetentionAnchor::Closed(source.closed_at)),
-        source.dependency,
-    )?
-    .ok_or_else(|| PostgresStorageError::conflict("Warm archive source has unresolved identity"))
+    source.candidate()?.ok_or_else(|| {
+        PostgresStorageError::conflict("Warm archive source has unresolved identity")
+    })
 }
 
 pub(crate) async fn capture_on_admission(
