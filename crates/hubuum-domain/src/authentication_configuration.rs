@@ -173,6 +173,7 @@ pub struct OidcProviderDefinition {
     client_id: String,
     client_authentication: ProviderClientAuthentication,
     scopes: Vec<String>,
+    #[cfg_attr(feature = "openapi", schema(min_items = 1, max_items = 5))]
     signing_algorithms: Vec<OidcSigningAlgorithm>,
     membership: ProviderMembership,
     admission: ProviderAdmission,

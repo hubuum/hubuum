@@ -1,5 +1,9 @@
 use super::*;
-use jose4rs::jwk::{MlDsaJsonWebKey, MlDsaParameterSet, OutputControlLevel};
+use hubuum_domain::OidcSigningAlgorithm;
+use jose4rs::{
+    jwk::{JsonWebKeyGenerator, MlDsaJsonWebKey, MlDsaParameterSet, OutputControlLevel},
+    jws::AlgorithmIdentifier,
+};
 
 fn issuer_key(algorithm: &str, id: &str, seed: u8) -> MlDsaJsonWebKey {
     let parameters = MlDsaParameterSet::from_jose_name(algorithm).unwrap();
@@ -124,4 +128,83 @@ async fn configured_algorithm_must_also_be_advertised() {
             .await
             .is_err()
     );
+}
+
+#[rstest]
+#[case::skipped_key(&["ML-DSA-65"], &["ML-DSA-65"], "key_ops", json!(["sign"]))]
+#[case::encryption_only(&["ML-DSA-65"], &["ML-DSA-65"], "use", json!("enc"))]
+#[case::outside_policy(&["RS256"], &["RS256", "ML-DSA-65"], "use", json!("sig"))]
+#[case::outside_discovery(&["RS256", "ML-DSA-65"], &["RS256"], "use", json!("sig"))]
+fn discovery_requires_a_usable_key(
+    #[case] allowed: &[&str],
+    #[case] advertised: &[&str],
+    #[case] field: &str,
+    #[case] value: Value,
+) {
+    let mut key = public(&issuer_key("ML-DSA-65", "next", 1));
+    key[field] = value;
+    let allowed = serde_json::from_value::<Vec<OidcSigningAlgorithm>>(json!(allowed)).unwrap();
+    let advertised = serde_json::from_value::<Vec<SigningAlgorithm>>(json!(advertised)).unwrap();
+    assert!(matches!(
+        signing::verification_keys(json!({"keys":[key]}), &advertised, &allowed),
+        Err(OidcError::Unavailable)
+    ));
+}
+
+#[test]
+fn discovery_accepts_mixed_jwks_during_rollover() {
+    let key = public(&issuer_key("ML-DSA-65", "next", 1));
+    let wire = json!({"keys":[{"kty":"unknown"}, key]});
+    assert!(
+        signing::verification_keys(
+            wire,
+            &[SigningAlgorithm::MlDsa65],
+            &[OidcSigningAlgorithm::RS256, OidcSigningAlgorithm::MlDsa65]
+        )
+        .is_ok()
+    );
+}
+
+#[rstest]
+#[case::rsa(AlgorithmIdentifier::RsaUsingSha256, OidcSigningAlgorithm::RS256)]
+#[case::ec(
+    AlgorithmIdentifier::EcdsaUsingP256CurveAndSha256,
+    OidcSigningAlgorithm::ES256
+)]
+fn discovery_accepts_classical_public_keys_without_alg(
+    #[case] signer: AlgorithmIdentifier,
+    #[case] allowed: OidcSigningAlgorithm,
+) {
+    let public = JsonWebKeyGenerator::for_signature(signer)
+        .generate()
+        .unwrap()
+        .to_json(OutputControlLevel::PublicOnly);
+    let mut key: Value = serde_json::from_str(&public).unwrap();
+    key.as_object_mut().unwrap().remove("alg");
+    assert!(
+        signing::verification_keys(
+            json!({"keys":[key]}),
+            &[SigningAlgorithm::from(&allowed)],
+            &[allowed]
+        )
+        .is_ok()
+    );
+}
+
+#[rstest]
+#[case::missing_material("n", Value::Null)]
+#[case::key_ops("key_ops", json!(["encrypt"]))]
+#[case::declared_algorithm("alg", json!("RS384"))]
+fn unusable_classical_jwk_cannot_satisfy_discovery(#[case] field: &str, #[case] invalid: Value) {
+    let mut key = serde_json::to_value(signing_key("classical").as_verification_key()).unwrap();
+    key[field] = invalid;
+    let allowed = OidcSigningAlgorithm::RS256;
+    assert!(matches!(
+        signing::verification_keys(
+            json!({"keys":[key]}),
+            &[SigningAlgorithm::from(&allowed)],
+            &[allowed]
+        ),
+        Err(OidcError::Unavailable)
+    ));
 }

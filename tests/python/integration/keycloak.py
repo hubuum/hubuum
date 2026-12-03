@@ -435,6 +435,13 @@ class Fixture:
             token=self.admin, expected=(422,))
         assert refusal["reason"] == "capability_unsupported", "Unexpected PQ-only candidate result"
         self.passed("stock realm rejects a PQ-only candidate before activation")
+        # Stock discovery advertises ES256, but this realm only publishes an RSA signing key.
+        ec_only = {**self.provider_definition, "configuration": {**definition, "signing_algorithms": ["ES256"]}}
+        refusal = self.api("/api/v1/admin/runtime-settings/security-candidates",
+            {"group": "authentication", "expected_revision": 1, "providers": [ec_only]},
+            token=self.admin, expected=(503,))
+        assert refusal["reason"] == "provider_unavailable", "Expected discovery to require a usable realm key"
+        self.passed("candidate discovery rejects advertised signing algorithms without a verification key")
         candidate = self.api("/api/v1/admin/runtime-settings/security-candidates",
             {"group": "authentication", "expected_revision": 1, "providers": [self.provider_definition]}, token=self.admin)
         self.provider_id = candidate["providers"][0]["provider_id"]

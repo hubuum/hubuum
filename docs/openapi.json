@@ -37274,7 +37274,9 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/OidcSigningAlgorithm"
-            }
+            },
+            "maxItems": 5,
+            "minItems": 1
           }
         }
       },

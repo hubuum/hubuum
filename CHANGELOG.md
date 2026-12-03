@@ -18,7 +18,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   **Breaking for issuers with incomplete signing metadata.** Login and refresh
   now require the ID-token algorithm to appear in both issuer discovery and
   the provider allowlist. Publish every active signing algorithm in discovery
-  before upgrading or rotating keys.
+  and publish a corresponding public verification key before upgrading or
+  rotating keys. When no eligible key is available, Hubuum stops before
+  submitting the authorization code or retained refresh token.
 
 - `hubuum-server --validate` checks the selected role, required secrets,
   listener configuration and storage readiness, then exits before starting

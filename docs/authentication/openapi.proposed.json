@@ -1598,15 +1598,7 @@
             "maxItems": 32
           },
           "signing_algorithms": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "RS256",
-                "ES256"
-              ]
-            },
-            "maxItems": 2
+            "$ref": "../openapi.json#/components/schemas/OidcProviderDefinition/properties/signing_algorithms"
           },
           "membership": {
             "$ref": "#/components/schemas/Membership"

@@ -17,8 +17,8 @@ use hubuum_domain::{MembershipClaimSource, OidcProviderDefinition, ProviderMembe
 use hubuum_secrets::SecretValue;
 use openidconnect::{
     AccessTokenHash, AuthorizationCode, ClientId, ClientSecret, CsrfToken, HttpRequest,
-    HttpResponse, JsonWebKeySet, Nonce, NonceVerifier, OAuth2TokenResponse, PkceCodeVerifier,
-    RedirectUrl, RefreshToken, Scope, TokenResponse, core::CoreAuthenticationFlow,
+    HttpResponse, Nonce, NonceVerifier, OAuth2TokenResponse, PkceCodeVerifier, RedirectUrl,
+    RefreshToken, Scope, TokenResponse, core::CoreAuthenticationFlow,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -110,15 +110,11 @@ impl OidcAdapter {
         let metadata: Metadata =
             serde_json::from_value(document.clone()).map_err(|_| OidcError::InvalidResponse)?;
         let keys = self.transport.json(metadata.jwks_uri().as_str()).await?;
-        let key_count = keys
-            .get("keys")
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
-        if key_count == 0 || key_count > 32 {
-            return Err(OidcError::InvalidResponse);
-        }
-        let jwks: JsonWebKeySet<signing::VerificationKey> =
-            serde_json::from_value(keys).map_err(|_| OidcError::InvalidResponse)?;
+        let jwks = signing::verification_keys(
+            keys,
+            metadata.id_token_signing_alg_values_supported(),
+            self.definition.signing_algorithms(),
+        )?;
         let optional = |name: &str| {
             document
                 .get(name)

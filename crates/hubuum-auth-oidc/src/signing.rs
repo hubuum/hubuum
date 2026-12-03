@@ -1,12 +1,13 @@
 //! Extend the OIDC library's key and algorithm types so that every signature
 //! uses the same issuer, audience, nonce, time and key-selection checks.
+use super::OidcError;
 use hubuum_domain::OidcSigningAlgorithm;
 use jose4rs::jwk::{JsonWebKey as JoseKey, MlDsaJsonWebKey};
 use openidconnect::{
     EmptyAdditionalClaims, EmptyAdditionalProviderMetadata, EmptyExtraTokenFields,
     EndpointMaybeSet, EndpointNotSet, EndpointSet, IdTokenFields, JsonWebKey, JsonWebKeyAlgorithm,
-    JsonWebKeyId, JsonWebKeyType, JweContentEncryptionAlgorithm, JwsSigningAlgorithm,
-    SignatureVerificationError, StandardErrorResponse, StandardTokenResponse,
+    JsonWebKeyId, JsonWebKeySet, JsonWebKeyType, JsonWebKeyUse, JweContentEncryptionAlgorithm,
+    JwsSigningAlgorithm, SignatureVerificationError, StandardErrorResponse, StandardTokenResponse,
     core::{
         CoreAuthDisplay, CoreAuthPrompt, CoreClaimName, CoreClaimType, CoreClientAuthMethod,
         CoreErrorResponseType, CoreGenderClaim, CoreGrantType, CoreJsonWebKey, CoreJsonWebKeyType,
@@ -160,34 +161,73 @@ impl TryFrom<Value> for VerificationKey {
     type Error = String;
     fn try_from(wire: Value) -> Result<Self, String> {
         let header: KeyHeader = serde_json::from_value(wire.clone()).map_err(|e| e.to_string())?;
-        let key = match header.kty {
-            KeyType::AlgorithmKeyPair => {
-                if wire.get("priv").is_some()
-                    || wire.get("key_ops").is_some_and(|ops| {
-                        !ops.as_array().is_some_and(|ops| {
-                            ops.iter().all(Value::is_string)
-                                && ops.iter().any(|op| op.as_str() == Some("verify"))
-                        })
-                    })
-                {
-                    return Err("Expected a public verification key".into());
-                }
-                let bytes = serde_json::to_vec(&wire).map_err(|e| e.to_string())?;
-                let JoseKey::MlDsa(key) = JoseKey::from_json(bytes).map_err(|e| e.to_string())?
-                else {
-                    return Err("Expected an ML-DSA key".into());
-                };
-                PublicKey::MlDsa {
-                    key,
-                    public_jwk: wire,
-                }
+        if header
+            .usage
+            .as_ref()
+            .is_some_and(|usage| !usage.allows_signature())
+            || wire.get("key_ops").is_some_and(|ops| {
+                !ops.as_array().is_some_and(|ops| {
+                    ops.iter().all(Value::is_string)
+                        && ops.iter().any(|op| op.as_str() == Some("verify"))
+                })
+            })
+            || ["priv", "d", "p", "q", "dp", "dq", "qi", "oth", "k"]
+                .iter()
+                .any(|name| wire.get(name).is_some())
+        {
+            return Err("Expected a public verification key".into());
+        }
+        // CoreJsonWebKey accepts missing coordinates and RSA parameters at decode time.
+        // Import the public material before it can count toward discovery readiness.
+        let bytes = serde_json::to_vec(&wire).map_err(|e| e.to_string())?;
+        let public = JoseKey::from_json(bytes).map_err(|e| e.to_string())?;
+        let key = match public {
+            JoseKey::MlDsa(key) => PublicKey::MlDsa {
+                key,
+                public_jwk: wire,
+            },
+            JoseKey::EllipticCurve(ref key) if key.curve_name() != "P-256" => {
+                return Err("ES256 requires a P-256 public key".into());
             }
-            KeyType::Core(_) => {
+            JoseKey::Rsa(_) | JoseKey::EllipticCurve(_) => {
                 PublicKey::Core(serde_json::from_value(wire).map_err(|e| e.to_string())?)
             }
+            _ => return Err("Unsupported public verification key".into()),
         };
         Ok(Self { header, key })
     }
+}
+
+pub(super) fn verification_keys(
+    wire: Value,
+    advertised: &[SigningAlgorithm],
+    allowed: &[OidcSigningAlgorithm],
+) -> Result<JsonWebKeySet<VerificationKey>, OidcError> {
+    if !wire
+        .get("keys")
+        .and_then(Value::as_array)
+        .is_some_and(|keys| (1..=32).contains(&keys.len()))
+    {
+        return Err(OidcError::InvalidResponse);
+    }
+    // The OIDC library skips keys it cannot decode in an otherwise valid set.
+    let jwks: JsonWebKeySet<VerificationKey> =
+        serde_json::from_value(wire).map_err(|_| OidcError::InvalidResponse)?;
+    let usable = allowed.iter().map(SigningAlgorithm::from).any(|algorithm| {
+        advertised.contains(&algorithm)
+            && jwks.keys().iter().any(|key| {
+                algorithm.key_type().as_ref() == Some(key.key_type())
+                    && key
+                        .header
+                        .alg
+                        .as_ref()
+                        .is_none_or(|declared| declared == &algorithm)
+            })
+    });
+    if !usable {
+        return Err(OidcError::Unavailable);
+    }
+    Ok(jwks)
 }
 
 impl JsonWebKey for VerificationKey {

@@ -58,7 +58,10 @@ issuer's `id_token_signing_alg_values_supported` discovery field. In a
 separate qualification, oidc-provider 9.16.0 issued an ML-DSA-65 ID token
 for a browser login and signed the retained session's refresh with a new key.
 Upgrade every API and worker replica and regenerate administrator clients
-before adding a value to `signing_algorithms`. Publish the new verification
+before adding a value to `signing_algorithms`. Discovery requires at least one
+usable public key for an algorithm both sides allow. If the issuer loses its
+last eligible key, renewal reports the provider unavailable before sending the
+retained credential. Publish the new verification
 key first, allow both algorithms during the rollover, and verify a fresh
 candidate login and a retained-session refresh. Remove the old algorithm from
 the allowlist and retire its key once outstanding tokens have expired.

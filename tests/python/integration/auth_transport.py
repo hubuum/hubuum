@@ -27,16 +27,22 @@ def verify_peer(host, port, *, cafile=None, starttls=None):
         raise RuntimeError(f"Verified TLS handshake to {address} failed")
     transcript = handshake.stdout + handshake.stderr
     leaf = re.search(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", transcript, re.S)
-    negotiated = re.search(r"^(?:New|Reused), (TLSv[\d.]+), Cipher is (\S+)", transcript, re.M)
+    cipher = re.search(r"^(?:New|Reused), (\S+), Cipher is (\S+)", transcript, re.M)
+    protocol = re.search(r"^[ \t]*Protocol[ \t]*:[ \t]*(TLSv[\d.]*)[ \t]*$", transcript, re.M)
+    # Older s_client versions may omit the Protocol line and TLS 1.3 session tickets.
+    # Only TLS 1.3 suites uniquely identify the negotiated version from the cipher.
+    version = protocol[1] if protocol else None
+    if version is None and cipher and cipher[1] == "TLSv1.3":
+        version = "TLSv1.3"
     group = re.search(r"^(?:Negotiated TLS1\.3 group|(?:Server|Peer) Temp Key): (.+)$", transcript, re.M)
-    if not leaf or not negotiated:
+    if not leaf or not cipher or not version:
         raise RuntimeError(f"OpenSSL omitted the certificate or negotiated protocol for {address}")
     cert = subprocess.run(["openssl", "x509", "-noout", "-text"], input=leaf[0],
                           capture_output=True, text=True, check=True, timeout=5)
     signature = re.search(r"^\s*Signature Algorithm: (\S+)", cert.stdout, re.M)
     if not signature:
         raise RuntimeError(f"OpenSSL omitted the certificate signature for {address}")
-    return {"host": host, "port": port, "protocol": negotiated[1], "cipher": negotiated[2],
+    return {"host": host, "port": port, "protocol": version, "cipher": cipher[2],
             "group": group[1].strip() if group else None, "leaf_certificate_signature": signature[1]}
 
 
