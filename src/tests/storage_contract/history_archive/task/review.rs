@@ -3,6 +3,9 @@ use super::*;
 use crate::services::archive::ArchiveTaskSubmission;
 use hubuum_domain::TokenId;
 
+#[cfg(unix)]
+mod reconnect;
+
 fn review_request(ctx: &TestContext, point: &HistoryArchivePoint) -> HistoryArchiveCaptureRequest {
     HistoryArchiveCaptureRequest::new(
         ctx.principal,

@@ -41,6 +41,27 @@ pub(super) async fn check_worker_retirement_window(
     let projection =
         HistoryArchiveRetiredSource::from_primary(row, &handoff, &bytes, catalog, selection)
             .unwrap();
+    if waiting_for_reader {
+        // The original reader is still registered and the filesystem receipt is
+        // genuine. Neither confers the worker's lease to remove the hot row.
+        let readback =
+            HistoryWarmArchiveReadback::verify(handoff.publication().clone(), bytes).unwrap();
+        source
+            .storage
+            .run_in_scope(source.permit.execution_scope().clone(), async {
+                let review = source
+                    .storage
+                    .review_warm_archive_retirement(&source.permit)
+                    .await;
+                assert!(review.is_err_and(|error| error.kind() == StorageErrorKind::Conflict));
+                let removal = source
+                    .storage
+                    .retire_warm_archive_source(&readback, &source.permit)
+                    .await;
+                assert_eq!(removal.unwrap_err().kind(), StorageErrorKind::Conflict);
+            })
+            .await;
+    }
     let material = json!(projection);
     let source_id = row.identity();
     with_transaction(admin, async |c| {
