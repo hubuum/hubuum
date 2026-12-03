@@ -584,19 +584,32 @@ pub(super) async fn replacement_reader(
 }
 
 pub(super) fn task_reader_context(ctx: &TestContext, storage: StorageHandle) -> AppContext {
+    archive_reader_context(
+        storage,
+        ctx.fixture.owned_group.as_ref().unwrap().id().id(),
+        ctx.fixture.collection.id().id(),
+    )
+    .with_task_receipts(ctx.context.task_receipts().clone())
+}
+
+pub(super) fn archive_reader_context(
+    storage: StorageHandle,
+    group: i32,
+    collection: i32,
+) -> AppContext {
     let policy = Arc::new(MockTreetopBackend::new());
-    policy.add_task_read_rule(ctx.fixture.owned_group.as_ref().unwrap().id().id(), None);
+    policy.add_task_read_rule(group, None);
     policy.add_rule(MockAllowRule {
-        group_id: ctx.fixture.owned_group.as_ref().unwrap().id().id(),
+        group_id: group,
         action: crate::models::Permissions::ReadCollection,
         resource_kind: ResourceKind::Collection,
         resource_id: None,
         attrs: ResourceFields {
-            collection_id: Some(ctx.fixture.collection.id().id()),
+            collection_id: Some(collection),
             ..Default::default()
         },
     });
-    AppContext::new(storage, policy).with_task_receipts(ctx.context.task_receipts().clone())
+    AppContext::new(storage, policy)
 }
 
 #[actix_web::test]

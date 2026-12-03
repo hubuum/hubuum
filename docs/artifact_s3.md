@@ -210,8 +210,9 @@ read. The actual provider deadline comes from that read.
 The Rust fixture runs these exchanges against a local TLS responder after
 publishing the segment on pinned MinIO. It records the number of requests and
 the signed request's version, tier and requested duration. It also exercises a
-fresh client reopening the saved ticket after a lost reply. Live AWS qualification
-and the server's delayed-task acceptance remain open.
+fresh client reopening the saved ticket after a lost reply. The server restart
+contract below exercises delayed tasks with a deterministic provider. Issue #517
+tracks qualification against live AWS.
 
 ### Fixture and identity
 
@@ -252,10 +253,12 @@ server outcome for a case to pass.
 | Corruption, locks and erasure | Substitute bytes from the newer version, hold an exact version, and race erasure with a late provider completion in separate runs. Corruption prevents complete coverage. A locked managed version retains a blocker. A late completion cannot republish an erased version. |
 | Directly readable or unsupported destination | An immediately readable warm segment proceeds through its normal path. A generic S3 endpoint or an unverified storage-class configuration cannot advertise the AWS cold profile. |
 
-The Unix reconnect test submits an exact-version query over HTTP, logs out, stops
-the listener, and replaces the worker while the provider is restoring the source.
-A fresh login on a new listener discovers the original task and downloads the
-verified response. The ordinary suite runs the immediate reconnect case.
+The Unix reconnect test submits an exact-version query over HTTP and logs out.
+The API process exits. One worker parks the task and exits while the provider is
+restoring the source. A second worker reconnects to PostgreSQL and completes
+the task. Each provider request is recorded by physical block in the fixture.
+A new API process serves the verified result to a fresh login using the stored
+task and result. The ordinary suite runs the immediate reconnect case.
 
 Run the elapsed-time case on a dedicated split-role PostgreSQL fixture:
 

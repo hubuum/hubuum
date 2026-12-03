@@ -1,12 +1,12 @@
-//! Exercise delayed retrieval through two independent loopback API listeners.
+//! Exercise delayed retrieval across API and worker process restarts.
+mod process;
 use super::*;
-use crate::middlewares::{actor_context, history_publication, reject_during_maintenance};
-use actix_web::{App, HttpServer, middleware::from_fn, web};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hubuum_domain::TaskId;
 use hubuum_storage_core::artifacts::{ArtifactCleanupBatch, ArtifactId};
 use hubuum_storage_postgres::test_support::{IsolatedRestoreTarget, age_isolated_archive_wait};
 use hubuum_storage_postgres::{PostgresPool, PostgresStorageError, with_connection};
+use process::{ArchiveProcesses, RuntimePhase};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -30,6 +30,17 @@ struct Api {
 }
 
 impl Api {
+    fn new(origin: String) -> Self {
+        Self {
+            client: Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap(),
+            origin,
+        }
+    }
+
     async fn login(&self, name: &str) -> Login {
         let credentials =
             json!({"client_id": "archive-reconnect", "name": name, "password": "testpassword"});
@@ -123,42 +134,6 @@ impl Api {
     }
 }
 
-async fn with_api<T>(context: AppContext, request: impl AsyncFnOnce(&Api) -> T) -> T {
-    let server = HttpServer::new(move || {
-        App::new()
-            .app_data(web::Data::new(context.clone()))
-            .wrap(from_fn(actor_context))
-            .wrap(from_fn(history_publication::transmit))
-            .wrap(from_fn(reject_during_maintenance))
-            .configure(crate::api::config)
-    })
-    .on_connect(history_publication::on_connect)
-    .disable_signals()
-    .workers(1)
-    .bind(("127.0.0.1", 0))
-    .unwrap();
-    let origin = format!("http://{}", server.addrs()[0]);
-    let server = server.run();
-    let handle = server.handle();
-    let server = actix_web::rt::spawn(server);
-    let api = Api {
-        client: Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap(),
-        origin,
-    };
-    let outcome = AssertUnwindSafe(request(&api)).catch_unwind().await;
-    drop(api);
-    handle.stop(true).await;
-    server.await.unwrap().unwrap();
-    match outcome {
-        Ok(result) => result,
-        Err(panic) => resume_unwind(panic),
-    }
-}
-
 #[actix_web::test]
 async fn fresh_login_discovers_and_downloads_the_delayed_result() {
     reconnect(TimeDelta::zero()).await;
@@ -243,50 +218,19 @@ async fn reconnect(delay: TimeDelta) {
             unreachable!()
         };
         let release = Utc::now();
-        let requests = Arc::new(DelayedRetrievals {
-            ready_at: release,
-            issued: Default::default(),
-        });
-        let context_for = |runtime: &RuntimeRegistration, reply| {
-            let storage = ctx.storage.clone().with_runtime_owner(runtime.owner());
-            let provider = DelayedArchiveProvider {
-                requests: requests.clone(),
-                store: storage.artifact_store(),
-                reply,
-            };
-            task_reader_context(ctx, storage).with_archive_retrieval_provider(
-                source.reference().identity().destination(),
-                Arc::new(provider),
-            )
-        };
-
-        let api_runtime = ctx.storage.register_runtime().await.unwrap();
-        let submitting = context_for(
-            &api_runtime,
-            ProviderReply::At(release - TimeDelta::minutes(1)),
-        );
+        let processes =
+            ArchiveProcesses::new(ctx, source.reference().identity().destination(), release);
         let query = HistoryArchiveTaskQuery::new(ctx.fixture.collection.id(), point);
-        let (original, reference) = with_api(submitting, async |api| {
-            api.submit_and_logout(username, &query).await
-        })
-        .await;
-        ctx.storage.unregister_runtime(api_runtime).await.unwrap();
+        let (original, reference) = processes
+            .with_api(RuntimePhase::Submit, async |api| {
+                api.submit_and_logout(username, &query).await
+            })
+            .await;
         assert_eq!(
-            requests.issued.lock().unwrap().len(),
+            processes.dispatched_blocks(),
             source.manifest().block_count() as usize
         );
-
-        let (queued, _) = ctx
-            .storage
-            .get_task_access(reference.id)
-            .await
-            .unwrap()
-            .into_parts();
-        let runtime = ctx.storage.register_runtime().await.unwrap();
-        let worker = context_for(&runtime, ProviderReply::At(release - TimeDelta::minutes(1)));
-        let waiting = process_archive_request(ctx, &worker, &queued).await;
-        assert_eq!(waiting.status(), StorageTaskStatus::Waiting);
-        ctx.storage.unregister_runtime(runtime).await.unwrap();
+        processes.worker(RuntimePhase::Park(reference.id)).await;
         age_isolated_archive_wait(
             &pool,
             &isolated,
@@ -297,16 +241,11 @@ async fn reconnect(delay: TimeDelta) {
         .await
         .unwrap();
 
-        let runtime = ctx.storage.register_runtime().await.unwrap();
-        let worker = context_for(&runtime, ProviderReply::At(release));
-        let finished = process_archive_request(ctx, &worker, &waiting).await;
+        processes.worker(RuntimePhase::Deliver(reference.id)).await;
         assert_eq!(
-            finished.status(),
-            StorageTaskStatus::Succeeded,
-            "{:?}",
-            finished.summary()
+            processes.dispatched_blocks(),
+            source.manifest().block_count() as usize
         );
-        ctx.storage.unregister_runtime(runtime).await.unwrap();
         let publication = ctx
             .with_archive(ctx.storage.history_archive_task_result(
                 reference.task_identity,
@@ -337,53 +276,48 @@ async fn reconnect(delay: TimeDelta) {
             assert!(Utc::now() > publication.ready_at() + TimeDelta::hours(24));
             assert!(Utc::now() > release + TimeDelta::hours(1));
         }
-        let runtime = ctx.storage.register_runtime().await.unwrap();
-        let reading =
-            task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
-        with_api(reading, async |api| {
-            let output = api.discover(&original, username, &reference).await;
-            assert_eq!(output.status(), StatusCode::OK);
-            for (header, expected) in [
-                ("x-hubuum-result-ready-at", publication.ready_at()),
-                ("x-hubuum-result-expires-at", publication.expires_at()),
-            ] {
+        processes
+            .with_api(RuntimePhase::Read, async |api| {
+                let output = api.discover(&original, username, &reference).await;
+                assert_eq!(output.status(), StatusCode::OK);
+                for (header, expected) in [
+                    ("x-hubuum-result-ready-at", publication.ready_at()),
+                    ("x-hubuum-result-expires-at", publication.expires_at()),
+                ] {
+                    assert_eq!(
+                        chrono::DateTime::parse_from_rfc3339(
+                            output.headers()[header].to_str().unwrap()
+                        )
+                        .unwrap(),
+                        expected
+                    );
+                }
+                let digest = output.headers()["content-digest"]
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                let bytes = output.bytes().await.unwrap();
+                assert_eq!(<[u8; 32]>::from(Sha256::digest(&bytes)), original_digest);
                 assert_eq!(
-                    chrono::DateTime::parse_from_rfc3339(
-                        output.headers()[header].to_str().unwrap()
-                    )
-                    .unwrap(),
-                    expected
+                    digest,
+                    format!("sha-256=:{}:", STANDARD.encode(original_digest))
                 );
-            }
-            let digest = output.headers()["content-digest"]
-                .to_str()
-                .unwrap()
-                .to_owned();
-            let bytes = output.bytes().await.unwrap();
-            assert_eq!(<[u8; 32]>::from(Sha256::digest(&bytes)), original_digest);
-            assert_eq!(
-                digest,
-                format!("sha-256=:{}:", STANDARD.encode(original_digest))
-            );
-            let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(document["row"]["version"], json!(version));
-            assert_eq!(document["capture_id"], json!(reference.task_identity));
-        })
-        .await;
-        ctx.storage.unregister_runtime(runtime).await.unwrap();
-        if !delay.is_zero() {
-            wait_until(publication.expires_at(), &pool).await;
-            let runtime = ctx.storage.register_runtime().await.unwrap();
-            let reading =
-                task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
-            with_api(reading, async |api| {
-                let fresh = api.login(username).await;
-                let path = crate::models::task::TaskLinks::archive_output(reference.task_identity);
-                let response = api.get(&path, &fresh).await;
-                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                let document: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(document["row"]["version"], json!(version));
+                assert_eq!(document["capture_id"], json!(reference.task_identity));
             })
             .await;
-            ctx.storage.unregister_runtime(runtime).await.unwrap();
+        if !delay.is_zero() {
+            wait_until(publication.expires_at(), &pool).await;
+            processes
+                .with_api(RuntimePhase::Read, async |api| {
+                    let fresh = api.login(username).await;
+                    let path =
+                        crate::models::task::TaskLinks::archive_output(reference.task_identity);
+                    let response = api.get(&path, &fresh).await;
+                    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+                })
+                .await;
 
             // HTTP expiry hides the result before the worker removes its bytes.
             let operator = pin_operator(ctx);
