@@ -138,6 +138,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   physical retrieval obligations. Apply the source retirement migration and reconcile
   grants to use destination-specific polling. A transient provider outage keeps
   the original task waiting while it has polls and time remaining.
+  **Breaking storage-adapter change.** Archive task admission now returns
+  `HistoryArchiveTaskOutcome`. Reserve every block of an optional retrieval
+  plan in the task creation transaction and return dispatch grants only for
+  new physical requests. Update external adapters before deploying this server.
   AWS cold retrieval remains disabled.
 
 - Unscoped runtime administrators can look up offline erasure receipts by

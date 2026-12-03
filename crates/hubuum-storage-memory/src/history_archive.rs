@@ -20,7 +20,7 @@ use hubuum_storage_core::{
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
     HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
-    HistoryArchiveRetrievalRequest,
+    HistoryArchiveRetrievalRequest, HistoryArchiveTaskOutcome,
 };
 use serde_json::json;
 mod retrieval;
@@ -1223,15 +1223,37 @@ impl HistoryArchiveStorage for MemoryStorage {
         &self,
         admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
         permit: &HistoryArchiveExecutionPermit,
-    ) -> Result<StorageTaskSubmissionOutcome, StorageError> {
+    ) -> Result<HistoryArchiveTaskOutcome, StorageError> {
         let mut guard = self.state.write_history_archive(permit).await?;
         entry(&guard, permit)?;
         let mut state = guard.clone();
-        let (task, capture) = admission.into_parts(permit)?;
+        let (task, capture, plan) = admission.into_parts(permit)?;
         match state.create_task_on(task, Some((capture, permit))) {
             Ok(outcome) => {
+                let mut dispatch = Vec::new();
+                if let Some(plan) = plan
+                    && let Some(id) = outcome.new_archive_capture()?
+                {
+                    let capture = state.history_archive.captures.get(&id).ok_or_else(|| {
+                        StorageError::conflict("New archive task lost its source pin")
+                    })?;
+                    if expiry_pending(&state, capture.selection().resource()) {
+                        return Err(StorageError::conflict(
+                            "Archive retrieval admission changed",
+                        ));
+                    }
+                    for request in plan.into_requests(capture, permit, Utc::now())? {
+                        if let HistoryArchiveRetrievalAdmission::New(attempt) = state
+                            .history_archive
+                            .retrievals
+                            .reserve(&request, permit.application().fence())?
+                        {
+                            dispatch.push(attempt);
+                        }
+                    }
+                }
                 *guard = state;
-                Ok(outcome)
+                Ok(HistoryArchiveTaskOutcome::from_committed(outcome, dispatch))
             }
             Err(error) => {
                 // A staging rejection is issued after bounded expiry cleanup and
@@ -1941,7 +1963,7 @@ mod admission_tests {
         );
         drop(state);
         assert!(matches!(
-            submit().await.unwrap(),
+            submit().await.unwrap().into_parts().0,
             StorageTaskSubmissionOutcome::CreatedReady(_)
         ));
     }

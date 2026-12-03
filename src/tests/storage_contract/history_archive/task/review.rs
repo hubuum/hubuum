@@ -120,7 +120,7 @@ async fn changed_as_of_selection_rolls_back_the_key_before_admitting_a_task() {
             ))
             .await
             .unwrap();
-        let StorageTaskSubmissionOutcome::CreatedReady(task) = retried else {
+        let StorageTaskSubmissionOutcome::CreatedReady(task) = retried.into_parts().0 else {
             panic!("expected a fresh archive task after re-review");
         };
         assert_eq!(
@@ -343,7 +343,7 @@ async fn reviewed_submission_cannot_change_its_archive_execution() {
             .await
             .unwrap();
         assert!(matches!(
-            admitted,
+            admitted.into_parts().0,
             StorageTaskSubmissionOutcome::CreatedReady(_)
         ));
         ctx.storage.unregister_runtime(runtime).await.unwrap();
@@ -537,15 +537,29 @@ async fn recognized_archive_retry_after_detail_purge_checks_the_original_version
 }
 
 async fn reviewed_result_task(ctx: &TestContext, version: VersionIdentity) -> StorageTask {
+    let context = task_reader_context(ctx, storage_handle(&ctx.context));
+    submit_result_task(
+        ctx,
+        &context,
+        version,
+        IdempotencyKey::new(prefix("publish_archive_result")).unwrap(),
+    )
+    .await
+}
+
+async fn submit_result_task(
+    ctx: &TestContext,
+    context: &AppContext,
+    version: VersionIdentity,
+    key: IdempotencyKey,
+) -> StorageTask {
     let query = HistoryArchiveTaskQuery::new(
         ctx.fixture.collection.id(),
         HistoryArchivePoint::Exact { version },
     );
-    let key = IdempotencyKey::new(prefix("publish_archive_result")).unwrap();
-    let context = task_reader_context(ctx, storage_handle(&ctx.context));
     let accepted = ArchiveTaskSubmission::new(query, key)
         .submit(
-            &context,
+            context,
             &ctx.subject,
             token(ctx).await,
             None,
@@ -948,25 +962,36 @@ async fn replacement_worker_finishes_the_same_archive_after_lease_loss() {
 async fn park_delayed_archive(
     ctx: &TestContext,
     ready_at: chrono::DateTime<Utc>,
-) -> (StorageTask, VersionIdentity, DestinationId) {
+) -> (
+    StorageTask,
+    VersionIdentity,
+    DestinationId,
+    Arc<DelayedRetrievals>,
+) {
     let (source, point) = published(ctx).await;
     let HistoryArchivePoint::Exact { version } = point else {
         unreachable!()
     };
-    let task = reviewed_result_task(ctx, version).await;
-    let stable = task.identity().unwrap();
-    let pin = pin(ctx, stable).await;
-    let request = HistoryArchiveRetrievalRequest::for_capture(
-        &pin,
-        block(&source, &ready_at.timestamp().to_be_bytes()),
-    )
-    .unwrap();
-    ctx.with_archive(
-        ctx.storage
-            .reserve_history_archive_retrieval(&request, &ctx.archive_permit),
-    )
-    .await
-    .unwrap();
+    let destination = source.reference().identity().destination();
+    let requests = Arc::new(DelayedRetrievals {
+        ready_at,
+        issued: Default::default(),
+    });
+    let provider = DelayedArchiveProvider {
+        store: ctx.storage.artifact_store(),
+        requests: requests.clone(),
+        reply: ProviderReply::At(Utc::now()),
+    };
+    let context = task_reader_context(ctx, ctx.storage.clone())
+        .with_archive_retrieval_provider(destination, Arc::new(provider));
+    let key = IdempotencyKey::new(prefix("delayed_archive_query")).unwrap();
+    let task = submit_result_task(ctx, &context, version, key.clone()).await;
+    let replay = submit_result_task(ctx, &context, version, key).await;
+    assert_eq!(task.identity(), replay.identity());
+    assert_eq!(
+        requests.issued.lock().unwrap().len(),
+        source.manifest().block_count() as usize
+    );
     let runtime = ctx.storage.register_runtime().await.unwrap();
     let worker = task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
     let waiting = process_archive_request(ctx, &worker, &task).await;
@@ -977,17 +1002,14 @@ async fn park_delayed_archive(
         waiting.summary()
     );
     ctx.storage.unregister_runtime(runtime).await.unwrap();
-    (
-        waiting,
-        version,
-        source.reference().identity().destination(),
-    )
+    (waiting, version, destination, requests)
 }
 
 #[actix_web::test]
 async fn standard_worker_parks_delayed_archive_under_its_original_capture() {
     with_overflow_backend(async |ctx| {
-        let (waiting, _, _) = park_delayed_archive(ctx, Utc::now() + TimeDelta::minutes(15)).await;
+        let (waiting, _, _, _) =
+            park_delayed_archive(ctx, Utc::now() + TimeDelta::minutes(15)).await;
         assert!(!waiting.has_lease());
         waiting
             .checkpoint()
@@ -1028,13 +1050,76 @@ enum ProviderReply {
     Unreachable,
 }
 
+struct DelayedRetrievals {
+    ready_at: chrono::DateTime<Utc>,
+    issued: std::sync::Mutex<std::collections::BTreeSet<[u8; 32]>>,
+}
+
 struct DelayedArchiveProvider {
+    requests: Arc<DelayedRetrievals>,
     store: Arc<dyn hubuum_artifacts::ArtifactStore>,
     reply: ProviderReply,
 }
 
+impl DelayedArchiveProvider {
+    async fn source(
+        &self,
+        reference: &ArtifactReference,
+    ) -> hubuum_artifacts::ArtifactResult<HistoryArchiveRetrievalSource> {
+        let reader = hubuum_artifacts::ArtifactReader::open(self.store.as_ref(), reference).await?;
+        Ok(HistoryArchiveRetrievalSource::new(
+            reader.manifest().clone(),
+        ))
+    }
+
+    fn binding(
+        &self,
+        source: &HistoryArchiveRetrievalSource,
+        ordinal: u32,
+    ) -> hubuum_artifacts::ArtifactResult<HistoryArchiveRetrievalBlock> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(source.reference().identity().artifact().as_bytes());
+        hash.update(ordinal.to_be_bytes());
+        source
+            .block(
+                ordinal,
+                hash.finalize().into(),
+                self.requests.ready_at.timestamp().to_be_bytes().to_vec(),
+            )
+            .map_err(|_| ArtifactError::Corrupt("Invalid delayed fixture block".into()))
+    }
+}
+
 #[async_trait::async_trait]
-impl hubuum_artifacts::ArchiveRetrievalObserver for DelayedArchiveProvider {
+impl hubuum_artifacts::ArchiveRetrievalProvider for DelayedArchiveProvider {
+    async fn plan(
+        &self,
+        reference: &ArtifactReference,
+    ) -> hubuum_artifacts::ArtifactResult<hubuum_storage_core::HistoryArchiveRetrievalPlan> {
+        let source = self.source(reference).await?;
+        hubuum_storage_core::HistoryArchiveRetrievalPlan::from_manifest(&source, |ordinal| {
+            self.binding(&source, ordinal)
+        })
+    }
+
+    async fn dispatch(
+        &self,
+        reference: &ArtifactReference,
+        attempts: Vec<HistoryArchiveRetrievalAttempt>,
+    ) -> hubuum_artifacts::ArtifactResult<()> {
+        let source = self.source(reference).await?;
+        let mut issued = self.requests.issued.lock().unwrap();
+        for attempt in attempts {
+            assert!(attempt.matches(&self.binding(&source, attempt.block().ordinal())?));
+            assert!(
+                issued.insert(*attempt.physical_identity()),
+                "physical restore dispatched twice"
+            );
+        }
+        Ok(())
+    }
+
     async fn observe(
         &self,
         poll: &HistoryArchiveRetrievalPoll,
@@ -1045,8 +1130,17 @@ impl hubuum_artifacts::ArchiveRetrievalObserver for DelayedArchiveProvider {
         let bad_ticket = || ArtifactError::Corrupt("Invalid delayed provider ticket".into());
         let release = i64::from_be_bytes(poll.ticket().try_into().map_err(|_| bad_ticket())?);
         let ready_at = chrono::DateTime::from_timestamp(release, 0).ok_or_else(bad_ticket)?;
-        if !poll.matches(&block(&source, poll.ticket())) {
+        if !poll.matches(&self.binding(&source, poll.ordinal())?) {
             return Err(bad_ticket());
+        }
+        if !self
+            .requests
+            .issued
+            .lock()
+            .unwrap()
+            .contains(poll.physical_identity())
+        {
+            return Ok(HistoryArchiveRetrievalObservation::Archived);
         }
         let ProviderReply::At(now) = self.reply else {
             return Err(ArtifactError::Backend(
@@ -1064,6 +1158,116 @@ impl hubuum_artifacts::ArchiveRetrievalObserver for DelayedArchiveProvider {
 }
 
 #[actix_web::test]
+async fn a_late_retrieval_conflict_rolls_back_task_and_earlier_block_reservations() {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+
+    with_overflow_backend(async |ctx| {
+        // Keep the actual compressed publication larger than one segment block.
+        let mut description = String::new();
+        for index in 0_u32..4096 {
+            for byte in Sha256::digest(index.to_be_bytes()) {
+                write!(description, "{byte:02x}").unwrap();
+            }
+        }
+        ctx.storage
+            .collection_store()
+            .update_collection(
+                ctx.fixture.collection.id(),
+                StorageCollectionUpdate::new(None, Some(description)),
+                &EventContext::system(),
+            )
+            .await
+            .unwrap()
+            .into_value();
+        let (source, point) = published(ctx).await;
+        let count = source.manifest().block_count();
+        assert!(count > 1);
+        let provider = DelayedArchiveProvider {
+            store: ctx.storage.artifact_store(),
+            requests: Arc::new(DelayedRetrievals {
+                ready_at: Utc::now(),
+                issued: Default::default(),
+            }),
+            reply: ProviderReply::At(Utc::now()),
+        };
+        let last = provider.binding(&source, count - 1).unwrap();
+        let original = ctx.query(point.clone()).await;
+        original
+            .reserve_retrieval(&ctx.context, &ctx.subject, None, last.clone())
+            .await
+            .unwrap();
+        let generation = ctx
+            .with_archive(
+                ctx.storage
+                    .history_archive_catalog(ctx.resource, &ctx.archive_permit),
+            )
+            .await
+            .unwrap()
+            .generation();
+        let task = submission(ctx, &prefix("atomic_archive_enrollment"), &point);
+        let submit = async |conflict| {
+            let plan = HistoryArchiveRetrievalPlan::from_manifest(&source, |ordinal| {
+                if conflict && ordinal == count - 1 {
+                    return Ok(source
+                        .block(
+                            ordinal,
+                            *last.physical_identity(),
+                            b"changed-ticket".to_vec(),
+                        )
+                        .unwrap());
+                }
+                provider.binding(&source, ordinal)
+            })
+            .unwrap();
+            let capture = HistoryArchiveCaptureRequest::with_default_lifetime(
+                ctx.principal,
+                HistoryArchiveSelection::new(
+                    StorageBackupHistorySection::CollectionHistory,
+                    ctx.resource,
+                    point.clone(),
+                ),
+                generation,
+            );
+            let reviewed = ctx
+                .with_archive(
+                    ctx.storage
+                        .review_history_archive_task(capture, &ctx.archive_permit),
+                )
+                .await
+                .unwrap();
+            ctx.with_archive(
+                ctx.storage.admit_history_archive_task(
+                    reviewed
+                        .with_retrieval(plan)
+                        .into_admission(task.clone())
+                        .unwrap(),
+                    &ctx.archive_permit,
+                ),
+            )
+            .await
+        };
+        assert_eq!(
+            submit(true).await.unwrap_err().kind(),
+            StorageErrorKind::Conflict
+        );
+        let (outcome, grants) = submit(false).await.unwrap().into_parts();
+        assert!(matches!(
+            outcome,
+            StorageTaskSubmissionOutcome::CreatedReady(_)
+        ));
+        assert_eq!(grants.len(), count as usize - 1);
+        let (duplicate, repeated) = submit(false).await.unwrap().into_parts();
+        assert!(matches!(
+            duplicate,
+            StorageTaskSubmissionOutcome::DuplicateAvailable(_)
+        ));
+        assert!(repeated.is_empty());
+    })
+    .await;
+}
+
+#[actix_web::test]
 async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
     use crate::services::archive::ArchiveTaskDownload;
     use hubuum_storage_postgres::test_support::{IsolatedRestoreTarget, age_isolated_archive_wait};
@@ -1078,16 +1282,17 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
     let pool = crate::test_support::postgres_test_pool(&migration_url, 2);
     with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime_url, async |ctx| {
         let ready_at = Utc::now() + TimeDelta::minutes(15);
-        let (waiting, version, destination) = park_delayed_archive(ctx, ready_at).await;
+        let (waiting, version, destination, requests) = park_delayed_archive(ctx, ready_at).await;
         let stable = waiting.identity().unwrap();
         let worker_for = |runtime: &RuntimeRegistration, destination, reply| {
             let storage = ctx.storage.clone().with_runtime_owner(runtime.owner());
             let observer = DelayedArchiveProvider {
                 store: storage.artifact_store(),
+                requests: requests.clone(),
                 reply,
             };
             task_reader_context(ctx, storage)
-                .with_archive_retrieval_observer(destination, Arc::new(observer))
+                .with_archive_retrieval_provider(destination, Arc::new(observer))
         };
         let revoked = ctx
             .storage
@@ -1278,6 +1483,8 @@ async fn published_archive_result_is_bound_to_its_principal_after_input_expiry()
             )
             .await
             .unwrap()
+            .into_parts()
+            .0
         else {
             panic!("expected a new archive task")
         };

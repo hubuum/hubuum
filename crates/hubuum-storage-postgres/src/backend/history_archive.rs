@@ -14,13 +14,13 @@ use diesel::sql_types::{
 use diesel::{OptionalExtension, QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId, TaskIdentity};
-use hubuum_storage_core::HistoryWarmArchiveReadback;
 use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveRetiredPrimary,
     HistoryArchiveRetiredSource, HistoryArchiveSettledPublication, HistoryArchiveSubmissionKey,
     HistoryWarmArchiveTask,
 };
+use hubuum_storage_core::{HistoryArchiveTaskOutcome, HistoryWarmArchiveReadback};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use uuid::Uuid;
@@ -819,18 +819,42 @@ impl HistoryArchiveStorage for PostgresStorage {
         &self,
         admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
         permit: &HistoryArchiveExecutionPermit,
-    ) -> Result<hubuum_storage_core::StorageTaskSubmissionOutcome, StorageError> {
+    ) -> Result<HistoryArchiveTaskOutcome, StorageError> {
         self.require_archive_owner(permit)?;
-        let (task, capture) = admission.into_parts(permit)?;
+        let (task, capture, plan) = admission.into_parts(permit)?;
+        let principal = capture.principal();
         let outcome = self
             .runtime()
             .with_history_archive_transaction(permit, async move |connection| {
-                crate::operations::task_queue::create_task_on(
+                let task = crate::operations::task_queue::create_task_on(
                     connection,
                     task,
                     Some((capture, permit)),
                 )
-                .await
+                .await?;
+                let mut dispatch = Vec::new();
+                if let Some(plan) = plan
+                    && let Some(id) = task.new_archive_capture()?
+                {
+                    let capture =
+                        capture_on(connection, id, principal, false, permit.application())
+                            .await?
+                            .ok_or_else(|| {
+                                PostgresStorageError::conflict(
+                                    "New archive task lost its source pin",
+                                )
+                            })?;
+                    for request in plan.into_requests(&capture, permit, Utc::now())? {
+                        if let HistoryArchiveRetrievalAdmission::New(attempt) =
+                            retrieval::reserve_on(connection, &request, permit).await?
+                        {
+                            dispatch.push(attempt);
+                        }
+                    }
+                }
+                Ok::<_, PostgresStorageError>(HistoryArchiveTaskOutcome::from_committed(
+                    task, dispatch,
+                ))
             })
             .await
             .map_err(StorageError::from);

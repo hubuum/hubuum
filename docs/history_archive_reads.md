@@ -97,6 +97,13 @@ revoking collection access prevents delivery even after preparation. Task
 cancellation also releases that task's provider subscriptions. Another request
 for the same block keeps its subscription and the shared physical charge.
 
+When a delayed provider serves the selected destination, submission resolves
+the exact publication before admitting the task. Storage reserves every block
+with the task and its original source pin. A conflict on any block rolls back
+the whole admission, leaving the original idempotency key available for retry.
+The provider receives a dispatch grant only for a newly reserved physical
+version. After a lost dispatch reply, workers inspect the saved ticket.
+
 The standard worker processes directly readable sources in its first claim.
 When the provider is still preparing a copy, storage rechecks the original
 subscription and task lease before recording a wait. This releases the

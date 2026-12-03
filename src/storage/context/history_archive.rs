@@ -97,7 +97,7 @@ impl HistoryArchiveStorage for StorageHandle {
         &self,
         admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
         permit: &HistoryArchiveExecutionPermit,
-    ) -> Result<hubuum_storage_core::StorageTaskSubmissionOutcome, StorageError> {
+    ) -> Result<hubuum_storage_core::HistoryArchiveTaskOutcome, StorageError> {
         self.observe_storage_call(
             self.backend_name(),
             StorageCapability::History,

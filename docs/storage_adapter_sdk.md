@@ -1360,6 +1360,14 @@ capacity rejection rolls back the new task, receipt and key. Commit bounded
 reclamation of up to 16 expired, unclaimed captures so retries can make
 progress. Preserve shared physical retrieval reservations.
 
+The optional retrieval plan covers every block of one immutable publication.
+For a new task, bind the plan to the saved capture and reserve its blocks in
+the task admission transaction. Roll back the task, key, pin and new
+reservations together if any block conflicts or exceeds capacity. Return the
+task outcome and only newly created physical dispatch grants in
+`HistoryArchiveTaskOutcome`. A second subscriber can join existing attempts.
+A replay of the same task returns zero grants.
+
 `HistoryArchiveStorage::history_archive_task_result` looks up a published result
 by stable task and submitting principal under a registered archive reader.
 Check the physical owner, the task's stable target and principal, visibility,

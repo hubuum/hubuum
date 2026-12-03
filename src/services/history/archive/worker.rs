@@ -15,7 +15,7 @@ const MAX_WAIT_RECHECKS: u8 = 3;
 /// Perform one due metadata read under an independent registered archive owner.
 /// Dropping the waiting worker cannot detach the physical read from its owner.
 pub(crate) async fn poll_provider(context: &AppContext) -> Result<bool, ApiError> {
-    let Some((destination, observer)) = context.archive_retrieval_observer().cloned() else {
+    let Some((destination, observer)) = context.archive_retrieval_provider().cloned() else {
         return Ok(false);
     };
     let storage = storage_handle(context);

@@ -1459,7 +1459,7 @@ mod retrieval;
 pub use retrieval::{
     HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalBlock,
-    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
+    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPlan, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalRequest, HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalSource,
     HistoryArchiveRetrievalState,
 };
@@ -1503,7 +1503,7 @@ pub trait HistoryArchiveStorage: Send + Sync {
         &self,
         admission: HistoryArchiveTaskAdmission,
         permit: &HistoryArchiveExecutionPermit,
-    ) -> Result<crate::StorageTaskSubmissionOutcome, StorageError>;
+    ) -> Result<HistoryArchiveTaskOutcome, StorageError>;
 
     /// Find the live, verified output by its stable task and submitting principal.
     async fn history_archive_task_result(
@@ -1690,6 +1690,6 @@ pub use result::{
 mod task;
 pub use task::{
     HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveReceiptReview,
-    HistoryArchiveSubmissionKey, HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery,
-    HistoryArchiveTaskReview,
+    HistoryArchiveSubmissionKey, HistoryArchiveTaskAdmission, HistoryArchiveTaskOutcome,
+    HistoryArchiveTaskQuery, HistoryArchiveTaskReview,
 };

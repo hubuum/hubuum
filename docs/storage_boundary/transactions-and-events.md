@@ -548,8 +548,12 @@ A changed as-of selection leaves the submission key available for a fresh review
 and capacity transaction. A fresh submission records the task's logical
 principal and collection, pins the catalog selection with its task UUID, and
 emits the queued event or pending protection ticket atomically. Replays return
-the original submission outcome. A capture failure rolls back the task, its
-charge, the key and any queued event.
+the original submission outcome. For a delayed destination, the same
+transaction attaches the entire provider plan to the original capture.
+Previously reserved physical blocks retain their charge. A capture or block
+reservation failure rolls back the task, its charge, the key, newly attached
+consumers, new physical reservations and any queued event. Dispatch starts
+after commit and receipt activation.
 
 `HistoryArchiveStorage::capture_history_archive` persists bounded hot input and
 selected-location pins under the same catalog scope lock. Both use short

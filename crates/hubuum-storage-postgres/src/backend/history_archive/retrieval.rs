@@ -48,16 +48,41 @@ pub(super) async fn reserve(
     permit: &HistoryArchiveExecutionPermit,
 ) -> Result<HistoryArchiveRetrievalAdmission, StorageError> {
     storage.require_archive_owner(permit)?;
-    let reservation = storage.runtime().with_history_archive_transaction(permit, async |connection| {
-        // The native function acquires the owner and capture locks in the same
-        // order as other archive operations and rechecks the wall-clock cutoff.
-        let capture = capture_on(connection, request.capture(), request.principal(), false, permit.application())
-            .await?.ok_or_else(|| PostgresStorageError::not_found("Archive retrieval capture unavailable"))?;
-        request.validate_capture(&capture, permit, Utc::now())?;
-        let block = request.block();
-        let producer = permit.producer();
-        let owner = permit.application().owner().expect("validated archive runtime");
-        sql_query("SELECT attempt_id,created FROM public.hubuum_history_archive_reserve_retrieval($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
+    storage
+        .runtime()
+        .with_history_archive_transaction(permit, async |connection| {
+            // The native function acquires the owner and capture locks in the same
+            // order as other archive operations and rechecks the wall-clock cutoff.
+            let capture = capture_on(
+                connection,
+                request.capture(),
+                request.principal(),
+                false,
+                permit.application(),
+            )
+            .await?
+            .ok_or_else(|| {
+                PostgresStorageError::not_found("Archive retrieval capture unavailable")
+            })?;
+            request.validate_capture(&capture, permit, Utc::now())?;
+            reserve_on(connection, request, permit).await
+        })
+        .await
+        .map_err(StorageError::from)
+}
+
+pub(super) async fn reserve_on(
+    connection: &mut PostgresConnection,
+    request: &HistoryArchiveRetrievalRequest,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<HistoryArchiveRetrievalAdmission, PostgresStorageError> {
+    let block = request.block();
+    let producer = permit.producer();
+    let owner = permit
+        .application()
+        .owner()
+        .expect("validated archive runtime");
+    let reservation = sql_query("SELECT attempt_id,created FROM public.hubuum_history_archive_reserve_retrieval($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
             .bind::<SqlUuid,_>(request.capture())
             .bind::<SqlUuid,_>(Uuid::from_bytes(*request.principal().as_bytes()))
             .bind::<Jsonb,_>(json(block.reference(), 4096)?)
@@ -72,12 +97,15 @@ pub(super) async fn reserve(
             .bind::<SqlUuid,_>(owner.id())
             .bind::<SqlUuid,_>(owner.ownership_token())
             .get_result::<Reservation>(connection).await.optional()?
-            .ok_or_else(|| PostgresStorageError::conflict("Archive retrieval admission changed"))
-    }).await.map_err(StorageError::from)?;
+            .ok_or_else(|| PostgresStorageError::conflict("Archive retrieval admission changed"))?;
     let id = reservation.attempt_id.ok_or_else(|| {
-        StorageError::unavailable("Archive retrieval reservation capacity exhausted")
+        PostgresStorageError::unavailable("Archive retrieval reservation capacity exhausted")
     })?;
-    HistoryArchiveRetrievalAdmission::from_committed(id, request.block(), reservation.created)
+    Ok(HistoryArchiveRetrievalAdmission::from_committed(
+        id,
+        request.block(),
+        reservation.created,
+    )?)
 }
 
 #[derive(QueryableByName)]
