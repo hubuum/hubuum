@@ -191,7 +191,17 @@ async fn physical_blocks(pool: &PostgresPool, artifact: ArtifactId) -> i64 {
     .unwrap()
 }
 
-async fn reconnect(delay: TimeDelta) {
+struct ParkedArchive {
+    processes: ArchiveProcesses,
+    source: HistoryArchiveRetrievalSource,
+    version: VersionIdentity,
+    original: Login,
+    reference: Reference,
+    release: chrono::DateTime<Utc>,
+    pool: PostgresPool,
+}
+
+async fn with_parked_archive(test: impl AsyncFnOnce(&TestContext, ParkedArchive)) {
     let runtime_url = crate::test_support::archive_test_runtime_database_url();
     let migration_url = crate::test_support::archive_test_migration_database_url();
     let isolated = IsolatedRestoreTarget::new(
@@ -213,13 +223,25 @@ async fn reconnect(delay: TimeDelta) {
             .unwrap()
             .into_value();
         assert_eq!(changed, 1);
+        ctx.storage
+            .apply_local_collection_grant(StorageAuthorizationGrantMutation::new(
+                StorageAuthorizationGrantKey::new(
+                    ctx.fixture.collection.id(),
+                    ctx.fixture.owned_group.as_ref().unwrap().id(),
+                ),
+                [StorageAuthorizationPermission::ReadCollection],
+                false,
+                EventContext::system(),
+            ))
+            .await
+            .unwrap()
+            .into_value();
         let (source, point) = published(ctx).await;
         let HistoryArchivePoint::Exact { version } = point else {
             unreachable!()
         };
         let release = Utc::now();
-        let processes =
-            ArchiveProcesses::new(ctx, source.reference().identity().destination(), release);
+        let processes = ArchiveProcesses::new(source.reference().identity().destination(), release);
         let query = HistoryArchiveTaskQuery::new(ctx.fixture.collection.id(), point);
         let (original, reference) = processes
             .with_api(RuntimePhase::Submit, async |api| {
@@ -241,6 +263,35 @@ async fn reconnect(delay: TimeDelta) {
         .await
         .unwrap();
 
+        test(
+            ctx,
+            ParkedArchive {
+                processes,
+                source,
+                version,
+                original,
+                reference,
+                release,
+                pool,
+            },
+        )
+        .await;
+    })
+    .await;
+}
+
+async fn reconnect(delay: TimeDelta) {
+    with_parked_archive(async |ctx, parked| {
+        let ParkedArchive {
+            processes,
+            source,
+            version,
+            original,
+            reference,
+            release,
+            pool,
+        } = parked;
+        let username = ctx.subject.name();
         processes.worker(RuntimePhase::Deliver(reference.id)).await;
         assert_eq!(
             processes.dispatched_blocks(),
@@ -355,6 +406,93 @@ async fn reconnect(delay: TimeDelta) {
                 .await
                 .unwrap();
         }
+    })
+    .await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RevokeAt {
+    WhileWaiting,
+    AfterPublication,
+}
+
+#[rstest]
+#[case::before_worker_publication(RevokeAt::WhileWaiting)]
+#[case::before_fresh_download(RevokeAt::AfterPublication)]
+#[actix_web::test]
+async fn delayed_result_rechecks_revoked_access_across_processes(#[case] revoke_at: RevokeAt) {
+    with_parked_archive(async |ctx, parked| {
+        let ParkedArchive {
+            processes,
+            source,
+            version,
+            reference,
+            ..
+        } = parked;
+        let result = || {
+            ctx.with_archive(ctx.storage.history_archive_task_result(
+                reference.task_identity,
+                ctx.principal,
+                &ctx.archive_permit,
+            ))
+        };
+        let operator = pin_operator(ctx);
+        let target = StorageRecordIdentity::new(ctx.resource, version);
+        let inventory = || operator.history_archive_copy_history(target, ctx.permit.fence());
+        let waiting = inventory().await.unwrap();
+        let blocks = source.manifest().block_count() as usize;
+        assert!(blocks > 0);
+        assert_eq!(waiting.retrieval_attempts().len(), blocks);
+        if revoke_at == RevokeAt::AfterPublication {
+            processes.worker(RuntimePhase::Deliver(reference.id)).await;
+        }
+        let published = result().await.unwrap();
+        assert_eq!(published.is_some(), revoke_at == RevokeAt::AfterPublication);
+        ctx.storage
+            .remove_group_member(
+                ctx.user.principal_id,
+                ctx.fixture.owned_group.as_ref().unwrap().id(),
+                &EventContext::system(),
+            )
+            .await
+            .unwrap()
+            .into_value();
+        if revoke_at == RevokeAt::WhileWaiting {
+            processes.worker(RuntimePhase::Denied(reference.id)).await;
+        }
+        assert_eq!(result().await.unwrap(), published);
+        let after = inventory().await.unwrap();
+        assert_eq!(after.retrieval_attempts(), waiting.retrieval_attempts());
+        assert_eq!(
+            after.result_copies().len(),
+            usize::from(published.is_some())
+        );
+        assert_eq!(processes.dispatched_blocks(), blocks);
+        processes
+            .with_api(RuntimePhase::Read, async |api| {
+                let fresh = api.login(ctx.subject.name()).await;
+                // The submitter still owns the task. Only access to the source was revoked.
+                let task = api
+                    .get(&format!("/api/v1/tasks/{}", reference.id.id()), &fresh)
+                    .await;
+                assert_eq!(task.status(), StatusCode::OK);
+                let task: serde_json::Value = task.json().await.unwrap();
+                assert_eq!(task["task_identity"], json!(reference.task_identity));
+                let path = crate::models::task::TaskLinks::archive_output(reference.task_identity);
+                let response = api.get(&path, &fresh).await;
+                assert_eq!(
+                    response.status(),
+                    match revoke_at {
+                        RevokeAt::WhileWaiting => StatusCode::NOT_FOUND,
+                        RevokeAt::AfterPublication => StatusCode::FORBIDDEN,
+                    }
+                );
+                assert!(response.headers().get("content-digest").is_none());
+                let body: serde_json::Value = response.json().await.unwrap();
+                assert!(body["error"].is_string());
+                assert!(body.get("row").is_none());
+            })
+            .await;
     })
     .await;
 }

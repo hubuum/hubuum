@@ -64,18 +64,19 @@ type CatalogMaterial = (Option<serde_json::Value>, Option<Vec<u8>>, Option<i32>)
 fn encode_catalog(
     catalog: &HistoryArchiveCatalog,
 ) -> Result<CatalogMaterial, PostgresStorageError> {
-    let encoded = packed::encode(catalog)?;
-    // Preserve acceptance of a valid legacy catalog if its packed representation
-    // exceeds the independent physical row ceiling.
-    Ok(if encoded.len() > HISTORY_ARCHIVE_CATALOG_BYTES {
-        (
-            Some(json(catalog, HISTORY_ARCHIVE_CATALOG_BYTES)?),
-            None,
-            None,
-        )
-    } else {
-        (None, Some(encoded), Some(catalog.versions().len() as i32))
-    })
+    // The packed SQL representation requires at least one version. Preserve the
+    // catalog generation in JSON when erasure withdraws the last descriptor.
+    if !catalog.versions().is_empty() {
+        let encoded = packed::encode(catalog)?;
+        if encoded.len() <= HISTORY_ARCHIVE_CATALOG_BYTES {
+            return Ok((None, Some(encoded), Some(catalog.versions().len() as i32)));
+        }
+    }
+    Ok((
+        Some(json(catalog, HISTORY_ARCHIVE_CATALOG_BYTES)?),
+        None,
+        None,
+    ))
 }
 
 pub(super) async fn store(

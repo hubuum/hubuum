@@ -356,6 +356,7 @@ methods = ["read_application_control", "register_runtime_isolated", "capture_app
 effects = { point_read = ["read_application_control", "read_deletion_control", "capture_deletion_control"], workflow_mutation = ["register_runtime_isolated", "capture_application_execution", "capture_application_execution_with_maintenance", "acknowledge_runtime_drain", "reapply_deletion_decisions", "release_application_exposure", "recover_application_control", "register_runtime", "unregister_runtime", "prepare_archive_erasure", "withdraw_archive_catalogs", "authorize_archive_segment_retirement", "prepare_hot_object_history_deletion", "cleanup_hot_object_history", "commit_deletion_control", "observe_deletion_checkpoint"] }
 shared_scenarios = [
     "src/tests/storage_contract/history_archive/catalog_erasure.rs::protected_catalog_withdrawal_retains_shared_physical_copy_across_retry",
+    "src/tests/storage_contract/history_archive/catalog_erasure.rs::assert_whole_source_retirement",
     "crates/hubuum-storage-core/src/deletion_control/audit_tests.rs::recovered_canonical_projection_keeps_original_identity_and_time",
     "crates/hubuum-storage-core/src/deletion_control/audit_tests.rs::completion_evidence_preserves_the_existing_physical_reapplication_proof",
     "crates/hubuum-storage-memory/src/deletion_control/tests.rs::unavailable_required_audit_rolls_back_intent_and_canonical_events",

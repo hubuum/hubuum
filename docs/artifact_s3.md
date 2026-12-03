@@ -258,7 +258,12 @@ The API process exits. One worker parks the task and exits while the provider is
 restoring the source. A second worker reconnects to PostgreSQL and completes
 the task. Each provider request is recorded by physical block in the fixture.
 A new API process serves the verified result to a fresh login using the stored
-task and result. The ordinary suite runs the immediate reconnect case.
+task and result. The ordinary suite also revokes collection membership while
+the task waits and after publication. On restart the submitter can still read
+their task. Revocation before the worker resumes must leave the task failed
+with no downloadable result. Revocation after publication must deny download
+within the original availability window. The fixture checks that the original
+physical retrievals remain accounted for in both cases.
 
 Run the elapsed-time case on a dedicated split-role PostgreSQL fixture:
 
