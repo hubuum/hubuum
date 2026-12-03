@@ -53,6 +53,10 @@ advertised ID-token algorithms and active public signing key algorithms in
 
 Other OIDC issuers may use ML-DSA-44, ML-DSA-65 or ML-DSA-87 with public AKP
 keys following [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html).
+Hubuum also checks the algorithm on every login and refresh against the
+issuer's `id_token_signing_alg_values_supported` discovery field. In a
+separate qualification, oidc-provider 9.16.0 issued an ML-DSA-65 ID token
+for a browser login and signed the retained session's refresh with a new key.
 Upgrade every API and worker replica and regenerate administrator clients
 before adding a value to `signing_algorithms`. Publish the new verification
 key first, allow both algorithms during the rollover, and verify a fresh
