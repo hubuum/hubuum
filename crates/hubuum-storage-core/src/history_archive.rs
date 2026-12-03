@@ -374,6 +374,25 @@ impl HistoryArchiveDescriptor {
             && self.matches_payload(frame.payload)?)
     }
 
+    /// Preserve the logical commitments when switching a member to a verified frame.
+    pub fn relocate_to_frame(
+        &self,
+        frame: &HistoryArchiveFrame<'_>,
+        format_version: u16,
+        location: &ArtifactReference,
+    ) -> Result<Self, StorageError> {
+        if !self.matches_frame(frame)? {
+            return Err(StorageError::conflict(
+                "Replacement frame differs from the catalogued version",
+            ));
+        }
+        let mut replacement = self.clone();
+        replacement.location = location.clone();
+        replacement.format_version = format_version;
+        replacement.validate()?;
+        Ok(replacement)
+    }
+
     fn matches_payload(&self, payload: &Value) -> Result<bool, StorageError> {
         Ok(self.matches_primary_commitment(payload)?
             && self.payload_digest

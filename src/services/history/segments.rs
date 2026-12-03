@@ -16,9 +16,9 @@ use hubuum_artifacts::{
 };
 use hubuum_budget::{BudgetExceeded, ByteBudget, ByteLimit, LimitedWriter};
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
-use hubuum_storage_core::StorageBackupHistorySection;
-#[cfg(unix)]
-use hubuum_storage_core::{HistoryArchiveFrame, StorageRecordIdentity};
+use hubuum_storage_core::{
+    HistoryArchiveFrame, StorageBackupHistorySection, StorageRecordIdentity,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, from_slice, to_writer};
 
@@ -168,7 +168,6 @@ impl SegmentRecord {
     pub fn payload(&self) -> &Value {
         &self.payload
     }
-    #[cfg(unix)]
     pub(crate) fn archive_frame(&self) -> HistoryArchiveFrame<'_> {
         HistoryArchiveFrame::new(
             StorageRecordIdentity::new(self.interval.resource(), self.interval.version()),

@@ -369,3 +369,172 @@ async fn erasure_checks_displaced_sealed_copy_even_when_primary_has_identical_pu
     })
     .await;
 }
+
+#[cfg(feature = "integration-test-support")]
+#[derive(Clone, Copy, PartialEq)]
+enum SurvivorHandoffCase {
+    Published,
+    Sealed,
+    CatalogChanged,
+    DifferentSelection,
+    PreviouslyDisplaced,
+}
+
+#[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::published(SurvivorHandoffCase::Published)]
+#[case::sealed(SurvivorHandoffCase::Sealed)]
+#[case::catalog_changed(SurvivorHandoffCase::CatalogChanged)]
+#[case::different_selection(SurvivorHandoffCase::DifferentSelection)]
+#[case::previously_displaced(SurvivorHandoffCase::PreviouslyDisplaced)]
+#[actix_web::test]
+async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
+    use hubuum_artifacts::{ArtifactCreationIntent, OwnedArtifactAdmission, OwnedArtifactStore};
+    use uuid::Uuid;
+    with_overflow_backend(async |ctx| {
+        let rows = [ctx.closed().await, ctx.closed().await, ctx.closed().await];
+        let root = ArchiveRoot::create();
+        let destination = Destination::new(DestinationId::generate(), prefix("rewrite")).unwrap();
+        let store = configure(ctx, &root, &destination).await;
+        let (original, _) = publish_shared_segment_to(ctx, &rows, &store, &destination).await;
+        if scenario == SurvivorHandoffCase::PreviouslyDisplaced {
+            ctx.publish(ctx.descriptor(&rows[2], false, vec![]).await)
+                .await;
+        }
+        let pinned = ctx
+            .capture(HistoryArchivePoint::Exact {
+                version: rows[1].identity().version(),
+            })
+            .await;
+        let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
+        let selection = SegmentRewriteSelection::new([rows[0].identity()]).unwrap();
+        let operator = pin_operator(ctx);
+        let plan = selection
+            .admit_observed_archive_copies(
+                &operator,
+                ctx.context.history_archive_readers(),
+                ctx.permit.fence(),
+                &mut budget,
+            )
+            .await
+            .unwrap();
+        let source = RetainedHistorySegment::open(&store, &original, &mut budget)
+            .await
+            .unwrap();
+        let other = SegmentRewriteSelection::new([rows[2].identity()]).unwrap();
+        let subset = if scenario == SurvivorHandoffCase::DifferentSelection {
+            &other
+        } else {
+            plan.for_source(&source).unwrap()
+        };
+        let intent = ArtifactCreationIntent::new(
+            ArtifactIdentity::new(destination.id()),
+            HistorySegment::write_limits().unwrap(),
+            *Uuid::new_v4().as_bytes(),
+            *Uuid::new_v4().as_bytes(),
+            source.rewrite_commitment(subset),
+        )
+        .unwrap();
+        let intent = store.bind_intent(intent).await.unwrap();
+        let OwnedArtifactAdmission::Created(owner) = store.create_owned(&intent).await.unwrap()
+        else {
+            panic!("new rewrite must have a fresh owner");
+        };
+        let sealed = source
+            .prepare_owned_subset_rewrite(&store, &store, &owner, subset, &mut budget)
+            .await
+            .unwrap();
+        let proof = if scenario == SurvivorHandoffCase::Sealed {
+            sealed
+        } else {
+            store
+                .publish_owned(&owner, sealed.segment().proof())
+                .await
+                .unwrap();
+            source
+                .prepare_owned_subset_rewrite(&store, &store, &owner, subset, &mut budget)
+                .await
+                .unwrap()
+        };
+        if scenario == SurvivorHandoffCase::CatalogChanged {
+            ctx.publish(ctx.descriptor(&rows[2], false, vec![]).await)
+                .await;
+        }
+        let current = || {
+            ctx.with_archive(
+                ctx.storage
+                    .history_archive_catalog(ctx.resource, &ctx.archive_permit),
+            )
+        };
+        let before = current().await.unwrap();
+        let result = ctx
+            .with_archive(plan.handoff_published_survivors(
+                &ctx.context,
+                &ctx.archive_permit,
+                &source,
+                &proof,
+                &mut budget,
+            ))
+            .await;
+        if matches!(
+            scenario,
+            SurvivorHandoffCase::Sealed
+                | SurvivorHandoffCase::CatalogChanged
+                | SurvivorHandoffCase::DifferentSelection
+        ) {
+            assert!(matches!(result, Err(crate::errors::ApiError::Conflict(_))));
+            assert_eq!(current().await.unwrap(), before);
+            return;
+        }
+        let catalog = result.unwrap();
+        let moved = proof.published_reference().unwrap();
+        assert_eq!(catalog.versions().len(), before.versions().len());
+        assert_eq!(
+            catalog.generation().value(),
+            before.generation().value() + 1
+        );
+        for (old, new) in before.versions().iter().zip(catalog.versions()) {
+            let expected = if old.location() == &original && old.identity() != rows[0].identity() {
+                moved
+            } else {
+                old.location()
+            };
+            assert_eq!(new.location(), expected);
+        }
+        assert_eq!(pinned.archive().unwrap().location(), &original);
+        let current_reader = ctx
+            .capture(HistoryArchivePoint::Exact {
+                version: rows[1].identity().version(),
+            })
+            .await;
+        assert_eq!(current_reader.archive().unwrap().location(), moved);
+        let review = operator
+            .history_archive_copy_history(rows[0].identity(), ctx.permit.fence())
+            .await
+            .unwrap();
+        assert_eq!(review.retained_segment_readers(), 1);
+        // A resumed caller re-observes after a lost response. No surviving
+        // descriptor still points to the source, so its generation stays put.
+        let retry = selection
+            .admit_observed_archive_copies(
+                &operator,
+                ctx.context.history_archive_readers(),
+                ctx.permit.fence(),
+                &mut budget,
+            )
+            .await
+            .unwrap();
+        let replay = ctx
+            .with_archive(retry.handoff_published_survivors(
+                &ctx.context,
+                &ctx.archive_permit,
+                &source,
+                &proof,
+                &mut budget,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(replay, catalog);
+    })
+    .await;
+}

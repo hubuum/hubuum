@@ -1329,6 +1329,18 @@ async fn publish_shared_segment(
     rows: &[HistoryArchiveRow],
 ) -> (ArtifactReference, HistoryArchiveCatalogGeneration) {
     let store = ctx.storage.artifact_store();
+    let destination =
+        Destination::new(DestinationId::generate(), prefix("shared_rewrite")).unwrap();
+    publish_shared_segment_to(ctx, rows, store.as_ref(), &destination).await
+}
+
+#[cfg(feature = "integration-test-support")]
+async fn publish_shared_segment_to(
+    ctx: &TestContext,
+    rows: &[HistoryArchiveRow],
+    store: &dyn hubuum_artifacts::ArtifactStore,
+    destination: &Destination,
+) -> (ArtifactReference, HistoryArchiveCatalogGeneration) {
     let scope = SegmentScope::new(StorageBackupHistorySection::CollectionHistory, ctx.resource);
     let records: Vec<_> = rows
         .iter()
@@ -1346,12 +1358,10 @@ async fn publish_shared_segment(
             )
         })
         .collect();
-    let destination =
-        Destination::new(DestinationId::generate(), prefix("shared_rewrite")).unwrap();
     ctx.with_archive(async {
-        store.register_destination(&destination).await.unwrap();
+        store.register_destination(destination).await.unwrap();
         let segment = HistorySegment::stage(
-            store.as_ref(),
+            store,
             ArtifactIdentity::new(destination.id()),
             scope,
             records,

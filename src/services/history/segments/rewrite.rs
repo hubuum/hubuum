@@ -224,6 +224,7 @@ impl FullySelectedHistorySegment {
 /// Read-back evidence for a replacement. Provider publication and a catalog
 /// handoff are separate facts; this value cannot authorize source retirement.
 pub struct VerifiedSegmentRewrite {
+    commitment: [u8; 32],
     segment: HistorySegment,
     verification_bytes: u64,
     published: Option<ArtifactReference>,
@@ -352,7 +353,12 @@ impl RetainedHistorySegment {
                 let bytes = session.manifest(intent.identity()).await?;
                 let manifest =
                     ArtifactManifest::decode(&bytes, intent.identity(), intent.limits())?;
-                let mut output = VerifiedSegmentRewrite::read_back(&session, &manifest).await?;
+                let mut output = VerifiedSegmentRewrite::read_back(
+                    &session,
+                    &manifest,
+                    *intent.request_commitment(),
+                )
+                .await?;
                 output.verification_bytes += bytes.len() as u64;
                 output.verification_bytes += self
                     .compare_survivors(source, &session, selection, source_budget, &output.segment)
@@ -404,7 +410,12 @@ impl RetainedHistorySegment {
         .await?;
         writer.write(&segment_index(&entries, format)?).await?;
         let manifest = writer.seal().await?;
-        VerifiedSegmentRewrite::read_back(destination, &manifest).await
+        VerifiedSegmentRewrite::read_back(
+            destination,
+            &manifest,
+            self.rewrite_commitment(selection),
+        )
+        .await
     }
 
     async fn compare_survivors<S: ArtifactStore + ?Sized, D: ArtifactStore + ?Sized>(
@@ -530,12 +541,14 @@ impl VerifiedSegmentRewrite {
     async fn read_back<D: ArtifactStore + ?Sized>(
         destination: &D,
         manifest: &ArtifactManifest,
+        commitment: [u8; 32],
     ) -> ArtifactResult<Self> {
         let proof = verify(destination, manifest).await?;
         let mut reopen = ByteLimit::new(SEGMENT_BYTES).start();
         let segment = HistorySegment::open_verified(destination, proof, &mut reopen).await?;
         Ok(Self {
             segment,
+            commitment,
             verification_bytes: manifest.stored_bytes() + reopen.used() as u64,
             published: None,
         })
