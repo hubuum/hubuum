@@ -479,6 +479,7 @@ fn movement_checkpoint(
         .filter(|task| !task.status.is_terminal() && task.kind == StorageTaskKind::HistoryExpiry);
     if let Some(task) = task
         && state.task_identity(id)? == run
+        && task.request_payload.as_ref() == Some(&work.queue_payload()?)
     {
         let checkpoint = work.publication_checkpoint()?;
         if task

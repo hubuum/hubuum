@@ -16,7 +16,7 @@ use diesel_async::RunQueryDsl;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId, TaskIdentity};
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveRetiredPrimary,
-    HistoryArchiveRetiredSource, HistoryArchiveSubmissionKey,
+    HistoryArchiveRetiredSource, HistoryArchiveSubmissionKey, HistoryWarmArchiveTask,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -448,18 +448,25 @@ async fn handoff_catalog_on(
 
 async fn checkpoint_movement_on(
     connection: &mut PostgresConnection,
-    manifest: &HistoryArchivePublicationManifest,
+    movement: Option<(TaskId, TaskIdentity, &HistoryWarmArchiveTask)>,
     live: bool,
 ) -> Result<(), PostgresStorageError> {
-    let Some((id, run, work)) = manifest.movement_task() else {
+    let Some((id, run, work)) = movement else {
         return Ok(());
     };
     let checkpoint = work.publication_checkpoint()?;
-    let updated = sql_query("UPDATE public.tasks SET task_checkpoint=$1 WHERE id=$2
+    let updated = sql_query(
+        "UPDATE public.tasks SET task_checkpoint=$1 WHERE id=$2
         AND logical_identity #>> '{subject,identity,identity}'=$3 AND kind='history_expiry'
-        AND status IN ('queued','validating','running','waiting') AND (task_checkpoint IS NULL OR task_checkpoint=$1)")
-        .bind::<Text,_>(checkpoint.encoded()).bind::<Integer,_>(id.id())
-        .bind::<Text,_>(Uuid::from_bytes(*run.as_bytes()).to_string()).execute(connection).await?;
+        AND request_payload=$4 AND status IN ('queued','validating','running','waiting')
+        AND (task_checkpoint IS NULL OR task_checkpoint=$1)",
+    )
+    .bind::<Text, _>(checkpoint.encoded())
+    .bind::<Integer, _>(id.id())
+    .bind::<Text, _>(Uuid::from_bytes(*run.as_bytes()).to_string())
+    .bind::<Jsonb, _>(work.queue_payload()?)
+    .execute(connection)
+    .await?;
     if live && updated != 1 {
         return Err(PostgresStorageError::conflict(
             "Warm archive task no longer owns its publication checkpoint",
@@ -870,7 +877,7 @@ impl HistoryArchiveStorage for PostgresStorage {
             if !saved.allowed {
                 return Err(PostgresStorageError::conflict("Original archive completion changed"));
             }
-            checkpoint_movement_on(connection,request.manifest(),true).await?;
+            checkpoint_movement_on(connection,request.manifest().movement_task(),true).await?;
             require_archive_task_lease(connection, permit.execution_scope().task_lease()).await?;
             Ok(())
         }).await;

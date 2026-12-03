@@ -26,6 +26,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Workers assigned a warm collection version verify its filesystem publication
   and persist a checkpoint before waiting for source retirement. If the selected
   destination has no available worker, the task stays queued.
+  Recovery preserves the verified publication and attaches its checkpoint only
+  to the original task with the same initiator, policy window and assigned file.
 - Exact-version and as-of collection archive reads retain historical name-based
   permissions after a verified hot-source retirement. A missing hot row without
   a recorded retirement continues to report unavailable coverage. Exact-version
@@ -743,6 +745,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [0.7 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-06-to-07).
 
 ### Fixed
+
+- PostgreSQL archive capture admission reclaims at most 16 expired source pins
+  per cleanup pass, including when the planner uses a nested loop.
 
 - Archive query admission now measures its default 48-hour source window from
   the storage capture timestamp. A difference between the API and database

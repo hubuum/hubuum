@@ -13,6 +13,42 @@ BEGIN
     END IF;
 END
 $guard$;
+CREATE OR REPLACE FUNCTION public.hubuum_history_archive_capture_save(replacement jsonb, expected_work bigint,
+    registration uuid, ownership uuid, image uuid, revision bigint) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE target uuid := (replacement->>'id')::uuid; encoded integer := octet_length(replacement::text)+64;
+    counter hubuum_control.history_archive_capture_capacity%ROWTYPE; expired record;
+BEGIN
+    IF NOT public.hubuum_archive_history_entry(registration,ownership,image,revision)
+        OR (replacement #>> '{fence,incarnation}')::uuid<>image OR (replacement #>> '{fence,revision}')::bigint<>revision
+        OR (replacement->>'runtime')::uuid<>registration THEN RETURN FALSE; END IF;
+    IF expected_work IS NOT NULL THEN
+        UPDATE hubuum_control.history_archive_captures SET material=replacement
+            WHERE id=target AND principal=(replacement->>'principal')::uuid AND expires_at>clock_timestamp()
+            AND material-'reserved_read_bytes'=replacement-'reserved_read_bytes'
+            AND (material->>'reserved_read_bytes')::bigint=expected_work
+            AND (replacement->>'reserved_read_bytes')::bigint>=expected_work;
+        RETURN FOUND;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('hubuum-history-archive:'||(replacement #>> '{selection,resource}'),0));
+    IF COALESCE((SELECT generation FROM hubuum_control.history_archive_catalogs WHERE resource=(replacement #>> '{selection,resource}')::uuid),0)
+        <>(replacement->>'generation')::bigint THEN RETURN FALSE; END IF;
+    SELECT * INTO STRICT counter FROM hubuum_control.history_archive_capture_capacity WHERE id=1 FOR UPDATE;
+    FOR expired IN DELETE FROM hubuum_control.history_archive_captures WHERE id IN
+        (SELECT id FROM hubuum_control.history_archive_captures WHERE expires_at<=clock_timestamp() AND NOT publication_claimed ORDER BY expires_at,id LIMIT 16 FOR UPDATE) RETURNING bytes LOOP
+        counter.captures := counter.captures-1; counter.bytes := counter.bytes-expired.bytes;
+    END LOOP;
+    IF encoded>5242880 OR counter.captures>=1024 OR counter.bytes+encoded>1073741824 THEN
+        UPDATE hubuum_control.history_archive_capture_capacity SET captures=counter.captures,bytes=counter.bytes WHERE id=1;
+        RETURN FALSE;
+    END IF;
+    INSERT INTO hubuum_control.history_archive_captures(id,principal,expires_at,material,bytes)
+        VALUES(target,(replacement->>'principal')::uuid,(replacement->>'available_until')::timestamptz,replacement,encoded);
+    UPDATE hubuum_control.history_archive_capture_capacity SET captures=counter.captures+1,bytes=counter.bytes+encoded WHERE id=1;
+    RETURN TRUE;
+END $$;
+REVOKE ALL ON FUNCTION public.hubuum_history_archive_capture_save(jsonb,bigint,uuid,uuid,uuid,bigint) FROM PUBLIC;
+
 DROP FUNCTION public.hubuum_history_archive_retired_source(uuid,uuid,uuid,uuid,uuid,bigint);
 DROP FUNCTION public.hubuum_history_warm_scan_page(uuid,integer,uuid,uuid,uuid,bigint);
 DROP TABLE hubuum_control.history_warm_scan;

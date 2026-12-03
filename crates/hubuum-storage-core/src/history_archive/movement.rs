@@ -139,6 +139,11 @@ impl HistoryWarmArchiveTask {
         })).map_err(|error| invalid(&error.to_string()))
     }
 
+    /// Canonical queue payload used to correlate the original assignment at capture and settlement.
+    pub fn queue_payload(&self) -> Result<Value, StorageError> {
+        serde_json::to_value(self).map_err(|_| invalid("Cannot encode warm archive assignment"))
+    }
+
     pub fn origin(&self) -> &HistoryExpiryOrigin {
         &self.0.origin
     }
@@ -352,8 +357,7 @@ impl HistoryArchiveCaptureRequest {
             .as_mut()
             .ok_or_else(|| invalid("Not a warm archive capture"))?;
         let assignment = &request.movement.assignment;
-        let expected = serde_json::to_value(assignment)
-            .map_err(|_| invalid("Cannot encode warm archive assignment"))?;
+        let expected = assignment.queue_payload()?;
         if stored != (request.movement.run, Some(&expected)) {
             return Err(StorageError::conflict(
                 "Leased history task did not authorize this archive assignment",

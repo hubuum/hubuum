@@ -110,7 +110,10 @@ is available, the task stays queued without consuming an attempt. The worker che
 the stored task, current policy, dependencies and original cutoff before
 capturing the source. After readback and catalog handoff, the task enters
 `waiting` with a publication checkpoint. The hot source is still retained.
-A resumed worker with that checkpoint skips file creation. Expiry and retained
+Recovery attaches the checkpoint only if the restored task still has its original
+logical identity and complete assignment, including the initiator and policy
+cutoff. Recovery can settle the verified file when that task has changed.
+A resumed worker with the original checkpoint skips file creation. Expiry and retained
 batch recovery continue to use their original version 1 and 2 payloads.
 
 After a verified source retirement, collection archive reads use the original
