@@ -28,6 +28,7 @@ use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+mod movement;
 mod retired_source;
 
 #[tokio::test]
@@ -430,8 +431,9 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
     let root = fixture.root.canonicalize().unwrap();
     let live = archive_source_for_policy(runtime.clone(), &root, Some(&fixture)).await;
     assert_live_completion_rolls_back_and_replays(live, &admin, &fixture).await;
-    let source = archive_source(runtime, &root).await;
+    let source = archive_source(runtime.clone(), &root).await;
     assert_catalog_rollback_can_resume(&source, &admin).await;
+    movement::assert_worker_publishes(&fixture, runtime).await;
 }
 
 async fn assert_live_completion_rolls_back_and_replays(

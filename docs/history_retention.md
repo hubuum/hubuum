@@ -81,6 +81,23 @@ when admitting a producer, recording a capture and publishing a filesystem
 handoff. A worker whose lease expires during file I/O must leave its outstanding
 claim for recovery.
 
+An unscoped human administrator can submit an exact collection version from
+the inspection samples to `POST /api/v1/admin/history-lifecycle/archive-runs`.
+The JSON body contains the `resource` and `version` UUIDs. Admission checks the
+current policy, source, dependencies and configured destination. The response is
+202 for a new task or 200 for a compatible active task. Concurrent admissions
+preserve the original initiator, deadline and filesystem attempt.
+
+A version 3 lifecycle task identifies one closed collection version, its policy
+revision and initiator, and one immutable filesystem attempt. Only a worker
+configured with the selected filesystem destination can claim the task. If none
+is available, the task stays queued without consuming an attempt. The worker checks
+the stored task, current policy, dependencies and original cutoff before
+capturing the source. After readback and catalog handoff, the task enters
+`waiting` with a publication checkpoint. The hot source is still retained.
+A resumed worker with that checkpoint skips file creation. Expiry and retained
+batch recovery continue to use their original version 1 and 2 payloads.
+
 After a verified source retirement, collection archive reads use the original
 collection ID, name, and validity interval to authorize the historical version.
 PostgreSQL keeps the original operation, actor kind and ID, initiating user ID,
@@ -101,8 +118,8 @@ A catalog entry alone cannot make a missing or restored row readable.
 The migration adds an exact-version lookup index on the handoff table. It waits
 up to two seconds for a lock and allows thirty seconds per statement. Apply it
 during a quiet period on installations with a large handoff history. A timeout
-rolls back the migration. Downgrade is available until the first confirmed source retirement. Later
-downgrades would discard the permanent removal evidence.
+rolls back the migration. Downgrade requires that no version 3 task, capture,
+or settled handoff remains and that no source retirement has been confirmed.
 
 ## Scope and original clocks
 

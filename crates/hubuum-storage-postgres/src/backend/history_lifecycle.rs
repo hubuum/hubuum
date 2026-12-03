@@ -820,6 +820,18 @@ impl HistoryLifecycleStorage for PostgresStorage {
             .await
             .map_err(Into::into)
     }
+    async fn submit_history_warm_archive_task(
+        &self,
+        request: hubuum_storage_core::HistoryWarmArchiveSubmission,
+    ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
+        let scope = self
+            .current_execution_scope()
+            .warm_archive_submission_permit()?
+            .clone();
+        crate::operations::history_expiry_task::submit_warm(self.runtime(), scope, request)
+            .await
+            .map_err(Into::into)
+    }
     async fn recover_history_expiry_task(
         &self,
         batch: Uuid,

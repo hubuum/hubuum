@@ -38,7 +38,10 @@ impl HistoryArchiveRetiredSource {
                 StorageError::conflict("Archive retirement source differs from its catalog")
             })?;
         let policy = selection.sample();
-        if selection.fence() != manifest.original_history()
+        if manifest
+            .movement_policy()
+            .is_some_and(|original| original != policy.policy())
+            || selection.fence() != manifest.original_history()
             || policy.target() != row.identity()
             || Some(policy.closed_at()) != row.valid_to()
             || policy.destination() != manifest.location().destination()

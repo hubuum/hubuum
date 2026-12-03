@@ -307,6 +307,7 @@ pub(super) async fn settle_handoff_on(
             "Original archive handoff receipt is missing",
         ));
     }
+    super::checkpoint_movement_on(connection, attempt.manifest(), false).await?;
     release_claim_on(
         connection,
         request.publication(),

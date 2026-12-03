@@ -673,6 +673,7 @@ pub struct HistoryArchiveCaptureRequest {
     available_until: DateTime<Utc>,
     retained_read: bool,
     reviewed_source: Option<(CollectionId, task::ReviewedArchiveSource)>,
+    movement: Option<movement::WarmCaptureRequest>,
 }
 impl HistoryArchiveCaptureRequest {
     pub const fn new(
@@ -688,6 +689,7 @@ impl HistoryArchiveCaptureRequest {
             available_until,
             retained_read: false,
             reviewed_source: None,
+            movement: None,
         }
     }
     /// A retained query can reconstruct an already verified closed primary from
@@ -874,6 +876,8 @@ pub struct HistoryArchiveCapture {
     task_id: Option<TaskId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt_scope: Option<HistoryArchiveReceiptScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    movement: Option<movement::HistoryArchiveMovement>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -897,6 +901,8 @@ struct CaptureInput {
     task_id: Option<TaskId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt_scope: Option<HistoryArchiveReceiptScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    movement: Option<movement::HistoryArchiveMovement>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -919,6 +925,7 @@ impl TryFrom<CaptureInput> for HistoryArchiveCapture {
             id: raw.id,
             task_id: raw.task_id,
             receipt_scope: raw.receipt_scope,
+            movement: raw.movement,
             principal: raw.principal,
             selection: raw.selection,
             generation: raw.generation,
@@ -946,6 +953,11 @@ impl HistoryArchiveCapture {
         input: HistoryArchiveInput,
         now: DateTime<Utc>,
     ) -> Result<Self, StorageError> {
+        if request.movement.is_some() {
+            return Err(StorageError::conflict(
+                "Warm archive capture requires its original worker execution",
+            ));
+        }
         let owner = permit.owner().ok_or_else(|| {
             StorageError::unavailable("Archive reads require their original registered runtime")
         })?;
@@ -1133,6 +1145,7 @@ impl HistoryArchiveCapture {
             id: Uuid::new_v4(),
             task_id: None,
             receipt_scope: None,
+            movement: None,
             principal: request.principal,
             selection: request.selection,
             generation: catalog.generation,
@@ -1264,6 +1277,9 @@ impl HistoryArchiveCapture {
         }
     }
     fn validate(&self) -> Result<(), StorageError> {
+        if let Some(movement) = &self.movement {
+            movement.validate_capture(self)?;
+        }
         if let Some(scope) = self.receipt_scope
             && HistoryArchiveReceiptScope::from_capture(self, scope.collection())? != scope
         {
@@ -1368,7 +1384,12 @@ impl HistoryArchiveCapture {
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<(), StorageError> {
         self.validate_access(self.principal, permit.application())?;
-        if self.execution.as_ref() != Some(&permit.binding()) {
+        if self.execution.as_ref() != Some(&permit.binding())
+            || self
+                .movement
+                .as_ref()
+                .is_some_and(|decision| !decision.validates_worker(permit))
+        {
             return Err(StorageError::unavailable(
                 "Archive capture belongs to a different original producer",
             ));
@@ -1615,6 +1636,10 @@ pub use artifact_intent::{HistoryArchiveEncodedArtifactIntent, HistoryArchivePub
 mod cleanup;
 pub use cleanup::*;
 
+mod movement;
+pub use movement::HistoryWarmArchiveTask;
+mod movement_admission;
+pub use movement_admission::{HistoryLifecycleQueuePayload, HistoryWarmArchiveSubmission};
 mod retirement;
 pub use retirement::{
     HistoryArchiveRetiredPrimary, HistoryArchiveRetiredSource, HistoryArchiveSourceReceipt,

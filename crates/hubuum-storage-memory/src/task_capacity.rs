@@ -10,6 +10,19 @@ use hubuum_storage_core::{
 use std::collections::btree_map::Entry;
 use std::io::{self, Write};
 
+impl MemoryTaskRecord {
+    pub(super) fn active_warm_archive_target(&self) -> Option<&serde_json::Value> {
+        let payload = self.request_payload.as_ref()?;
+        if self.kind != StorageTaskKind::HistoryExpiry
+            || self.status.is_terminal()
+            || payload.get("action")?.as_str()? != "archive_selected_warm_history"
+        {
+            return None;
+        }
+        payload.pointer("/sample/target")
+    }
+}
+
 /// Control state is carried across application replay explicitly. It has no
 /// membership in backup state and no ownership through an integer task ID.
 #[derive(Clone)]
@@ -557,6 +570,15 @@ impl MemoryState {
         let owner = self.task_owner(&task)?;
         let candidate = TaskAccounting::new(owner, &task)?;
         capacity.check(&candidate, CapacityChange::Admission)?;
+        if let Some(target) = task.active_warm_archive_target()
+            && self.tasks.values().any(|other| {
+                other.id != task.id && other.active_warm_archive_target() == Some(target)
+            })
+        {
+            return Err(StorageError::conflict(
+                "Collection version already has an active archive task",
+            ));
+        }
         if task.kind == StorageTaskKind::HistoryExpiry && !task.status.is_terminal() {
             let scope = |task: &MemoryTaskRecord| {
                 task.metadata

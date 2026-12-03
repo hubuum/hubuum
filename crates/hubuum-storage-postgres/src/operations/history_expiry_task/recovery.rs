@@ -7,9 +7,10 @@ use diesel::sql_types::{Integer, Text};
 use diesel::{QueryableByName, sql_query};
 use hubuum_domain::TaskId;
 use hubuum_events_core::MutationProvenance;
+use hubuum_storage_core::HistoryLifecycleQueuePayload;
 use hubuum_storage_core::{
-    HistoryExpiryTaskPayload, StorageTask, StorageTaskKind, StorageTaskMetadata,
-    StorageTaskResumeOutcome, StorageTaskStatus, TaskMetadataDetails,
+    HistoryExpiryTaskPayload, StorageTask, StorageTaskKind, StorageTaskResumeOutcome,
+    StorageTaskStatus,
 };
 
 pub(crate) async fn recover(
@@ -127,7 +128,7 @@ pub(super) async fn recover_on(
     }
     let task = create_on(
         connection,
-        &payload,
+        HistoryLifecycleQueuePayload::Expiry(&payload),
         None,
         intent.manifest().members().len() as i32,
         intent.removals().len() as i32,
@@ -138,7 +139,7 @@ pub(super) async fn recover_on(
 
 pub(super) async fn create_on(
     connection: &mut crate::PostgresConnection,
-    payload: &HistoryExpiryTaskPayload,
+    payload: HistoryLifecycleQueuePayload<'_>,
     submitter: Option<hubuum_domain::PrincipalId>,
     total: i32,
     removed: i32,
@@ -146,7 +147,7 @@ pub(super) async fn create_on(
     use crate::schema::tasks::dsl as tasks;
     // This internal cleanup has no new initiating principal. Original origin
     // remains in the immutable manifest, even after its principal/task purge.
-    let raw = serde_json::to_value(payload).map_err(|error| {
+    let raw = serde_json::to_value(&payload).map_err(|error| {
         PostgresStorageError::invalid_persisted_value("history recovery payload", error)
     })?;
     let row = diesel::insert_into(tasks::tasks)
@@ -154,13 +155,7 @@ pub(super) async fn create_on(
             tasks::kind.eq("history_expiry"),
             tasks::status.eq("queued"),
             tasks::request_payload.eq(Some(raw)),
-            tasks::discovery_metadata.eq(Some(
-                StorageTaskMetadata::new(TaskMetadataDetails::HistoryExpiry {
-                    recovery_batch: payload.recovery_batch(),
-                    admission_scope: Some(payload.scan().key()),
-                })?
-                .to_value(),
-            )),
+            tasks::discovery_metadata.eq(Some(payload.metadata()?.to_value())),
             tasks::submitted_by.eq(submitter.map(|id| id.id())),
             tasks::initiator_user_id.eq(submitter.map(|id| id.id())),
             tasks::total_items.eq(total),
@@ -170,7 +165,7 @@ pub(super) async fn create_on(
         .returning(TaskRow::as_returning())
         .get_result::<TaskRow>(connection)
         .await?;
-    checkpoint_for(connection, &row).await?;
+    validated_task_checkpoint(connection, &row).await?;
     let provenance = match submitter {
         Some(principal) => {
             MutationProvenance::user_for_task(principal, Some(principal), TaskId::new(row.id)?)

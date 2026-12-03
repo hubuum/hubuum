@@ -1,5 +1,6 @@
 //! Atomic adoption and bounded wakeup of retained obligations.
 use super::*;
+use hubuum_storage_core::HistoryLifecycleQueuePayload;
 
 pub(crate) async fn recover_task(
     storage: &MemoryStorage,
@@ -114,7 +115,7 @@ pub(super) fn recover_on(
     }
     let task = create_on(
         state,
-        &payload,
+        HistoryLifecycleQueuePayload::Expiry(&payload),
         None,
         intent.manifest().members().len() as i32,
         intent.removals().len() as i32,
@@ -131,7 +132,7 @@ pub(super) fn recover_on(
 
 pub(super) fn create_on(
     state: &mut MemoryState,
-    payload: &HistoryExpiryTaskPayload,
+    payload: HistoryLifecycleQueuePayload<'_>,
     submitter: Option<PrincipalId>,
     total: i32,
     removed: i32,
@@ -151,16 +152,10 @@ pub(super) fn create_on(
         idempotency_key: None,
         request_hash: None,
         request_payload: Some(
-            serde_json::to_value(payload)
+            serde_json::to_value(&payload)
                 .map_err(|_| StorageError::internal("Cannot encode history recovery"))?,
         ),
-        metadata: Some(
-            StorageTaskMetadata::new(TaskMetadataDetails::HistoryExpiry {
-                recovery_batch: payload.recovery_batch(),
-                admission_scope: Some(payload.scan().key()),
-            })
-            .map_err(invalid_contract_value)?,
-        ),
+        metadata: Some(payload.metadata().map_err(invalid_contract_value)?),
         summary: None,
         progress: StorageTaskProgress::try_new(total, removed, removed, 0)
             .map_err(invalid_contract_value)?,

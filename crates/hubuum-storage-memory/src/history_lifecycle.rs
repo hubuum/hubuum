@@ -97,6 +97,12 @@ impl HistoryLifecycleStorage for MemoryStorage {
     ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
         expiry::submit(self, request).await
     }
+    async fn submit_history_warm_archive_task(
+        &self,
+        request: hubuum_storage_core::HistoryWarmArchiveSubmission,
+    ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
+        expiry::submit_warm(self, request).await
+    }
     async fn recover_history_expiry_task(
         &self,
         batch: Uuid,
@@ -477,7 +483,7 @@ impl MemoryState {
     /// Admission and inspection retain one bounded inventory page. Recovery
     /// can verify the complete locked inventory under its original clock.
     /// Incomplete dependency evidence always protects the copy.
-    fn history_candidate_has_dependency(
+    pub(super) fn history_candidate_has_dependency(
         &self,
         family: StorageIdentityHistoryKind,
         evidence: &StorageIdentityEvidence,

@@ -1,7 +1,7 @@
 use std::{path::PathBuf, str::FromStr, sync::Arc};
 
 use clap::{Args, ValueEnum};
-use hubuum_artifacts::{ArtifactStore, DestinationId};
+use hubuum_artifacts::DestinationId;
 use hubuum_storage_core::artifacts::ArtifactLimits;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -15,6 +15,12 @@ pub enum ArchiveColdRetrieval {
     #[default]
     Disabled,
 }
+
+// Unix workers use the registered store for verified publication as well as reads.
+#[cfg(unix)]
+pub(crate) type RegisteredHistoryStore = hubuum_artifacts::FilesystemArtifactStore;
+#[cfg(not(unix))]
+pub(crate) type RegisteredHistoryStore = dyn hubuum_artifacts::ArtifactStore;
 
 /// One immutable destination served from an existing private Unix artifact root.
 #[derive(Clone, Deserialize)]
@@ -53,7 +59,9 @@ impl TryFrom<String> for HistoryArchiveFilesystem {
 }
 
 impl HistoryArchiveFilesystem {
-    pub(crate) async fn open(&self) -> Result<(DestinationId, Arc<dyn ArtifactStore>), ApiError> {
+    pub(crate) async fn open(
+        &self,
+    ) -> Result<(DestinationId, Arc<RegisteredHistoryStore>), ApiError> {
         #[cfg(unix)]
         {
             let store = hubuum_artifacts::FilesystemArtifactStore::open_registered_destination(

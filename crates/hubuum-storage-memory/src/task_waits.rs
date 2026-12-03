@@ -41,10 +41,22 @@ impl MemoryStorage {
             let evidence = guard
                 .logical_identities
                 .record(StorageIdentityTarget::Task(lease.task_id()))?;
-            let original = HistoryExpiryTaskCheckpoint::from_task(&task.projection()?, &evidence)
-                .and_then(|checkpoint| checkpoint.encode())
-                .map_err(invalid_contract_value)?;
-            if task.checkpoint.as_ref() != Some(&checkpoint) || original != checkpoint {
+            let stored = task.projection()?;
+            let original =
+                if hubuum_storage_core::HistoryWarmArchiveTask::from_task(&stored, &evidence)?
+                    .is_some()
+                {
+                    stored.checkpoint().cloned()
+                } else {
+                    Some(
+                        HistoryExpiryTaskCheckpoint::from_task(&stored, &evidence)
+                            .and_then(|checkpoint| checkpoint.encode())
+                            .map_err(invalid_contract_value)?,
+                    )
+                };
+            if task.checkpoint.as_ref() != Some(&checkpoint)
+                || original.as_ref() != Some(&checkpoint)
+            {
                 return Err(StorageError::invalid_input(
                     "History expiry wait must preserve its committed checkpoint",
                 ));

@@ -445,12 +445,126 @@ async fn handoff_catalog_on(
     Ok(catalog)
 }
 
+async fn checkpoint_movement_on(
+    connection: &mut PostgresConnection,
+    manifest: &HistoryArchivePublicationManifest,
+    live: bool,
+) -> Result<(), PostgresStorageError> {
+    let Some((id, run, work)) = manifest.movement_task() else {
+        return Ok(());
+    };
+    let checkpoint = work.publication_checkpoint()?;
+    let updated = sql_query("UPDATE public.tasks SET task_checkpoint=$1 WHERE id=$2
+        AND logical_identity #>> '{subject,identity,identity}'=$3 AND kind='history_expiry'
+        AND status IN ('queued','validating','running','waiting') AND (task_checkpoint IS NULL OR task_checkpoint=$1)")
+        .bind::<Text,_>(checkpoint.encoded()).bind::<Integer,_>(id.id())
+        .bind::<Text,_>(Uuid::from_bytes(*run.as_bytes()).to_string()).execute(connection).await?;
+    if live && updated != 1 {
+        return Err(PostgresStorageError::conflict(
+            "Warm archive task no longer owns its publication checkpoint",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn has_catalogued_version(
+    connection: &mut PostgresConnection,
+    target: StorageRecordIdentity,
+    permit: &StorageExecutionPermit,
+) -> Result<bool, PostgresStorageError> {
+    Ok(catalog::load(connection, target.resource(), true, permit)
+        .await?
+        .versions()
+        .iter()
+        .any(|v| v.identity() == target))
+}
+
+pub(crate) async fn warm_candidate_on(
+    connection: &mut PostgresConnection,
+    target: StorageRecordIdentity,
+) -> Result<HistoryExpiryCandidate, PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct ClosedMember {
+        #[diesel(sql_type=Jsonb)]
+        evidence: Value,
+        #[diesel(sql_type=Timestamptz)]
+        closed_at: DateTime<Utc>,
+        #[diesel(sql_type=Bool)]
+        dependency: bool,
+    }
+    let source = sql_query(
+        "WITH matching AS MATERIALIZED (
+             SELECT h.id,h.logical_identity,h.valid_to,h.op
+             FROM public.collections_history h
+             WHERE h.logical_identity #>> '{subject,identity,identity}'=$1
+               AND h.logical_identity #>> '{subject,version}'=$2 LIMIT 2)
+         SELECT h.logical_identity AS evidence, h.valid_to AS closed_at,
+             public.hubuum_history_expiry_dependency('collection',h.logical_identity) AS dependency
+         FROM matching h JOIN public.collections c ON c.id=h.id
+         WHERE (SELECT count(*) FROM matching)=1 AND h.valid_to IS NOT NULL AND h.op<>'D'
+           AND c.logical_identity #>> '{subject,identity,identity}'=$1
+           AND octet_length(h.logical_identity::text)<=1048576
+           AND public.hubuum_history_version_visible('collection',h.logical_identity)",
+    )
+    .bind::<Text, _>(Uuid::from_bytes(*target.resource().as_bytes()).to_string())
+    .bind::<Text, _>(Uuid::from_bytes(*target.version().as_bytes()).to_string())
+    .get_result::<ClosedMember>(connection)
+    .await
+    .optional()?
+    .ok_or_else(|| {
+        PostgresStorageError::conflict(
+            "Warm archive movement requires one visible closed collection version",
+        )
+    })?;
+    let evidence = serde_json::from_value(source.evidence).map_err(|error| {
+        PostgresStorageError::invalid_persisted_value("archive movement identity", error)
+    })?;
+    HistoryExpiryCandidate::from_evidence(
+        StorageIdentityHistoryKind::Collection,
+        &evidence,
+        Some(HistoryRetentionAnchor::Closed(source.closed_at)),
+        source.dependency,
+    )?
+    .ok_or_else(|| PostgresStorageError::conflict("Warm archive source has unresolved identity"))
+}
+
 pub(crate) async fn capture_on_admission(
     connection: &mut PostgresConnection,
-    request: HistoryArchiveCaptureRequest,
+    mut request: HistoryArchiveCaptureRequest,
     task: Option<(TaskId, &StorageIdentityEvidence)>,
     permit: &HistoryArchiveExecutionPermit,
 ) -> Result<(HistoryArchiveCapture, bool), PostgresStorageError> {
+    if let Some(id) = request.movement_task() {
+        use crate::schema::tasks::dsl as tasks;
+        use diesel::{ExpressionMethods, QueryDsl};
+        let payload = tasks::tasks
+            .filter(tasks::id.eq(id.id()))
+            .filter(tasks::kind.eq("history_expiry"))
+            .select(tasks::request_payload)
+            .first::<Option<Value>>(connection)
+            .await
+            .optional()?
+            .flatten();
+        let HistoryArchivePoint::Exact { version } = request.selection().point() else {
+            return Err(PostgresStorageError::invalid_input(
+                "Warm archive movement requires an exact version",
+            ));
+        };
+        let candidate = warm_candidate_on(
+            connection,
+            StorageRecordIdentity::new(request.selection().resource(), *version),
+        )
+        .await?;
+        let snapshot = crate::backend::capture_history_lifecycle_on(connection).await?;
+        request.authorize_movement(
+            (
+                crate::operations::task_retention::task_identity_on(connection, id.id()).await?,
+                payload.as_ref(),
+            ),
+            &snapshot,
+            &candidate,
+        )?;
+    }
     let catalog = catalog::load(
         connection,
         request.selection().resource(),
@@ -703,6 +817,7 @@ impl HistoryArchiveStorage for PostgresStorage {
             if !saved.allowed {
                 return Err(PostgresStorageError::conflict("Original archive completion changed"));
             }
+            checkpoint_movement_on(connection,request.manifest(),true).await?;
             require_archive_task_lease(connection, permit.execution_scope().task_lease()).await?;
             Ok(())
         }).await;

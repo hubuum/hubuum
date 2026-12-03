@@ -60,6 +60,12 @@ impl HistoryLifecycleStorage for CompleteExternalAdapter {
     ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
         fixture_result()
     }
+    async fn submit_history_warm_archive_task(
+        &self,
+        request: hubuum_storage_core::HistoryWarmArchiveSubmission,
+    ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
+        fixture_result()
+    }
     async fn recover_history_expiry_task(
         &self,
         batch: Uuid,

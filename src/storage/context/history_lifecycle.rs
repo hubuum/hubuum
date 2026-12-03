@@ -62,6 +62,22 @@ impl HistoryLifecycleStorage for StorageHandle {
         )
         .await
     }
+    async fn submit_history_warm_archive_task(
+        &self,
+        request: hubuum_storage_core::HistoryWarmArchiveSubmission,
+    ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "submit_history_warm_archive_task",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .submit_history_warm_archive_task(request)
+                    .await)
+            },
+        )
+        .await
+    }
     async fn recover_history_expiry_task(
         &self,
         batch: Uuid,

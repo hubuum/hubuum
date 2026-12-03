@@ -115,6 +115,7 @@ use utoipa::{Modify, OpenApi};
         history_lifecycle::inspect,
         history_lifecycle::accounting,
         history_lifecycle::run,
+        history_lifecycle::archive_run,
         history_lifecycle::preview,
         history_lifecycle::apply,
         history_lifecycle::create_hold,

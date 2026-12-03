@@ -16,6 +16,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   preserves an existing movement rule. **Breaking for mixed-version deployments
   that enable warm policies.** Upgrade API servers, workers and recovery tools
   together before setting it. Older readers reject an explicit movement rule.
+- Administrators can submit a closed collection version to
+  `POST /api/v1/admin/history-lifecycle/archive-runs`. Concurrent submissions
+  return the original active task. **Breaking for storage SDK adapters.** Implement
+  `HistoryLifecycleStorage::submit_history_warm_archive_task` before upgrading.
+  Workers assigned a warm collection version verify its filesystem publication
+  and persist a checkpoint before waiting for source retirement. If the selected
+  destination has no available worker, the task stays queued.
 - Exact-version and as-of collection archive reads retain historical name-based
   permissions after a verified hot-source retirement. A missing hot row without
   a recorded retirement continues to report unavailable coverage. Exact-version

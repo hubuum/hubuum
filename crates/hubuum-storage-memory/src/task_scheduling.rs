@@ -226,7 +226,19 @@ impl MemoryState {
                         .record(StorageIdentityTarget::Task(task.id))
                         .is_ok_and(|identity| {
                             task.projection().is_ok_and(|stored| {
-                                HistoryExpiryTaskCheckpoint::from_task(&stored, &identity).is_ok()
+                                match hubuum_storage_core::HistoryWarmArchiveTask::from_task(
+                                    &stored, &identity,
+                                ) {
+                                    Ok(Some(work)) => {
+                                        request.warm_archive_destination()
+                                            == Some(work.location().destination())
+                                    }
+                                    Ok(None) => {
+                                        HistoryExpiryTaskCheckpoint::from_task(&stored, &identity)
+                                            .is_ok()
+                                    }
+                                    Err(_) => false,
+                                }
                             })
                         }))
                 && self.task_admission_claimable(task)

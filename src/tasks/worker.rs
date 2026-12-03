@@ -425,7 +425,8 @@ async fn process_admitted_task(
         StorageTaskLeaseDuration::from_milliseconds(settings.lease_duration().as_millis() as i64)
             .expect("validated worker lease"),
     )
-    .with_kinds(kinds);
+    .with_kinds(kinds)
+    .with_warm_archive_destination(context.history_archive_readers().filesystem_destination());
     let task = match super::history::retry_control(context.backend(), || {
         claim_next_task(context, request)
     })

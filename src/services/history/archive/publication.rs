@@ -6,12 +6,15 @@ use hubuum_artifacts::{
     OwnedArtifactResolution, OwnedArtifactStore, VerifiedArtifact, verify,
 };
 use hubuum_budget::ByteLimit;
+use hubuum_domain::TaskIdentity;
+use hubuum_storage_core::HistoryWarmArchiveTask;
 use hubuum_storage_core::{
     ExecutionStorage, HISTORY_ARCHIVE_PUBLICATION_BYTES, HistoryArchiveCapture,
-    HistoryArchiveCatalog, HistoryArchiveCatalogHandoff, HistoryArchiveEncodedArtifactIntent,
-    HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit, HistoryArchiveLiveHandoff,
-    HistoryArchivePublicationClaim, HistoryArchivePublicationManifest,
-    HistoryArchivePublicationRequest, HistoryArchiveStorage, StorageError,
+    HistoryArchiveCaptureRequest, HistoryArchiveCatalog, HistoryArchiveCatalogHandoff,
+    HistoryArchiveEncodedArtifactIntent, HistoryArchiveExecutionOwner,
+    HistoryArchiveExecutionPermit, HistoryArchiveLiveHandoff, HistoryArchivePublicationClaim,
+    HistoryArchivePublicationManifest, HistoryArchivePublicationRequest, HistoryArchiveStorage,
+    HistoryLifecycleStorage, StorageError,
 };
 use tokio::sync::oneshot;
 
@@ -77,6 +80,66 @@ impl SealedFilesystemHistory<'_> {
     }
     pub fn artifact(&self) -> &VerifiedArtifact {
         &self.artifact
+    }
+}
+
+impl super::HistoryArchiveReaders {
+    /// Publish one selected version using the registered filesystem and the task's
+    /// original execution. The task supplies its retained attempt identity on every retry.
+    pub async fn publish_selected(
+        &self,
+        storage: &StorageHandle,
+        task: &HistoryWarmArchiveTask,
+        run: TaskIdentity,
+    ) -> Result<HistoryArchiveCatalog, ApiError> {
+        let location = task.location();
+        let (destination, store) = self.filesystem.as_ref().ok_or_else(|| {
+            ApiError::ServiceUnavailable(
+                "Selected history archive filesystem is unavailable".into(),
+            )
+        })?;
+        if location.destination() != *destination {
+            return Err(ApiError::Conflict(
+                "History movement requires its selected destination".into(),
+            ));
+        }
+        let current = storage.current_execution_scope();
+        if current.task_lease().is_none() {
+            return Err(ApiError::Conflict(
+                "History movement requires a leased worker".into(),
+            ));
+        }
+        let owner = storage.admit_history_archive_execution().await?;
+        let permit = owner.permit();
+        let capture = storage
+            .run_in_scope(permit.execution_scope().clone(), async {
+                let resource = task.sample().target().resource();
+                let catalog = storage.history_archive_catalog(resource, permit).await?;
+                let request = HistoryArchiveCaptureRequest::for_warm_movement(
+                    task,
+                    run,
+                    catalog.generation(),
+                    permit,
+                )?;
+                storage.capture_history_archive(request, permit).await
+            })
+            .await;
+        let capture = match capture {
+            Ok(capture) => capture,
+            Err(error) => {
+                // Only synchronous adapter transactions ran above. No provider work
+                // was issued, and the capture future has returned.
+                let drained = owner
+                    .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))
+                    .await?;
+                storage.settle_history_producer(drained.producer()).await?;
+                storage
+                    .settle_history_publication(drained.into_publication())
+                    .await?;
+                return Err(error.into());
+            }
+        };
+        ClaimedFilesystemHistory::transfer(storage, store, owner, capture, location.clone()).await
     }
 }
 

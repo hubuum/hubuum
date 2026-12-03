@@ -157,6 +157,13 @@ pub async fn claim_next_task(
                 .iter()
                 .map(StorageTaskKind::as_str)
                 .collect();
+            // Older workers leave this unset. Each poll advertises the destination
+            // opened by this process, including an empty value for hot-only workers.
+            if request.kinds().contains(StorageTaskKind::HistoryExpiry) {
+                diesel::sql_query("SELECT set_config('hubuum.history_warm_archive_destination',$1,true)")
+                    .bind::<Text,_>(request.warm_archive_destination().map(String::from).unwrap_or_default())
+                    .execute(connection).await?;
+            }
             let claim_token = Uuid::new_v4();
             // The materialized candidate runs once. Its lock, scheduler turn,
             // task lease and worker binding commit with the lifecycle event.
@@ -182,7 +189,7 @@ pub async fn claim_next_task(
                 // Reader validation shares the claim transaction. Corrupt or
                 // unsupported continuation cannot become a failed task whose
                 // terminal cleanup would discard the original checkpoint.
-                super::history_expiry_task::checkpoint_for(connection, &row).await?;
+                super::history_expiry_task::validated_task_checkpoint(connection, &row).await?;
             }
             append_task_lifecycle_event(
                 connection,

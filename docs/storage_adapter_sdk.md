@@ -314,6 +314,15 @@ Reintroduced copies preserve that receipt and its original clock. Recheck policy
 holds, intervals and dependencies; never widen removal to a derived version.
 Exposure release must reject incomplete receipts or remaining excluded copies.
 
+**Breaking warm archive admission capability.** Implement
+`HistoryLifecycleStorage::submit_history_warm_archive_task`. Validate the
+original OnlineV1 publication and application permit, then recheck the exact
+closed version, current policy, holds, dependencies and initiator. Serialize
+manual and scheduled admission against the same task capacity and active
+version. Return the original compatible task on a retry. Its immutable attempt
+and initiator must survive coalescing. A worker may claim the task only when its
+registered filesystem destination matches the stored assignment.
+
 **Breaking shared admission capability:** implement
 `HistoryLifecycleStorage::submit_history_expiry_task` atomically under the history
 control and task-capacity locks. Preserve one active task per exact stable

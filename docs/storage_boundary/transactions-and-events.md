@@ -791,6 +791,12 @@ copy. Replay preserves original receipts and canonical audit identities. A new
 application image cannot resume the old task. Release independently verifies
 complete first receipts and absence of every excluded exact or derived copy.
 
+`submit_history_warm_archive_task` retains the caller's publication and locks
+task capacity before the active version owner. It validates native eligibility
+and the original initiator before returning an existing task. A new assignment
+and its queued event commit together. The initial transaction issues no
+filesystem operations.
+
 `HistoryLifecycleStorage::submit_history_expiry_task` takes trusted typed service
 input, never a serialized permission grant. Acquire history authority, task
 capacity, then the existing task row in that order. Serialize both manual and

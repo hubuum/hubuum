@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::artifacts::DestinationId;
 use crate::{StorageTaskKind, StorageTaskLeaseDuration, StorageValidationError};
 
 /// One execution slot, unique for the lifetime of a worker loop. Reuse this
@@ -83,6 +84,7 @@ pub struct StorageTaskClaimRequest {
     worker: TaskWorkerId,
     kinds: TaskWorkerKinds,
     lease_duration: StorageTaskLeaseDuration,
+    warm_archive_destination: Option<DestinationId>,
 }
 
 impl StorageTaskClaimRequest {
@@ -92,6 +94,7 @@ impl StorageTaskClaimRequest {
             worker,
             kinds: TaskWorkerKinds::ALL,
             lease_duration,
+            warm_archive_destination: None,
         }
     }
 
@@ -99,6 +102,20 @@ impl StorageTaskClaimRequest {
     pub const fn with_kinds(mut self, kinds: TaskWorkerKinds) -> Self {
         self.kinds = kinds;
         self
+    }
+
+    /// A worker can only publish to the registered destination it actually opened.
+    #[must_use]
+    pub const fn with_warm_archive_destination(
+        mut self,
+        destination: Option<DestinationId>,
+    ) -> Self {
+        self.warm_archive_destination = destination;
+        self
+    }
+
+    pub const fn warm_archive_destination(self) -> Option<DestinationId> {
+        self.warm_archive_destination
     }
 
     #[must_use]

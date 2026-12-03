@@ -10,7 +10,8 @@ use hubuum_storage_core::{
     HistoryExpiryTaskAuthorization, HistoryExpiryTaskCheckpoint, HistoryExpiryTaskPayload,
     HistoryExpiryTaskRequest, HistoryExpiryTaskSubmission, HistoryExposureProtection,
     HistoryLifecycleScan, HistoryLifecycleStorage, HistoryPolicyBinding, HistoryPolicyReference,
-    LogicalIdentityStorage, StorageIdentitySubject, StorageIdentityTarget,
+    HistoryWarmArchiveBinding, HistoryWarmArchiveSubmission, HistoryWarmArchiveTask,
+    LogicalIdentityStorage, StorageIdentitySubject, StorageIdentityTarget, StorageRecordIdentity,
     StorageTaskCompletionPayload, StorageTaskWaitRequest, TaskExecutionStorage,
 };
 use hubuum_task_core::TaskExecutionContext;
@@ -47,6 +48,33 @@ pub(crate) async fn submit_manual(
         principal,
     );
     Ok(storage.submit_history_expiry_task(request).await?)
+}
+
+pub(crate) async fn submit_manual_archive(
+    context: &AppContext,
+    admin: &AdminAccess,
+    target: StorageRecordIdentity,
+) -> Result<HistoryExpiryTaskAdmission, ApiError> {
+    let storage = storage_handle(context);
+    crate::tasks::history::run(&storage, async {
+        let principal = super::history_policy::principal(context, admin).await?;
+        let destination = context
+            .history_archive_readers()
+            .filesystem_destination()
+            .ok_or_else(|| {
+                ApiError::ServiceUnavailable(
+                    "A registered warm archive destination is required".into(),
+                )
+            })?;
+        let request = HistoryWarmArchiveSubmission::manual(
+            target,
+            destination,
+            PrincipalId::new(admin.user.id)?,
+            principal,
+        );
+        Ok(storage.submit_history_warm_archive_task(request).await?)
+    })
+    .await
 }
 
 /// Bounded round-robin admission over retained expiry policy roots. A newer
@@ -132,12 +160,15 @@ pub(crate) async fn execute(
     task: &ClaimedTask,
 ) -> Result<TaskStatus, ApiError> {
     let storage = storage_handle(context);
-    let payload = HistoryExpiryTaskPayload::decode(
-        task.request_payload
-            .as_ref()
-            .ok_or_else(|| ApiError::BadRequest("History expiry task payload is absent".into()))?,
-    )
-    .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+    let input = task
+        .request_payload
+        .as_ref()
+        .ok_or_else(|| ApiError::BadRequest("History lifecycle task payload is absent".into()))?;
+    if let Some(work) = HistoryWarmArchiveTask::decode(input)? {
+        return execute_warm(context, task, &work).await;
+    }
+    let payload = HistoryExpiryTaskPayload::decode(input)
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let execution = crate::tasks::control::execution_context().ok_or_else(|| {
         ApiError::InternalServerError("History expiry requires admitted task execution".into())
     })?;
@@ -242,6 +273,55 @@ pub(crate) async fn execute(
     }
 }
 
+/// A verified publication enters a durable wait for source retirement. A later
+/// lease that sees this checkpoint must never create another artifact attempt.
+async fn execute_warm(
+    context: &AppContext,
+    task: &ClaimedTask,
+    work: &HistoryWarmArchiveTask,
+) -> Result<TaskStatus, ApiError> {
+    let storage = storage_handle(context);
+    crate::tasks::history::run(
+        &storage,
+        authorize_origin(context, task, work.origin(), true),
+    )
+    .await?;
+    let published = work.publication_checkpoint()?;
+    if let Some(current) = &task.checkpoint {
+        if current != &published {
+            return Err(ApiError::Conflict(
+                "Warm archive task has an unrelated checkpoint".into(),
+            ));
+        }
+    } else {
+        #[cfg(unix)]
+        context
+            .history_archive_readers()
+            .publish_selected(
+                &storage,
+                work,
+                task.identity.ok_or_else(|| {
+                    ApiError::Conflict("Warm archive task identity is unresolved".into())
+                })?,
+            )
+            .await?;
+        #[cfg(not(unix))]
+        return Err(ApiError::ServiceUnavailable(
+            "Warm archive publication requires a registered Unix filesystem".into(),
+        ));
+    }
+    crate::tasks::history::retry_control(&storage, || async {
+        storage
+            .wait_task(StorageTaskWaitRequest::new(
+                task.lease().clone(),
+                published.clone(),
+            ))
+            .await?;
+        Ok(TaskStatus::Waiting)
+    })
+    .await
+}
+
 /// Membership is immutable and independently protected before the first copy.
 /// Native steps still check current policy, holds, dependencies and ownership.
 /// A transient adapter request triggers fresh receipt protection: the native
@@ -292,12 +372,21 @@ async fn authorize_selection(
     task: &ClaimedTask,
     payload: &HistoryExpiryTaskPayload,
 ) -> Result<HistoryExpiryTaskAuthorization, ApiError> {
+    authorize_origin(context, task, payload.origin(), false).await
+}
+
+async fn authorize_origin(
+    context: &AppContext,
+    task: &ClaimedTask,
+    origin: &HistoryExpiryOrigin,
+    warm: bool,
+) -> Result<HistoryExpiryTaskAuthorization, ApiError> {
     if task.submitted_token_scoped {
         return Err(ApiError::Forbidden(
             "History expiry requires unscoped authority".into(),
         ));
     }
-    match payload.origin() {
+    match origin {
         HistoryExpiryOrigin::Manual {
             principal: original,
         } => {
@@ -336,10 +425,18 @@ async fn authorize_selection(
                 .any(|record| {
                     HistoryPolicyReference::from(record) == *root
                         && Some(record.principal()) == *initiator
-                        && matches!(
-                            record.proposal().binding(),
-                            HistoryPolicyBinding::Expire { .. }
-                        )
+                        && if warm {
+                            task.submitted_by.is_none()
+                                && matches!(
+                                    record.proposal().warm_archive(),
+                                    Some(HistoryWarmArchiveBinding::Archive { .. })
+                                )
+                        } else {
+                            matches!(
+                                record.proposal().binding(),
+                                HistoryPolicyBinding::Expire { .. }
+                            )
+                        }
                 })
             {
                 return Err(ApiError::Forbidden(

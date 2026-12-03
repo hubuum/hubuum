@@ -43,7 +43,7 @@ use uuid::Uuid;
 
 use super::access::authorize_history_snapshot;
 use super::segments::{RetainedHistorySegment, SegmentScope};
-use crate::config::artifacts::HistoryArchiveFilesystem;
+use crate::config::artifacts::{HistoryArchiveFilesystem, RegisteredHistoryStore};
 use crate::errors::ApiError;
 use crate::models::{HistoryAuthorizationSnapshot, Permissions, TokenScope};
 use crate::permissions::{AppContext, ResourceRef};
@@ -134,7 +134,7 @@ pub async fn reconcile_archive_retrieval(
 #[derive(Clone)]
 pub struct HistoryArchiveReaders {
     primary: Arc<dyn ArtifactStore>,
-    filesystem: Option<(DestinationId, Arc<dyn ArtifactStore>)>,
+    filesystem: Option<(DestinationId, Arc<RegisteredHistoryStore>)>,
 }
 
 impl HistoryArchiveReaders {

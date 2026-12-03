@@ -1,7 +1,7 @@
 use actix_web::{Responder, error::JsonPayloadError, get, http::StatusCode, post, put, web};
 use hubuum_storage_core::{
-    HistoryPolicyPreview, HistoryPolicyRecord, HistoryPolicyReference, HistoryPolicyRevision,
-    HistoryRetentionHold, HistorySizeAccounting,
+    HistoryExpiryTaskAdmission, HistoryPolicyPreview, HistoryPolicyRecord, HistoryPolicyReference,
+    HistoryPolicyRevision, HistoryRetentionHold, HistorySizeAccounting, StorageRecordIdentity,
 };
 
 use crate::api::response::ApiErrorResponse;
@@ -77,6 +77,33 @@ pub async fn run(
     let admission =
         crate::services::deletion_recovery::history_expiry::submit_manual(&context, &admin, scan)
             .await?;
+    task_response(admission)
+}
+
+#[utoipa::path(post, path = "/api/v1/admin/history-lifecycle/archive-runs", tag = "admin", security(("bearer_auth" = [])), request_body = StorageRecordIdentity, responses(
+    (status = 202, description = "Archive task created for the exact closed collection version and its current warm policy", body = crate::models::TaskResponse),
+    (status = 200, description = "Existing active archive task retains its original initiator and destination", body = crate::models::TaskResponse),
+    (status = 403, description = "Unscoped human administrator required", body = ApiErrorResponse),
+    (status = 409, description = "The source is unavailable, already archived or ineligible under current policy", body = ApiErrorResponse),
+    (status = 429, description = "Task capacity exhausted", body = ApiErrorResponse),
+    (status = 503, description = "A qualified runtime and registered destination are required", body = ApiErrorResponse)
+))]
+#[post("/archive-runs")]
+pub async fn archive_run(
+    context: AppContext,
+    admin: AdminAccess,
+    request: web::Json<StorageRecordIdentity>,
+) -> Result<impl Responder, ApiError> {
+    let admission = crate::services::deletion_recovery::history_expiry::submit_manual_archive(
+        &context,
+        &admin,
+        request.into_inner(),
+    )
+    .await?;
+    task_response(admission)
+}
+
+fn task_response(admission: HistoryExpiryTaskAdmission) -> Result<impl Responder, ApiError> {
     let status = if admission.created() {
         StatusCode::ACCEPTED
     } else {
@@ -188,6 +215,7 @@ pub fn config(config: &mut web::ServiceConfig) {
         .service(inspect)
         .service(accounting)
         .service(run)
+        .service(archive_run)
         .service(preview)
         .service(apply)
         .service(create_hold)

@@ -19,6 +19,23 @@ pub struct HistoryWarmArchiveSample {
 }
 
 impl HistoryWarmArchiveSample {
+    pub(crate) fn validate_selection(
+        &self,
+        selected_at: DateTime<Utc>,
+    ) -> Result<(), StorageValidationError> {
+        let key = self.policy.key();
+        self.trigger.validate()?;
+        if self.policy.revision().value() == 0
+            || key.family() != StorageIdentityHistoryKind::Collection
+            || !HistoryScopeAttribution::new(self.target.resource(), None).matches(key.scope())
+            || self.closed_at > selected_at
+            || due_without_size(&self.trigger, self.closed_at, selected_at)? != Some(true)
+        {
+            return Err(invalid("Invalid warm archive policy selection"));
+        }
+        Ok(())
+    }
+
     pub const fn target(&self) -> StorageRecordIdentity {
         self.target
     }
