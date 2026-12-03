@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- The filesystem artifact adapter supports resumable retirement of an exact
+  published object. **Breaking for mixed-version filesystem roots.** Upgrade
+  every process sharing the root before enabling retirement. Its format-3
+  tombstones preserve the original publication identity across restarts.
+
 - Administrators can review collection movement to a registered filesystem
   archive separately from final expiry. Inspection and policy previews report
   the exact matching versions, their closure times and policy revisions, and

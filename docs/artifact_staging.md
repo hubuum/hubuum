@@ -371,6 +371,24 @@ Recovery ordering is part of the format contract:
    A zero cleanup count may represent metadata-only progress; only actual block
    removals contribute to its return value.
 
+The filesystem adapter can retire a published object under a separate retirement
+operation. Its caller must first protect the retirement decision, withdraw
+all catalog references that need the bytes and drain their readers. The
+adapter checks the original root-bound owner, all four object identities and
+the published manifest digest. It records the operation ID and digest in a
+format-3 `Retiring` state before unlinking any blocks. Each call checks and
+removes at most 16 blocks. Recovery resumes with the same operation ID and
+owner. Once all blocks and the manifest are gone, the adapter syncs a
+`Retired` tombstone. Every receipt, including a retry, requires both original
+identity reservations and a fresh check that only the state file remains.
+Reappearing bytes keep the obligation open. Ordinary cancellation and garbage
+collection leave both retirement states to the retirement operation.
+
+Upgrade every process sharing a filesystem root before its first retirement.
+Earlier readers reject format-3 states during recovery or garbage collection.
+The provider receipt covers that one filesystem object. The erasure service
+must separately account for backups, replicas, other locations and the catalog.
+
 For recoverable owned staging, persist the v2 intent returned by
 `FilesystemArtifactStore::bind_intent` before calling `create_owned`. It binds
 the root device and inode and a SHA-256 commitment to an HMAC-SHA-256 response

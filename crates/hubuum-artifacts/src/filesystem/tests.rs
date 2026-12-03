@@ -1847,3 +1847,391 @@ async fn published_readback_requires_the_original_complete_stream(
         assert_eq!(drain(&fixture.store, &reference).await, b"abcdefgh");
     }
 }
+
+async fn retirement_fixture(
+    blocks: u32,
+) -> (
+    Fixture,
+    ArtifactCreationIntent,
+    OwnedArtifact,
+    VerifiedArtifact,
+) {
+    let fixture = Fixture::new().await;
+    let limits = ArtifactLimits::builder()
+        .block_bytes(4)
+        .blocks(blocks.max(1))
+        .artifact_bytes(u64::from(blocks.max(1)) * 4)
+        .build()
+        .unwrap();
+    let intent =
+        ArtifactCreationIntent::new(fixture.identity(), limits, [1; 16], [2; 16], [3; 32]).unwrap();
+    let intent = fixture.store.bind_intent(intent).await.unwrap();
+    let owner = owned_receipt(fixture.store.create_owned(&intent).await.unwrap());
+    let session = owner.session(&fixture.store);
+    let mut writer = ArtifactWriter::new(&session, intent.identity().clone(), limits)
+        .await
+        .unwrap();
+    for _ in 0..blocks {
+        writer.write(b"abcd").await.unwrap();
+    }
+    let manifest = writer.seal().await.unwrap();
+    let verified = verify(&fixture.store, &manifest).await.unwrap();
+    fixture
+        .store
+        .publish_owned(&owner, &verified)
+        .await
+        .unwrap();
+    (fixture, intent, owner, verified)
+}
+
+#[tokio::test]
+async fn published_retirement_resumes_the_original_operation_and_drains_bounded_blocks() {
+    let (fixture, intent, owner, verified) = retirement_fixture(17).await;
+    let reference = verified.reference();
+    let op = [7; 16];
+    let sentinel_manifest = fixture.sealed(b"live").await;
+    let sentinel = verify_and_publish(&fixture.store, &sentinel_manifest)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .retire_published_step(&owner, &reference, op)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let directory = fixture.directory(intent.identity());
+    assert!(!directory.join(block_key(15)).exists());
+    assert!(directory.join(block_key(16)).exists());
+
+    let reopened = fixture.reopen().await;
+    let OwnedArtifactResolution::Established {
+        artifact,
+        phase: OwnedArtifactPhase::Fenced,
+    } = reopened.resolve_owned(&intent).await.unwrap()
+    else {
+        panic!("retiring producer must remain fenced");
+    };
+    assert!(
+        reopened
+            .retire_published_step(&artifact, &reference, [8; 16])
+            .await
+            .is_err()
+    );
+    assert!(directory.join(block_key(16)).exists());
+    assert!(reopened.block(intent.identity(), 16).await.is_err());
+    assert!(reopened.publish_owned(&artifact, &verified).await.is_err());
+    assert!(reopened.abort_owned(&artifact).await.is_err());
+    assert!(reopened.discard_owned_step(&intent).await.is_err());
+    assert_eq!(reopened.cleanup().await.unwrap(), 0);
+    assert!(directory.join(block_key(16)).exists());
+
+    let proof = reopened
+        .retire_published_step(&artifact, &reference, op)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(proof.reference(), &reference);
+    assert_eq!(proof.operation(), &op);
+    assert_eq!(
+        proof.intent_digest(),
+        &<[u8; 32]>::from(Sha256::digest(intent.encode().unwrap()))
+    );
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+    assert!(directory.join("state").is_file());
+    let retry = fixture.reopen().await;
+    assert!(
+        retry
+            .retire_published_step(&artifact, &reference, op)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(retry.discard_owned_step(&intent).await.is_err());
+    assert_eq!(drain(&retry, &sentinel).await, b"live");
+}
+
+#[rstest]
+#[case::empty(0)]
+#[case::single(1)]
+#[case::full_batch(16)]
+#[tokio::test]
+async fn published_retirement_finishes_only_after_removing_the_manifest(#[case] blocks: u32) {
+    let (fixture, intent, owner, proof) = retirement_fixture(blocks).await;
+    let reference = proof.reference();
+    assert!(
+        fixture
+            .store
+            .retire_published_step(&owner, &reference, [8; 16])
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let directory = fixture.directory(intent.identity());
+    assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
+    assert!(fixture.store.published_manifest(&reference).await.is_err());
+}
+
+#[rstest]
+#[case::different_manifest(true, false)]
+#[case::empty_operation(false, true)]
+#[case::other_owner(false, false)]
+#[tokio::test]
+async fn published_retirement_rejects_mismatches_before_fencing_the_source(
+    #[case] wrong_digest: bool,
+    #[case] empty_op: bool,
+) {
+    let (fixture, intent, owner, proof) = retirement_fixture(1).await;
+    let other = fixture
+        .store
+        .bind_intent(owned_intent(fixture.identity(), 2))
+        .await
+        .unwrap();
+    let other_owner = owned_receipt(fixture.store.create_owned(&other).await.unwrap());
+    let original = proof.reference();
+    let expected = if wrong_digest {
+        ArtifactReference::from_catalog(intent.identity().clone(), [0; 32])
+    } else {
+        original.clone()
+    };
+    let selected_owner = if wrong_digest || empty_op {
+        &owner
+    } else {
+        &other_owner
+    };
+    assert!(
+        fixture
+            .store
+            .retire_published_step(
+                selected_owner,
+                &expected,
+                if empty_op { [0; 16] } else { [1; 16] }
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(drain(&fixture.reopen().await, &original).await, b"abcd");
+}
+
+#[rstest]
+#[case::fence_file(1)]
+#[case::fence_directory(2)]
+#[case::removed_block_directory(3)]
+#[case::cursor_file(4)]
+#[case::cursor_directory(5)]
+#[case::manifest_directory(6)]
+#[case::tombstone_file(7)]
+#[case::tombstone_directory(8)]
+#[case::receipt_directory(9)]
+#[tokio::test]
+async fn published_retirement_recovers_interrupted_syncs(#[case] sync: isize) {
+    let (fixture, _, owner, proof) = retirement_fixture(1).await;
+    let reference = proof.reference();
+    fixture.store.fail_sync.store(sync, Ordering::SeqCst);
+    assert!(
+        fixture
+            .store
+            .retire_published_step(&owner, &reference, [2; 16])
+            .await
+            .is_err()
+    );
+    let recovered = fixture.reopen().await;
+    let receipt = recovered
+        .retire_published_step(&owner, &reference, [2; 16])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.reference(), &reference);
+    assert_eq!(
+        std::fs::read_dir(fixture.directory(reference.identity()))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[rstest]
+#[case::foreign_bytes(false)]
+#[case::changed_block(true)]
+#[tokio::test]
+async fn published_retirement_preserves_unrecognized_content_and_withholds_receipt(
+    #[case] tamper_block: bool,
+) {
+    let (fixture, intent, owner, proof) = retirement_fixture(1).await;
+    let name = if tamper_block {
+        block_key(0)
+    } else {
+        "unexpected".into()
+    };
+    let path = fixture.directory(intent.identity()).join(name);
+    std::fs::write(&path, b"oops").unwrap();
+    assert!(
+        fixture
+            .store
+            .retire_published_step(&owner, &proof.reference(), [1; 16])
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"oops");
+}
+
+#[tokio::test]
+async fn published_retirement_rechecks_physical_absence_after_a_receipt() {
+    let (fixture, intent, owner, proof) = retirement_fixture(1).await;
+    let reference = proof.reference();
+    assert!(
+        fixture
+            .store
+            .retire_published_step(&owner, &reference, [1; 16])
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let path = fixture.directory(intent.identity()).join(block_key(0));
+    std::fs::write(&path, b"restored").unwrap();
+    assert!(
+        fixture
+            .reopen()
+            .await
+            .retire_published_step(&owner, &reference, [1; 16])
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"restored");
+}
+
+#[tokio::test]
+async fn concurrent_published_retirements_bind_only_the_first_operation() {
+    let (fixture, _, owner, proof) = retirement_fixture(17).await;
+    let reference = proof.reference();
+    let second = fixture.reopen().await;
+    let (left, right) = tokio::join!(
+        fixture
+            .store
+            .retire_published_step(&owner, &reference, [5; 16]),
+        second.retire_published_step(&owner, &reference, [6; 16]),
+    );
+    let op = match (left, right) {
+        (Ok(None), Err(ArtifactError::Conflict(_))) => [5; 16],
+        (Err(ArtifactError::Conflict(_)), Ok(None)) => [6; 16],
+        _ => panic!("one operation must fence the published source"),
+    };
+    assert!(
+        second
+            .retire_published_step(&owner, &reference, op)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[rstest]
+#[case::attempt("attempts")]
+#[case::object_version("versions")]
+#[tokio::test]
+async fn published_retirement_requires_both_original_reservations(#[case] kind: &str) {
+    let (fixture, intent, owner, verified) = retirement_fixture(1).await;
+    let id = intent.identity();
+    let name = if kind == "attempts" {
+        key(id.attempt().as_bytes())
+    } else {
+        key(id.version().as_bytes())
+    };
+    std::fs::remove_file(fixture.root.path().join(kind).join(name)).unwrap();
+    assert!(
+        fixture
+            .store
+            .retire_published_step(&owner, &verified.reference(), [1; 16])
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        std::fs::read(fixture.directory(id).join(block_key(0))).unwrap(),
+        b"abcd"
+    );
+}
+
+#[tokio::test]
+async fn published_retirement_requires_the_bound_filesystem_issuer() {
+    let fixture = Fixture::new().await;
+    let (intent, owner, manifest) = owned_sealed(&fixture).await;
+    let verified = verify(&fixture.store, &manifest).await.unwrap();
+    let reference = fixture
+        .store
+        .publish_owned(&owner, &verified)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .retire_published_step(&owner, &reference, [1; 16])
+            .await
+            .is_err()
+    );
+    assert_eq!(drain(&fixture.store, &reference).await, b"abcd");
+    assert!(
+        fixture
+            .directory(intent.identity())
+            .join("manifest")
+            .is_file()
+    );
+}
+
+#[tokio::test]
+async fn published_retirement_preserves_the_uncommitted_source() {
+    let fixture = Fixture::new().await;
+    let intent = fixture
+        .store
+        .bind_intent(owned_intent(fixture.identity(), 1))
+        .await
+        .unwrap();
+    let owner = owned_receipt(fixture.store.create_owned(&intent).await.unwrap());
+    let session = owner.session(&fixture.store);
+    let mut writer = ArtifactWriter::new(&session, intent.identity().clone(), intent.limits())
+        .await
+        .unwrap();
+    writer.write(b"live").await.unwrap();
+    let manifest = writer.seal().await.unwrap();
+    let proof = verify(&fixture.store, &manifest).await.unwrap();
+    assert!(
+        fixture
+            .store
+            .retire_published_step(&owner, &proof.reference(), [2; 16])
+            .await
+            .is_err()
+    );
+    let reference = fixture.store.publish_owned(&owner, &proof).await.unwrap();
+    assert_eq!(drain(&fixture.store, &reference).await, b"live");
+}
+
+#[tokio::test]
+async fn original_retirement_can_be_reapplied_after_restoring_an_older_published_image() {
+    let (fixture, intent, owner, verified) = retirement_fixture(1).await;
+    let directory = fixture.directory(intent.identity());
+    let original = ["state".to_owned(), "manifest".to_owned(), block_key(0)]
+        .map(|name| (name.clone(), std::fs::read(directory.join(name)).unwrap()));
+    let reference = verified.reference();
+    let first = fixture
+        .store
+        .retire_published_step(&owner, &reference, [3; 16])
+        .await
+        .unwrap()
+        .unwrap();
+    for (name, bytes) in original {
+        let path = directory.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let reopened = fixture.reopen().await;
+    assert_eq!(drain(&reopened, &reference).await, b"abcd");
+    let repeated = reopened
+        .retire_published_step(&owner, &reference, [3; 16])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.intent_digest(), repeated.intent_digest());
+    assert_eq!(first.reference(), repeated.reference());
+    assert_eq!(first.operation(), repeated.operation());
+    assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
+}
