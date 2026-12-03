@@ -55,6 +55,8 @@ struct ArchiveSegmentStatus {
     block_reason: Option<ArchiveSegmentRetirementBlocker>,
     selected_frames: usize,
     surviving_frames_at_review: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prior_removal: Option<hubuum_storage_core::PriorArchiveRemoval>,
     creation_intent_verified_at_handoff: bool,
 }
 
@@ -111,7 +113,10 @@ pub(crate) async fn withdraw_archive_catalogs(
             &options.review,
             options.max_read_bytes,
             options.filesystem.as_ref(),
-            Some(options.intent),
+            status::ArchiveReviewAuthority {
+                protected: session.checkpoint().state(),
+                intent: Some(options.intent),
+            },
         )
         .await?;
         storage
@@ -178,15 +183,24 @@ pub(crate) async fn withdraw_archive_catalogs(
     let archive_segments: Vec<_> = decision
         .copies()
         .iter()
-        .map(|(&copy, source)| ArchiveSegmentStatus {
-            copy,
-            state: physical
-                .effective_copy_state(copy)
-                .expect("protected source has a copy state"),
-            block_reason: physical.archive_retirement_blocker(copy),
-            selected_frames: source.versions().len(),
-            surviving_frames_at_review: source.surviving_frames(),
-            creation_intent_verified_at_handoff: source.creation_intent_digest().is_some(),
+        .map(|(&copy, source)| {
+            let (selected_frames, surviving_frames_at_review) = if source.prior_removal().is_some()
+            {
+                (0, 0)
+            } else {
+                (source.versions().len(), source.surviving_frames())
+            };
+            ArchiveSegmentStatus {
+                copy,
+                state: physical
+                    .effective_copy_state(copy)
+                    .expect("protected source has a copy state"),
+                block_reason: physical.archive_retirement_blocker(copy),
+                selected_frames,
+                surviving_frames_at_review,
+                prior_removal: source.prior_removal(),
+                creation_intent_verified_at_handoff: source.creation_intent_digest().is_some(),
+            }
         })
         .collect();
     let count = |state| archive_segments.iter().filter(|s| s.state == state).count();
@@ -230,7 +244,18 @@ async fn retire_copy(
         .get(&copy)
         .ok_or_else(|| ApiError::Conflict("Unknown physical archive copy".into()))?;
     let reference = source.location().clone();
-    let (owner, survivors) = if source.survivor_attempt().is_some() {
+    let superseded =
+        survivors::verify_retired_survivors(filesystem, expected, intent, copy).await?;
+    let prior = source.prior_removal();
+    let (owner, survivors) = if let Some(prior) = prior {
+        (prior.resolve(expected)?.owner(), None)
+    } else if superseded.is_some() {
+        let owner = source
+            .creation_intent_digest()
+            .ok_or(ArchiveSegmentRetirementBlocker::PublicationOwnerUnverified)
+            .map_err(hubuum_storage_core::StorageError::from)?;
+        (owner, None)
+    } else if source.survivor_attempt().is_some() {
         let mut verified =
             publish_survivors(filesystem, expected, intent, copy, max_read_bytes).await?;
         let owner = source.creation_intent_digest();
@@ -283,16 +308,7 @@ async fn retire_copy(
             "The selected filesystem differs from the protected archive destination".into(),
         ));
     }
-    let operation = *copy.as_bytes();
-    let challenge = match expected.intents()[&intent].archive_retirement(copy) {
-        Some(record) => *record.commitment(),
-        None => provider
-            .retained_retirement_commitment(&reference, owner, operation)
-            .await
-            .map_err(|_| {
-                unavailable("Cannot authenticate the published source at its original issuer")
-            })?,
-    };
+    let operation = *prior.map_or(copy, |origin| origin.copy()).as_bytes();
     let checkpoint = DeletionCheckpointIdentity::new(session.checkpoint().identity().to_owned())
         .map_err(super::invalid_control)?;
     let withdrawal = ArchiveCatalogWithdrawal::new(
@@ -301,11 +317,37 @@ async fn retire_copy(
         checkpoint,
         storage.read_application_control().await?.fence(),
     )?;
-    let request = match survivors {
-        Some(receipt) => {
+    let request = if prior.is_some() {
+        let receipt = provider
+            .verify_retained_retirement(&reference, owner, operation)
+            .await
+            .map_err(|_| {
+                unavailable("Reapply the original archive removal before confirming this copy")
+            })?;
+        ArchiveSegmentRetirementRequest::with_prior_removal(withdrawal, copy, &receipt)?
+    } else {
+        let challenge = match expected.intents()[&intent].archive_retirement(copy) {
+            Some(record) => *record.commitment(),
+            None => provider
+                .retained_retirement_commitment(&reference, owner, operation)
+                .await
+                .map_err(|_| {
+                    unavailable("Cannot authenticate the published source at its original issuer")
+                })?,
+        };
+        if let Some(successors) = superseded {
+            ArchiveSegmentRetirementRequest::with_retired_survivors(
+                withdrawal,
+                copy,
+                challenge,
+                &successors.removals,
+                successors.retained.as_ref(),
+            )?
+        } else if let Some(receipt) = survivors {
             ArchiveSegmentRetirementRequest::with_survivors(withdrawal, copy, challenge, &receipt)?
+        } else {
+            ArchiveSegmentRetirementRequest::new(withdrawal, copy, challenge)?
         }
-        None => ArchiveSegmentRetirementRequest::new(withdrawal, copy, challenge)?,
     };
     let approved = match storage
         .authorize_archive_segment_retirement(request)
@@ -318,14 +360,19 @@ async fn retire_copy(
         ArchiveSegmentRetirementOutcome::Authorized(approved) => approved,
     };
     let session = publish_archive_state(storage, session, &approved).await?;
-    let receipt = provider
-        .retire_retained_step(&reference, owner, operation)
-        .await
-        .map_err(|_| {
-            unavailable(
-                "Physical archive retirement is unresolved at its original filesystem issuer",
-            )
-        })?;
+    let receipt = if prior.is_some() {
+        provider
+            .verify_retained_retirement(&reference, owner, operation)
+            .await
+            .map(Some)
+    } else {
+        provider
+            .retire_retained_step(&reference, owner, operation)
+            .await
+    }
+    .map_err(|_| {
+        unavailable("Physical archive retirement is unresolved at its original filesystem issuer")
+    })?;
     let Some(receipt) = receipt else {
         return Ok((session, step));
     };

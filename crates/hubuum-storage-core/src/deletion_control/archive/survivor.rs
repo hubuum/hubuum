@@ -47,6 +47,10 @@ impl ArchiveSurvivorAttempt {
         })
     }
 
+    pub(super) fn versions(&self) -> &BTreeSet<VersionIdentity> {
+        &self.versions
+    }
+
     pub fn contains_survivor(&self, version: VersionIdentity) -> bool {
         self.versions.contains(&version)
     }
@@ -162,10 +166,19 @@ impl DeletionControlState {
         erasure: Uuid,
     ) -> Result<ArchiveSurvivorRestrictions, StorageError> {
         self.archive_erasure(erasure)?;
+        Ok(self.survivor_restrictions_except(Some(erasure)))
+    }
+
+    /// Restrictions already in force before reserving a new producer.
+    pub fn prior_archive_survivor_restrictions(&self) -> ArchiveSurvivorRestrictions {
+        self.survivor_restrictions_except(None)
+    }
+
+    fn survivor_restrictions_except(&self, except: Option<Uuid>) -> ArchiveSurvivorRestrictions {
         let mut resources = BTreeSet::new();
         let mut versions = BTreeSet::new();
         for (id, intent) in self.intents() {
-            if *id == erasure {
+            if Some(*id) == except {
                 continue;
             }
             match intent.subject() {
@@ -180,10 +193,10 @@ impl DeletionControlState {
                 }
             }
         }
-        Ok(ArchiveSurvivorRestrictions {
+        ArchiveSurvivorRestrictions {
             resources,
             versions,
-        })
+        }
     }
 }
 

@@ -29,6 +29,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   and report how many still point at the old source. After readers drain,
   a further invocation can retire the original owned segment. Restored
   state requires fresh proof of the replacement and physical absence.
+  Later erasures can account for previously retired archive segments by
+  verifying physical absence at the original issuer. Upgrade recovery readers
+  before recording a decision that refers to a previous removal.
   Segments awaiting a survivor handoff or publication-owner evidence report
   as blocked. Offline retries reclaim expired source inputs for the selected
   copy in bounded batches before retiring its bytes. Other managed copies

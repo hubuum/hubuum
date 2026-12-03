@@ -8,13 +8,15 @@ use crate::services::archive::HistoryArchiveReaders;
 use crate::services::artifacts::error as artifact_error;
 use crate::storage::storage_handle;
 use hubuum_domain::ResourceIdentity;
-use hubuum_storage_core::HistoryArchiveRewriteInventory;
 use hubuum_storage_core::{
     ApplicationFence, ArchiveErasureInspection, ArchiveRewriteFingerprint,
     HISTORY_ARCHIVE_BATCH_BYTES, HISTORY_ARCHIVE_BATCH_ROWS, HistoryArchiveCatalog,
     HistoryArchiveCatalogGeneration, HistoryArchiveDescriptor, HistoryArchiveExecutionPermit,
     HistoryArchivePublicationBudget, HistoryArchiveRow, HistoryArchiveStorage,
     StorageBackupHistorySection,
+};
+use hubuum_storage_core::{
+    DeletionControlState, HistoryArchiveRewriteInventory, VerifiedPriorArchiveRemoval,
 };
 use serde::Serialize;
 
@@ -25,6 +27,7 @@ pub struct ObservedArchiveRewrite {
     catalogs: BTreeMap<ResourceIdentity, HistoryArchiveCatalogGeneration>,
     locations: Vec<ArtifactReference>,
     admitted: AdmittedRewriteSources,
+    prior_removals: Vec<VerifiedPriorArchiveRemoval>,
 }
 
 /// Result of one committed catalog handoff. A remaining member requires a fresh
@@ -49,6 +52,9 @@ impl SurvivorHandoffProgress {
 #[derive(Default, Serialize)]
 pub(crate) struct VerifiedArchiveSegments {
     whole_segments: usize,
+    verified_prior_removals: usize,
+    #[serde(skip)]
+    prior_removals: Vec<VerifiedPriorArchiveRemoval>,
     mixed_segments: usize,
     selected_frames: usize,
     surviving_frames: usize,
@@ -67,6 +73,9 @@ impl VerifiedArchiveSegments {
         let mut inspection = ArchiveErasureInspection::new(review, self.frames)?;
         for (source, attempt) in self.attempts {
             inspection = inspection.with_survivor_attempt(&source, attempt)?;
+        }
+        for removal in self.prior_removals {
+            inspection = inspection.with_prior_removal(removal)?;
         }
         Ok(inspection)
     }
@@ -93,10 +102,10 @@ impl ObservedArchiveRewrite {
     }
 
     pub(crate) async fn verify_contents(
-        &self,
+        self,
         readers: &HistoryArchiveReaders,
         budget: &mut ByteBudget,
-        erasure: Option<uuid::Uuid>,
+        erasure: Option<(uuid::Uuid, hubuum_storage_core::ArchiveSurvivorRestrictions)>,
     ) -> Result<VerifiedArchiveSegments, ApiError> {
         let mut verified = VerifiedArchiveSegments::default();
         // Each version takes at least a quoted UUID in a signed JSON checkpoint.
@@ -110,26 +119,43 @@ impl ObservedArchiveRewrite {
             let selection = self.for_source(&source).map_err(artifact_error)?;
             let selected = selection.source_versions.len();
             let survivors = source.entries.len() - selected;
-            let issuer = erasure
+            let mut issuer = erasure
+                .as_ref()
+                .map(|(id, _)| *id)
                 .zip(readers.filesystem_for_reference(reference))
                 .filter(|_| survivors > 0);
             let mut versions = BTreeSet::new();
-            if issuer.is_some() {
-                remaining = remaining.checked_sub(survivors).ok_or_else(|| {
-                    ApiError::PayloadTooLarge(
-                        "Survivor membership exceeds the protected checkpoint capacity".into(),
-                    )
-                })?;
-            }
             source
                 .visit_survivors(store.as_ref(), selection, budget, async |record, _| {
-                    if issuer.is_some() {
-                        versions.insert(record.interval.version);
+                    if let Some((_, restrictions)) = &erasure
+                        && issuer.is_some()
+                    {
+                        let member = StorageRecordIdentity::new(
+                            record.interval.resource,
+                            record.interval.version,
+                        );
+                        if restrictions.permits(member, &record.dependencies) {
+                            if versions.len() >= remaining {
+                                return Err(ArtifactError::Limit(
+                                    "Survivor membership exceeds the protected checkpoint capacity"
+                                        .into(),
+                                ));
+                            }
+                            versions.insert(member.version());
+                        } else {
+                            // An older decision already restricts this frame. A producer
+                            // promising the full survivor set can never publish safely.
+                            // Keep the physical source as an unresolved obligation.
+                            issuer = None;
+                        }
                     }
                     Ok(())
                 })
                 .await
                 .map_err(artifact_error)?;
+            if issuer.is_some() {
+                remaining -= versions.len();
+            }
             #[cfg(unix)]
             if let Some((intent, store)) = issuer {
                 use hubuum_artifacts::ArtifactCreationIntent;
@@ -169,6 +195,8 @@ impl ObservedArchiveRewrite {
             verified.surviving_frames += survivors;
         }
         verified.read_bytes = budget.used();
+        verified.verified_prior_removals = self.prior_removals.len();
+        verified.prior_removals = self.prior_removals;
         Ok(verified)
     }
 
@@ -341,7 +369,7 @@ impl SegmentRewriteSelection {
         let inventory = operator
             .history_archive_rewrite_inventory(&self.targets, fence)
             .await?;
-        self.admit_reviewed_inventory(inventory, readers, fence, expected, index_budget)
+        self.admit_reviewed_inventory(inventory, readers, fence, expected, index_budget, None)
             .await
     }
 
@@ -352,6 +380,7 @@ impl SegmentRewriteSelection {
         fence: ApplicationFence,
         expected: &ArchiveRewriteFingerprint,
         index_budget: &mut ByteBudget,
+        authority: Option<&DeletionControlState>,
     ) -> Result<ObservedArchiveRewrite, ApiError> {
         inventory.fingerprint().require_match(expected)?;
         let mut catalogs = BTreeMap::new();
@@ -388,7 +417,21 @@ impl SegmentRewriteSelection {
             }
         }
         let mut locations = Vec::with_capacity(physical.len());
+        let completed = authority
+            .map(DeletionControlState::completed_archive_removals)
+            .unwrap_or_default();
+        let mut prior_removals = Vec::new();
         for (location, targets) in physical.into_values() {
+            if let Some(previous) = completed.get(&location) {
+                let verified = verify_removed_source(readers, previous, &targets).await?;
+                // The inventory bounds all copies (including tombstones). Only
+                // extant frames require index and payload byte admission.
+                for target in targets {
+                    admission.unseen.remove(&target.version());
+                }
+                prior_removals.push(verified);
+                continue;
+            }
             let store = readers.for_reference(&location);
             let source = RetainedHistorySegment::open(store.as_ref(), &location, index_budget)
                 .await
@@ -402,7 +445,37 @@ impl SegmentRewriteSelection {
             fence,
             catalogs,
             locations,
+            prior_removals,
             admitted: admission.finish().map_err(artifact_error)?,
         })
     }
+}
+
+#[cfg(unix)]
+async fn verify_removed_source(
+    readers: &HistoryArchiveReaders,
+    previous: &hubuum_storage_core::CompletedArchiveRemoval<'_>,
+    targets: &[StorageRecordIdentity],
+) -> Result<VerifiedPriorArchiveRemoval, ApiError> {
+    let issuer = readers
+        .filesystem_for_reference(previous.location())
+        .ok_or_else(|| {
+            ApiError::Conflict(
+                "Select the original filesystem to verify the removed archive source".into(),
+            )
+        })?;
+    let receipt = issuer.verify_retained_retirement(previous.location(), previous.owner(), *previous.operation().as_bytes()).await
+        .map_err(|_| ApiError::Conflict("Cannot verify physical absence at the original issuer. Recover the earlier archive erasure before reviewing this selection".into()))?;
+    Ok(previous.verify(&receipt, targets)?)
+}
+
+#[cfg(not(unix))]
+async fn verify_removed_source(
+    _: &HistoryArchiveReaders,
+    _: &hubuum_storage_core::CompletedArchiveRemoval<'_>,
+    _: &[StorageRecordIdentity],
+) -> Result<VerifiedPriorArchiveRemoval, ApiError> {
+    Err(ApiError::Conflict(
+        "Verifying a retired filesystem archive requires Unix".into(),
+    ))
 }

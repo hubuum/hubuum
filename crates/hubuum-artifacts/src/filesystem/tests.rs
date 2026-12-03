@@ -1936,6 +1936,58 @@ async fn retained_retirement_recovers_the_published_owner_from_the_original_issu
 }
 
 #[tokio::test]
+async fn retirement_readback_requires_the_original_empty_tombstone_and_never_advances_cleanup() {
+    let (fixture, intent, owner, published) = retirement_fixture(17).await;
+    let reference = published.reference();
+    let digest = Sha256::digest(intent.encode().unwrap()).into();
+    let operation = [7; 16];
+    let store = &fixture.store;
+    let verify = || store.verify_retained_retirement(&reference, digest, operation);
+    assert!(verify().await.is_err());
+    assert!(store.published_manifest(&reference).await.is_ok());
+
+    assert!(
+        store
+            .retire_published_step(&owner, &reference, operation)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let directory = fixture.directory(intent.identity());
+    assert!(verify().await.is_err());
+    assert!(directory.join(block_key(16)).exists());
+
+    let removed = store
+        .retire_published_step(&owner, &reference, operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        verify().await.unwrap().issuer_response(),
+        removed.issuer_response()
+    );
+    assert!(
+        store
+            .verify_retained_retirement(&reference, digest, [8; 16])
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .verify_retained_retirement(&reference, [3; 32], operation)
+            .await
+            .is_err()
+    );
+
+    std::fs::write(directory.join(block_key(16)), b"restored").unwrap();
+    assert!(verify().await.is_err());
+    assert_eq!(
+        std::fs::read(directory.join(block_key(16))).unwrap(),
+        b"restored"
+    );
+}
+
+#[tokio::test]
 async fn published_retirement_resumes_the_original_operation_and_drains_bounded_blocks() {
     let (fixture, intent, owner, verified) = retirement_fixture(17).await;
     let reference = verified.reference();

@@ -1,4 +1,5 @@
 mod handoff;
+mod prior_removal;
 use super::*;
 use crate::artifacts::DestinationId;
 use crate::{HistoryArchiveCopyHistory, HistoryArchiveDescriptor, StorageErrorKind};

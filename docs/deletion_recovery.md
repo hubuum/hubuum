@@ -680,6 +680,21 @@ previous protected erasure. Retries after physical removal recheck the replaceme
 and the old issuer's removal receipt. A decision recorded without a replacement
 keeps its original scope after recovery.
 
+A later erasure can include a displaced segment already removed by an earlier
+decision. During review, the original filesystem must authenticate the same
+owner and operation, find its synced tombstone, and verify that the payload
+directory is empty. The review reports these as `verified_prior_removals`.
+The new decision keeps a separate copy obligation with the original
+`prior_removal.intent` and `prior_removal.copy`. Use
+`--retire-archive-segment` with the **new** copy ID to record its absence under
+the new decision. If a restore brings the old bytes back, reapply the original
+decision and retry. The later decision only reads the earlier tombstone.
+When replaying an older removal, a replacement may itself have been retired.
+Recovery verifies each later tombstone and the last surviving publication, if
+one remains. It can then remove restored source bytes without recreating
+erased history. A new decision leaves a mixed source blocked if its proposed
+replacement would publish a previously restricted version or dependency.
+
 The report counts pending and blocked segments separately. A mixed segment
 reports `survivor_handoff_required` before replacement publication.
 An owned source with a protected replacement reports `catalog_and_reader_check_required`

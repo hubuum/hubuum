@@ -102,3 +102,48 @@ fn verify_issuer(encoded_intent: &[u8], response: [u8; 32]) -> ArtifactResult<()
     }
     Ok(())
 }
+
+/// A fresh observation from the original root of a synced retirement tombstone
+/// and an empty payload directory. It describes only this managed object.
+pub struct ArtifactRetirementReceipt {
+    intent_digest: [u8; 32],
+    reference: ArtifactReference,
+    operation: [u8; 16],
+    issuer_response: [u8; 32],
+}
+
+impl ArtifactRetirementReceipt {
+    /// Trusted provider boundary. The issuer must authenticate both identity claims
+    /// and observe the matching durable tombstone and empty payload directory under its lock.
+    pub fn from_provider(
+        reference: ArtifactReference,
+        intent_digest: [u8; 32],
+        operation: [u8; 16],
+        issuer_response: [u8; 32],
+    ) -> Self {
+        Self {
+            reference,
+            intent_digest,
+            operation,
+            issuer_response,
+        }
+    }
+
+    /// Match against the original issuer-bound creation intent in protected storage.
+    pub const fn intent_digest(&self) -> &[u8; 32] {
+        &self.intent_digest
+    }
+
+    pub fn reference(&self) -> &ArtifactReference {
+        &self.reference
+    }
+
+    pub const fn operation(&self) -> &[u8; 16] {
+        &self.operation
+    }
+
+    /// Release to the trusted coordinator after fresh verification of physical absence.
+    pub const fn issuer_response(&self) -> &[u8; 32] {
+        &self.issuer_response
+    }
+}

@@ -301,6 +301,13 @@ impl TryFrom<ControlInput> for DeletionControlState {
                     "Invalid deletion intent generation or copy obligations",
                 ));
             }
+            if let DeletionSubject::ArchiveCatalog { decision } = intent.subject() {
+                decision.validate_prior_removals(
+                    &value.intents,
+                    intent.generation,
+                    &intent.archive_retirements,
+                )?;
+            }
             if let Some(audit) = &intent.audit
                 && (id.get_variant() != Variant::RFC4122
                     || id.get_version().is_none()
@@ -461,7 +468,20 @@ impl DeletionControlState {
             ));
         }
         let mut next = self.successor()?;
-        if matches!(&subject, DeletionSubject::ArchiveCatalog { .. }) {
+        if let DeletionSubject::ArchiveCatalog { decision } = &subject {
+            let removed = self.completed_archive_removals();
+            for source in decision.copies().values() {
+                if removed
+                    .get(source.location())
+                    .map(CompletedArchiveRemoval::origin)
+                    != source.prior_removal()
+                {
+                    return Err(invalid(
+                        "A prior removal needs fresh verification at the original archive issuer",
+                    ));
+                }
+            }
+            decision.validate_prior_removals(&self.intents, next.revision, &BTreeMap::new())?;
             next.format = next.format.max(4);
         }
         next.intents.insert(

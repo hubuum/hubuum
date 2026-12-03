@@ -23,7 +23,7 @@ use crate::{
 };
 
 mod retirement;
-pub use retirement::FilesystemRetirementReceipt;
+pub use hubuum_storage_core::artifacts::ArtifactRetirementReceipt as FilesystemRetirementReceipt;
 use retirement::RetirementKey;
 
 type Result<T> = std::result::Result<T, FilesystemError>;

@@ -62,6 +62,53 @@ impl VerifiedSurvivors {
     }
 }
 
+/// Fresh readback for a survivor publication subsequently consumed by other
+/// protected erasures. Only the final still-published successor can hold bytes.
+pub(super) struct RetiredSurvivorEvidence {
+    pub(super) removals: Vec<hubuum_storage_core::artifacts::ArtifactRetirementReceipt>,
+    pub(super) retained: Option<ArtifactPublicationReceipt>,
+}
+
+pub(super) async fn verify_retired_survivors(
+    filesystem: &HistoryArchiveFilesystem,
+    state: &DeletionControlState,
+    intent: Uuid,
+    copy: Uuid,
+) -> Result<Option<RetiredSurvivorEvidence>, ApiError> {
+    let Some(path) = state.retired_archive_survivors(intent, copy)? else {
+        return Ok(None);
+    };
+    let (_, store) = filesystem.open().await?;
+    let mut removals = Vec::with_capacity(path.removed().len());
+    for record in path.removed() {
+        let receipt = store
+            .verify_retained_retirement(
+                record.location(),
+                record.owner(),
+                *record.operation().as_bytes(),
+            )
+            .await
+            .map_err(|_| {
+                ApiError::Conflict(
+                    "Reapply the later archive retirement before replaying its predecessor".into(),
+                )
+            })?;
+        removals.push(receipt);
+    }
+    let retained = if let Some((attempt, reference)) = path.remaining() {
+        let producer = ArtifactCreationIntent::decode(attempt.encoded()).map_err(artifact_error)?;
+        Some(
+            store
+                .verify_owned_publication(&producer, reference)
+                .await
+                .map_err(artifact_error)?,
+        )
+    } else {
+        None
+    };
+    Ok(Some(RetiredSurvivorEvidence { removals, retained }))
+}
+
 pub(super) async fn publish_survivors(
     filesystem: &HistoryArchiveFilesystem,
     authority: &DeletionControlState,

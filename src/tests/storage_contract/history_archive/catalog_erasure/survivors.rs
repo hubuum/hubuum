@@ -12,7 +12,7 @@ use hubuum_budget::ByteLimit;
 pub(super) struct SurvivorFixture {
     root: ArchiveRoot,
     destination: Destination,
-    rows: [HistoryArchiveRow; 3],
+    rows: [HistoryArchiveRow; 4],
     original: ArtifactReference,
 }
 
@@ -22,6 +22,7 @@ impl SurvivorFixture {
         // The second review later reclaims these exact, short-lived query inputs.
         let ttl = TimeDelta::seconds(3);
         let rows = [
+            ctx.closed_with_capture_ttl(ttl).await,
             ctx.closed_with_capture_ttl(ttl).await,
             ctx.closed_with_capture_ttl(ttl).await,
             ctx.closed_with_capture_ttl(ttl).await,
@@ -157,7 +158,7 @@ impl SurvivorFixture {
 
         let first =
             serde_json::to_value(apply(Some(copy), original_fs.clone()).await.unwrap()).unwrap();
-        assert_eq!(first["retirement_step"]["verified_surviving_frames"], 2);
+        assert_eq!(first["retirement_step"]["verified_surviving_frames"], 3);
         assert_eq!(first["retirement_step"]["physical_absence_verified"], false);
         let OwnedArtifactResolution::Established {
             phase: OwnedArtifactPhase::Published(reference),
@@ -209,7 +210,7 @@ impl SurvivorFixture {
         let retry = serde_json::to_value(apply(Some(copy), original_fs).await.unwrap()).unwrap();
         assert_eq!(
             first["retirement_step"]["survivor_handoff"]["moved_descriptors"],
-            2
+            3
         );
         assert_eq!(
             first["retirement_step"]["survivor_handoff"]["remaining_descriptors"],
