@@ -252,6 +252,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- **Breaking for legacy TLS clients.** The OpenSSL HTTPS listener supports TLS 1.3 and hybrid key exchange
+  with compatible peers and OpenSSL builds. Its minimum TLS version is 1.2.
+  Upgrade clients that require TLS 1.0 or 1.1 before upgrading the server.
+
 - Update `pin-project-lite` to 0.2.19, which rejects incompatible macro options
   that could violate Rust's pinning guarantees.
   [Upstream release notes](https://github.com/taiki-e/pin-project-lite/releases/tag/v0.2.19)
