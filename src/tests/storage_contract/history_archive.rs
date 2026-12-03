@@ -108,7 +108,7 @@ struct TestContext {
     registration: Option<RuntimeRegistration>,
 }
 impl TestContext {
-    async fn run(storage: StorageHandle, test: impl for<'a> AsyncFnOnce(&'a mut Self)) {
+    async fn start(storage: StorageHandle) -> Self {
         // Exercise the finite operation-label contract even in focused runs,
         // independently of whether another test initialized global metrics.
         LazyLock::force(&ARCHIVE_METRICS);
@@ -169,7 +169,7 @@ impl TestContext {
             },
         });
         let context = AppContext::new(bound, policy);
-        let mut context = Self {
+        Self {
             storage,
             context,
             fixture,
@@ -181,27 +181,14 @@ impl TestContext {
             archive_permit,
             archive_work: Some(archive_work),
             registration: Some(registration),
-        };
+        }
+    }
+
+    async fn run(storage: StorageHandle, test: impl for<'a> AsyncFnOnce(&'a mut Self)) {
+        let mut context = Self::start(storage).await;
         let result = AssertUnwindSafe(test(&mut context)).catch_unwind().await;
         if result.is_ok() {
-            // Only this fixture's direct, fully awaited operations are covered.
-            // No HTTP/transport/serialization consumer is issued here. Service
-            // query owners are independent and are NOT retired by this cleanup.
-            let work = context.archive_work.take().unwrap();
-            let completed = work
-                .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))
-                .await
-                .unwrap();
-            context
-                .storage
-                .settle_history_producer(completed.producer())
-                .await
-                .unwrap();
-            context
-                .storage
-                .settle_history_publication(completed.into_publication())
-                .await
-                .unwrap();
+            context.settle_direct_work().await;
         }
         // Panic/unknown work retains its own obligation; no registry reset.
         if let Some(registration) = context.registration.take() {
@@ -216,6 +203,24 @@ impl TestContext {
         if let Err(panic) = result {
             resume_unwind(panic);
         }
+    }
+    async fn settle_direct_work(&mut self) {
+        // Only this fixture's direct, fully awaited operations are covered.
+        // No HTTP/transport/serialization consumer is issued here. Service
+        // query owners are independent and are NOT retired by this cleanup.
+        let work = self.archive_work.take().unwrap();
+        let completed = work
+            .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        self.storage
+            .settle_history_producer(completed.producer())
+            .await
+            .unwrap();
+        self.storage
+            .settle_history_publication(completed.into_publication())
+            .await
+            .unwrap();
     }
     async fn with_archive<F: std::future::Future>(&self, future: F) -> F::Output {
         let scope = self
@@ -2459,3 +2464,6 @@ mod read_traffic;
 
 #[cfg(unix)]
 mod filesystem;
+
+#[cfg(all(unix, feature = "integration-test-support"))]
+mod catalog_erasure;

@@ -94,7 +94,9 @@ fn parse_archive_copy_target(value: &str) -> Result<StorageRecordIdentity, Strin
     author = "Terje Kvernes <terje@kvernes.no>",
     version = env!("CARGO_PKG_VERSION"),
     about = "Admin CLI for Hubuum",
-    long_about = None
+    long_about = None,
+    group(clap::ArgGroup::new("archive_selection_action").args(["control_status", "withdraw_archive_catalog"])),
+    group(clap::ArgGroup::new("offline_cleanup_action").args(["delete_object_history_version", "withdraw_archive_catalog"]))
 )]
 struct AdminCli {
     #[command(flatten)]
@@ -123,8 +125,15 @@ struct AdminCli {
     #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
     control_status: Option<PathBuf>,
 
+    /// Withdraw exact reviewed archive descriptors while all runtimes are stopped
+    #[arg(long, value_name = "INTENT_UUID", value_parser = parse_non_nil_uuid,
+        requires_all = ["control_repository", "control_checkpoint_key", "archive_copy_target", "verify_archive_segments"],
+        conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "recover_control", "reapply_control", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
+    #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
+    withdraw_archive_catalog: Option<Uuid>,
+
     /// Review recorded archive copies in control status. Repeat for a batch of up to 1,000 exact versions
-    #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "control_status", value_parser = parse_archive_copy_target)]
+    #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "archive_selection_action", value_parser = parse_archive_copy_target)]
     archive_copy_target: Vec<StorageRecordIdentity>,
 
     /// Require the complete exact-version selection to match its earlier archive rewrite review
@@ -192,11 +201,7 @@ struct AdminCli {
     deletion_intent: Option<Uuid>,
 
     /// Initialized independent recovery repository for the managed-copy operation
-    #[arg(
-        long,
-        value_name = "DIRECTORY",
-        requires = "delete_object_history_version"
-    )]
+    #[arg(long, value_name = "DIRECTORY", requires = "offline_cleanup_action")]
     control_repository: Option<PathBuf>,
 
     /// Owner-only file containing exactly 32 random signing-key bytes
@@ -447,6 +452,7 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
         &admin_cli.log_level,
         admin_cli.task_retention.selected()
             || admin_cli.reconcile_query_usage
+            || admin_cli.withdraw_archive_catalog.is_some()
             || admin_cli.delete_object_history_version.is_some()
             || admin_cli.control_checkpoint.is_some()
             || admin_cli.reapply_control.is_some()
@@ -512,6 +518,7 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
     }
     let privileged_database_operation = admin_cli.task_retention.selected()
         || migration_requested
+        || admin_cli.withdraw_archive_catalog.is_some()
         || admin_cli.delete_object_history_version.is_some()
         || admin_cli.control_checkpoint.is_some()
         || admin_cli.reapply_control.is_some()
@@ -750,6 +757,40 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
             "{}",
             serde_json::to_string_pretty(&report).map_err(|_| ApiError::InternalServerError(
                 "Cannot encode task retention report".into()
+            ))?
+        );
+        return Ok(());
+    }
+
+    if let Some(intent) = admin_cli.withdraw_archive_catalog {
+        let options = crate::services::deletion_recovery::ArchiveWithdrawalOptions {
+            intent,
+            targets: HistoryArchiveRewriteTargets::try_new(admin_cli.archive_copy_target)?,
+            review: admin_cli
+                .expect_archive_rewrite
+                .expect("Clap requires the reviewed fingerprint"),
+            max_read_bytes: admin_cli
+                .verify_archive_segments
+                .expect("Clap requires the read budget"),
+            filesystem: admin_cli.history_archive_filesystem,
+        };
+        let report = crate::services::deletion_recovery::withdraw_archive_catalogs(
+            &storage,
+            admin_cli
+                .control_repository
+                .as_deref()
+                .expect("Clap requires the control repository"),
+            admin_cli
+                .control_checkpoint_key
+                .as_deref()
+                .expect("Clap requires the checkpoint key"),
+            options,
+        )
+        .await?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|_| ApiError::InternalServerError(
+                "Cannot encode archive withdrawal report".into()
             ))?
         );
         return Ok(());
@@ -2063,6 +2104,37 @@ mod tests {
                 "--expect-archive-rewrite",
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             ]);
+        }
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case::complete(true, false, true)]
+    #[case::requires_bytes(false, false, false)]
+    #[case::conflicting_status(true, true, false)]
+    fn archive_catalog_withdrawal_requires_explicit_offline_scope(
+        #[case] include_budget: bool,
+        #[case] status: bool,
+        #[case] valid: bool,
+    ) {
+        let mut args = vec![
+            "hubuum-admin",
+            "--withdraw-archive-catalog",
+            "f92b92b2-db30-4501-9678-a14b9780a12f",
+            "--control-repository",
+            "/repo",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-copy-target",
+            "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            "--expect-archive-rewrite",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        ];
+        if include_budget {
+            args.extend(["--verify-archive-segments", "1"]);
+        }
+        if status {
+            args.extend(["--control-status", "/repo"]);
         }
         assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
     }

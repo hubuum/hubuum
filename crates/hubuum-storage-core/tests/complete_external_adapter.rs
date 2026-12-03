@@ -9,6 +9,9 @@
 use hubuum_domain::PrincipalIdentity;
 use hubuum_storage_core::artifacts::{DestinationId, TaskArtifactCleanup};
 use hubuum_storage_core::{
+    ArchiveCatalogWithdrawal, ArchiveCatalogWithdrawalOutcome, ArchiveErasureInspection,
+};
+use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
 };
 use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
@@ -193,6 +196,21 @@ impl DeletionControlStorage for CompleteExternalAdapter {
         &self,
         registration: RuntimeRegistration,
     ) -> Result<(), StorageError> {
+        fixture_result()
+    }
+    async fn prepare_archive_erasure(
+        &self,
+        expected: DeletionControlState,
+        intent: uuid::Uuid,
+        targets: HistoryArchiveRewriteTargets,
+        review: ArchiveErasureInspection,
+    ) -> Result<DeletionControlState, StorageError> {
+        fixture_result()
+    }
+    async fn withdraw_archive_catalogs(
+        &self,
+        request: ArchiveCatalogWithdrawal,
+    ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageError> {
         fixture_result()
     }
     async fn prepare_hot_object_history_deletion(

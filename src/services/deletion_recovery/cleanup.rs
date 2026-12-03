@@ -64,7 +64,7 @@ pub(crate) struct HotHistoryCleanupReport {
     audit: Option<DeletionAudit>,
 }
 
-async fn publish(
+pub(super) async fn publish(
     mut session: CheckpointSession,
     capture: ControlCheckpointCapture,
 ) -> Result<CheckpointSession, ApiError> {

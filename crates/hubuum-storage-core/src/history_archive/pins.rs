@@ -67,6 +67,18 @@ impl ArchiveRewriteFingerprint {
         // covers its own target, incarnation, revision and observed copies.
         for observation in observations {
             digest.update(observation.inventory_fingerprint().as_str().as_bytes());
+            if let Some((source, owner)) = &observation.settled_artifact
+                && observation.locations().contains(source)
+            {
+                digest.update(b"archive-settled-owner\0");
+                let id = source.identity();
+                digest.update(id.destination().as_bytes());
+                digest.update(id.artifact().as_bytes());
+                digest.update(id.attempt().as_bytes());
+                digest.update(id.version().as_bytes());
+                digest.update(source.manifest_digest());
+                digest.update(owner);
+            }
         }
         Self(ArchiveInventoryFingerprint(
             URL_SAFE_NO_PAD.encode(digest.finalize()),
@@ -230,6 +242,7 @@ pub struct HistoryArchiveCopyHistory {
     result_copies: Vec<ArtifactId>,
     retrieval_attempts: Vec<Uuid>,
     settled_handoff: Option<HistoryArchiveHandoffAudit>,
+    settled_artifact: Option<(ArtifactReference, [u8; 32])>,
     source_retirement: Option<HistoryArchiveSourceRetirement>,
 }
 
@@ -359,6 +372,7 @@ impl HistoryArchiveCopyHistory {
             result_copies: Vec::new(),
             retrieval_attempts: Vec::new(),
             settled_handoff: None,
+            settled_artifact: None,
             source_retirement: None,
         })
     }
@@ -480,7 +494,21 @@ impl HistoryArchiveCopyHistory {
         self.settled_handoff = record
             .map(|record| record.audit(self.target, self.current_location()))
             .transpose()?;
+        self.settled_artifact = record
+            .map(HistoryArchiveHandoffRecord::retained_artifact)
+            .transpose()?;
         Ok(self)
+    }
+
+    /// Only the immutable destination authenticated by this publication may use its owner digest.
+    pub(crate) fn retirement_intent_digest(
+        &self,
+        location: &ArtifactReference,
+    ) -> Option<[u8; 32]> {
+        self.settled_artifact
+            .as_ref()
+            .filter(|(source, _)| source == location)
+            .map(|(_, digest)| *digest)
     }
 
     pub fn with_source_retirement(mut self, retirement: HistoryArchiveSourceRetirement) -> Self {
@@ -663,6 +691,26 @@ mod tests {
             &HistoryArchiveCatalog::empty(target.resource()),
             locations,
         )
+    }
+
+    #[test]
+    fn rewrite_review_binds_only_the_handoff_for_the_exact_physical_copy() {
+        let location = ArtifactReference::from_catalog(
+            ArtifactIdentity::new(DestinationId::generate()),
+            [1; 32],
+        );
+        let unrelated = ArtifactReference::from_catalog(location.identity().clone(), [2; 32]);
+        let mut observed = observe([location.clone()]).unwrap();
+        let original = observed.rewrite_fingerprint();
+        observed.settled_artifact = Some((unrelated, [9; 32]));
+        assert_eq!(observed.rewrite_fingerprint(), original);
+        assert_eq!(observed.retirement_intent_digest(&location), None);
+        observed.settled_artifact = Some((location.clone(), [9; 32]));
+        let reviewed = observed.rewrite_fingerprint();
+        assert_ne!(reviewed, original);
+        assert_eq!(observed.retirement_intent_digest(&location), Some([9; 32]));
+        observed.settled_artifact = Some((location, [8; 32]));
+        assert_ne!(observed.rewrite_fingerprint(), reviewed);
     }
 
     #[test]

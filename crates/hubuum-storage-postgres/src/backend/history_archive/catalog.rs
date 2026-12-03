@@ -4,9 +4,10 @@ use diesel::{OptionalExtension, QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::ResourceIdentity;
 use hubuum_storage_core::{
-    HISTORY_ARCHIVE_CATALOG_BYTES, HistoryArchiveCatalog, HistoryArchiveCatalogGeneration,
-    StorageExecutionPermit,
+    ArchiveErasureDecision, HISTORY_ARCHIVE_BATCH_BYTES, HISTORY_ARCHIVE_CATALOG_BYTES,
+    HistoryArchiveCatalog, HistoryArchiveCatalogGeneration, StorageExecutionPermit,
 };
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use super::{Allowed, decode, json, packed};
@@ -58,16 +59,15 @@ pub(super) fn decode_catalog(
     Ok(catalog)
 }
 
-pub(super) async fn store(
-    connection: &mut PostgresConnection,
+type CatalogMaterial = (Option<serde_json::Value>, Option<Vec<u8>>, Option<i32>);
+
+fn encode_catalog(
     catalog: &HistoryArchiveCatalog,
-    expected: HistoryArchiveCatalogGeneration,
-    permit: &StorageExecutionPermit,
-) -> Result<(), PostgresStorageError> {
+) -> Result<CatalogMaterial, PostgresStorageError> {
     let encoded = packed::encode(catalog)?;
     // Preserve acceptance of a valid legacy catalog if its packed representation
     // exceeds the independent physical row ceiling.
-    let (raw, bytes, count) = if encoded.len() > HISTORY_ARCHIVE_CATALOG_BYTES {
+    Ok(if encoded.len() > HISTORY_ARCHIVE_CATALOG_BYTES {
         (
             Some(json(catalog, HISTORY_ARCHIVE_CATALOG_BYTES)?),
             None,
@@ -75,7 +75,16 @@ pub(super) async fn store(
         )
     } else {
         (None, Some(encoded), Some(catalog.versions().len() as i32))
-    };
+    })
+}
+
+pub(super) async fn store(
+    connection: &mut PostgresConnection,
+    catalog: &HistoryArchiveCatalog,
+    expected: HistoryArchiveCatalogGeneration,
+    permit: &StorageExecutionPermit,
+) -> Result<(), PostgresStorageError> {
+    let (raw, bytes, count) = encode_catalog(catalog)?;
     let saved = fenced!(
         sql_query("SELECT public.hubuum_history_archive_catalog_store($1,$2,$3,$4,$5,$6,$7,$8,$9) AS allowed")
             .bind::<SqlUuid,_>(Uuid::from_bytes(*catalog.resource().as_bytes()))
@@ -89,6 +98,57 @@ pub(super) async fn store(
         return Err(PostgresStorageError::conflict("Catalog generation changed"));
     }
     Ok(())
+}
+
+/// The control transaction owns the deletion authority, lifecycle authority and
+/// archive inventory locks. Quarantined operator work has no runtime permit.
+pub(in crate::backend) async fn withdraw_protected_catalogs(
+    connection: &mut PostgresConnection,
+    decision: &ArchiveErasureDecision,
+) -> Result<usize, PostgresStorageError> {
+    let resources: BTreeSet<_> = decision
+        .targets()
+        .iter()
+        .map(|target| target.resource())
+        .collect();
+    let mut withdrawn = 0;
+    for resource in resources {
+        let id = Uuid::from_bytes(*resource.as_bytes());
+        let row = sql_query("SELECT material::text, packed FROM hubuum_control.history_archive_catalogs WHERE resource=$1 FOR UPDATE")
+            .bind::<SqlUuid,_>(id).get_result::<CatalogRow>(connection).await.optional()?;
+        let Some(row) = row else { continue };
+        let previous = decode_catalog(resource, row.material.as_deref(), row.packed.as_deref())?;
+        let Some(update) = decision.withdraw_from(&previous)? else {
+            continue;
+        };
+        let next = update.catalog();
+        let (material, packed, count) = encode_catalog(next)?;
+        let updated = sql_query("UPDATE hubuum_control.history_archive_catalogs SET generation=$1, material=$2, packed=$3, version_count=$4 WHERE resource=$5 AND generation=$6")
+            .bind::<BigInt,_>(next.generation().value()).bind::<Nullable<Jsonb>,_>(material)
+            .bind::<Nullable<Binary>,_>(packed).bind::<Nullable<Integer>,_>(count)
+            .bind::<SqlUuid,_>(id).bind::<BigInt,_>(previous.generation().value())
+            .execute(connection).await?;
+        if updated != 1 {
+            return Err(PostgresStorageError::conflict(
+                "Catalog generation changed during erasure",
+            ));
+        }
+        // Share the existing runtime writer's displacement checks and durable pins.
+        let accounted =
+            sql_query("SELECT hubuum_control.record_archive_displacements($1,$2,$3) AS allowed")
+                .bind::<SqlUuid, _>(id)
+                .bind::<BigInt, _>(next.generation().value())
+                .bind::<Jsonb, _>(json(&update.displaced(), HISTORY_ARCHIVE_BATCH_BYTES)?)
+                .get_result::<Allowed>(connection)
+                .await?;
+        if !accounted.allowed {
+            return Err(PostgresStorageError::conflict(
+                "Archive withdrawal could not retain its physical obligations",
+            ));
+        }
+        withdrawn += update.displaced().len();
+    }
+    Ok(withdrawn)
 }
 
 #[cfg(all(test, feature = "integration-test-support"))]

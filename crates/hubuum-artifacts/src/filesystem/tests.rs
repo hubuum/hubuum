@@ -1885,6 +1885,44 @@ async fn retirement_fixture(
 }
 
 #[tokio::test]
+async fn retained_retirement_recovers_the_published_owner_from_the_original_issuer() {
+    let (fixture, intent, _, verified) = retirement_fixture(17).await;
+    let reference = verified.reference();
+    let digest = Sha256::digest(intent.encode().unwrap()).into();
+    let operation = [9; 16];
+    let reopened = fixture.reopen().await;
+    assert!(
+        reopened
+            .retire_retained_step(&reference, [1; 32], operation)
+            .await
+            .is_err()
+    );
+    assert_eq!(drain(&reopened, &reference).await, b"abcd".repeat(17));
+    assert!(
+        reopened
+            .retire_retained_step(&reference, digest, operation)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let restarted = fixture.reopen().await;
+    assert!(
+        restarted
+            .retire_retained_step(&reference, digest, [8; 16])
+            .await
+            .is_err()
+    );
+    let receipt = restarted
+        .retire_retained_step(&reference, digest, operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt.reference(), &reference);
+    assert_eq!(receipt.intent_digest(), &digest);
+    assert_eq!(receipt.operation(), &operation);
+}
+
+#[tokio::test]
 async fn published_retirement_resumes_the_original_operation_and_drains_bounded_blocks() {
     let (fixture, intent, owner, verified) = retirement_fixture(17).await;
     let reference = verified.reference();

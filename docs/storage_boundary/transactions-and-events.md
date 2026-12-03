@@ -241,6 +241,11 @@ for an exception.
   `DeletionControlStorage::register_runtime` records bounded, restore-isolated
   ownership before runtime work starts; `DeletionControlStorage::unregister_runtime`
   consumes that ownership only after a confirmed shutdown.
+  `DeletionControlStorage::prepare_archive_erasure` binds reviewed membership
+  and physical copies under the authority, hold and inventory locks.
+  `DeletionControlStorage::withdraw_archive_catalogs` verifies the protected
+  decision and commits every catalog change with its displaced copy records.
+
   `DeletionControlStorage::prepare_hot_object_history_deletion` checks the exact
   predecessor and a closed UUID-bound history
   copy before retaining its deletion intent, exact historical membership, and

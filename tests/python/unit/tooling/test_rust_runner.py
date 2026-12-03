@@ -37,6 +37,7 @@ for key in ("HUBUUM_DATABASE_URL", "HUBUUM_MIGRATION_DATABASE_URL",
             "HUBUUM_ARCHIVE_TEST_DATABASE_URL", "HUBUUM_ARCHIVE_TEST_MIGRATION_DATABASE_URL",
             "HUBUUM_CRASH_TEST_DATABASE_URL", "HUBUUM_CRASH_TEST_MIGRATION_DATABASE_URL",
             "HUBUUM_CLAIM_TEST_DATABASE_URL", "HUBUUM_CLAIM_TEST_MIGRATION_DATABASE_URL",
+            "HUBUUM_ERASURE_TEST_DATABASE_URL", "HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL",
             "HUBUUM_DATABASE_ROLE_TESTS", "HUBUUM_DATABASE_ROLE_MODE",
             "HUBUUM_DATABASE_OWNER_ROLE", "HUBUUM_DATABASE_MIGRATOR_ROLE",
             "HUBUUM_DATABASE_RUNTIME_ROLE", "PGOPTIONS", "CARGO_BIN_EXE_hubuum-template-worker"):
@@ -207,7 +208,7 @@ if name == "python3" and args[:1] == ["-c"]:
                 self.assertNotEqual(result.returncode, 0)
                 sql = [call["args"][call["args"].index("-c") + 1] for call in calls
                        if call["tool"] == "psql" and "-c" in call["args"]]
-                created = [statement.removeprefix("CREATE DATABASE ").removesuffix(";")
+                created = [statement.removesuffix(";").split()[2]
                            for statement in sql if statement.startswith("CREATE DATABASE ")]
                 self.assertTrue(created)
                 for name in created:
@@ -215,6 +216,31 @@ if name == "python3" and args[:1] == ["-c"]:
                                     or f"DROP DATABASE IF EXISTS {name};" in sql,
                                     f"database {name} was not cleaned up after {failure}")
                 self.assertFalse(any("DROP ROLE" in statement for statement in sql))
+
+    def test_erasure_database_clones_the_migrated_claim_fixture_before_tests(self):
+        for roles in ("false", "true"):
+            with self.subTest(roles=roles):
+                result, calls = self.run_fixture(role_tests=roles)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                first_test = next(i for i, call in enumerate(calls)
+                                  if call["tool"] == "cargo" and call["args"][0] == "test")
+                runtime = urlsplit(calls[first_test]["HUBUUM_ERASURE_TEST_DATABASE_URL"])
+                migrator = urlsplit(calls[first_test]["HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL"])
+                claim = urlsplit(calls[first_test]["HUBUUM_CLAIM_TEST_DATABASE_URL"])
+                self.assertNotEqual(runtime.path, claim.path)
+                self.assertEqual(runtime.path, migrator.path)
+                self.assertEqual(runtime.username, claim.username)
+                self.assertEqual(runtime.username == migrator.username, roles == "false")
+                migration = next(i for i, call in enumerate(calls[:first_test])
+                                 if call["tool"] == "cargo" and "--migrate" in call["args"]
+                                 and call["HUBUUM_DATABASE_URL"] == claim.geturl())
+                create = f"CREATE DATABASE {runtime.path[1:]} TEMPLATE {claim.path[1:]}"
+                if roles == "true":
+                    create += " OWNER " + calls[first_test]["HUBUUM_DATABASE_OWNER_ROLE"]
+                self.assertTrue(any(
+                    call["tool"] == "psql" and create + ";" in call["args"]
+                    for call in calls[migration + 1:first_test]
+                ))
 
     def test_targeted_arguments_are_forwarded_to_each_general_suite(self):
         arguments = ["some::test", "--", "--exact", "--nocapture"]

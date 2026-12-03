@@ -86,6 +86,7 @@ mod pins;
 mod result;
 mod retrieval;
 pub(super) mod scheduled;
+pub(super) use catalog::withdraw_protected_catalogs;
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot, HistoryArchiveTaskReview,
 };
@@ -93,7 +94,7 @@ use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalObservation,
     HistoryArchiveRetrievalPoll, HistoryArchiveRetrievalRequest,
 };
-pub(super) use pins::read_on as read_copy_history_on;
+pub(super) use pins::{read_on as read_copy_history_on, read_rewrite_inventory};
 pub(crate) use retrieval::resume_on;
 
 fn decode<T: DeserializeOwned>(encoded: &str) -> Result<T, PostgresStorageError> {

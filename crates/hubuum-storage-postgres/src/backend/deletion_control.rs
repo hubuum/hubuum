@@ -676,6 +676,85 @@ impl DeletionControlStorage for PostgresStorage {
             .map_err(StorageError::from)
     }
 
+    async fn prepare_archive_erasure(
+        &self,
+        expected: DeletionControlState,
+        intent: Uuid,
+        targets: HistoryArchiveRewriteTargets,
+        review: ArchiveErasureInspection,
+    ) -> Result<DeletionControlState, StorageError> {
+        self.runtime()
+            .with_control_transaction(async move |connection| {
+                lock_authority(connection, &expected).await?;
+                let history = lock_history_control_on(connection).await?;
+                let fence = read_application_on(connection).await?.fence();
+                require_drained(connection, fence).await?;
+                history
+                    .authority()
+                    .check_archive_erasure_holds(&targets, audit_time(connection).await?)?;
+                if expected.intents().contains_key(&intent) {
+                    expected
+                        .archive_erasure(intent)?
+                        .matches_request(&targets, review.fingerprint())?;
+                    return Ok(expected);
+                }
+                lock_archive_copy_inventory(connection).await?;
+                let inventory =
+                    super::history_archive::read_rewrite_inventory(connection, &targets, fence)
+                        .await?;
+                let decision =
+                    ArchiveErasureDecision::from_inventory(&targets, fence, review, inventory)?;
+                let change = expected.record_archive_erasure(intent, decision)?;
+                store_control(connection, change.next()).await?;
+                Ok::<_, PostgresStorageError>(change.next().clone())
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn withdraw_archive_catalogs(
+        &self,
+        request: ArchiveCatalogWithdrawal,
+    ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageError> {
+        self.runtime()
+            .with_control_transaction(async move |connection| {
+                lock_authority(connection, request.expected()).await?;
+                let history = lock_history_control_on(connection).await?;
+                let fence = read_application_on(connection).await?.fence();
+                if fence != request.fence() {
+                    return Err(PostgresStorageError::conflict(
+                        "Application image changed before archive catalog withdrawal",
+                    ));
+                }
+                require_drained(connection, fence).await?;
+                let decision = request.decision();
+                let targets =
+                    HistoryArchiveRewriteTargets::try_new(decision.targets().iter().copied())?;
+                history
+                    .authority()
+                    .check_archive_erasure_holds(&targets, audit_time(connection).await?)?;
+                lock_archive_copy_inventory(connection).await?;
+                let inventory =
+                    super::history_archive::read_rewrite_inventory(connection, &targets, fence)
+                        .await?;
+                decision.confirm_locations(inventory, fence)?;
+                let removed =
+                    super::history_archive::withdraw_protected_catalogs(connection, decision)
+                        .await?;
+                #[cfg(feature = "integration-test-support")]
+                crate::reach_fault_point(
+                    crate::PostgresFaultPoint::ArchiveWithdrawalBeforeReceipt,
+                    Some(connection),
+                )
+                .await?;
+                let outcome = request.record_outcome(removed, audit_time(connection).await?)?;
+                store_control(connection, outcome.state()).await?;
+                Ok::<_, PostgresStorageError>(outcome)
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn prepare_hot_object_history_deletion(
         &self,
         expected: DeletionControlState,

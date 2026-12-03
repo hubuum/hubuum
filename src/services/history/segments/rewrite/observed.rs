@@ -10,10 +10,11 @@ use crate::storage::storage_handle;
 use hubuum_domain::ResourceIdentity;
 use hubuum_storage_core::HistoryArchiveRewriteInventory;
 use hubuum_storage_core::{
-    ApplicationFence, ArchiveRewriteFingerprint, HISTORY_ARCHIVE_BATCH_BYTES,
-    HISTORY_ARCHIVE_BATCH_ROWS, HistoryArchiveCatalog, HistoryArchiveCatalogGeneration,
-    HistoryArchiveExecutionPermit, HistoryArchivePublicationBudget, HistoryArchiveRow,
-    HistoryArchiveStorage, StorageBackupHistorySection,
+    ApplicationFence, ArchiveErasureInspection, ArchiveRewriteFingerprint,
+    HISTORY_ARCHIVE_BATCH_BYTES, HISTORY_ARCHIVE_BATCH_ROWS, HistoryArchiveCatalog,
+    HistoryArchiveCatalogGeneration, HistoryArchiveExecutionPermit,
+    HistoryArchivePublicationBudget, HistoryArchiveRow, HistoryArchiveStorage,
+    StorageBackupHistorySection,
 };
 use serde::Serialize;
 
@@ -52,6 +53,17 @@ pub(crate) struct VerifiedArchiveSegments {
     selected_frames: usize,
     surviving_frames: usize,
     read_bytes: usize,
+    #[serde(skip)]
+    frames: BTreeMap<ArtifactReference, NonZeroUsize>,
+}
+
+impl VerifiedArchiveSegments {
+    pub(crate) fn into_inspection(
+        self,
+        review: ArchiveRewriteFingerprint,
+    ) -> Result<ArchiveErasureInspection, ApiError> {
+        Ok(ArchiveErasureInspection::new(review, self.frames)?)
+    }
 }
 
 impl ObservedArchiveRewrite {
@@ -92,6 +104,9 @@ impl ObservedArchiveRewrite {
                 .map_err(artifact_error)?;
             let selected = selection.source_versions.len();
             let survivors = source.entries.len() - selected;
+            let frames = NonZeroUsize::new(source.entries.len())
+                .ok_or_else(|| ApiError::Conflict("An inspected archive source is empty".into()))?;
+            verified.frames.insert(reference.clone(), frames);
             if survivors == 0 {
                 verified.whole_segments += 1;
             } else {

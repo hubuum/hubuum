@@ -723,6 +723,61 @@ fn movement_checkpoint(
     Ok(None)
 }
 
+pub(super) fn rewrite_inventory(
+    state: &MemoryState,
+    targets: &HistoryArchiveRewriteTargets,
+    fence: ApplicationFence,
+) -> Result<HistoryArchiveRewriteInventory, StorageError> {
+    let mut scan = targets.begin_inventory(fence);
+    let mut snapshot = CopyInventorySnapshot::default();
+    while let Some(target) = scan.next_target() {
+        scan.record(copy_history_in_snapshot(
+            state,
+            target,
+            fence,
+            &mut snapshot,
+        )?)?;
+    }
+    scan.finish()
+}
+
+impl MemoryHistoryArchive {
+    pub(super) fn plan_archive_withdrawal(
+        &self,
+        decision: &hubuum_storage_core::ArchiveErasureDecision,
+    ) -> Result<Vec<hubuum_storage_core::HistoryArchiveCatalogUpdate>, StorageError> {
+        // Validate every affected catalog before mutating this in-memory transaction.
+        let resources: BTreeSet<_> = decision
+            .targets()
+            .iter()
+            .map(|target| target.resource())
+            .collect();
+        let mut updates = Vec::new();
+        for resource in resources {
+            if let Some(catalog) = self.catalogs.get(&resource)
+                && let Some(update) = decision.withdraw_from(catalog)?
+            {
+                updates.push(update);
+            }
+        }
+        Ok(updates)
+    }
+
+    pub(super) fn commit_catalog_update(
+        &mut self,
+        update: hubuum_storage_core::HistoryArchiveCatalogUpdate,
+    ) {
+        let resource = update.catalog().resource();
+        for (version, location) in update.displaced() {
+            self.historical
+                .entry((resource, *version))
+                .or_default()
+                .insert(location.clone());
+        }
+        self.catalogs.insert(resource, update.into_catalog());
+    }
+}
+
 pub(super) fn copy_history(
     state: &MemoryState,
     target: StorageRecordIdentity,
@@ -1350,17 +1405,7 @@ impl HistoryArchiveStorage for MemoryStorage {
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
         let state = self.state.read_control().await;
-        let mut scan = targets.begin_inventory(fence);
-        let mut snapshot = CopyInventorySnapshot::default();
-        while let Some(target) = scan.next_target() {
-            scan.record(copy_history_in_snapshot(
-                &state,
-                target,
-                fence,
-                &mut snapshot,
-            )?)?;
-        }
-        scan.finish()
+        rewrite_inventory(&state, targets, fence)
     }
 
     async fn history_archive_task_result(
@@ -1864,19 +1909,8 @@ impl HistoryArchiveStorage for MemoryStorage {
             }
         }
         state.require_archive_task_lease(permit.execution_scope().task_lease())?;
-        for (version, location) in publication.displaced() {
-            state
-                .history_archive
-                .historical
-                .entry((resource, *version))
-                .or_default()
-                .insert(location.clone());
-        }
-        let next = publication.into_catalog();
-        state
-            .history_archive
-            .catalogs
-            .insert(resource, next.clone());
+        let next = publication.catalog().clone();
+        state.history_archive.commit_catalog_update(publication);
         Ok(next)
     }
     async fn capture_history_archive(

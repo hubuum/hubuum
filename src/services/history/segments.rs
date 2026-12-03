@@ -40,7 +40,7 @@ pub(super) const BLOCK_BYTES: u32 = 64 * 1024;
 pub const SEGMENT_BYTES: usize = 64 * 1024 * 1024;
 pub const ROW_BYTES: usize = 4 * 1024 * 1024;
 pub const INDEX_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_RECORDS: usize = 10_000;
+pub use hubuum_storage_core::HISTORY_ARCHIVE_MAX_SEGMENT_RECORDS as MAX_RECORDS;
 const MAX_DEPENDENCIES: usize = 128;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

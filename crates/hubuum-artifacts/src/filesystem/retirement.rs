@@ -32,6 +32,34 @@ impl FilesystemRetirementReceipt {
 }
 
 impl FilesystemArtifactStore {
+    /// Resume from the creation-intent digest recorded at publication. The
+    /// issuer retains the original intent through retirement, including after
+    /// the producer's process and database claim are gone.
+    pub async fn retire_retained_step(
+        &self,
+        reference: &ArtifactReference,
+        intent_digest: [u8; 32],
+        operation: [u8; 16],
+    ) -> ArtifactResult<Option<FilesystemRetirementReceipt>> {
+        let identity = reference.identity().clone();
+        let owner = self
+            .run(move |store| {
+                let (_, state) = store.state(&identity)?;
+                let intent = state.owner.ok_or_else(conflict)?;
+                if intent.identity() != &identity
+                    || <[u8; 32]>::from(Sha256::digest(intent.encode()?)) != intent_digest
+                {
+                    return Err(conflict());
+                }
+                Ok(OwnedArtifact::checked(intent, store.scope()?))
+            })
+            .await?;
+        // Recheck the owner, issuer, reservations and operation under the
+        // mutation lock even if another caller ran since the lookup.
+        self.retire_published_step(&owner, reference, operation)
+            .await
+    }
+
     /// Provider boundary for a caller that already holds a durable retirement
     /// decision, has withdrawn catalog access and drained all readers. The
     /// original owner authenticates the bytes. The caller supplies the stable

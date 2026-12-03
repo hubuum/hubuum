@@ -615,6 +615,33 @@ counts, selected and surviving frame counts, and the bytes read. An exhausted
 budget or a changed observation requires a new verification. Physical removal
 and its receipt are separate operations.
 
+To withdraw the reviewed descriptors, stop the deployment, use the privileged
+database credential and repeat the selection with an explicit intent UUID.
+Use the same UUID, targets and original fingerprint for retries.
+
+```sh
+hubuum-admin --withdraw-archive-catalog "$intent" \
+  --control-repository "$repository" --control-checkpoint-key "$key" \
+  --archive-copy-target "$resource/$version" \
+  --expect-archive-rewrite "$fingerprint" --verify-archive-segments 67108864
+```
+
+The first attempt verifies the source frames and current holds, then records the
+decision and signs an independent checkpoint before changing any catalog.
+Each withdrawn descriptor retains its former physical location in inventory.
+The report identifies each pending physical copy by an opaque UUID. It records
+how many inspected frames were selected, how many survived and whether a
+settled publication authenticated the original creation intent. These facts
+remain available after restore without exposing a private storage location.
+The independently checkpointed receipt retains the first withdrawal time,
+revision, descriptor count and original intent checkpoint. Repeating the command
+on the same catalog reports zero additional withdrawals. If a restore brings
+back a selected descriptor, the command withdraws it again under the original
+receipt. Records sharing the segment keep their own
+descriptors. The deployment remains quarantined while the underlying managed
+copies are pending. The protected decision uses control format 4. Downgrade is
+blocked once a format 4 decision exists.
+
 The format-1 response contains these fields:
 
 | Field | Meaning |

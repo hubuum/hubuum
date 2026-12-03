@@ -1,8 +1,10 @@
 use super::*;
 use hubuum_storage_core::{
     ApplicationControlState, ApplicationExposureProof, ApplicationFence, ApplicationReapplication,
-    ApplicationWorkAdmission, DeletionAuditObservation, DeletionCheckpointIdentity,
-    HotObjectHistoryCleanup, HotObjectHistoryDeletion, RuntimeIsolationDomain, RuntimeRegistration,
+    ApplicationWorkAdmission, ArchiveCatalogWithdrawal, ArchiveCatalogWithdrawalOutcome,
+    ArchiveErasureInspection, DeletionAuditObservation, DeletionCheckpointIdentity,
+    HistoryArchiveRewriteTargets, HotObjectHistoryCleanup, HotObjectHistoryDeletion,
+    RuntimeIsolationDomain, RuntimeRegistration,
 };
 
 #[async_trait]
@@ -198,6 +200,43 @@ impl DeletionControlStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .unregister_runtime(registration)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn prepare_archive_erasure(
+        &self,
+        expected: DeletionControlState,
+        intent: uuid::Uuid,
+        targets: HistoryArchiveRewriteTargets,
+        review: ArchiveErasureInspection,
+    ) -> Result<DeletionControlState, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::DeletionControl,
+            "prepare_archive_erasure",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .prepare_archive_erasure(expected, intent, targets, review)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn withdraw_archive_catalogs(
+        &self,
+        request: ArchiveCatalogWithdrawal,
+    ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::DeletionControl,
+            "withdraw_archive_catalogs",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .withdraw_archive_catalogs(request)
                     .await)
             },
         )

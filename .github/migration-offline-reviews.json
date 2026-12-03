@@ -171,6 +171,17 @@
           "archive_wait_original_capture"
         ]
       }
+    },
+    {
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-03-000003_archive_segment_readers/up.sql",
+      "sha256": "4d2d8d116e9f6c2af9a984a41b8ce4b277c4009b01c524a889155590b0e0b768",
+      "reason": "Deletion authority format 4 preserves the existing database checks and retains exact archive selections, physical copy obligations and catalog withdrawal receipts. Older processes cannot recover these decisions. The migration also indexes archived readers and shares displacement accounting with the privileged offline catalog writer.",
+      "upgrade_action": "Stop API servers, workers and recovery tools. Back up PostgreSQL and retain the independent recovery repository and signing key. Apply the migration and start matching binaries. A retained format 4 decision requires rolling forward. See docs/deletion_recovery.md.",
+      "drop_constraints": {
+        "hubuum_control.deletion_authority": [
+          "deletion_authority_material_check"
+        ]
+      }
     }
   ]
 }

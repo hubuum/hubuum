@@ -30,6 +30,7 @@ pub const HISTORY_ARCHIVE_REQUIRES_LEGACY_RUNTIME: bool = false;
 pub const HISTORY_ARCHIVE_ROW_BYTES: usize = 4 * 1024 * 1024;
 pub const HISTORY_ARCHIVE_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 pub const HISTORY_ARCHIVE_MAX_VERSIONS: usize = 10_000;
+pub const HISTORY_ARCHIVE_MAX_SEGMENT_RECORDS: usize = 10_000;
 pub const HISTORY_ARCHIVE_BATCH_ROWS: usize = 1_000;
 pub const HISTORY_ARCHIVE_BATCH_BYTES: usize = 16 * 1024 * 1024;
 pub const HISTORY_ARCHIVE_CAPTURE_BYTES: usize = 5 * 1024 * 1024;
@@ -90,6 +91,13 @@ impl From<HistoryArchiveCatalogGeneration> for i64 {
     }
 }
 impl HistoryArchiveCatalogGeneration {
+    fn successor(self) -> Result<Self, StorageError> {
+        self.0
+            .checked_add(1)
+            .map(Self)
+            .ok_or_else(|| invalid("Catalog generation exhausted"))
+    }
+
     pub const fn value(self) -> i64 {
         self.0
     }
@@ -545,6 +553,33 @@ impl HistoryArchiveCatalog {
         history_archive_encoded_size(self, HISTORY_ARCHIVE_CATALOG_BYTES)?;
         Ok(())
     }
+    pub(crate) fn withdraw_reviewed(
+        &self,
+        versions: &BTreeSet<VersionIdentity>,
+    ) -> Result<Option<HistoryArchiveCatalogUpdate>, StorageError> {
+        let mut next = self.clone();
+        let mut displaced = Vec::new();
+        next.versions.retain(|descriptor| {
+            let selected = versions.contains(&descriptor.identity().version());
+            if selected {
+                displaced.push((
+                    descriptor.identity().version(),
+                    descriptor.location().clone(),
+                ));
+            }
+            !selected
+        });
+        if displaced.is_empty() {
+            return Ok(None);
+        }
+        next.generation = self.generation.successor()?;
+        next.validate()?;
+        Ok(Some(HistoryArchiveCatalogUpdate {
+            catalog: next,
+            displaced,
+        }))
+    }
+
     pub fn publish(
         &self,
         expected: HistoryArchiveCatalogGeneration,
@@ -601,12 +636,7 @@ impl HistoryArchiveCatalog {
                 next.versions.push(addition);
             }
         }
-        next.generation = HistoryArchiveCatalogGeneration(
-            self.generation
-                .0
-                .checked_add(1)
-                .ok_or_else(|| invalid("Catalog generation exhausted"))?,
-        );
+        next.generation = self.generation.successor()?;
         next.validate()?;
         // Replacements keep their original slot and new versions append. Compare
         // the committed endpoints, including when a batch revisits a slot.

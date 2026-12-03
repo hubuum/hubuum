@@ -124,7 +124,7 @@ pub(in crate::backend) async fn read_on(
 }
 
 /// The caller holds one repeatable-read snapshot for this whole operation.
-pub(super) async fn read_rewrite_inventory(
+pub(in crate::backend) async fn read_rewrite_inventory(
     connection: &mut PostgresConnection,
     targets: &HistoryArchiveRewriteTargets,
     fence: ApplicationFence,

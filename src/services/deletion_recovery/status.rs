@@ -163,6 +163,10 @@ struct IntentStatus {
     next_action: NextAction,
     #[serde(skip_serializing_if = "Option::is_none")]
     reviewed_archive_inventory: Option<ArchiveInventoryFingerprint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_rewrite_fingerprint: Option<ArchiveRewriteFingerprint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catalog_withdrawal: Option<hubuum_storage_core::ArchiveCatalogWithdrawalReceipt>,
     audit_evidence: IntentAuditEvidence,
 }
 
@@ -224,27 +228,47 @@ pub(crate) async fn status(
                 max_read_bytes,
                 filesystem,
             } => {
-                let inventory = storage
-                    .history_archive_rewrite_inventory(&targets, fence)
-                    .await?;
-                inventory.fingerprint().require_match(&expected)?;
-                let mut readers = HistoryArchiveReaders::new(storage.artifact_store());
-                readers.configure_filesystem(filesystem.as_ref()).await?;
-                let mut budget = ByteLimit::new(max_read_bytes.get()).start();
-                let plan = SegmentRewriteSelection::from(targets.clone())
-                    .admit_reviewed_inventory(inventory, &readers, fence, &expected, &mut budget)
-                    .await?;
-                let verified = plan.verify_contents(&readers, &mut budget).await?;
-                let latest = storage
-                    .history_archive_rewrite_inventory(&targets, fence)
-                    .await?;
+                let (latest, verified) = verify_segments(
+                    &storage,
+                    &targets,
+                    fence,
+                    &expected,
+                    max_read_bytes,
+                    filesystem.as_ref(),
+                )
+                .await?;
                 report.record_rewrite_inventory(latest, &targets, fence)?;
-                report.confirm_archive_rewrite(&expected)?;
                 report.verified_archive_segments = Some(verified);
             }
         }
     }
     Ok(report)
+}
+
+pub(super) async fn verify_segments(
+    storage: &crate::storage::StorageHandle,
+    targets: &HistoryArchiveRewriteTargets,
+    fence: hubuum_storage_core::ApplicationFence,
+    expected: &ArchiveRewriteFingerprint,
+    max_read_bytes: NonZeroUsize,
+    filesystem: Option<&HistoryArchiveFilesystem>,
+) -> Result<(HistoryArchiveRewriteInventory, VerifiedArchiveSegments), ApiError> {
+    let inventory = storage
+        .history_archive_rewrite_inventory(targets, fence)
+        .await?;
+    inventory.fingerprint().require_match(expected)?;
+    let mut readers = HistoryArchiveReaders::new(storage.artifact_store());
+    readers.configure_filesystem(filesystem).await?;
+    let mut budget = ByteLimit::new(max_read_bytes.get()).start();
+    let plan = SegmentRewriteSelection::from(targets.clone())
+        .admit_reviewed_inventory(inventory, &readers, fence, expected, &mut budget)
+        .await?;
+    let verified = plan.verify_contents(&readers, &mut budget).await?;
+    let latest = storage
+        .history_archive_rewrite_inventory(targets, fence)
+        .await?;
+    latest.fingerprint().require_match(expected)?;
+    Ok((latest, verified))
 }
 
 /// Read one offline decision using the same independent protection and
@@ -375,7 +399,13 @@ fn observe(
             };
             let pending = count(DeletionCopyState::Pending);
             let blocked = count(DeletionCopyState::Blocked);
-            let unbound = intent.copies().len() - intent.bindings().len();
+            let archive_decision = match intent.subject() {
+                hubuum_storage_core::DeletionSubject::ArchiveCatalog { decision } => Some(decision),
+                _ => None,
+            };
+            let bound = archive_decision
+                .map_or(intent.bindings().len(), |decision| decision.copies().len());
+            let unbound = intent.copies().len() - bound;
             let complete = protection == RecoveryProtection::Protected
                 && released
                 && unbound == 0
@@ -404,6 +434,9 @@ fn observe(
                 confirmed_managed_scope_completion: complete,
                 next_action: action,
                 reviewed_archive_inventory: intent.reviewed_inventory().cloned(),
+                archive_rewrite_fingerprint: archive_decision
+                    .map(|decision| decision.review().clone()),
+                catalog_withdrawal: intent.catalog_withdrawal().cloned(),
                 audit_evidence: match (intent.audit(), intent.bindings().values().next()) {
                     (Some(audit), Some(binding)) => IntentAuditEvidence::Retained {
                         target: binding.target(),
