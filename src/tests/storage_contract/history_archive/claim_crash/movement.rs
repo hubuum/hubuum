@@ -468,6 +468,24 @@ async fn assert_scheduled_backlog(
             .await
             .unwrap()
             .into_value();
+        if index == 0 && storage.descriptor().kind() == StorageBackendKind::Postgres {
+            let request = HistoryWarmArchiveSubmission::scheduled(
+                version,
+                source.location.destination(),
+                policy,
+            )
+            .unwrap();
+            storage
+                .run_in_scope(
+                    scope.clone(),
+                    crate::tasks::history::run(
+                        storage,
+                        assert_overlapping_admissions_reuse_assignment(storage, request),
+                    ),
+                )
+                .await
+                .unwrap();
+        }
     }
     let mut found = BTreeSet::new();
     let initial = fixture_storage.task_policy().await.unwrap();
@@ -548,4 +566,30 @@ async fn assert_scheduled_backlog(
         found, expected,
         "Scheduled admission must reach all eligible closed versions"
     );
+}
+
+async fn assert_overlapping_admissions_reuse_assignment(
+    storage: &StorageHandle,
+    request: HistoryWarmArchiveSubmission,
+) -> Result<(), ApiError> {
+    use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+    let pause =
+        PostgresFaultController::pausing(PostgresFaultPoint::WarmArchiveBeforeAdmissionLock);
+    let delayed = pause.run(storage.submit_history_warm_archive_task(request.clone()));
+    let winner = async {
+        pause.wait_until_reached().await;
+        let result = storage.submit_history_warm_archive_task(request).await;
+        pause.resume();
+        result
+    };
+    let (delayed, winner) = timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(delayed, winner)
+    })
+    .await
+    .expect("overlapping archive admissions must finish");
+    let (delayed, winner) = (delayed?, winner?);
+    assert!(winner.created());
+    assert!(!delayed.created());
+    assert_eq!(delayed.task().id(), winner.task().id());
+    Ok(())
 }

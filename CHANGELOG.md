@@ -18,7 +18,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   together before setting it. Older readers reject an explicit movement rule.
 - Administrators can submit a closed collection version to
   `POST /api/v1/admin/history-lifecycle/archive-runs`. Concurrent submissions
-  return the original active task. **Breaking for storage SDK adapters.** Implement
+  return the original active task with its original policy cutoff, including
+  when an earlier submission reaches the queue second.
+  **Breaking for storage SDK adapters.** Implement
   `HistoryLifecycleStorage::submit_history_warm_archive_task` and
   `discover_history_warm_archive_tasks` before upgrading. Pass the persisted
   task deadline to `HistoryArchiveCaptureRequest::authorize_movement`.

@@ -147,8 +147,17 @@ async fn submit_warm_on(
     use crate::backend::history_archive::{
         has_catalogued_version, require_publishable_warm_source, warm_candidate_on,
     };
-    let snapshot = crate::backend::capture_history_lifecycle_on(connection).await?;
+    #[cfg(feature = "integration-test-support")]
+    crate::reach_fault_point(
+        crate::PostgresFaultPoint::WarmArchiveBeforeAdmissionLock,
+        Some(connection),
+    )
+    .await?;
     lock_admission(connection).await?;
+    // A concurrent submission can win this lock and create the assignment.
+    // Sample policy and its clock after that commit so both requests can
+    // validate the same assignment without extending its original cutoff.
+    let snapshot = crate::backend::capture_history_lifecycle_on(connection).await?;
     if let Some(submitter) = request.submitter() {
         request.validate_principal(&principal_evidence(connection, submitter).await?)?;
     }
