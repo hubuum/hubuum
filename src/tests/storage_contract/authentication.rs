@@ -215,6 +215,49 @@ async fn every_backend_preserves_pending_logins_across_unchanged_external_sync(
 }
 
 #[actix_web::test]
+async fn every_backend_grants_one_ldap_refresh_and_fences_a_late_success() {
+    let _permit = postgres_permit().await;
+    for backend in available_backends() {
+        let scope = prefix("ldap_refresh_owner");
+        let revision = ResourceRevision::INITIAL;
+        let sync = StorageExternalUserSync::builder(&scope, "ldap", "subject", "alice").build();
+        let user = backend
+            .sync_external_user(revision, sync.clone())
+            .await
+            .unwrap()
+            .into_value();
+        let id = PrincipalId::from(user.id());
+        let observed = backend
+            .get_external_principal_state(id)
+            .await
+            .unwrap()
+            .unwrap();
+        let (first, second) = tokio::join!(
+            backend.claim_ldap_refresh(revision, id, observed.clone()),
+            backend.claim_ldap_refresh(revision, id, observed)
+        );
+        let mut owners = [first.unwrap(), second.unwrap()].into_iter().flatten();
+        let owner = owners.next().unwrap();
+        assert!(owners.next().is_none());
+        backend
+            .record_external_sync_failure(revision, id, StorageExternalSyncFailure::Rejected)
+            .await
+            .unwrap();
+        assert!(!backend.finish_ldap_refresh(owner, Ok(sync)).await.unwrap());
+        assert!(
+            backend
+                .get_external_principal_state(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_sync_success_at()
+                .is_none()
+        );
+        cleanup_external(&scope).await;
+    }
+}
+
+#[actix_web::test]
 async fn every_backend_invalidates_rejected_identity_even_during_later_outage() {
     let _permit = postgres_permit().await;
     for backend in available_backends() {

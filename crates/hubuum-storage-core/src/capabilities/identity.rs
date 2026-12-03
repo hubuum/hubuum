@@ -434,6 +434,20 @@ pub trait ExternalIdentityStorage: Send + Sync {
         principal_id: PrincipalId,
     ) -> Result<Option<StorageExternalPrincipalState>, StorageError>;
 
+    /// Acquire one bounded LDAP lookup after comparing the observed identity and timestamps.
+    async fn claim_ldap_refresh(
+        &self,
+        revision: ResourceRevision,
+        principal: PrincipalId,
+        observed: StorageExternalPrincipalState,
+    ) -> Result<Option<LdapRefreshClaim>, StorageError>;
+    /// Commit only the current owner's result against the original identity snapshot.
+    async fn finish_ldap_refresh(
+        &self,
+        claim: LdapRefreshClaim,
+        result: Result<StorageExternalUserSync, StorageExternalSyncFailure>,
+    ) -> Result<bool, StorageError>;
+
     /// Record a failed refresh. Rejection atomically invalidates cached authority,
     /// pending login evidence, and active tokens; an outage preserves the last success.
     async fn record_external_sync_failure(

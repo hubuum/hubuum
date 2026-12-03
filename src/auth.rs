@@ -1,5 +1,4 @@
 use chrono::NaiveDateTime;
-#[cfg(feature = "integration-test-support")]
 use hubuum_auth_core::AuthenticatedExternalUser;
 use hubuum_auth_core::{AuthProviderError, ExternalIdentityProvider, ExternalUserRefreshRequest};
 use hubuum_auth_ldap::{LdapIdentityProvider, LdapScopeConfig, LdapSecretSource};
@@ -8,7 +7,8 @@ use hubuum_secrets::{SecretValue, SecretVersion};
 use hubuum_storage_core::{
     ExternalIdentityStorage, RUNTIME_AUTHENTICATION_PASSWORD_ENVELOPE_FIELD,
     StorageAuthenticationProvider, StorageAuthenticationProviderKind,
-    StorageAuthenticationProviders, StorageExternalSyncFailure, StorageUser,
+    StorageAuthenticationProviders, StorageExternalPrincipalState, StorageExternalSyncFailure,
+    StorageUser,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -17,8 +17,8 @@ use std::future::Future;
 use std::io::Read;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, LazyLock, Mutex as StdMutex, RwLock as StdRwLock, Weak};
-use tokio::sync::Mutex;
+use std::sync::{Arc, LazyLock, RwLock as StdRwLock};
+
 use tracing::{Instrument, field, info_span};
 
 use crate::errors::ApiError;
@@ -30,7 +30,7 @@ use crate::models::user::{User, ValidatedLogin, auth_failure};
 use crate::models::{LDAP_PROVIDER_KIND, LOCAL_IDENTITY_SCOPE, LOCAL_PROVIDER_KIND};
 use crate::services::identity::ensure_identity_scope;
 use crate::services::identity::{
-    ExternalPrincipalState, get_external_principal_state, record_external_sync_failure,
+    ExternalPrincipalState, external_state_from_storage, external_sync_request,
     sync_external_credential as sync_external_user_from_backend,
 };
 
@@ -38,40 +38,8 @@ const DEFAULT_REFRESH_TTL_SECONDS: i64 = 300;
 const DEFAULT_MAX_STALE_SECONDS: i64 = 3600;
 const MAX_AUTH_CONFIG_BYTES: usize = 1024 * 1024;
 
-static REFRESH_LOCKS: LazyLock<RefreshLockRegistry> = LazyLock::new(RefreshLockRegistry::default);
 static AUTH_PROVIDER_REGISTRY: LazyLock<StdRwLock<Option<Arc<AuthProviderRegistry>>>> =
     LazyLock::new(|| StdRwLock::new(None));
-
-#[derive(Default)]
-struct RefreshLockRegistry {
-    locks: StdMutex<HashMap<i32, Weak<Mutex<()>>>>,
-}
-
-impl RefreshLockRegistry {
-    fn lock_for(&self, principal_id: i32) -> Arc<Mutex<()>> {
-        let mut locks = self
-            .locks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        locks.retain(|_, lock| lock.strong_count() > 0);
-
-        if let Some(lock) = locks.get(&principal_id).and_then(Weak::upgrade) {
-            return lock;
-        }
-
-        let lock = Arc::new(Mutex::new(()));
-        locks.insert(principal_id, Arc::downgrade(&lock));
-        lock
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.locks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len()
-    }
-}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AuthProvidersConfig {
@@ -412,12 +380,7 @@ fn contains_unknown_fields(input: &serde_json::Value, known: &serde_json::Value)
 
 type AuthProviderFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>> + Send + 'a>>;
 type AuthProviderRefreshFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), AuthProviderRefreshError>> + Send + 'a>>;
-
-enum AuthProviderRefreshError {
-    Provider(AuthProviderError),
-    Internal(ApiError),
-}
+    Pin<Box<dyn Future<Output = Result<AuthenticatedExternalUser, AuthProviderError>> + Send + 'a>>;
 
 trait AuthProviderBackend: Send + Sync {
     fn authenticate<'a>(
@@ -427,12 +390,7 @@ trait AuthProviderBackend: Send + Sync {
         login: ValidatedLogin,
     ) -> AuthProviderFuture<'a, StorageUser>;
 
-    fn refresh<'a>(
-        &'a self,
-        storage: &'a crate::storage::StorageHandle,
-        revision: ResourceRevision,
-        state: &'a ExternalUserState,
-    ) -> AuthProviderRefreshFuture<'a>;
+    fn refresh<'a>(&'a self, state: &'a ExternalUserState) -> AuthProviderRefreshFuture<'a>;
 }
 
 struct RegisteredAuthProvider {
@@ -800,17 +758,10 @@ impl AuthProviderBackend for LocalAuthProvider {
         })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        _storage: &'a crate::storage::StorageHandle,
-        _revision: ResourceRevision,
-        _state: &'a ExternalUserState,
-    ) -> AuthProviderRefreshFuture<'a> {
+    fn refresh<'a>(&'a self, _state: &'a ExternalUserState) -> AuthProviderRefreshFuture<'a> {
         Box::pin(async {
-            Err(AuthProviderRefreshError::Internal(
-                ApiError::InternalServerError(
-                    "Local authentication provider does not support external refresh".to_string(),
-                ),
+            Err(AuthProviderError::Config(
+                "Local provider does not support directory refresh".into(),
             ))
         })
     }
@@ -863,29 +814,8 @@ impl AuthProviderBackend for LdapAuthProvider {
         })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        storage: &'a crate::storage::StorageHandle,
-        revision: ResourceRevision,
-        state: &'a ExternalUserState,
-    ) -> AuthProviderRefreshFuture<'a> {
-        Box::pin(async move {
-            let refreshed = self
-                .provider
-                .refresh_user(&state.refresh_request)
-                .await
-                .map_err(AuthProviderRefreshError::Provider)?;
-            sync_external_user_from_backend(
-                storage,
-                revision,
-                &self.scope,
-                LDAP_PROVIDER_KIND,
-                refreshed,
-            )
-            .await
-            .map(|_| ())
-            .map_err(AuthProviderRefreshError::Internal)
-        })
+    fn refresh<'a>(&'a self, state: &'a ExternalUserState) -> AuthProviderRefreshFuture<'a> {
+        Box::pin(self.provider.refresh_user(&state.refresh_request))
     }
 }
 
@@ -1023,124 +953,95 @@ pub async fn refresh_principal_if_needed(
     {
         return Ok(());
     }
-    refresh_principal_with_registry(
-        &storage,
-        principal_id,
-        crate::services::identity::external_state_from_storage(state),
-        &registry,
-    )
-    .await
+    refresh_principal_with_registry(&storage, id, state, &registry).await
 }
 
 async fn refresh_principal_with_registry(
     storage: &crate::storage::StorageHandle,
-    principal_id: i32,
-    state: ExternalPrincipalState,
+    principal: PrincipalId,
+    observed: StorageExternalPrincipalState,
     registry: &AuthProviderRegistry,
 ) -> Result<(), ApiError> {
-    let state = ExternalUserState::from_registry(state, registry)?;
-
+    let state =
+        ExternalUserState::from_registry(external_state_from_storage(observed.clone()), registry)?;
     match refresh_status(&state) {
         RefreshStatus::Fresh => return Ok(()),
         RefreshStatus::Backoff => return cached_external_state_result(&state),
         RefreshStatus::Due => {}
     }
-
-    let lock = REFRESH_LOCKS.lock_for(principal_id);
-    {
-        let _guard = lock.lock().await;
-
-        match external_user_state(storage, principal_id, registry).await {
-            Err(err) => Err(err),
-            Ok(None) => Ok(()),
-            Ok(Some(state)) => match refresh_status(&state) {
-                RefreshStatus::Fresh => Ok(()),
-                RefreshStatus::Backoff => cached_external_state_result(&state),
-                RefreshStatus::Due => match registry.provider(&state.identity_scope) {
-                    Err(err) => Err(err),
-                    Ok(configured) => {
-                        let span = info_span!(
-                            "auth.identity_refresh",
-                            auth.provider.kind = bounded_provider_kind(&configured.kind),
-                            auth.operation = "identity_refresh",
-                            auth.result = field::Empty,
-                        );
-                        let revision = registry.revision.ok_or_else(|| {
-                            ApiError::ServiceUnavailable(
-                                "Authentication configuration is not reconciled".into(),
-                            )
-                        })?;
-                        let refresh_result = configured
-                            .backend
-                            .refresh(storage, revision, &state)
-                            .instrument(span.clone())
-                            .await;
-                        span.record(
-                            "auth.result",
-                            match &refresh_result {
-                                Ok(()) => "refreshed",
-                                Err(AuthProviderRefreshError::Provider(_)) => "provider_error",
-                                Err(AuthProviderRefreshError::Internal(_)) => "internal_error",
-                            },
-                        );
-                        match refresh_result {
-                            Ok(()) => Ok(()),
-                            Err(AuthProviderRefreshError::Internal(err)) => Err(err),
-                            Err(AuthProviderRefreshError::Provider(
-                                error @ (AuthProviderError::AuthenticationFailed
-                                | AuthProviderError::Config(_)
-                                | AuthProviderError::Protocol(_)),
-                            )) => {
-                                record_external_sync_failure(
-                                    storage,
-                                    revision,
-                                    principal_id,
-                                    StorageExternalSyncFailure::Rejected,
-                                )
-                                .await?;
-                                Err(provider_error(error))
-                            }
-                            Err(AuthProviderRefreshError::Provider(
-                                AuthProviderError::Unavailable(err),
-                            )) => {
-                                match record_external_sync_failure(
-                                    storage,
-                                    revision,
-                                    principal_id,
-                                    StorageExternalSyncFailure::Unavailable,
-                                )
-                                .await
-                                {
-                                    Err(mark_err) => Err(mark_err),
-                                    Ok(()) => {
-                                        if within_max_stale(
-                                            state.last_sync_success_at,
-                                            state.refresh_policy.max_stale,
-                                        ) {
-                                            tracing::warn!(
-                                                principal_id,
-                                                identity_scope = state.identity_scope,
-                                                error = %err,
-                                                "External identity refresh failed; using cached memberships inside max-stale window"
-                                            );
-                                            Ok(())
-                                        } else {
-                                            tracing::error!(
-                                                principal_id,
-                                                identity_scope = state.identity_scope,
-                                                error = %err,
-                                                "External identity refresh failed; cached memberships exceed max-stale window"
-                                            );
-                                            stale_external_state_error()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-            },
+    let revision = registry.revision.ok_or_else(|| {
+        ApiError::ServiceUnavailable("Authentication configuration is not reconciled".into())
+    })?;
+    let provider = registry.provider(&state.identity_scope)?;
+    let Some(claim) = storage
+        .claim_ldap_refresh(revision, principal, observed)
+        .await?
+    else {
+        return current_ldap_authority(storage, principal, registry).await;
+    };
+    let span = info_span!(
+        "auth.identity_refresh",
+        auth.provider.kind = "ldap",
+        auth.operation = "identity_refresh",
+        auth.result = field::Empty
+    );
+    let result = provider
+        .backend
+        .refresh(&state)
+        .instrument(span.clone())
+        .await;
+    let (result, error) = match result {
+        Ok(user) => (
+            Ok(external_sync_request(
+                &state.identity_scope,
+                LDAP_PROVIDER_KIND,
+                user,
+            )),
+            None,
+        ),
+        Err(error @ AuthProviderError::Unavailable(_)) => {
+            (Err(StorageExternalSyncFailure::Unavailable), Some(error))
         }
+        Err(error) => (Err(StorageExternalSyncFailure::Rejected), Some(error)),
+    };
+    span.record(
+        "auth.result",
+        if error.is_some() {
+            "provider_error"
+        } else {
+            "refreshed"
+        },
+    );
+    if !storage.finish_ldap_refresh(claim, result).await? {
+        return current_ldap_authority(storage, principal, registry).await;
+    }
+    match error {
+        None => Ok(()),
+        Some(AuthProviderError::Unavailable(_)) => {
+            current_ldap_authority(storage, principal, registry).await
+        }
+        Some(error) => Err(provider_error(error)),
+    }
+}
+
+// Re-read committed authority after losing a claim or recording an outage. A peer
+// may already have invalidated the snapshot used to start this request.
+async fn current_ldap_authority(
+    storage: &crate::storage::StorageHandle,
+    principal: PrincipalId,
+    registry: &AuthProviderRegistry,
+) -> Result<(), ApiError> {
+    let current = storage
+        .get_external_principal_state(principal)
+        .await?
+        .ok_or_else(auth_failure)?;
+    let state = ExternalUserState::from_registry(external_state_from_storage(current), registry)?;
+    match refresh_status(&state) {
+        RefreshStatus::Fresh => Ok(()),
+        RefreshStatus::Backoff => cached_external_state_result(&state),
+        RefreshStatus::Due => Err(ApiError::DirectoryRefreshUnavailable {
+            retry_after_seconds: 1,
+        }),
     }
 }
 
@@ -1371,10 +1272,6 @@ fn refresh_status_at(
     }
 }
 
-fn within_max_stale(last_success: Option<NaiveDateTime>, max_stale: MaxStale) -> bool {
-    within_max_stale_at(now(), last_success, max_stale)
-}
-
 fn within_max_stale_at(
     current: NaiveDateTime,
     last_success: Option<NaiveDateTime>,
@@ -1411,14 +1308,16 @@ fn cached_external_state_result_at(
             last_sync_success_at = ?state.last_sync_success_at,
             "External identity refresh is in retry backoff; cached memberships exceed max-stale window"
         );
-        stale_external_state_error()
+        let elapsed = state
+            .last_sync_attempted_at
+            .map_or(chrono::Duration::zero(), |attempt| current - attempt);
+        // Round the remaining fraction up so clients do not retry inside backoff.
+        let remaining =
+            state.refresh_policy.refresh_ttl.duration().num_seconds() - elapsed.num_seconds();
+        Err(ApiError::DirectoryRefreshUnavailable {
+            retry_after_seconds: remaining.max(1) as u64,
+        })
     }
-}
-
-fn stale_external_state_error() -> Result<(), ApiError> {
-    Err(ApiError::ServiceUnavailable(
-        "External identity provider is unavailable and cached memberships are stale".to_string(),
-    ))
 }
 
 struct ExternalUserState {
@@ -1462,17 +1361,6 @@ impl ExternalUserState {
             refresh_policy,
         })
     }
-}
-
-async fn external_user_state(
-    pool: &impl crate::storage::StorageContext,
-    principal_id_value: i32,
-    registry: &AuthProviderRegistry,
-) -> Result<Option<ExternalUserState>, ApiError> {
-    let Some(state) = get_external_principal_state(pool, principal_id_value).await? else {
-        return Ok(None);
-    };
-    ExternalUserState::from_registry(state, registry).map(Some)
 }
 
 #[cfg(feature = "integration-test-support")]

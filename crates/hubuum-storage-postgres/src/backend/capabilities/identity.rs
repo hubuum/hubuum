@@ -2,12 +2,12 @@ use super::super::*;
 use chrono::{DateTime, Utc};
 use hubuum_domain::ResourceRevision;
 use hubuum_domain::{InteractionBrowserBinding, InteractionDigest};
-use hubuum_storage_core::StorageExternalSyncFailure;
 use hubuum_storage_core::StorageTokenRevocations;
 use hubuum_storage_core::{
     CredentialActivityPolicy, ObservedSource, StorageActivityQuery, StorageCredentialActivity,
     StorageCredentialCreation,
 };
+use hubuum_storage_core::{LdapRefreshClaim, StorageExternalSyncFailure};
 use hubuum_storage_core::{
     RefreshCredential, SessionRevocation, StorageSessionCreate, StorageSessionIssued,
     StorageSessionRotate, StorageSessionRotation,
@@ -499,6 +499,32 @@ impl ExternalIdentityStorage for PostgresStorage {
         )
         .await
         .map_err(StorageError::from)
+    }
+
+    async fn claim_ldap_refresh(
+        &self,
+        revision: ResourceRevision,
+        principal: PrincipalId,
+        observed: StorageExternalPrincipalState,
+    ) -> Result<Option<LdapRefreshClaim>, StorageError> {
+        crate::operations::external_identity::claim_ldap_refresh(
+            self.runtime(),
+            revision,
+            principal,
+            observed,
+        )
+        .await
+        .map_err(StorageError::from)
+    }
+
+    async fn finish_ldap_refresh(
+        &self,
+        claim: LdapRefreshClaim,
+        result: Result<StorageExternalUserSync, StorageExternalSyncFailure>,
+    ) -> Result<bool, StorageError> {
+        crate::operations::external_identity::finish_ldap_refresh(self.runtime(), claim, result)
+            .await
+            .map_err(StorageError::from)
     }
 
     async fn record_external_sync_failure(

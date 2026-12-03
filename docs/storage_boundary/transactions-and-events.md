@@ -164,6 +164,9 @@ for an exception.
   `LocalIdentityCredentialStorage::bootstrap_default_admin` runs only while no
   actor can yet exist; `IdentityScopeStorage::ensure_identity_scope` is
   idempotent provider configuration reconciliation;
+  `ExternalIdentityStorage::claim_ldap_refresh` grants a time-limited lookup.
+  `ExternalIdentityStorage::finish_ldap_refresh` commits its result under the
+  owner, provider revision and original identity snapshot.
   `ExternalIdentityStorage::record_external_sync_failure` is synchronization
   bookkeeping and fails closed by invalidating rejected identities;
   `ExternalIdentityStorage::sync_external_user` is an

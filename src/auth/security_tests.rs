@@ -102,15 +102,10 @@ impl AuthProviderBackend for FailingDirectory {
         Box::pin(async { Err(auth_failure()) })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        _storage: &'a crate::storage::StorageHandle,
-        _revision: ResourceRevision,
-        _state: &'a ExternalUserState,
-    ) -> AuthProviderRefreshFuture<'a> {
+    fn refresh<'a>(&'a self, _state: &'a ExternalUserState) -> AuthProviderRefreshFuture<'a> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::Relaxed);
-            Err(AuthProviderRefreshError::Provider(match self.failure {
+            Err(match self.failure {
                 RefreshFailure::Unavailable => AuthProviderError::Unavailable("offline".into()),
                 RefreshFailure::Rejected => AuthProviderError::AuthenticationFailed,
                 RefreshFailure::Protocol => {
@@ -119,7 +114,7 @@ impl AuthProviderBackend for FailingDirectory {
                 RefreshFailure::Config => {
                     AuthProviderError::Config("invalid service credentials".into())
                 }
-            }))
+            })
         })
     }
 }
@@ -170,8 +165,9 @@ async fn only_temporary_outages_allow_cached_authority(
         assert_eq!(
             refresh_principal_with_registry(
                 &storage,
-                user.id().id(),
-                get_external_principal_state(&storage, user.id().id())
+                user.id().into(),
+                storage
+                    .get_external_principal_state(user.id().into())
                     .await
                     .unwrap()
                     .unwrap(),

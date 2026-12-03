@@ -666,6 +666,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    ldap_refresh_claims (principal_id) {
+        principal_id -> Int4,
+        owner -> Uuid,
+        expires_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     object_computed_data (object_id) {
         object_id -> Int4,
         class_id -> Int4,
@@ -1179,6 +1187,7 @@ diesel::joinable!(hubuumobject -> collections (collection_id));
 diesel::joinable!(hubuumobject -> hubuumclass (hubuum_class_id));
 diesel::joinable!(hubuumobject_relation -> hubuumclass_relation (class_relation_id));
 diesel::joinable!(import_task_results -> tasks (task_id));
+diesel::joinable!(ldap_refresh_claims -> principals (principal_id));
 diesel::joinable!(object_computed_data -> hubuumclass (class_id));
 diesel::joinable!(object_computed_data -> hubuumobject (object_id));
 diesel::joinable!(object_schema_evidence -> hubuumobject (object_id));
@@ -1257,6 +1266,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     hubuumobject_relation_history,
     identity_scopes,
     import_task_results,
+    ldap_refresh_claims,
     object_computed_data,
     object_schema_evidence,
     permissions,

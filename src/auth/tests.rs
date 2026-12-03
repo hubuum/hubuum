@@ -171,28 +171,6 @@ fn refresh_policy() -> RefreshPolicy {
 }
 
 #[test]
-fn refresh_lock_registry_reuses_live_principal_locks() {
-    let registry = RefreshLockRegistry::default();
-    let first = registry.lock_for(42);
-    let second = registry.lock_for(42);
-
-    assert!(Arc::ptr_eq(&first, &second));
-    assert_eq!(registry.len(), 1);
-}
-
-#[test]
-fn refresh_lock_registry_reclaims_dropped_principal_locks() {
-    let registry = RefreshLockRegistry::default();
-    let dropped = registry.lock_for(42);
-    drop(dropped);
-
-    let live = registry.lock_for(7);
-
-    assert_eq!(registry.len(), 1);
-    assert!(Arc::ptr_eq(&live, &registry.lock_for(7)));
-}
-
-#[test]
 fn provider_names_include_local_and_sorted_external_scopes() {
     let registry = AuthProviderRegistry::from_config(AuthProvidersConfig {
         ldap: vec![ldap_scope("zeta"), ldap_scope("alpha")],
@@ -307,7 +285,9 @@ fn retry_backoff_rejects_cache_beyond_max_stale() {
 
     assert!(matches!(
         cached_external_state_result_at(current, &state),
-        Err(ApiError::ServiceUnavailable(_))
+        Err(ApiError::DirectoryRefreshUnavailable {
+            retry_after_seconds: 299
+        })
     ));
 }
 

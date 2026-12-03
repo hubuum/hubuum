@@ -177,7 +177,10 @@ required when the external authority snapshot becomes due. With it, a due API
 request can renew the same immutable subject and synchronize complete current
 memberships. This also applies to external-human PATs; rotating a Hubuum token
 alone never extends upstream authority. Default refresh and maximum-stale
-intervals are 300 and 900 seconds.
+intervals are 300 and 900 seconds. For example, membership verified at 12:00
+is due at 12:05. During a temporary outage, its write or administrator grants
+can remain usable only until 12:15. Failed checks and Hubuum token rotations
+cannot extend that deadline.
 
 Refresh tokens and callback secrets are encrypted at rest with the versioned
 runtime secret key and associated provider, revision, originating interaction

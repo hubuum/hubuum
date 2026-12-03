@@ -740,7 +740,7 @@ pub async fn record_external_sync_failure(
         .await?)
 }
 
-fn external_sync_request(
+pub(crate) fn external_sync_request(
     scope_name: &str,
     provider_kind: &str,
     authenticated: AuthenticatedExternalUser,
