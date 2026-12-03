@@ -659,6 +659,7 @@ impl DeletionControlStorage for PostgresStorage {
                         hubuum_control.history_archive_captures,
                         hubuum_control.history_archive_reclaimed_pins,
                         hubuum_control.history_archive_publication_claims,
+                        hubuum_control.archive_retrieval_attempts,
                         public.artifact_task_owners IN SHARE MODE NOWAIT")
                         .execute(connection).await?;
                     let fence = read_application_on(connection).await?.fence();

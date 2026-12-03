@@ -2,8 +2,8 @@ use super::*;
 use hubuum_storage_core::artifacts::{ArtifactReference, DestinationId};
 use hubuum_storage_core::{
     HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess,
-    HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState, HistoryArchiveTaskReview,
-    TaskExplicitTarget,
+    HistoryArchiveRetrievalInventory, HistoryArchiveRetrievalSnapshot,
+    HistoryArchiveRetrievalState, HistoryArchiveTaskReview, TaskExplicitTarget,
 };
 use hubuum_storage_core::{
     HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
@@ -707,6 +707,15 @@ pub(super) fn copy_history(
     target: StorageRecordIdentity,
     fence: ApplicationFence,
 ) -> Result<HistoryArchiveCopyHistory, StorageError> {
+    copy_history_in_snapshot(state, target, fence, &mut None)
+}
+
+fn copy_history_in_snapshot(
+    state: &MemoryState,
+    target: StorageRecordIdentity,
+    fence: ApplicationFence,
+    retrievals: &mut Option<HistoryArchiveRetrievalInventory>,
+) -> Result<HistoryArchiveCopyHistory, StorageError> {
     if state.application_control.fence() != fence {
         return Err(StorageError::conflict(
             "Archive pin observation fence changed",
@@ -747,6 +756,15 @@ pub(super) fn copy_history(
         HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)?
             .with_result_copies(state.artifacts.result_copies_for(target))?
             .with_settled_handoff(settled)?;
+    let copies = if copies.locations().is_empty() {
+        copies
+    } else {
+        let index = match retrievals {
+            Some(existing) => existing,
+            slot @ None => slot.insert(state.history_archive.retrievals.inventory()?),
+        };
+        copies.with_retrieval_inventory(index)
+    };
     Ok(
         match state
             .history_archive
@@ -1272,8 +1290,14 @@ impl HistoryArchiveStorage for MemoryStorage {
     ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
         let state = self.state.read_control().await;
         let mut scan = targets.begin_inventory(fence);
+        let mut retrievals = None;
         while let Some(target) = scan.next_target() {
-            scan.record(copy_history(&state, target, fence)?)?;
+            scan.record(copy_history_in_snapshot(
+                &state,
+                target,
+                fence,
+                &mut retrievals,
+            )?)?;
         }
         scan.finish()
     }

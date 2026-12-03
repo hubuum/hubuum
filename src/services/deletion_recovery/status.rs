@@ -71,6 +71,7 @@ struct ArchiveCopyInventory {
     recorded_locations: usize,
     pending_publications: usize,
     retained_result_copies: usize,
+    retained_provider_attempts: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     settled_handoff: Option<HistoryArchiveHandoffAudit>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,6 +89,7 @@ impl From<HistoryArchiveCopyHistory> for ArchiveCopyInventory {
             recorded_locations: history.locations().len(),
             pending_publications: history.pending_publications().len(),
             retained_result_copies: history.result_copies().len(),
+            retained_provider_attempts: history.retrieval_attempts().len(),
             settled_handoff: history.settled_handoff().cloned(),
             source_retirement: history.source_retirement().cloned(),
             inventory_fingerprint: history.inventory_fingerprint(),

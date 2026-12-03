@@ -773,6 +773,7 @@ async fn operator_archive_copy_review_exposes_only_the_selected_version_inventor
                 "recorded_locations": publications,
                 "pending_publications": 0,
                 "retained_result_copies": 0,
+                "retained_provider_attempts": 0,
                 "inventory_fingerprint": fingerprint,
             })
         );

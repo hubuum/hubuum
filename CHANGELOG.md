@@ -775,6 +775,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Archive erasure reviews count retained provider retrievals against each
+  affected version, including after the last consumer withdraws. A pending
+  physical retrieval blocks segment rewrite and changes the review fingerprint.
+
 - PostgreSQL archive capture admission reclaims at most 16 expired source pins
   per cleanup pass, including when the planner uses a nested loop.
 

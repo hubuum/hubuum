@@ -945,7 +945,7 @@ impl HistoryArchiveStorage for PostgresStorage {
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveCopyHistory, StorageError> {
         self.runtime()
-            .with_control_connection(async |connection| {
+            .with_control_snapshot(async |connection| {
                 pins::read_on(connection, target, fence).await
             })
             .await

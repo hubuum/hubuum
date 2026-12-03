@@ -34,6 +34,11 @@ API request rejection reasons keep their existing priority.
 **Breaking archive rewrite inventory change in SDK 0.20.** Implement
 `HistoryArchiveStorage::history_archive_rewrite_inventory` for operator reads.
 Hold one native snapshot from the first target through the last.
+Read retained provider retrievals in the same snapshot for single-version and
+batch reviews. Build `HistoryArchiveRetrievalInventory` from the immutable
+source identities and attempt UUIDs, and apply it to each version's recorded
+locations. Keep these attempts visible after consumer withdrawal and expiry.
+Include their membership when validating a reviewed deletion transaction.
 Use `HistoryArchiveRewriteTargets::begin_inventory`, record the observation for
 each requested target and finish the scan before returning. A target without a
 recorded location still needs a fenced observation. Retain unsettled publication

@@ -860,6 +860,140 @@ async fn a_terminal_protected_receipt_allows_reading_the_published_archive_resul
     .await;
 }
 
+#[cfg(unix)]
+#[actix_web::test]
+async fn releasing_a_hold_reclaims_only_the_expired_archive_result() {
+    use crate::services::deletion_recovery::{
+        TaskReceiptService, TaskRetentionAdminAction, administer_task_retention,
+        tests::after_repository_release,
+    };
+    use hubuum_storage_core::{TaskHoldId, TaskHoldReason, TaskPurgeScope};
+
+    TestContext::run(StorageHandle::memory(), async |ctx| {
+        let fixture = enable_receipts(ctx).await;
+        let options = fixture.options();
+        let receipts = TaskReceiptService::configured(&options).await.unwrap();
+        ctx.context = ctx.context.clone().with_task_receipts(receipts);
+        let (source, HistoryArchivePoint::Exact { version }) = published(ctx).await else {
+            panic!("expected an exact archived version");
+        };
+        let task = reviewed_result_task(ctx, version).await;
+        let stable = task.identity().unwrap();
+        let hold = TaskHoldId::generate();
+        after_repository_release(|| {
+            administer_task_retention(
+                &ctx.context,
+                &options,
+                TaskRetentionAdminAction::Hold {
+                    id: hold,
+                    task: stable,
+                    expires_at: None,
+                    reason: TaskHoldReason::Operator,
+                },
+            )
+        })
+        .await
+        .unwrap();
+
+        let claimed = claim_archive_task(ctx, &task).await;
+        let (worker, runtime, owner) = replacement_reader(ctx).await;
+        let HistoryArchiveResumption::Read(read) = HistoryArchiveQuery::resume_retrieval(
+            &worker,
+            &ctx.subject,
+            None,
+            uuid::Uuid::from_bytes(*stable.as_bytes()),
+            owner,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a readable source")
+        };
+        let staged = read
+            .stage_task_result(&worker, &ctx.subject, None, &claimed)
+            .await
+            .unwrap();
+        let result = staged.sealed_result().reference();
+        staged
+            .publish(&worker, &ctx.subject, None, &claimed, 1)
+            .await
+            .unwrap();
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+        let (finished, _) = ctx
+            .storage
+            .get_task_access(task.id())
+            .await
+            .unwrap()
+            .into_parts();
+        let Some(TaskOutputMetadata::Produced { expires_at }) = finished
+            .metadata()
+            .and_then(|metadata| metadata.details().output())
+        else {
+            panic!("expected the original result expiry")
+        };
+        if let Ok(remaining) = (*expires_at - Utc::now()).to_std() {
+            tokio::time::sleep(remaining).await;
+        }
+        let store = ctx.storage.artifact_store();
+        let target = StorageRecordIdentity::new(ctx.resource, version);
+        let inventory = || {
+            ctx.storage
+                .history_archive_copy_history(target, ctx.permit.fence())
+        };
+        let sweep = || {
+            ctx.with_archive(
+                ctx.context
+                    .task_receipts()
+                    .sweep_task_retention(&ctx.context),
+            )
+        };
+        after_repository_release(sweep).await.unwrap();
+        ctx.with_archive(store.cleanup_batch()).await.unwrap();
+        assert!(
+            ctx.with_archive(ctx.storage.history_archive_task_result(
+                stable,
+                ctx.principal,
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap()
+            .is_none()
+        );
+        let held = inventory().await.unwrap();
+        assert_eq!(held.result_copies(), &[result.identity().artifact()]);
+        assert!(
+            ctx.with_archive(store.block(result.identity(), 0))
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        after_repository_release(|| {
+            administer_task_retention(
+                &ctx.context,
+                &options,
+                TaskRetentionAdminAction::ReleaseHold { id: hold },
+            )
+        })
+        .await
+        .unwrap();
+        after_repository_release(sweep).await.unwrap();
+        let cleared = inventory().await.unwrap();
+        assert!(cleared.result_copies().is_empty());
+        assert_eq!(cleared.current_location(), Some(source.reference()));
+        ctx.with_archive(hubuum_artifacts::verify(store.as_ref(), source.manifest()))
+            .await
+            .unwrap();
+        let control = ctx.storage.read_task_control().await.unwrap();
+        assert!(control.purge_batches().values().any(|decision| {
+            let manifest = decision.ticket().manifest();
+            manifest.scope() == TaskPurgeScope::ExpiredOutputs
+                && manifest.tasks().contains(&stable)
+                && decision.removed().is_some()
+        }));
+    })
+    .await;
+}
+
 #[actix_web::test]
 async fn downloaded_archive_result_reports_its_original_catalog_generation() {
     use crate::services::archive::ArchiveTaskDownload;

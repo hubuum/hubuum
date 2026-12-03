@@ -4,7 +4,9 @@ use crate::middlewares::{actor_context, history_publication, reject_during_maint
 use actix_web::{App, HttpServer, middleware::from_fn, web};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hubuum_domain::TaskId;
+use hubuum_storage_core::artifacts::{ArtifactCleanupBatch, ArtifactId};
 use hubuum_storage_postgres::test_support::{IsolatedRestoreTarget, age_isolated_archive_wait};
+use hubuum_storage_postgres::{PostgresPool, PostgresStorageError, with_connection};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -168,10 +170,9 @@ async fn next_day_login_downloads_the_original_delayed_result() {
     reconnect(TimeDelta::hours(25)).await;
 }
 
-async fn wait_until(when: chrono::DateTime<Utc>, pool: &hubuum_storage_postgres::PostgresPool) {
+async fn wait_until(when: chrono::DateTime<Utc>, pool: &PostgresPool) {
     use diesel::{dsl::sql, select, sql_types::Timestamptz};
     use diesel_async::RunQueryDsl;
-    use hubuum_storage_postgres::{PostgresStorageError, with_connection};
 
     // Only advance an isolated fixture's wall clocks between API/worker lifetimes.
     // This also runs unchanged against real elapsed time.
@@ -193,6 +194,26 @@ async fn wait_until(when: chrono::DateTime<Utc>, pool: &hubuum_storage_postgres:
         "PostgreSQL clock is still {database_now}"
     );
     assert!((Utc::now() - database_now).abs() < TimeDelta::seconds(5));
+}
+
+async fn physical_blocks(pool: &PostgresPool, artifact: ArtifactId) -> i64 {
+    use diesel::{ExpressionMethods, QueryDsl};
+    use diesel_async::RunQueryDsl;
+    use hubuum_storage_postgres::schema::artifact_chunks;
+
+    with_connection(pool, async |connection| {
+        Ok::<_, PostgresStorageError>(
+            artifact_chunks::table
+                .filter(
+                    artifact_chunks::artifact_id.eq(uuid::Uuid::from_bytes(*artifact.as_bytes())),
+                )
+                .count()
+                .get_result(connection)
+                .await?,
+        )
+    })
+    .await
+    .unwrap()
 }
 
 async fn reconnect(delay: TimeDelta) {
@@ -363,6 +384,42 @@ async fn reconnect(delay: TimeDelta) {
             })
             .await;
             ctx.storage.unregister_runtime(runtime).await.unwrap();
+
+            // HTTP expiry hides the result before the worker removes its bytes.
+            let operator = pin_operator(ctx);
+            let target = StorageRecordIdentity::new(ctx.resource, version);
+            let inventory = || operator.history_archive_copy_history(target, ctx.permit.fence());
+            let expired_copy = publication.reference().identity().artifact();
+            let before = inventory().await.unwrap();
+            assert_eq!(before.result_copies(), &[expired_copy]);
+            assert_eq!(
+                before.retrieval_attempts().len(),
+                source.manifest().block_count() as usize
+            );
+            let stored_blocks = physical_blocks(&pool, expired_copy).await;
+            assert!(stored_blocks > 0);
+            for _ in 0..64 {
+                if inventory().await.unwrap().result_copies().is_empty() {
+                    break;
+                }
+                assert_ne!(
+                    store.cleanup_batch().await.unwrap(),
+                    ArtifactCleanupBatch::Idle
+                );
+            }
+            let after = inventory().await.unwrap();
+            assert!(after.result_copies().is_empty());
+            assert_eq!(before.retrieval_attempts(), after.retrieval_attempts());
+            assert_eq!(physical_blocks(&pool, expired_copy).await, 0);
+            assert_ne!(
+                before.inventory_fingerprint(),
+                after.inventory_fingerprint()
+            );
+            assert_eq!(before.locations(), after.locations());
+            assert_eq!(after.current_location(), Some(source.reference()));
+            ctx.with_archive(hubuum_artifacts::verify(store.as_ref(), source.manifest()))
+                .await
+                .unwrap();
         }
     })
     .await;

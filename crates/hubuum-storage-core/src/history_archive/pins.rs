@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::str::FromStr;
 use uuid::Uuid;
 
-use crate::artifacts::ArtifactId;
+use crate::artifacts::{ArtifactId, ArtifactIdentity};
 use crate::{HistoryPublicationRegistry, StorageValidationError};
 
 /// Canonical unpadded base64url SHA-256 commitment to one version's observed inventory.
@@ -91,6 +91,35 @@ impl HistoryArchiveSourceRetirement {
     }
 }
 
+/// Retained physical retrievals indexed by the immutable artifact they can restore.
+/// Consumer cancellation and the provider's readable deadline do not settle an attempt.
+pub struct HistoryArchiveRetrievalInventory(BTreeMap<ArtifactIdentity, Vec<Uuid>>);
+
+impl HistoryArchiveRetrievalInventory {
+    pub const MAX_ATTEMPTS: usize = 1024;
+
+    pub fn from_attempts(
+        attempts: impl IntoIterator<Item = (ArtifactIdentity, Uuid)>,
+    ) -> Result<Self, StorageError> {
+        let mut sources = BTreeMap::<_, Vec<_>>::new();
+        let mut seen = BTreeSet::new();
+        for (source, attempt) in attempts {
+            if seen.len() == Self::MAX_ATTEMPTS {
+                return Err(StorageError::input_too_large(
+                    "Too many retained provider retrievals",
+                ));
+            }
+            if attempt.is_nil() || !seen.insert(attempt) {
+                return Err(StorageError::conflict(
+                    "Invalid retained provider retrieval identity",
+                ));
+            }
+            sources.entry(source).or_default().push(attempt);
+        }
+        Ok(Self(sources))
+    }
+}
+
 /// Current and historical immutable locations observed in one catalog and application snapshot.
 /// A pin may outlive its query or original image. The observation grants no retirement authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -102,6 +131,7 @@ pub struct HistoryArchiveCopyHistory {
     locations: Vec<ArtifactReference>,
     pending_publications: Vec<[u8; 32]>,
     result_copies: Vec<ArtifactId>,
+    retrieval_attempts: Vec<Uuid>,
     settled_handoff: Option<HistoryArchiveHandoffAudit>,
     source_retirement: Option<HistoryArchiveSourceRetirement>,
 }
@@ -192,6 +222,7 @@ impl HistoryArchiveCopyHistory {
             locations: distinct.into_values().collect(),
             pending_publications,
             result_copies: Vec::new(),
+            retrieval_attempts: Vec::new(),
             settled_handoff: None,
             source_retirement: None,
         })
@@ -243,6 +274,27 @@ impl HistoryArchiveCopyHistory {
 
     pub fn result_copies(&self) -> &[ArtifactId] {
         &self.result_copies
+    }
+
+    /// A restored block can contain frames for several versions. Match its original
+    /// segment even when another version or a departed consumer requested the block.
+    pub fn with_retrieval_inventory(
+        mut self,
+        inventory: &HistoryArchiveRetrievalInventory,
+    ) -> Self {
+        self.retrieval_attempts = self
+            .locations
+            .iter()
+            .filter_map(|location| inventory.0.get(location.identity()))
+            .flatten()
+            .copied()
+            .collect();
+        self.retrieval_attempts.sort_unstable();
+        self
+    }
+
+    pub fn retrieval_attempts(&self) -> &[Uuid] {
+        &self.retrieval_attempts
     }
 
     pub fn inventory_fingerprint(&self) -> ArchiveInventoryFingerprint {
@@ -298,6 +350,16 @@ impl HistoryArchiveCopyHistory {
                 bound.update(identity.as_bytes());
             }
             bound.update([u8::from(retirement.authorization_retained)]);
+            fingerprint = bound.finalize();
+        }
+        if !self.retrieval_attempts.is_empty() {
+            let mut bound = Sha256::new();
+            bound.update(b"hubuum/archive-copy-inventory/v5\0");
+            bound.update(fingerprint);
+            bound.update((self.retrieval_attempts.len() as u64).to_be_bytes());
+            for attempt in &self.retrieval_attempts {
+                bound.update(attempt.as_bytes());
+            }
             fingerprint = bound.finalize();
         }
         ArchiveInventoryFingerprint(URL_SAFE_NO_PAD.encode(fingerprint))

@@ -509,8 +509,15 @@ reach a catalog and can overlap a recorded location after handoff.
 The count begins when a worker reserves storage, before it writes any bytes.
 Cancelled and abandoned results stay in the count until physical cleanup
 finishes. An as-of result counts against the version it selected. Archive
-rewrite planning waits for unsettled publications and retained results before
-reading segment indexes. Cutover requires current deletion authority and
+review also reports `retained_provider_attempts`, the number of physical block
+retrievals recorded for any immutable segment containing the version. A shared
+attempt counts once for each affected version, including versions whose readers
+did not request it. Cancellation, capture expiry and a provider's temporary
+read deadline leave the physical reservation in the ledger. Its identity
+contributes to the review fingerprint. The report omits provider tickets.
+A batch review supports up to 1,024 retrieval memberships across its targets.
+Rewrite planning waits for unsettled publications, retained results and
+outstanding physical retrievals before reading segment indexes. Cutover requires current deletion authority and
 revalidation of the observed catalogs.
 
 When a publication settled for the selected version, `settled_handoff` reports

@@ -271,6 +271,9 @@ and its disposable PostgreSQL server. At each printed deadline, advance both
 fixture wall clocks past that timestamp. Leave the host clock and process
 timeout clocks running normally. The test checks PostgreSQL and application
 time before each fresh login. At expiry the output URL must return HTTP 404.
+The test checks that the cached result still has physical blocks and appears in
+the erasure inventory, runs bounded cleanup, then verifies that the blocks and
+inventory entry are gone and the source archive still matches its digest.
 
 ### Live AWS evidence
 
