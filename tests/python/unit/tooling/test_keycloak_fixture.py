@@ -39,6 +39,7 @@ class FixtureTests(unittest.TestCase):
             else:
                 self.fail("Timeout must fail the command")
 
+
 class TransportProbeTests(unittest.TestCase):
     def test_negotiated_protocol(self):
         cases = (

@@ -2477,6 +2477,7 @@ dependencies = [
  "hubuum-secrets",
  "jose4rs",
  "openidconnect",
+ "rsa",
  "rstest",
  "serde",
  "serde_json",

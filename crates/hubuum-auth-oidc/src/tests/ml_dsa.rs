@@ -193,6 +193,7 @@ fn discovery_accepts_classical_public_keys_without_alg(
 
 #[rstest]
 #[case::missing_material("n", Value::Null)]
+#[case::oversized_rsa_modulus("n", json!(URL_SAFE_NO_PAD.encode([0xff; 513])))]
 #[case::key_ops("key_ops", json!(["encrypt"]))]
 #[case::declared_algorithm("alg", json!("RS384"))]
 fn unusable_classical_jwk_cannot_satisfy_discovery(#[case] field: &str, #[case] invalid: Value) {

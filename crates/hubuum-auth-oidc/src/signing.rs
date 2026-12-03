@@ -1,6 +1,7 @@
 //! Extend the OIDC library's key and algorithm types so that every signature
 //! uses the same issuer, audience, nonce, time and key-selection checks.
 use super::OidcError;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hubuum_domain::OidcSigningAlgorithm;
 use jose4rs::jwk::{JsonWebKey as JoseKey, MlDsaJsonWebKey};
 use openidconnect::{
@@ -17,6 +18,7 @@ use openidconnect::{
         CoreTokenType,
     },
 };
+use rsa::{BigUint, RsaPublicKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha3::{
@@ -177,20 +179,35 @@ impl TryFrom<Value> for VerificationKey {
         {
             return Err("Expected a public verification key".into());
         }
-        // CoreJsonWebKey accepts missing coordinates and RSA parameters at decode time.
-        // Import the public material before it can count toward discovery readiness.
-        let bytes = serde_json::to_vec(&wire).map_err(|e| e.to_string())?;
-        let public = JoseKey::from_json(bytes).map_err(|e| e.to_string())?;
-        let key = match public {
-            JoseKey::MlDsa(key) => PublicKey::MlDsa {
-                key,
-                public_jwk: wire,
-            },
-            JoseKey::EllipticCurve(ref key) if key.curve_name() != "P-256" => {
-                return Err("ES256 requires a P-256 public key".into());
-            }
-            JoseKey::Rsa(_) | JoseKey::EllipticCurve(_) => {
+        // CoreJsonWebKey can deserialize incomplete keys. Import the public material
+        // before it counts toward readiness, using the token verifier's RSA bounds.
+        let key = match &header.kty {
+            KeyType::Core(CoreJsonWebKeyType::RSA) => {
+                let component = |name: &str| {
+                    let encoded = wire
+                        .get(name)
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| format!("Missing RSA parameter {name}"))?;
+                    URL_SAFE_NO_PAD
+                        .decode(encoded)
+                        .map(|bytes| BigUint::from_bytes_be(&bytes))
+                        .map_err(|error| error.to_string())
+                };
+                RsaPublicKey::new(component("n")?, component("e")?).map_err(|e| e.to_string())?;
                 PublicKey::Core(serde_json::from_value(wire).map_err(|e| e.to_string())?)
+            }
+            KeyType::Core(CoreJsonWebKeyType::EllipticCurve) | KeyType::AlgorithmKeyPair => {
+                let bytes = serde_json::to_vec(&wire).map_err(|e| e.to_string())?;
+                match JoseKey::from_json(bytes).map_err(|e| e.to_string())? {
+                    JoseKey::MlDsa(key) => PublicKey::MlDsa {
+                        key,
+                        public_jwk: wire,
+                    },
+                    JoseKey::EllipticCurve(key) if key.curve_name() == "P-256" => {
+                        PublicKey::Core(serde_json::from_value(wire).map_err(|e| e.to_string())?)
+                    }
+                    _ => return Err("Unsupported public verification key".into()),
+                }
             }
             _ => return Err("Unsupported public verification key".into()),
         };
