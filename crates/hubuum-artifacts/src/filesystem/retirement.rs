@@ -14,6 +14,7 @@ pub struct FilesystemRetirementReceipt {
     intent_digest: [u8; 32],
     reference: ArtifactReference,
     operation: [u8; 16],
+    issuer_response: [u8; 32],
 }
 
 impl FilesystemRetirementReceipt {
@@ -29,9 +30,60 @@ impl FilesystemRetirementReceipt {
     pub const fn operation(&self) -> &[u8; 16] {
         &self.operation
     }
+
+    /// Release to the trusted coordinator after fresh verification of physical absence.
+    pub const fn issuer_response(&self) -> &[u8; 32] {
+        &self.issuer_response
+    }
 }
 
 impl FilesystemArtifactStore {
+    /// Commit to the receipt the original issuing root can return only after
+    /// retiring this exact publication for the supplied stable operation.
+    pub async fn retained_retirement_commitment(
+        &self,
+        reference: &ArtifactReference,
+        intent_digest: [u8; 32],
+        operation: [u8; 16],
+    ) -> ArtifactResult<[u8; 32]> {
+        let reference = reference.clone();
+        self.run(move |store| {
+            let (directory, state) = store.state(reference.identity())?;
+            let intent = state.owner.as_ref().ok_or_else(conflict)?;
+            if state.phase != Phase::Published
+                || operation == [0; 16]
+                || intent.identity() != reference.identity()
+                || intent.filesystem().is_none()
+                || <[u8; 32]>::from(Sha256::digest(intent.encode()?)) != intent_digest
+                || !store
+                    .destinations()?
+                    .iter()
+                    .any(|(id, _)| *id == state.identity.destination())
+            {
+                return Err(conflict());
+            }
+            store.check_binding(intent)?;
+            store.check_identities(&state.identity, true)?;
+            let key = RetirementKey {
+                manifest: *reference.manifest_digest(),
+                operation,
+            };
+            retirement_manifest(&directory, &state, &key)?;
+            Ok(Sha256::digest(store.retirement_response(&intent_digest, &key)?).into())
+        })
+        .await
+    }
+
+    fn retirement_response(&self, creation: &[u8; 32], key: &RetirementKey) -> Result<[u8; 32]> {
+        let secret = self.issuer_secret(false)?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(&secret).expect("HMAC accepts a 32 byte key");
+        mac.update(b"hubuum-filesystem-retirement-v1");
+        mac.update(creation);
+        mac.update(&key.manifest);
+        mac.update(&key.operation);
+        Ok(mac.finalize().into_bytes().into())
+    }
+
     /// Resume from the creation-intent digest recorded at publication. The
     /// issuer retains the original intent through retirement, including after
     /// the producer's process and database claim are gone.
@@ -112,8 +164,10 @@ impl FilesystemArtifactStore {
             }
             store.check_cleanup_directory(&directory, &state)?;
             store.sync(&directory)?;
+            let intent_digest = Sha256::digest(intent.encode()?).into();
             Ok(Some(FilesystemRetirementReceipt {
-                intent_digest: Sha256::digest(intent.encode()?).into(),
+                issuer_response: store.retirement_response(&intent_digest, &key)?,
+                intent_digest,
                 reference,
                 operation,
             }))

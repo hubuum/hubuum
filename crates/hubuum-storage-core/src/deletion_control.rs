@@ -72,6 +72,8 @@ pub struct DeletionIntent {
     audit: Option<DeletionAudit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     catalog_withdrawal: Option<ArchiveCatalogWithdrawalReceipt>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    archive_retirements: BTreeMap<Uuid, ArchiveSegmentRetirement>,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +92,8 @@ struct IntentInput {
     audit: Option<DeletionAudit>,
     #[serde(default)]
     catalog_withdrawal: Option<ArchiveCatalogWithdrawalReceipt>,
+    #[serde(default)]
+    archive_retirements: BTreeMap<Uuid, ArchiveSegmentRetirement>,
 }
 
 impl TryFrom<IntentInput> for DeletionIntent {
@@ -109,11 +113,7 @@ impl TryFrom<IntentInput> for DeletionIntent {
             && (!value.bindings.is_empty()
                 || !value.receipts.is_empty()
                 || value.reviewed_inventory.is_some()
-                || value.audit.is_some()
-                || value
-                    .copies
-                    .values()
-                    .any(|state| *state == DeletionCopyState::Removed))
+                || value.audit.is_some())
         {
             return Err(invalid(
                 "Invalid archive erasure obligations or premature completion",
@@ -128,6 +128,7 @@ impl TryFrom<IntentInput> for DeletionIntent {
                 "Invalid protected archive catalog withdrawal receipt",
             ));
         }
+        validate_archive_retirements(&value)?;
         for (copy, binding) in &value.bindings {
             if !value.copies.contains_key(copy)
                 || value.subject
@@ -186,6 +187,7 @@ impl TryFrom<IntentInput> for DeletionIntent {
             reviewed_inventory: value.reviewed_inventory,
             audit: value.audit,
             catalog_withdrawal: value.catalog_withdrawal,
+            archive_retirements: value.archive_retirements,
         })
     }
 }
@@ -202,6 +204,10 @@ impl DeletionIntent {
     }
     pub fn catalog_withdrawal(&self) -> Option<&ArchiveCatalogWithdrawalReceipt> {
         self.catalog_withdrawal.as_ref()
+    }
+
+    pub fn archive_retirement(&self, copy: Uuid) -> Option<&ArchiveSegmentRetirement> {
+        self.archive_retirements.get(&copy)
     }
     pub fn reviewed_inventory(&self) -> Option<&ArchiveInventoryFingerprint> {
         self.reviewed_inventory.as_ref()
@@ -266,6 +272,10 @@ impl TryFrom<ControlInput> for DeletionControlState {
         for (id, intent) in &value.intents {
             if id.is_nil()
                 || intent.generation > value.revision
+                || intent
+                    .archive_retirements
+                    .values()
+                    .any(|r| r.latest_revision() > value.revision)
                 || intent
                     .catalog_withdrawal
                     .as_ref()
@@ -441,6 +451,7 @@ impl DeletionControlState {
                 reviewed_inventory: None,
                 audit: None,
                 catalog_withdrawal: None,
+                archive_retirements: BTreeMap::new(),
             },
         );
         Ok(DeletionControlChange {
@@ -533,6 +544,12 @@ impl DeletionControlState {
                         && current.generation == old.generation
                         && current.copies.keys().eq(old.copies.keys())
                         && current.bindings == old.bindings
+                        && old.archive_retirements.iter().all(|(id, required)| {
+                            current
+                                .archive_retirements
+                                .get(id)
+                                .is_some_and(|record| record.covers(required))
+                        })
                         && current.reviewed_inventory == old.reviewed_inventory
                         && old.catalog_withdrawal.as_ref().is_none_or(|receipt| {
                             current.catalog_withdrawal.as_ref() == Some(receipt)
@@ -772,6 +789,12 @@ pub trait DeletionControlStorage: Send + Sync {
         &self,
         request: ArchiveCatalogWithdrawal,
     ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageError>;
+    /// Recheck the current catalog, readers, holds and application image under the
+    /// control lock before authorizing one issuer-bound physical retirement.
+    async fn authorize_archive_segment_retirement(
+        &self,
+        request: ArchiveSegmentRetirementRequest,
+    ) -> Result<DeletionControlState, StorageError>;
     /// Privileged offline admission. Lock authority and validate the closed copy.
     /// For a new reviewed intent, serialize an inventory read with publication
     /// and settlement through commit and provide it to the decision transition.

@@ -301,6 +301,8 @@ pub(crate) async fn erasure_receipt(
         reviewed_archive_inventory: intent
             .reviewed_archive_inventory
             .map(|fingerprint| fingerprint.as_str().to_owned()),
+        archive_rewrite_fingerprint: intent.archive_rewrite_fingerprint,
+        archive_descriptors_withdrawn: intent.catalog_withdrawal.map(|r| r.withdrawn_descriptors()),
         application_access_restricted: report.access_restricted,
         recovery_protection: intent.recovery_protection,
         pending_copies: intent.pending_copies,
@@ -390,19 +392,21 @@ fn observe(
             } else {
                 RecoveryProtection::Pending
             };
-            let count = |state| {
-                intent
-                    .copies()
-                    .values()
-                    .filter(|value| **value == state)
-                    .count()
-            };
-            let pending = count(DeletionCopyState::Pending);
-            let blocked = count(DeletionCopyState::Blocked);
             let archive_decision = match intent.subject() {
                 hubuum_storage_core::DeletionSubject::ArchiveCatalog { decision } => Some(decision),
                 _ => None,
             };
+            let (mut pending, mut blocked, mut removed) = (0, 0, 0);
+            for (id, &recorded) in intent.copies() {
+                let state = archive_decision.map_or(recorded, |decision| {
+                    decision.copies()[id].retirement_state(recorded)
+                });
+                match state {
+                    DeletionCopyState::Pending => pending += 1,
+                    DeletionCopyState::Blocked => blocked += 1,
+                    DeletionCopyState::Removed => removed += 1,
+                }
+            }
             let bound = archive_decision
                 .map_or(intent.bindings().len(), |decision| decision.copies().len());
             let unbound = intent.copies().len() - bound;
@@ -429,7 +433,7 @@ fn observe(
                 recovery_protection: protection,
                 pending_copies: pending,
                 blocked_copies: blocked,
-                recorded_removed_copies: count(DeletionCopyState::Removed),
+                recorded_removed_copies: removed,
                 unbound_copies: unbound,
                 confirmed_managed_scope_completion: complete,
                 next_action: action,

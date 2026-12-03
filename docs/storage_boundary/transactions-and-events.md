@@ -245,6 +245,10 @@ for an exception.
   and physical copies under the authority, hold and inventory locks.
   `DeletionControlStorage::withdraw_archive_catalogs` verifies the protected
   decision and commits every catalog change with its displaced copy records.
+  `DeletionControlStorage::authorize_archive_segment_retirement` rechecks the
+  application fence, holds, catalog and readers under those same locks. The
+  coordinator independently protects the issuer challenge before physical
+  removal and protects its verified response before acknowledging the copy.
 
   `DeletionControlStorage::prepare_hot_object_history_deletion` checks the exact
   predecessor and a closed UUID-bound history

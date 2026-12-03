@@ -1,11 +1,14 @@
 //! Exact archive versions and their managed physical copies retained by an erasure decision.
 use super::*;
+mod retirement;
 use crate::artifacts::{ArtifactIdentity, ArtifactReference};
 use crate::{
     ArchiveRewriteFingerprint, HistoryArchiveCatalog, HistoryArchiveCatalogUpdate,
     HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets, HistoryExpiryManifest,
     StorageRecordIdentity,
 };
+pub(super) use retirement::validate_archive_retirements;
+pub use retirement::*;
 use std::{collections::btree_map::Entry, num::NonZeroUsize};
 
 /// Once recorded, the scope survives a primary restore. The keys in `copies` are
@@ -209,6 +212,14 @@ impl ArchiveErasureDecision {
         inventory: HistoryArchiveRewriteInventory,
         fence: ApplicationFence,
     ) -> Result<(), StorageError> {
+        self.confirmed_observations(inventory, fence).map(drop)
+    }
+
+    fn confirmed_observations(
+        &self,
+        inventory: HistoryArchiveRewriteInventory,
+        fence: ApplicationFence,
+    ) -> Result<Vec<crate::HistoryArchiveCopyHistory>, StorageError> {
         let targets = HistoryArchiveRewriteTargets::try_new(self.targets.iter().copied())?;
         let mut originals = BTreeMap::<VersionIdentity, BTreeSet<&ArtifactReference>>::new();
         for copy in self.copies.values() {
@@ -219,7 +230,8 @@ impl ArchiveErasureDecision {
                     .insert(&copy.location);
             }
         }
-        for member in inventory.into_settled_observations(&targets, fence)? {
+        let observations = inventory.into_settled_observations(&targets, fence)?;
+        for member in &observations {
             let expected = originals
                 .remove(&member.target().version())
                 .unwrap_or_default();
@@ -233,7 +245,7 @@ impl ArchiveErasureDecision {
                 ));
             }
         }
-        Ok(())
+        Ok(observations)
     }
 
     /// Compute the generation change under the adapter's catalog lock. The old

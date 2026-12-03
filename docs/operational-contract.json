@@ -2064,6 +2064,7 @@
             "apply_local_collection_grant",
             "apply_restore_replay",
             "authenticate_bearer_token",
+            "authorize_archive_segment_retirement",
             "authorize_local_collection",
             "authorize_local_collection_batch",
             "authorize_local_collections",
@@ -2602,6 +2603,7 @@
             "apply_local_collection_grant",
             "apply_restore_replay",
             "authenticate_bearer_token",
+            "authorize_archive_segment_retirement",
             "authorize_local_collection",
             "authorize_local_collection_batch",
             "authorize_local_collections",
@@ -12409,6 +12411,26 @@
             "control_checkpoint_key",
             "archive_copy_target",
             "verify_archive_segments"
+          ]
+        },
+        {
+          "id": "retire_archive_segment",
+          "long": "retire-archive-segment",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "withdraw_archive_catalog",
+            "history_archive_filesystem"
           ]
         },
         {

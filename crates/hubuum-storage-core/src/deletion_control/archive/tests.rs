@@ -9,6 +9,111 @@ fn source() -> ArtifactReference {
     ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [7; 32])
 }
 
+#[rstest]
+#[case::available("available")]
+#[case::catalog_reappeared("catalog")]
+#[case::reader_reappeared("reader")]
+#[case::source_capture("capture")]
+#[case::inventory_lost("missing")]
+fn physical_retirement_requires_current_copy_evidence_and_the_original_issuer(
+    #[case] condition: &str,
+) {
+    use sha2::{Digest, Sha256};
+    let resource = ResourceIdentity::generate();
+    let location = source();
+    let descriptor = member(resource, location.clone(), vec![]);
+    let target = descriptor.identity();
+    let targets = HistoryArchiveRewriteTargets::try_new([target]).unwrap();
+    let empty = HistoryArchiveCatalog::empty(resource);
+    let catalog = empty.publish(empty.generation(), vec![descriptor]).unwrap();
+    let mut decision = decide(&catalog, &targets);
+    let (&copy, source) = decision.copies.iter_mut().next().unwrap();
+    source.creation_intent_digest = Some([9; 32]);
+    let intent = Uuid::new_v4();
+    let image = Uuid::new_v4();
+    let state = DeletionControlState::empty(Uuid::new_v4(), Uuid::new_v4())
+        .unwrap()
+        .record_archive_erasure(intent, decision)
+        .unwrap()
+        .next()
+        .clone();
+    let checkpoint = DeletionCheckpointIdentity::new("a".repeat(64)).unwrap();
+    let withdrawal = |state: &DeletionControlState| {
+        ArchiveCatalogWithdrawal::new(
+            state.clone(),
+            intent,
+            checkpoint.clone(),
+            ApplicationFence::new(image, state.revision()).unwrap(),
+        )
+        .unwrap()
+    };
+    let withdrawn = withdrawal(&state)
+        .record_outcome(1, chrono::Utc::now())
+        .unwrap();
+    let request = withdrawal(withdrawn.state());
+    let fence = request.fence();
+    let response = [11; 32];
+    let request =
+        ArchiveSegmentRetirementRequest::new(request, copy, Sha256::digest(response).into())
+            .unwrap();
+    let current = if condition == "catalog" {
+        &catalog
+    } else {
+        &empty
+    };
+    let retained = (condition != "missing").then(|| location.clone());
+    let mut observed =
+        HistoryArchiveCopyHistory::from_locations(target, fence, current, retained).unwrap();
+    if condition == "reader" {
+        observed = observed
+            .with_segment_readers([(Uuid::new_v4(), location.identity().clone())])
+            .unwrap();
+    } else if condition == "capture" {
+        observed = observed.with_source_captures([Uuid::new_v4()]).unwrap();
+    }
+    let mut scan = targets.begin_inventory(fence);
+    scan.record(observed).unwrap();
+    let approved = request.authorize(scan.finish().unwrap());
+    if condition != "available" {
+        assert!(approved.is_err());
+        return;
+    }
+    let approved = approved.unwrap();
+    assert!(
+        approved
+            .record_archive_segment_removal(
+                intent,
+                copy,
+                [3; 32],
+                checkpoint.clone(),
+                chrono::Utc::now()
+            )
+            .is_err()
+    );
+    let removal = approved
+        .record_archive_segment_removal(
+            intent,
+            copy,
+            response,
+            checkpoint.clone(),
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    assert_eq!(
+        removal.next().intents()[&intent].copies()[&copy],
+        DeletionCopyState::Removed
+    );
+    let recovered = DeletionControlState::decode(&removal.next().encode().unwrap()).unwrap();
+    assert!(recovered.covers(&approved));
+    assert_eq!(
+        &recovered,
+        recovered
+            .record_archive_segment_removal(intent, copy, response, checkpoint, chrono::Utc::now())
+            .unwrap()
+            .next()
+    );
+}
+
 fn member(
     resource: ResourceIdentity,
     location: ArtifactReference,

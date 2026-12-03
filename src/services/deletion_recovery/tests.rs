@@ -86,6 +86,49 @@ impl Fixture {
     }
 }
 
+pub(crate) async fn erasure_receipt_http_context(
+    storage: &StorageHandle,
+    directory: &std::path::Path,
+    key: &std::path::Path,
+    scoped: bool,
+) -> (crate::permissions::AppContext, String) {
+    use crate::permissions::{AppContext, LocalPermissionBackend};
+    use hubuum_domain::PrincipalId;
+    use hubuum_events_core::EventContext;
+    use hubuum_storage_core::{
+        StorageAuthenticationTokenScope, StorageTokenCreate, StorageTokenDigest,
+        StorageTokenIssuancePolicy, TokenStorage,
+    };
+    use std::sync::Arc;
+
+    let context = AppContext::new(
+        storage.clone(),
+        Arc::new(LocalPermissionBackend::new(storage.clone(), "admin".into())),
+    );
+    let options = serde_json::from_value(serde_json::json!({
+        "directory": directory, "key": key
+    }))
+    .unwrap();
+    let context = context.with_history_retention(options);
+    let raw = Uuid::new_v4().to_string();
+    let digest = crate::models::Token::storage_hash_from_raw(&raw);
+    let token = storage
+        .create_token(
+            StorageTokenCreate::new(
+                PrincipalId::new(1).unwrap(),
+                StorageTokenDigest::legacy_unidentified(&digest),
+                StorageTokenIssuancePolicy::try_new(24, 24).unwrap(),
+                EventContext::system(),
+            )
+            .scope(scoped.then(|| StorageAuthenticationTokenScope::new(Some(Vec::new()), None))),
+        )
+        .await
+        .unwrap()
+        .into_value();
+    assert_eq!(token.principal_id(), PrincipalId::new(1).unwrap());
+    (context, raw)
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.root).unwrap();

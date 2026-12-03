@@ -1,24 +1,27 @@
-//! Offline removal of selected archive descriptors. Physical copies remain obligations.
+//! Offline withdrawal of selected archive descriptors and issuer-verified filesystem removal.
 use std::{num::NonZeroUsize, path::Path};
 
 use hubuum_storage_core::{
     ArchiveCatalogWithdrawal, ArchiveCatalogWithdrawalReceipt, ArchiveRewriteFingerprint,
-    DeletionCheckpointIdentity, DeletionControlStorage, HistoryArchiveRewriteTargets,
-    TaskRetentionStorage,
+    ArchiveSegmentRetirementBlocker, DeletionCheckpointIdentity, DeletionControlStorage,
+    DeletionCopyState, HistoryArchiveRewriteTargets, TaskRetentionStorage,
 };
 use serde::Serialize;
 use uuid::Uuid;
 
+use super::repository::CheckpointSession;
 use super::{
     cleanup, covers_checkpoint, repository::CheckpointRepository, runtime_isolation, status,
     unavailable,
 };
 use crate::config::artifacts::HistoryArchiveFilesystem;
 use crate::errors::ApiError;
+use crate::storage::StorageHandle;
 use crate::storage::{StorageContext, storage_handle};
 
 pub(crate) struct ArchiveWithdrawalOptions {
     pub(crate) intent: Uuid,
+    pub(crate) retire_copy: Option<Uuid>,
     pub(crate) targets: HistoryArchiveRewriteTargets,
     pub(crate) review: ArchiveRewriteFingerprint,
     pub(crate) max_read_bytes: NonZeroUsize,
@@ -32,16 +35,28 @@ pub(crate) struct ArchiveWithdrawalReport {
     selected_versions: usize,
     withdrawn_descriptors_this_attempt: usize,
     pending_archive_segments: usize,
+    blocked_archive_segments: usize,
     archive_segments: Vec<ArchiveSegmentStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retirement_step: Option<RetirementStep>,
     original_withdrawal: ArchiveCatalogWithdrawalReceipt,
 }
 
 #[derive(Serialize)]
 struct ArchiveSegmentStatus {
     copy: Uuid,
+    state: DeletionCopyState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block_reason: Option<ArchiveSegmentRetirementBlocker>,
     selected_frames: usize,
     surviving_frames_at_review: usize,
     creation_intent_verified_at_handoff: bool,
+}
+
+#[derive(Serialize)]
+struct RetirementStep {
+    copy: Uuid,
+    physical_absence_verified: bool,
 }
 
 pub(crate) async fn withdraw_archive_catalogs(
@@ -115,32 +130,178 @@ pub(crate) async fn withdraw_archive_catalogs(
         ));
     }
     let session = cleanup::publish(session, completed).await?;
-    let state = session.checkpoint().state();
-    if state != outcome.state() {
+    if session.checkpoint().state() != outcome.state() {
         return Err(unavailable(
             "Independent checkpoint does not cover the archive withdrawal receipt",
         ));
     }
+    let (session, retirement_step) = if let Some(copy) = options.retire_copy {
+        let filesystem = options.filesystem.as_ref().ok_or_else(|| {
+            unavailable("Select the registered archive filesystem for physical retirement")
+        })?;
+        let (session, step) =
+            retire_copy(&storage, session, options.intent, copy, filesystem).await?;
+        (session, Some(step))
+    } else {
+        (session, None)
+    };
+    let state = session.checkpoint().state();
     let decision = state.archive_erasure(options.intent)?;
+    let physical = state.intents()[&options.intent].copies();
     let receipt = state.intents()[&options.intent]
         .catalog_withdrawal()
         .ok_or_else(|| unavailable("Missing committed catalog withdrawal receipt"))?;
+    let archive_segments: Vec<_> = decision
+        .copies()
+        .iter()
+        .map(|(&copy, source)| ArchiveSegmentStatus {
+            copy,
+            state: source.retirement_state(physical[&copy]),
+            block_reason: source.whole_segment_owner().err(),
+            selected_frames: source.versions().len(),
+            surviving_frames_at_review: source.surviving_frames(),
+            creation_intent_verified_at_handoff: source.creation_intent_digest().is_some(),
+        })
+        .collect();
+    let count = |state| archive_segments.iter().filter(|s| s.state == state).count();
     Ok(ArchiveWithdrawalReport {
         intent: options.intent,
         archive_rewrite_fingerprint: decision.review().clone(),
         selected_versions: decision.targets().len(),
         withdrawn_descriptors_this_attempt: outcome.withdrawn_this_attempt(),
-        pending_archive_segments: decision.copies().len(),
-        archive_segments: decision
-            .copies()
-            .iter()
-            .map(|(&copy, source)| ArchiveSegmentStatus {
-                copy,
-                selected_frames: source.versions().len(),
-                surviving_frames_at_review: source.surviving_frames(),
-                creation_intent_verified_at_handoff: source.creation_intent_digest().is_some(),
-            })
-            .collect(),
+        pending_archive_segments: count(DeletionCopyState::Pending),
+        blocked_archive_segments: count(DeletionCopyState::Blocked),
+        retirement_step,
+        archive_segments,
         original_withdrawal: receipt.clone(),
     })
+}
+
+#[cfg(unix)]
+async fn retire_copy(
+    storage: &StorageHandle,
+    session: CheckpointSession,
+    intent: Uuid,
+    copy: Uuid,
+    filesystem: &HistoryArchiveFilesystem,
+) -> Result<(CheckpointSession, RetirementStep), ApiError> {
+    use chrono::Utc;
+    use hubuum_storage_core::ArchiveSegmentRetirementRequest;
+
+    let expected = session.checkpoint().state();
+    let source = expected
+        .archive_erasure(intent)?
+        .copies()
+        .get(&copy)
+        .ok_or_else(|| ApiError::Conflict("Unknown physical archive copy".into()))?;
+    let owner = source
+        .whole_segment_owner()
+        .map_err(hubuum_storage_core::StorageError::from)?;
+    let reference = source.location().clone();
+    let (destination, provider) = filesystem.open().await?;
+    if destination != reference.identity().destination() {
+        return Err(ApiError::Conflict(
+            "The selected filesystem differs from the protected archive destination".into(),
+        ));
+    }
+    let operation = *copy.as_bytes();
+    let challenge = match expected.intents()[&intent].archive_retirement(copy) {
+        Some(record) => *record.commitment(),
+        None => provider
+            .retained_retirement_commitment(&reference, owner, operation)
+            .await
+            .map_err(|_| {
+                unavailable("Cannot authenticate the published source at its original issuer")
+            })?,
+    };
+    let checkpoint = DeletionCheckpointIdentity::new(session.checkpoint().identity().to_owned())
+        .map_err(super::invalid_control)?;
+    let withdrawal = ArchiveCatalogWithdrawal::new(
+        expected.clone(),
+        intent,
+        checkpoint,
+        storage.read_application_control().await?.fence(),
+    )?;
+    let approved = storage
+        .authorize_archive_segment_retirement(ArchiveSegmentRetirementRequest::new(
+            withdrawal, copy, challenge,
+        )?)
+        .await?;
+    let session = publish_retirement(storage, session, &approved).await?;
+    let receipt = provider
+        .retire_retained_step(&reference, owner, operation)
+        .await
+        .map_err(|_| {
+            unavailable(
+                "Physical archive retirement is unresolved at its original filesystem issuer",
+            )
+        })?;
+    let Some(receipt) = receipt else {
+        return Ok((
+            session,
+            RetirementStep {
+                copy,
+                physical_absence_verified: false,
+            },
+        ));
+    };
+    if receipt.reference() != &reference
+        || *receipt.intent_digest() != owner
+        || *receipt.operation() != operation
+    {
+        return Err(unavailable(
+            "The filesystem retirement receipt differs from the protected source",
+        ));
+    }
+    let checkpoint = DeletionCheckpointIdentity::new(session.checkpoint().identity().to_owned())
+        .map_err(super::invalid_control)?;
+    let change = approved.record_archive_segment_removal(
+        intent,
+        copy,
+        *receipt.issuer_response(),
+        checkpoint,
+        Utc::now(),
+    )?;
+    let removed = change.next().clone();
+    storage.commit_deletion_control(change).await?;
+    let session = publish_retirement(storage, session, &removed).await?;
+    Ok((
+        session,
+        RetirementStep {
+            copy,
+            physical_absence_verified: true,
+        },
+    ))
+}
+
+#[cfg(unix)]
+async fn publish_retirement(
+    storage: &StorageHandle,
+    session: CheckpointSession,
+    expected: &hubuum_storage_core::DeletionControlState,
+) -> Result<CheckpointSession, ApiError> {
+    let capture = storage.capture_control_checkpoint().await?;
+    if capture.deletion().state() != expected {
+        return Err(unavailable(
+            "Physical retirement authority changed before checkpoint publication",
+        ));
+    }
+    let session = cleanup::publish(session, capture).await?;
+    if session.checkpoint().state() != expected {
+        return Err(unavailable(
+            "The independent checkpoint does not cover the physical retirement state",
+        ));
+    }
+    Ok(session)
+}
+
+#[cfg(not(unix))]
+async fn retire_copy(
+    _: &StorageHandle,
+    _: CheckpointSession,
+    _: Uuid,
+    _: Uuid,
+    _: &HistoryArchiveFilesystem,
+) -> Result<(CheckpointSession, RetirementStep), ApiError> {
+    Err(unavailable("Filesystem archive retirement requires Unix"))
 }

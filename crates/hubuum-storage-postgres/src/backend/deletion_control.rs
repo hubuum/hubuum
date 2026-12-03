@@ -349,6 +349,30 @@ async fn store_control(
     Ok(())
 }
 
+async fn archive_withdrawal_inventory(
+    connection: &mut PostgresConnection,
+    request: &ArchiveCatalogWithdrawal,
+) -> Result<HistoryArchiveRewriteInventory, PostgresStorageError> {
+    lock_authority(connection, request.expected()).await?;
+    let history = lock_history_control_on(connection).await?;
+    let fence = read_application_on(connection).await?.fence();
+    if fence != request.fence() {
+        return Err(PostgresStorageError::conflict(
+            "Application image changed before archive catalog withdrawal",
+        ));
+    }
+    require_drained(connection, fence).await?;
+    let decision = request.decision();
+    let targets = HistoryArchiveRewriteTargets::try_new(decision.targets().iter().copied())?;
+    history
+        .authority()
+        .check_archive_erasure_holds(&targets, audit_time(connection).await?)?;
+    lock_archive_copy_inventory(connection).await?;
+    let inventory =
+        super::history_archive::read_rewrite_inventory(connection, &targets, fence).await?;
+    Ok(inventory)
+}
+
 #[async_trait]
 impl DeletionControlStorage for PostgresStorage {
     async fn observe_deletion_checkpoint(
@@ -712,31 +736,31 @@ impl DeletionControlStorage for PostgresStorage {
             .map_err(StorageError::from)
     }
 
+    async fn authorize_archive_segment_retirement(
+        &self,
+        request: ArchiveSegmentRetirementRequest,
+    ) -> Result<DeletionControlState, StorageError> {
+        self.runtime()
+            .with_control_transaction(async move |connection| {
+                let inventory =
+                    archive_withdrawal_inventory(connection, request.withdrawal()).await?;
+                let approved = request.authorize(inventory)?;
+                store_control(connection, &approved).await?;
+                Ok::<_, PostgresStorageError>(approved)
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn withdraw_archive_catalogs(
         &self,
         request: ArchiveCatalogWithdrawal,
     ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageError> {
         self.runtime()
             .with_control_transaction(async move |connection| {
-                lock_authority(connection, request.expected()).await?;
-                let history = lock_history_control_on(connection).await?;
-                let fence = read_application_on(connection).await?.fence();
-                if fence != request.fence() {
-                    return Err(PostgresStorageError::conflict(
-                        "Application image changed before archive catalog withdrawal",
-                    ));
-                }
-                require_drained(connection, fence).await?;
+                let inventory = archive_withdrawal_inventory(connection, &request).await?;
                 let decision = request.decision();
-                let targets =
-                    HistoryArchiveRewriteTargets::try_new(decision.targets().iter().copied())?;
-                history
-                    .authority()
-                    .check_archive_erasure_holds(&targets, audit_time(connection).await?)?;
-                lock_archive_copy_inventory(connection).await?;
-                let inventory =
-                    super::history_archive::read_rewrite_inventory(connection, &targets, fence)
-                        .await?;
+                let fence = request.fence();
                 decision.confirm_locations(inventory, fence)?;
                 let removed =
                     super::history_archive::withdraw_protected_catalogs(connection, decision)

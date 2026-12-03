@@ -32484,6 +32484,24 @@
             "type": "boolean",
             "description": "Whole-application quarantine as observed at lookup time."
           },
+          "archive_descriptors_withdrawn": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Number of descriptors withdrawn by the original catalog transaction.",
+            "minimum": 0
+          },
+          "archive_rewrite_fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Original review of all exact versions in an archive withdrawal.",
+            "maxLength": 43,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
           "blocked_copies": {
             "type": "integer",
             "minimum": 0

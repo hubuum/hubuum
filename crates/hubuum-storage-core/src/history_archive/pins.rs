@@ -237,6 +237,7 @@ pub struct HistoryArchiveCopyHistory {
     pending_publications: Vec<[u8; 32]>,
     source_captures: Vec<Uuid>,
     segment_readers: BTreeMap<Uuid, u32>,
+    catalogued_locations: BTreeSet<u32>,
     other_catalogued_versions: usize,
     catalog_membership: Option<[u8; 32]>,
     result_copies: Vec<ArtifactId>,
@@ -321,6 +322,7 @@ impl HistoryArchiveCopyHistory {
             }
         }
         let mut other_catalogued_versions = 0;
+        let mut catalogued_locations = BTreeSet::new();
         let mut membership = Sha256::new();
         for (position, reference) in distinct.values().enumerate() {
             let Some(segment) = catalog.members.get(reference.identity()) else {
@@ -332,6 +334,7 @@ impl HistoryArchiveCopyHistory {
                 ));
             }
             let others = segment.count - usize::from(current == Some(reference));
+            catalogued_locations.insert(position as u32);
             if others > 0 {
                 other_catalogued_versions += others;
                 membership.update((position as u64).to_be_bytes());
@@ -366,6 +369,7 @@ impl HistoryArchiveCopyHistory {
             pending_publications,
             source_captures: Vec::new(),
             segment_readers: BTreeMap::new(),
+            catalogued_locations,
             other_catalogued_versions,
             catalog_membership: (other_catalogued_versions > 0)
                 .then(|| membership.finalize().into()),
@@ -439,6 +443,35 @@ impl HistoryArchiveCopyHistory {
 
     pub fn retained_segment_readers(&self) -> usize {
         self.segment_readers.len()
+    }
+
+    /// A restore can reintroduce a descriptor or a capture for a different
+    /// member of this exact segment. Require a fresh observation of the source.
+    pub(crate) fn require_unused_segment(
+        &self,
+        source: &ArtifactReference,
+    ) -> Result<(), StorageError> {
+        let position = self
+            .locations
+            .iter()
+            .position(|item| item == source)
+            .ok_or_else(|| {
+                StorageError::conflict(
+                    "The protected segment is missing from the current copy inventory",
+                )
+            })? as u32;
+        if self.catalogued_locations.contains(&position)
+            || self
+                .segment_readers
+                .values()
+                .any(|&reader| reader == position)
+            || !self.source_captures.is_empty()
+        {
+            return Err(StorageError::conflict(
+                "A current descriptor or retained capture still uses the protected archive segment",
+            ));
+        }
+        Ok(())
     }
 
     /// Other current versions in this resource using any of the target's observed segments.

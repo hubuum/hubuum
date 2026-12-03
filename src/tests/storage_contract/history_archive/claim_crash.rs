@@ -108,6 +108,7 @@ struct ArchiveSource {
     capture: HistoryArchiveCapture,
     store: FilesystemArtifactStore,
     location: ArtifactIdentity,
+    registration: RuntimeRegistration,
 }
 
 async fn archive_source(storage: StorageHandle, root: &Path) -> ArchiveSource {
@@ -205,7 +206,48 @@ async fn archive_source_for_policy(
         capture,
         store,
         location: ArtifactIdentity::new(destination.id()),
+        registration,
     }
+}
+
+pub(super) async fn publish_owned_erasure_source(
+    fixture: &Fixture,
+    runtime: StorageHandle,
+) -> (
+    HistoryArchiveDescriptor,
+    crate::config::artifacts::HistoryArchiveFilesystem,
+    FilesystemArtifactStore,
+) {
+    let root = fixture.root.canonicalize().unwrap();
+    let directory = root.join("provider");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let mut source = archive_source(runtime, &root).await;
+    let config = format!(
+        "{}={}",
+        String::from(source.location.destination()),
+        directory.display()
+    )
+    .parse()
+    .unwrap();
+    let catalog = ClaimedFilesystemHistory::transfer(
+        &source.storage,
+        &source.store,
+        source.owner.take().unwrap(),
+        source.capture.clone(),
+        source.location.clone(),
+    )
+    .await
+    .unwrap();
+    source
+        .storage
+        .unregister_runtime(source.registration)
+        .await
+        .unwrap();
+    source.lifetime.release();
+    (catalog.versions()[0].clone(), config, source.store)
 }
 
 async fn stage_archive(

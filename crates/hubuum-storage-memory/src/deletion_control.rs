@@ -2,10 +2,11 @@ use super::*;
 use hubuum_storage_core::{
     ApplicationReapplication, ApplicationWorkAdmission, ArchiveCatalogWithdrawal,
     ArchiveCatalogWithdrawalOutcome, ArchiveErasureDecision, ArchiveErasureInspection,
-    DeletionAuditObservation, DeletionCheckpointIdentity, DeletionIntent,
-    HistoryArchiveRewriteTargets, HotObjectHistoryCleanup, HotObjectHistoryDeletion,
-    RuntimeRegistration, StorageExecutionPermit, StorageIdentityResourceKind,
-    StorageIdentitySubject, StorageIdentityTarget, StorageRecordIdentity,
+    ArchiveSegmentRetirementRequest, DeletionAuditObservation, DeletionCheckpointIdentity,
+    DeletionIntent, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
+    HotObjectHistoryCleanup, HotObjectHistoryDeletion, RuntimeRegistration, StorageExecutionPermit,
+    StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
+    StorageRecordIdentity,
 };
 
 #[async_trait]
@@ -364,30 +365,25 @@ impl DeletionControlStorage for MemoryStorage {
         Ok(state.deletion_control.clone())
     }
 
+    async fn authorize_archive_segment_retirement(
+        &self,
+        request: ArchiveSegmentRetirementRequest,
+    ) -> Result<DeletionControlState, StorageError> {
+        let mut state = self.state.write_control().await;
+        let inventory = state.archive_withdrawal_inventory(request.withdrawal())?;
+        let approved = request.authorize(inventory)?;
+        state.apply_deletion_authority(approved.clone())?;
+        Ok(approved)
+    }
+
     async fn withdraw_archive_catalogs(
         &self,
         request: ArchiveCatalogWithdrawal,
     ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageError> {
         let mut state = self.state.write_control().await;
-        if &state.deletion_control != request.expected() {
-            return Err(StorageError::conflict(
-                "Deletion authority changed before archive withdrawal",
-            ));
-        }
-        state.require_runtime_drain()?;
+        let inventory = state.archive_withdrawal_inventory(&request)?;
         let decision = request.decision();
-        let targets = HistoryArchiveRewriteTargets::try_new(decision.targets().iter().copied())?;
-        state
-            .history_lifecycle
-            .authority()
-            .check_archive_erasure_holds(&targets, Utc::now())?;
-        let fence = state.application_control.fence();
-        if fence != request.fence() {
-            return Err(StorageError::conflict(
-                "Application image changed before archive catalog withdrawal",
-            ));
-        }
-        let inventory = super::history_archive::rewrite_inventory(&state, &targets, fence)?;
+        let fence = request.fence();
         decision.confirm_locations(inventory, fence)?;
         let updates = state.history_archive.plan_archive_withdrawal(decision)?;
         let removed = updates.iter().map(|update| update.displaced().len()).sum();
@@ -529,6 +525,30 @@ impl DeletionControlStorage for MemoryStorage {
 }
 
 impl MemoryState {
+    fn archive_withdrawal_inventory(
+        &self,
+        request: &ArchiveCatalogWithdrawal,
+    ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
+        if &self.deletion_control != request.expected() {
+            return Err(StorageError::conflict(
+                "Deletion authority changed before archive withdrawal",
+            ));
+        }
+        self.require_runtime_drain()?;
+        let decision = request.decision();
+        let targets = HistoryArchiveRewriteTargets::try_new(decision.targets().iter().copied())?;
+        self.history_lifecycle
+            .authority()
+            .check_archive_erasure_holds(&targets, Utc::now())?;
+        let fence = self.application_control.fence();
+        if fence != request.fence() {
+            return Err(StorageError::conflict(
+                "Application image changed before archive catalog withdrawal",
+            ));
+        }
+        super::history_archive::rewrite_inventory(self, &targets, fence)
+    }
+
     pub(super) fn acknowledge_coordinator_drain(
         &mut self,
         owner: &RuntimeOwner,

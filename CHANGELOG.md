@@ -19,10 +19,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   segment within a read budget using `--verify-archive-segments`.
   An offline administrator can use `--withdraw-archive-catalog` to remove the
   reviewed descriptors after the independent checkpoint covers the exact
-  archive decision. Physical copies remain pending across retries.
+  archive decision. For a whole segment on its original registered filesystem,
+  `--retire-archive-segment` removes up to 16 blocks per invocation and records
+  the original issuer's verified removal receipt. The authorized erasure
+  receipt retains the archive review fingerprint and original descriptor count.
+  Segments awaiting a survivor handoff or publication-owner evidence report
+  as blocked. Other managed copies retain their own outstanding obligations.
   **Breaking for storage adapters and downgrade:** implement
-  `DeletionControlStorage::prepare_archive_erasure` and
-  `DeletionControlStorage::withdraw_archive_catalogs` and upgrade the server
+  `DeletionControlStorage::prepare_archive_erasure`,
+  `DeletionControlStorage::withdraw_archive_catalogs` and
+  `DeletionControlStorage::authorize_archive_segment_retirement`. Upgrade the server
   and migrator before the first archive withdrawal. Retained format 4 decisions
   require the upgraded reader and prevent downgrade.
 

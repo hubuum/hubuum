@@ -132,6 +132,11 @@ struct AdminCli {
     #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
     withdraw_archive_catalog: Option<Uuid>,
 
+    /// Retire one reviewed filesystem copy by its reported UUID, up to 16 blocks per invocation
+    #[arg(long, value_name = "COPY_UUID", value_parser = parse_non_nil_uuid,
+        requires_all = ["withdraw_archive_catalog", "history_archive_filesystem"])]
+    retire_archive_segment: Option<Uuid>,
+
     /// Review recorded archive copies in control status. Repeat for a batch of up to 1,000 exact versions
     #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "archive_selection_action", value_parser = parse_archive_copy_target)]
     archive_copy_target: Vec<StorageRecordIdentity>,
@@ -765,6 +770,7 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
     if let Some(intent) = admin_cli.withdraw_archive_catalog {
         let options = crate::services::deletion_recovery::ArchiveWithdrawalOptions {
             intent,
+            retire_copy: admin_cli.retire_archive_segment,
             targets: HistoryArchiveRewriteTargets::try_new(admin_cli.archive_copy_target)?,
             review: admin_cli
                 .expect_archive_rewrite
@@ -2109,12 +2115,16 @@ mod tests {
     }
 
     #[rstest]
-    #[case::complete(true, false, true)]
-    #[case::requires_bytes(false, false, false)]
-    #[case::conflicting_status(true, true, false)]
+    #[case::complete(true, false, &[], true)]
+    #[case::requires_bytes(false, false, &[], false)]
+    #[case::conflicting_status(true, true, &[], false)]
+    #[case::retire_without_store(true, false, &["--retire-archive-segment", "2d2dccad-68bd-4ba1-b2cd-910d6cfed180"], false)]
+    #[case::retire_copy(true, false, &["--retire-archive-segment", "2d2dccad-68bd-4ba1-b2cd-910d6cfed180", "--history-archive-filesystem", "f92b92b2-db30-4501-9678-a14b9780a12f=/provider"], true)]
+    #[case::nil_copy(true, false, &["--retire-archive-segment", "00000000-0000-0000-0000-000000000000", "--history-archive-filesystem", "f92b92b2-db30-4501-9678-a14b9780a12f=/provider"], false)]
     fn archive_catalog_withdrawal_requires_explicit_offline_scope(
         #[case] include_budget: bool,
         #[case] status: bool,
+        #[case] retirement_args: &[&str],
         #[case] valid: bool,
     ) {
         let mut args = vec![
@@ -2136,6 +2146,7 @@ mod tests {
         if status {
             args.extend(["--control-status", "/repo"]);
         }
+        args.extend_from_slice(retirement_args);
         assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
     }
 

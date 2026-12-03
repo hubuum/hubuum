@@ -1891,6 +1891,15 @@ async fn retained_retirement_recovers_the_published_owner_from_the_original_issu
     let digest = Sha256::digest(intent.encode().unwrap()).into();
     let operation = [9; 16];
     let reopened = fixture.reopen().await;
+    let expected = reopened
+        .retained_retirement_commitment(&reference, digest, operation)
+        .await
+        .unwrap();
+    let other = reopened
+        .retained_retirement_commitment(&reference, digest, [8; 16])
+        .await
+        .unwrap();
+    assert_ne!(expected, other);
     assert!(
         reopened
             .retire_retained_step(&reference, [1; 32], operation)
@@ -1920,6 +1929,10 @@ async fn retained_retirement_recovers_the_published_owner_from_the_original_issu
     assert_eq!(receipt.reference(), &reference);
     assert_eq!(receipt.intent_digest(), &digest);
     assert_eq!(receipt.operation(), &operation);
+    assert_eq!(
+        <[u8; 32]>::from(Sha256::digest(receipt.issuer_response())),
+        expected
+    );
 }
 
 #[tokio::test]

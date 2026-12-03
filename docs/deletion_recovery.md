@@ -642,6 +642,28 @@ descriptors. The deployment remains quarantined while the underlying managed
 copies are pending. The protected decision uses control format 4. Downgrade is
 blocked once a format 4 decision exists.
 
+To retire a whole segment at its original registered Unix filesystem, repeat
+the withdrawal command with `--retire-archive-segment "$copy"` and
+`--history-archive-filesystem "$destination=$directory"`. Use the copy UUID
+from `archive_segments` and the original intent, selection and fingerprint.
+The server checks current holds, catalog references and reader pins before it
+protects the filesystem issuer's challenge in the independent checkpoint.
+Each invocation removes up to 16 blocks. Repeat it until
+`retirement_step.physical_absence_verified` is true. The original issuer must
+verify its durable tombstone and physical absence on every retry, including
+after restoring an older filesystem image.
+
+The report counts pending and blocked segments separately. A mixed segment
+reports `survivor_handoff_required`. A whole segment without an authenticated
+creation intent reports `publication_owner_unverified`. The authorized
+erasure receipt carries the original `archive_rewrite_fingerprint` and,
+after withdrawal, `archive_descriptors_withdrawn`. These fields let an
+operator match the review and catalog result after a restart. The receipt
+reports physical removal separately in `recorded_removed_copies`. See the
+[shared archive erasure receipt](https://github.com/hubuum/hubuum/blob/project/workload-lifecycle/tests/fixtures/lifecycle/archive_erasure_receipt.json).
+This command accounts for the selected filesystem copy. The deployment stays
+quarantined while the remaining lifecycle obligations await reapplication.
+
 The format-1 response contains these fields:
 
 | Field | Meaning |
