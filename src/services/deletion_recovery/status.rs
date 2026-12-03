@@ -70,6 +70,7 @@ struct ArchiveCopyInventory {
     currently_catalogued: bool,
     recorded_locations: usize,
     pending_publications: usize,
+    retained_source_captures: usize,
     retained_result_copies: usize,
     retained_provider_attempts: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,6 +89,7 @@ impl From<HistoryArchiveCopyHistory> for ArchiveCopyInventory {
             currently_catalogued: history.current_location().is_some(),
             recorded_locations: history.locations().len(),
             pending_publications: history.pending_publications().len(),
+            retained_source_captures: history.retained_source_captures(),
             retained_result_copies: history.result_copies().len(),
             retained_provider_attempts: history.retrieval_attempts().len(),
             settled_handoff: history.settled_handoff().cloned(),

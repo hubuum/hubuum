@@ -754,6 +754,18 @@ fn copy_history_in_snapshot(
         .map(|(_, id)| &state.history_archive.handoff_records[id].record);
     let copies =
         HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)?
+            .with_source_captures(
+                state
+                    .history_archive
+                    .captures
+                    .values()
+                    .filter(|capture| {
+                        capture
+                            .authorization()
+                            .is_some_and(|facts| facts.identity() == target)
+                    })
+                    .map(HistoryArchiveCapture::id),
+            )?
             .with_result_copies(state.artifacts.result_copies_for(target))?
             .with_settled_handoff(settled)?;
     let copies = if copies.locations().is_empty() {
@@ -1857,6 +1869,60 @@ mod admission_tests {
         HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery, TaskOutputMetadata,
     };
     use hubuum_task_core::IdempotencyKey;
+
+    #[tokio::test]
+    async fn reviewed_cleanup_checks_recovered_archive_membership_before_removing_history() {
+        use crate::deletion_control::tests::{cleanup, fixture_on, prepare};
+        use hubuum_storage_core::artifacts::ArtifactIdentity;
+        let (storage, request, row) = fixture_on(MemoryStorage::new(), true).await;
+        let target = request.target();
+        let fence = storage.read_application_control().await.unwrap().fence();
+        let reviewed = storage
+            .history_archive_copy_history(target, fence)
+            .await
+            .unwrap();
+        let request = request.with_review(reviewed.inventory_fingerprint());
+        let prepared = prepare(&storage, &request).await;
+        let key = (target.resource(), target.version());
+        let location = ArtifactReference::from_catalog(
+            ArtifactIdentity::new(DestinationId::generate()),
+            [1; 32],
+        );
+        storage
+            .state
+            .write_control()
+            .await
+            .history_archive
+            .historical
+            .entry(key)
+            .or_default()
+            .insert(location);
+        let result = storage
+            .cleanup_hot_object_history(cleanup(prepared.clone(), request.clone()))
+            .await;
+        assert_eq!(result.unwrap_err().kind(), StorageErrorKind::Conflict);
+        assert_eq!(storage.read_deletion_control().await.unwrap(), prepared);
+        assert!(
+            storage
+                .state
+                .read_control()
+                .await
+                .history
+                .iter()
+                .any(|entry| entry.id == row.id)
+        );
+        storage
+            .state
+            .write_control()
+            .await
+            .history_archive
+            .historical
+            .remove(&key);
+        storage
+            .cleanup_hot_object_history(cleanup(prepared, request))
+            .await
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn rejected_archive_task_commits_only_expired_staging_and_can_retry() {

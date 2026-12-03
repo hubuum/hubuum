@@ -775,6 +775,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Archive erasure reviews now count query inputs that retain the selected
+  version's data or authorization, including hot-only and expired inputs.
+  Reviewed cleanup and restore replay recheck for managed archive copies before
+  removing the hot row, including copies restored after the original approval.
+
 - Managed erasure now preserves closed object-history rows under active
   retention holds, including when a restore brings a previously removed row
   back. Erasure also waits when historical ownership cannot rule out a hold.

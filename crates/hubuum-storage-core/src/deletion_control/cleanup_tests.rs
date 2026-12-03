@@ -162,13 +162,15 @@ fn registration_debug_does_not_disclose_ownership() {
 }
 
 #[rstest]
-#[case::recorded_copy(true, false, false)]
-#[case::pending_publication(false, true, false)]
-#[case::derived_result(false, false, true)]
+#[case::recorded_copy(true, false, false, false)]
+#[case::pending_publication(false, true, false, false)]
+#[case::derived_result(false, false, true, false)]
+#[case::source_capture(false, false, false, true)]
 fn reviewed_hot_cleanup_rejects_known_archive_obligations(
     #[case] recorded: bool,
     #[case] pending: bool,
     #[case] result: bool,
+    #[case] captured: bool,
 ) {
     use crate::artifacts::{ArtifactId, ArtifactIdentity, ArtifactReference, DestinationId};
     use crate::{HistoryArchiveCatalog, HistoryArchiveCopyHistory};
@@ -190,6 +192,8 @@ fn reviewed_hot_cleanup_rejects_known_archive_obligations(
     )
     .unwrap()
     .with_result_copies(result.then(ArtifactId::generate))
+    .unwrap()
+    .with_source_captures(captured.then(Uuid::new_v4))
     .unwrap();
     let request = request.with_review(observation.inventory_fingerprint());
     let error = state

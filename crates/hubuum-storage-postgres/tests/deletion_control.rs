@@ -1226,6 +1226,82 @@ mod managed_cleanup {
         assert!(retry.is_ok());
     }
 
+    #[rstest]
+    #[case::cleanup(false)]
+    #[case::restored_after_removal(true)]
+    #[tokio::test]
+    async fn reviewed_erasure_preserves_a_copy_when_recovery_reintroduces_an_archive(
+        #[case] replay: bool,
+    ) {
+        use hubuum_storage_core::HistoryArchiveStorage;
+        let _guard = CONTROL_TEST_LOCK.lock().await;
+        let mut fixture = Fixture::new(true).await;
+        let storage = fixture.storage();
+        let target = fixture.request.target();
+        let fence = storage.read_application_control().await.unwrap().fence();
+        let review = storage
+            .history_archive_copy_history(target, fence)
+            .await
+            .unwrap()
+            .inventory_fingerprint();
+        fixture.request = fixture.request.clone().with_review(review);
+        let prepared = fixture.prepare().await;
+        let expected = if replay {
+            let removed = storage
+                .cleanup_hot_object_history(fixture.cleanup(prepared))
+                .await
+                .unwrap();
+            fixture.insert(target, true).await;
+            removed
+        } else {
+            prepared
+        };
+        let resource = Uuid::from_bytes(*target.resource().as_bytes());
+        let version = Uuid::from_bytes(*target.version().as_bytes());
+        with_transaction(&fixture.pool, async |connection| {
+            assume_owner(connection).await?;
+            sql_query("INSERT INTO hubuum_control.history_archive_reclaimed_pins (resource,version,destination,artifact,attempt,object_version,manifest_digest)
+                VALUES ($1,$2,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),decode(repeat('00',32),'hex'))")
+                .bind::<SqlUuid,_>(resource).bind::<SqlUuid,_>(version).execute(connection).await?;
+            Ok::<_, PostgresStorageError>(())
+        }).await.unwrap();
+        let apply = async || {
+            if replay {
+                let fence = storage.read_application_control().await?.fence();
+                storage
+                    .reapply_deletion_decisions(
+                        expected.clone(),
+                        fence,
+                        DeletionCheckpointIdentity::new("a".repeat(64)).unwrap(),
+                    )
+                    .await
+                    .map(|_| ())
+            } else {
+                storage
+                    .cleanup_hot_object_history(fixture.cleanup(expected.clone()))
+                    .await
+                    .map(|_| ())
+            }
+        };
+        let rejected = apply().await;
+        let retained = fixture.exists(target).await;
+        let authority = storage.read_deletion_control().await.unwrap();
+        with_transaction(&fixture.pool, async |connection| {
+            assume_owner(connection).await?;
+            sql_query("DELETE FROM hubuum_control.history_archive_reclaimed_pins WHERE resource=$1 AND version=$2")
+                .bind::<SqlUuid,_>(resource).bind::<SqlUuid,_>(version).execute(connection).await?;
+            Ok::<_, PostgresStorageError>(())
+        }).await.unwrap();
+        let retry = apply().await;
+        let present_after_retry = fixture.exists(target).await;
+        fixture.finish().await;
+        assert_eq!(rejected.unwrap_err().kind(), StorageErrorKind::Conflict);
+        assert!(retained);
+        assert_eq!(authority, expected);
+        retry.unwrap();
+        assert!(!present_after_retry);
+    }
+
     #[tokio::test]
     async fn cleanup_removes_only_bound_uuid_and_keeps_reused_integer_history() {
         let _guard = CONTROL_TEST_LOCK.lock().await;

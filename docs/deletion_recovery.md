@@ -364,6 +364,9 @@ recorded archive copy or unsettled publication blocks this hot-copy operation.
 Backups, replicas and unmanaged exports fall outside this review.
 
 Retry a committed reviewed intent with the original fingerprint and intent UUID.
+Before recording physical removal, cleanup and restore replay recheck whether
+any managed archive copy has appeared since admission. A recovered obligation
+preserves the hot row, its receipt, and quarantine until that copy is addressed.
 The independent checkpoint retains the review across recovery. After the first
 reviewed decision, all binaries reading that authority or its checkpoints must
 support reviewed inventories. Roll forward if restoring an older application.
@@ -510,6 +513,13 @@ optional `archive_copy_inventory` object identifies the exact target and catalog
 generation. `currently_catalogued` reports whether the current catalog names
 that version. `recorded_locations` counts distinct immutable locations in the
 current catalog, retained query captures and recorded prior locations.
+`retained_source_captures` counts stored query inputs that hold the version's
+row or historical authorization data. A hot-only query can create such a copy
+before its first archive publication. The count includes expired inputs until
+storage reclaims them. Changing the retained input identities changes the
+review fingerprint even if the count stays the same. Reviewed hot-copy cleanup
+blocks while the count is positive.
+
 `pending_publications` counts producer claims for that same resource and
 version awaiting settlement. It includes attempts whose bytes have yet to
 reach a catalog and can overlap a recorded location after handoff.

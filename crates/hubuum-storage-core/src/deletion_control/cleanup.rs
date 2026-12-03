@@ -264,18 +264,9 @@ impl DeletionControlState {
                     "Archive inventory changed; review the exact version again",
                 ));
             }
-            if !inventory.locations().is_empty()
-                || !inventory.pending_publications().is_empty()
-                || !inventory.result_copies().is_empty()
-                || !inventory.retrieval_attempts().is_empty()
-                || inventory
-                    .source_retirement()
-                    .is_some_and(|r| r.authorization_retained())
-            {
-                return Err(invalid(
-                    "Recorded archive copies or unsettled publications block reviewed hot-copy cleanup",
-                ));
-            }
+            inventory
+                .require_reviewed_hot_copy_cleanup()
+                .map_err(|error| invalid(error.message()))?;
         }
         let mut change = self.record_intent(
             request.intent,

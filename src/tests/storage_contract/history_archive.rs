@@ -772,6 +772,8 @@ async fn operator_archive_copy_review_exposes_only_the_selected_version_inventor
                 "currently_catalogued": publications > 0,
                 "recorded_locations": publications,
                 "pending_publications": 0,
+                // closed() captured the same version before and after closure.
+                "retained_source_captures": 2,
                 "retained_result_copies": 0,
                 "retained_provider_attempts": 0,
                 "inventory_fingerprint": fingerprint,
@@ -934,6 +936,85 @@ async fn observed_archive_copy_set_matches_its_catalog_generation_during_publica
         };
         tokio::join!(publish, read);
         assert_eq!(observe().await, descriptors.len());
+    })
+    .await;
+}
+
+#[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::full_row(false)]
+#[case::authorization_only(true)]
+#[actix_web::test]
+async fn erasure_review_tracks_uncatalogued_source_data_until_physical_reclamation(
+    #[case] overflow: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        if overflow {
+            ctx.storage
+                .collection_store()
+                .update_collection(
+                    ctx.fixture.collection.id(),
+                    StorageCollectionUpdate::new(
+                        None,
+                        Some("\n".repeat(HISTORY_ARCHIVE_ROW_BYTES / 2)),
+                    ),
+                    &EventContext::system(),
+                )
+                .await
+                .unwrap()
+                .into_value();
+        }
+        let now = Utc::now();
+        let expiry = now + TimeDelta::seconds(2);
+        let original = ctx
+            .with_archive(ctx.storage.capture_history_archive(
+                HistoryArchiveCaptureRequest::new(
+                    ctx.principal,
+                    HistoryArchiveSelection::new(
+                        StorageBackupHistorySection::CollectionHistory,
+                        ctx.resource,
+                        HistoryArchivePoint::AsOf { at: now },
+                    ),
+                    HistoryArchiveCatalogGeneration::default(),
+                    expiry,
+                ),
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(original.hot().is_none(), overflow);
+        let target = original.authorization().unwrap().identity();
+        let operator = pin_operator(ctx);
+        let review = || operator.history_archive_copy_history(target, ctx.permit.fence());
+        ctx.close().await;
+        if let Ok(remaining) = (expiry - Utc::now()).to_std() {
+            tokio::time::sleep(remaining).await;
+        }
+        let expired = review().await.unwrap();
+        assert!(expired.locations().is_empty());
+        assert_eq!(expired.retained_source_captures(), 1);
+        // A new admission reclaims the expired input. Its own copy belongs to
+        // the later version of the same collection.
+        let next = ctx
+            .capture(HistoryArchivePoint::AsOf { at: Utc::now() })
+            .await;
+        assert_ne!(next.hot().unwrap().identity(), target);
+        let after = review().await.unwrap();
+        assert_eq!(after.retained_source_captures(), 0);
+        assert_ne!(
+            after.inventory_fingerprint(),
+            expired.inventory_fingerprint()
+        );
+        assert!(
+            ctx.with_archive(ctx.storage.history_archive_capture(
+                original.id(),
+                ctx.principal,
+                &ctx.archive_permit
+            ))
+            .await
+            .unwrap()
+            .is_none()
+        );
     })
     .await;
 }

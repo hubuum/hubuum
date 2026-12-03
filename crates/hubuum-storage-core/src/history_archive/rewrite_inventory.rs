@@ -4,8 +4,8 @@ use std::sync::Arc;
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
 
 use crate::{
-    ApplicationFence, HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory,
-    HistoryExpiryManifest, StorageError, StorageRecordIdentity,
+    ApplicationFence, HISTORY_ARCHIVE_MAX_CAPTURES, HistoryArchiveCopyHistory,
+    HistoryArchiveRetrievalInventory, HistoryExpiryManifest, StorageError, StorageRecordIdentity,
 };
 
 /// Immutable exact versions shared by the storage observation and every segment in a rewrite.
@@ -55,6 +55,7 @@ impl HistoryArchiveRewriteTargets {
         HistoryArchiveInventoryScan {
             pending: targets.into_iter(),
             frames_left: HistoryExpiryManifest::MAX_MEMBERS,
+            captures_left: HISTORY_ARCHIVE_MAX_CAPTURES,
             retrievals_left: HistoryArchiveRetrievalInventory::MAX_ATTEMPTS,
             inventory: HistoryArchiveRewriteInventory {
                 targets: self.clone(),
@@ -69,6 +70,7 @@ impl HistoryArchiveRewriteTargets {
 pub struct HistoryArchiveInventoryScan {
     pending: std::vec::IntoIter<StorageRecordIdentity>,
     frames_left: usize,
+    captures_left: usize,
     retrievals_left: usize,
     inventory: HistoryArchiveRewriteInventory,
 }
@@ -92,6 +94,14 @@ impl HistoryArchiveInventoryScan {
             .ok_or_else(|| {
                 StorageError::input_too_large("Too many selected physical history frames")
             })?;
+        let captures_left = self
+            .captures_left
+            .checked_sub(observation.retained_source_captures())
+            .ok_or_else(|| {
+                StorageError::input_too_large(
+                    "Too many retained source captures across selected history versions",
+                )
+            })?;
         self.retrievals_left = self
             .retrievals_left
             .checked_sub(observation.retrieval_attempts().len())
@@ -101,6 +111,7 @@ impl HistoryArchiveInventoryScan {
                 )
             })?;
         self.frames_left = frames_left;
+        self.captures_left = captures_left;
         self.pending.next();
         self.inventory.observations.push(observation);
         Ok(())

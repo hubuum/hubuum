@@ -1,7 +1,7 @@
 use super::*;
 use hubuum_storage_core::{
     ApplicationReapplication, ApplicationWorkAdmission, DeletionAuditObservation,
-    DeletionCheckpointIdentity, HotObjectHistoryCleanup, HotObjectHistoryDeletion,
+    DeletionCheckpointIdentity, DeletionIntent, HotObjectHistoryCleanup, HotObjectHistoryDeletion,
     RuntimeRegistration, StorageExecutionPermit, StorageIdentityResourceKind,
     StorageIdentitySubject, StorageIdentityTarget, StorageRecordIdentity,
 };
@@ -165,6 +165,7 @@ impl DeletionControlStorage for MemoryStorage {
                 ));
             }
             let (copy, binding) = intent.bindings().first_key_value().expect("one binding");
+            state.check_reviewed_archive_copies(intent, binding.target())?;
             let request = HotObjectHistoryDeletion::new(*intent_id, *copy, binding.target())
                 .map_err(invalid_contract_value)?;
             let cleanup = HotObjectHistoryCleanup::new(next.clone(), request, checkpoint.clone())
@@ -406,6 +407,8 @@ impl DeletionControlStorage for MemoryStorage {
                 "Deletion authority changed; recapture before retrying",
             ));
         }
+        let intent = &request.expected().intents()[&request.request().intent()];
+        state.check_reviewed_archive_copies(intent, request.request().target())?;
         let change = state
             .deletion_control
             .record_hot_object_history_removed(&request, Utc::now())
@@ -587,6 +590,18 @@ impl MemoryState {
             );
         }
         self.event_sequences = sequences;
+        Ok(())
+    }
+
+    fn check_reviewed_archive_copies(
+        &self,
+        intent: &DeletionIntent,
+        target: StorageRecordIdentity,
+    ) -> Result<(), StorageError> {
+        if intent.reviewed_inventory().is_some() {
+            super::history_archive::copy_history(self, target, self.application_control.fence())?
+                .require_reviewed_hot_copy_cleanup()?;
+        }
         Ok(())
     }
 

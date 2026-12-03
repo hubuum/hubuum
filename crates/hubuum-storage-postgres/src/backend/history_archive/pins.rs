@@ -20,6 +20,8 @@ struct Pins {
     #[diesel(sql_type=Array<Binary>)]
     pending: Vec<Vec<u8>>,
     #[diesel(sql_type=Array<SqlUuid>)]
+    source_captures: Vec<Uuid>,
+    #[diesel(sql_type=Array<SqlUuid>)]
     result_copies: Vec<Uuid>,
     #[diesel(sql_type=Nullable<Jsonb>)]
     settled_handoff: Option<Value>,
@@ -141,6 +143,11 @@ async fn read_target(
                 ARRAY(SELECT r.artifact_id FROM public.artifact_task_owners r
                       WHERE r.archive_resource=CAST($1::text AS uuid) AND r.archive_version=CAST($2::text AS uuid)
                       ORDER BY r.artifact_id LIMIT $5) AS result_copies,
+                ARRAY(SELECT input.id FROM hubuum_control.history_archive_captures input
+                      WHERE input.material #>> '{authorization,identity,version}' IS NOT NULL
+                        AND (input.material #>> '{authorization,identity,resource}')::uuid = CAST($1::text AS uuid)
+                        AND (input.material #>> '{authorization,identity,version}')::uuid = CAST($2::text AS uuid)
+                      LIMIT $5) AS source_captures,
                 latest.record AS settled_handoff, r.publication_id AS removing_publication,
                 r.retired_at AS source_retired_at, r.policy AS retirement_policy, s.publication_id IS NOT NULL AS authorization_retained
          FROM image LEFT JOIN hubuum_control.history_archive_catalogs c ON c.resource=CAST($1::text AS uuid)
@@ -234,6 +241,7 @@ async fn read_target(
         locations(row.reclaimed)?,
         pending,
     )?
+    .with_source_captures(row.source_captures)?
     .with_result_copies(result_copies)?
     .with_settled_handoff(settled.as_ref())?;
     let inventory = if inventory.locations().is_empty() {

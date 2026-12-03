@@ -39,6 +39,11 @@ batch reviews. Build `HistoryArchiveRetrievalInventory` from the immutable
 source identities and attempt UUIDs, and apply it to each version's recorded
 locations. Keep these attempts visible after consumer withdrawal and expiry.
 Include their membership when validating a reviewed deletion transaction.
+For each target, pass every physically retained query input whose captured
+authorization names that resource and version to `with_source_captures`.
+Include inputs with a full primary row, a verified projection, or authorization
+facts alone, even after the read deadline. A reviewed hot-copy deletion must
+account for these inputs before it can proceed.
 Use `HistoryArchiveRewriteTargets::begin_inventory`, record the observation for
 each requested target and finish the scan before returning. A target without a
 recorded location still needs a fenced observation. Retain unsettled publication

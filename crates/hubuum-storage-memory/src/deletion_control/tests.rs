@@ -82,7 +82,7 @@ pub(crate) async fn fixture_on(
     (storage, request, entry)
 }
 
-pub(super) async fn prepare(
+pub(crate) async fn prepare(
     storage: &MemoryStorage,
     request: &HotObjectHistoryDeletion,
 ) -> DeletionControlState {
@@ -103,7 +103,7 @@ pub(super) async fn prepare(
         .unwrap()
 }
 
-pub(super) fn cleanup(
+pub(crate) fn cleanup(
     expected: DeletionControlState,
     request: HotObjectHistoryDeletion,
 ) -> HotObjectHistoryCleanup {
