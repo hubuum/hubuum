@@ -5,7 +5,7 @@ import traceback
 import unittest
 from unittest.mock import Mock, patch
 
-from integration import keycloak
+from integration import auth_transport, keycloak
 
 
 class FixtureTests(unittest.TestCase):
@@ -38,3 +38,19 @@ class FixtureTests(unittest.TestCase):
                 self.assertNotIn("fixture-secret", "".join(traceback.format_exception(error)))
             else:
                 self.fail("Timeout must fail the command")
+
+
+class TransportProbeTests(unittest.TestCase):
+    def test_negotiated_protocol(self):
+        cases = (
+            ("New, TLSv1.0, Cipher is ECDHE-RSA-AES128-SHA", "Protocol: TLSv1.2", "TLSv1.2"),
+            ("Reused, SSLv3, Cipher is AES256-SHA", "    Protocol  : TLSv1.2", "TLSv1.2"),
+            ("New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384", "", "TLSv1.3"),
+        )
+        for summary, protocol, expected in cases:
+            with self.subTest(summary=summary):
+                handshake = Mock(returncode=0, stderr="", stdout="\n".join((
+                    "-----BEGIN CERTIFICATE-----", "fixture", "-----END CERTIFICATE-----", summary, protocol)))
+                certificate = Mock(stdout="    Signature Algorithm: sha256WithRSAEncryption")
+                with patch.object(auth_transport.subprocess, "run", side_effect=[handshake, certificate]):
+                    self.assertEqual(auth_transport.verify_peer("localhost", 443)["protocol"], expected)

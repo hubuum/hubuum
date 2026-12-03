@@ -37274,7 +37274,9 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/OidcSigningAlgorithm"
-            }
+            },
+            "maxItems": 5,
+            "minItems": 1
           }
         }
       },
@@ -37282,7 +37284,10 @@
         "type": "string",
         "enum": [
           "RS256",
-          "ES256"
+          "ES256",
+          "ML-DSA-44",
+          "ML-DSA-65",
+          "ML-DSA-87"
         ]
       },
       "PaginationConfig": {

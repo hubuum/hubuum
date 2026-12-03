@@ -42,6 +42,61 @@ requests to five seconds, discovery to fifteen seconds and an exchange to
 25 seconds. At most 32 transport requests run concurrently per process. Keys
 are fetched for every operation so rotations require no cache invalidation.
 
+## Signing algorithms and transport
+
+Stock Keycloak 26.8.2 qualifies with RS256. Its ML-DSA token issuer is still
+[under development](https://github.com/keycloak/keycloak/issues/44143).
+Keep the realm signing configuration until the deployed provider can issue the
+chosen algorithm and publish its public key. The fixture records the realm's
+advertised ID-token algorithms and active public signing key algorithms in
+`cryptography.json`.
+
+Other OIDC issuers may use ML-DSA-44, ML-DSA-65 or ML-DSA-87 with public AKP
+keys following [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html).
+Hubuum also checks the algorithm on every login and refresh against the
+issuer's `id_token_signing_alg_values_supported` discovery field. In a
+separate qualification, oidc-provider 9.16.0 issued an ML-DSA-65 ID token
+for a browser login and signed the retained session's refresh with a new key.
+Upgrade every API and worker replica and regenerate administrator clients
+before adding a value to `signing_algorithms`. Discovery requires at least one
+uniquely selectable public key for an algorithm both sides allow. Give keys
+for the same algorithm distinct IDs during rollover. RS256 requires an RSA
+modulus of at least 2048 bits. If the issuer loses its last eligible key,
+renewal reports the provider unavailable before sending the retained credential.
+Upstream logout uses the issuer’s revocation endpoint even when signing keys
+are unavailable. Publish the new verification key first, allow both algorithms
+during the rollover, and verify a fresh candidate login and a retained-session
+refresh. Remove the old algorithm from the allowlist and retire its key once
+outstanding tokens have expired.
+Verification keeps the existing issuer, audience, nonce and response limits.
+For issuers supplying `at_hash`, Hubuum uses the left 32 bytes of a 64-byte
+SHAKE256 digest for all three ML-DSA algorithms.
+
+Identify each TLS termination point between the browser or CLI and Hubuum,
+including the frontend backend and reverse proxy. From the network namespace
+of each client, check the next TLS peer. Include the provider's discovery,
+token, user profile and key hosts, GitHub's token and API hosts, and any
+external LDAP, PostgreSQL or Treetop service used in that deployment.
+The single-host installer's default Caddy upstreams use HTTP on the Docker
+network. Record that segment as plaintext. Deployments requiring encryption
+there must enable backend TLS, configure trust, and verify the upstream
+hostname in the proxy. With OpenSSL 3.5 or later:
+
+```bash
+python3 -I -S tests/python/run.py integration auth-transport api.github.com
+python3 -I -S tests/python/run.py integration auth-transport id.example --cafile realm-ca.pem
+python3 -I -S tests/python/run.py integration auth-transport db.example --port 5432 --starttls postgres --cafile db-ca.pem
+python3 -I -S tests/python/run.py integration auth-transport ldap.example --port 636 --cafile ldap-ca.pem
+```
+
+The probe verifies the chain and hostname and reports its negotiated protocol,
+group and leaf certificate signature. For LDAP StartTLS use `--starttls ldap`
+and the directory's StartTLS port. Also confirm the actual application's
+negotiated group in the TLS terminator's telemetry. A peer can negotiate
+different groups with OpenSSL, a browser and the deployed application.
+A hybrid TLS group protects key establishment. Certificate and OIDC signatures
+have their own algorithms and rollout requirements.
+
 ## Identity and groups
 
 The immutable identity is the provider instance, scope and signed `sub` under

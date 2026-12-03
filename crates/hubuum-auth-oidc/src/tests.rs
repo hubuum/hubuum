@@ -1,9 +1,14 @@
+use std::collections::HashMap;
+
 use super::*;
 use hubuum_domain::{
     IdentityScopeName, InteractionAuthority, InteractionBinding, InteractionClientId,
     InteractionId, InteractionProviderId, ResourceRevision,
 };
-use openidconnect::{JsonWebKeyId, PrivateSigningKey, core::CoreRsaPrivateSigningKey};
+use openidconnect::{
+    JsonWebKeyId, PrivateSigningKey,
+    core::{CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey},
+};
 use rstest::rstest;
 use serde_json::json;
 use uuid::Uuid;
@@ -25,7 +30,15 @@ fn metadata() -> Value {
         "response_modes_supported":["query"], "token_endpoint_auth_methods_supported":["client_secret_basic"]})
 }
 fn fixture() -> (OidcAdapter, Discovered, ExternalAuthenticationContext) {
-    let definition = definition();
+    let key = serde_json::to_value(signing_key("current").as_verification_key()).unwrap();
+    fixture_with(definition(), json!({"keys":[key]}), metadata())
+}
+
+fn fixture_with(
+    definition: OidcProviderDefinition,
+    keys: Value,
+    discovery: Value,
+) -> (OidcAdapter, Discovered, ExternalAuthenticationContext) {
     let adapter = OidcAdapter::new(
         definition.clone(),
         SecretValue::new(b"secret".to_vec()).unwrap(),
@@ -33,16 +46,14 @@ fn fixture() -> (OidcAdapter, Discovered, ExternalAuthenticationContext) {
         false,
     )
     .unwrap();
-    let metadata: CoreProviderMetadata = serde_json::from_value(metadata()).unwrap();
-    let key = signing_key("current");
+    let metadata: Metadata = serde_json::from_value(discovery).unwrap();
     let discovered = Discovered {
-        client: CoreClient::from_provider_metadata(
-            metadata.set_jwks(CoreJsonWebKeySet::new(vec![key.as_verification_key()])),
+        client: Client::from_provider_metadata(
+            metadata.set_jwks(serde_json::from_value(keys).unwrap()),
             ClientId::new("hubuum".into()),
             Some(ClientSecret::new("secret".into())),
         ),
         userinfo: None,
-        revocation: None,
         response_issuer: true,
     };
     let binding = InteractionBinding::try_new(
@@ -93,7 +104,7 @@ fn response(
     key: &str,
     algorithm: CoreJwsSigningAlgorithm,
     tamper: bool,
-) -> CoreTokenResponse {
+) -> ProviderTokenResponse {
     signed_response(&claims.to_string(), key, algorithm, tamper)
 }
 
@@ -102,7 +113,7 @@ fn signed_response(
     key: &str,
     algorithm: CoreJwsSigningAlgorithm,
     tamper: bool,
-) -> CoreTokenResponse {
+) -> ProviderTokenResponse {
     let header = json!({"alg": algorithm, "kid": key});
     let input = format!(
         "{}.{}",
@@ -261,6 +272,45 @@ fn rejects_unqualified_discovery(#[case] field: &str, #[case] value: Value) {
     let mut metadata = metadata();
     metadata[field] = value;
     assert!(validate_metadata(&metadata, &definition()).is_err());
+}
+
+#[tokio::test]
+async fn revocation_sends_the_refresh_token_after_the_signing_keys_are_withdrawn() {
+    let (adapter, _, _) = fixture();
+    let document = json!({
+        "issuer": adapter.definition.issuer().as_str(),
+        "revocation_endpoint": "https://id.example/revoke",
+    });
+    let sent = adapter
+        .revoke_from_metadata(&document, "retained".into(), |request| async move {
+            assert_eq!(request.uri(), "https://id.example/revoke");
+            assert_eq!(request.method(), "POST");
+            assert!(request.headers().contains_key("authorization"));
+            let body: HashMap<_, _> = url::form_urlencoded::parse(request.body()).collect();
+            assert_eq!(body["token"], "retained");
+            assert_eq!(body["token_type_hint"], "refresh_token");
+            Ok(openidconnect::http::Response::new(Vec::new()))
+        })
+        .await;
+    assert_eq!(sent, Ok(true));
+}
+
+#[rstest]
+#[case::different_issuer(json!({"issuer":"https://other.example/realm","revocation_endpoint":"https://id.example/revoke"}), Err(OidcError::Unavailable))]
+#[case::insecure_endpoint(json!({"issuer":"https://id.example/realm","revocation_endpoint":"http://id.example/revoke"}), Err(OidcError::Configuration))]
+#[case::missing_endpoint(json!({"issuer":"https://id.example/realm"}), Ok(false))]
+#[tokio::test]
+async fn revocation_requires_the_original_issuer_and_a_valid_endpoint(
+    #[case] document: Value,
+    #[case] expected: Result<bool, OidcError>,
+) {
+    let (adapter, _, _) = fixture();
+    let result = adapter
+        .revoke_from_metadata(&document, "retained".into(), |_| async {
+            panic!("revocation was dispatched")
+        })
+        .await;
+    assert_eq!(result, expected);
 }
 
 #[rstest]
@@ -645,7 +695,7 @@ fn discovery_uses_defaults_only_for_optional_fields(#[case] field: &str, #[case]
         accepted
     );
     if accepted {
-        serde_json::from_value::<CoreProviderMetadata>(document).unwrap();
+        serde_json::from_value::<Metadata>(document).unwrap();
     }
 }
 
@@ -732,3 +782,5 @@ async fn userinfo_rejects_unsupported_token_types_before_dispatch(#[case] token_
         Err(OidcError::Configuration)
     ));
 }
+
+mod ml_dsa;

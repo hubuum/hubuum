@@ -89,6 +89,8 @@ class AuthenticationContractTests(unittest.TestCase):
                 errors.extend(self.shape_errors(value[key], properties[key], document,
                                                 f"{path}/{key}"))
         if isinstance(value, list) and "items" in schema:
+            if len(value) < schema.get("minItems", 0) or len(value) > schema.get("maxItems", len(value)):
+                errors.append(f"{path}: array length outside schema bounds")
             for index, item in enumerate(value):
                 errors.extend(self.shape_errors(item, schema["items"], document,
                                                 f"{path}/{index}"))
