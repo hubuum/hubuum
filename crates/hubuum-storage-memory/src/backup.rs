@@ -225,6 +225,7 @@ fn enqueue_computed_rebuilds(state: &mut MemoryState) -> Result<(), StorageError
         let record = MemoryTaskRecord {
             checkpoint: None,
             wait_token: None,
+            archive_wait_started_at: None,
             control: StorageTaskControl::new(StorageTaskKind::Reindex),
             id,
             kind: StorageTaskKind::Reindex,

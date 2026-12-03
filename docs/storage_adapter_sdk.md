@@ -1289,7 +1289,22 @@ directly readable, missing or corrupt block ends polling. Exhausting the poll
 budget retains the physical obligation for reconciliation. Every consumer read
 still requires its own authorization and manifest verification.
 
-Use `HistoryArchiveStorage::admit_history_archive_task` for an archive query.
+Use `HistoryArchiveStorage::lookup_history_archive_submission` before planning a
+fresh query. Select the current receipt namespace under the execution fence.
+With receipt protection disabled, compare the submitting principal, key and
+original query digest. With protection enabled, validate the signing key and use
+the protected receipt. The candidate UUID allows the service to check the
+original task and collection permissions before acknowledging a replay or
+reporting a changed request.
+
+Implement `HistoryArchiveStorage::review_history_archive_task` using the same
+bounded source selection as admission. Return the historical collection ID,
+version and name without loading its description, allocating a pin or reserving
+task capacity. Construct the review with the original archive execution permit.
+In `HistoryArchiveStorage::admit_history_archive_task`, call
+`HistoryArchiveTaskAdmission::into_parts(permit)` before resolving the key.
+Fresh capture compares the authorized version and attributes to the row selected
+inside the admission transaction. Roll back on a mismatch.
 Hash the original collection and point with `canonical_json_sha256` before
 admission. The admission constructor verifies the digest against the submitted
 payload. Receipt backfill recovers the typed query from an intact, matching
@@ -1302,6 +1317,13 @@ receipt or task even if the catalog generation has since advanced. A staging
 capacity rejection rolls back the new task, receipt and key. Commit bounded
 reclamation of up to 16 expired, unclaimed captures so retries can make
 progress. Preserve shared physical retrieval reservations.
+
+`HistoryArchiveStorage::history_archive_task_result` looks up a published result
+by stable task and submitting principal under a registered archive reader.
+Check the physical owner, the task's stable target and principal, visibility,
+deletion state and the publication expiry before returning the protected
+reference and its retained review scope. The download service reproduces the
+historical permissions and rechecks the binding after byte verification.
 
 `HistoryArchiveStorage::resume_history_archive_retrieval` accepts a capture UUID
 and the original principal under a newly admitted reader. Require an active

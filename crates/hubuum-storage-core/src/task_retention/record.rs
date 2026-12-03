@@ -4,7 +4,10 @@ use chrono::{DateTime, Utc};
 use hubuum_domain::TaskIdentity;
 
 use super::*;
-use crate::{StorageTaskKind, StorageTaskTerminalStatus, TaskRemoteSideEffectState};
+use crate::{
+    HistoryArchiveReceiptScope, StorageTaskKind, StorageTaskTerminalStatus,
+    TaskRemoteSideEffectState,
+};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
@@ -67,6 +70,8 @@ pub struct TaskReceipt {
     policy_revision: TaskRetentionPolicyRevision,
     window_secs: u64,
     details_after_terminal_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_scope: Option<HistoryArchiveReceiptScope>,
     outcome: TaskReceiptOutcome,
 }
 
@@ -80,6 +85,8 @@ struct ReceiptInput {
     policy_revision: TaskRetentionPolicyRevision,
     window_secs: u64,
     details_after_terminal_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_scope: Option<HistoryArchiveReceiptScope>,
     outcome: TaskReceiptOutcome,
 }
 
@@ -140,7 +147,29 @@ impl TaskReceipt {
                 .details_after_terminal()
                 .map(|value| value.as_secs()),
             outcome,
+            archive_scope: None,
         })
+    }
+
+    pub fn with_archive_scope(
+        mut self,
+        scope: Option<HistoryArchiveReceiptScope>,
+    ) -> Result<Self, StorageValidationError> {
+        if self.archive_scope == scope {
+            return Ok(self);
+        }
+        if self.archive_scope.is_some() {
+            return Err(invalid(
+                "Cannot replace an archive receipt's original scope",
+            ));
+        }
+        self.archive_scope = scope;
+        self.validate()?;
+        Ok(self)
+    }
+
+    pub const fn archive_scope(&self) -> Option<HistoryArchiveReceiptScope> {
+        self.archive_scope
     }
 
     pub const fn ticket(&self) -> &TaskAdmissionTicket {
@@ -213,6 +242,14 @@ impl TaskReceipt {
             .map_err(|_| invalid("Task receipt cannot be encoded"))
     }
     fn validate(&self) -> Result<(), StorageValidationError> {
+        if self.archive_scope.is_some()
+            && (self.kind != StorageTaskKind::ArchiveQuery
+                || matches!(self.fingerprint, TaskFingerprint::LegacyUnverifiable))
+        {
+            return Err(invalid(
+                "Only a verifiable archive receipt can retain its source scope",
+            ));
+        }
         if self.window_secs == 0
             || policy::duration_seconds(self.window()).is_err()
             || self.ticket.protection_deadline() <= self.admitted_at
@@ -259,6 +296,7 @@ impl TryFrom<ReceiptInput> for TaskReceipt {
             window_secs: v.window_secs,
             details_after_terminal_secs: v.details_after_terminal_secs,
             outcome: v.outcome,
+            archive_scope: v.archive_scope,
         };
         value.validate()?;
         Ok(value)

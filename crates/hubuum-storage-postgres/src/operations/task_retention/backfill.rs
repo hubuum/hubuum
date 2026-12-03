@@ -51,6 +51,30 @@ pub async fn list_legacy_task_receipts(
     }).await
 }
 
+async fn archive_scope_on(
+    connection: &mut PostgresConnection,
+    binding: &TaskLegacyReceiptBinding,
+    task: &TaskRow,
+) -> Result<Option<HistoryArchiveReceiptScope>, PostgresStorageError> {
+    if task.kind != StorageTaskKind::ArchiveQuery.as_str()
+        || *binding.fingerprint() == TaskFingerprint::LegacyUnverifiable
+    {
+        return Ok(None);
+    }
+    // Read only the receipt proof from the pin belonging to this task, owner and collection.
+    let row = diesel::sql_query("SELECT c.material->'receipt_scope' AS material
+        FROM hubuum_control.history_archive_captures c JOIN public.tasks t ON t.id=$3
+        WHERE c.id=$1 AND c.principal=$2 AND c.material->>'task_id'=t.id::text
+        AND octet_length((c.material->'receipt_scope')::text) <= 256
+        AND c.material #>> '{selection,resource}' =
+            t.logical_identity #>> '{references,/discovery_metadata/data/target/collection_id,reference,identity}'")
+        .bind::<SqlUuid, _>(Uuid::from_bytes(*binding.task().as_bytes()))
+        .bind::<SqlUuid, _>(Uuid::from_bytes(*binding.submission().principal().as_bytes()))
+        .bind::<Integer, _>(task.id)
+        .get_result::<MaterialRow>(connection).await.optional()?;
+    row.map(|row| decode(row.material)).transpose()
+}
+
 pub async fn backfill_task_receipts(
     runtime: &PostgresRuntime,
     expected: TaskControlRevision,
@@ -95,6 +119,7 @@ pub async fn backfill_task_receipts(
                     remote_side_effect:(kind==StorageTaskKind::RemoteCall).then_some(if task.remote_dispatched_at.is_some() { TaskRemoteSideEffectState::PossiblySent } else { TaskRemoteSideEffectState::LegacyUnknown }) }
             } else { TaskReceiptOutcome::MayExecute };
             let receipt=TaskReceipt::from_parts(ticket.clone(),kind,binding.fingerprint().clone(),task.created_at.and_utc(),&legacy_policy,outcome)?;
+            let receipt = receipt.with_archive_scope(archive_scope_on(connection, &binding, &task).await?)?;
             let encoded=canonical(&receipt)?;
             diesel::sql_query("INSERT INTO hubuum_control.task_receipts(task_identity,principal_identity,protected_key,generation,material,encoded_bytes,expires_at) VALUES($1,$2,$3,$4,$5::jsonb,$6,$7)")
                 .bind::<SqlUuid,_>(Uuid::from_bytes(*binding.task().as_bytes())).bind::<SqlUuid,_>(Uuid::from_bytes(*binding.submission().principal().as_bytes()))

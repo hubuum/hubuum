@@ -1,7 +1,9 @@
 WITH candidates AS (
     SELECT h.*,
         logical_identity #>> '{subject,version}' = $4::text AS project_description,
-        octet_length(name) + octet_length(description) <= 4194304 AS fits_raw
+        CASE WHEN $5::boolean THEN false
+             ELSE octet_length(name) + octet_length(description) <= 4194304
+        END AS fits_raw
     FROM public.collections_history h
     WHERE logical_identity #>> '{subject,identity,identity}' = $1
       AND (
@@ -49,7 +51,7 @@ SELECT COALESCE((
         SELECT jsonb_agg(CASE
             WHEN oversized THEN '__oversized__'
             ELSE row::text
-        END) FROM bounded
+        END) FROM bounded WHERE NOT $5
     ), '[]'::jsonb) AS material,
     COALESCE((
         SELECT jsonb_agg(jsonb_build_object(

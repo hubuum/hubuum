@@ -174,6 +174,9 @@ fn normalize<T: DeserializeOwned + Serialize>(body: Value) -> Value {
 
 fn original(operation: TaskSubmissionOperation, body: Value) -> Value {
     match operation {
+        TaskSubmissionOperation::ArchiveQuery => {
+            normalize::<hubuum_storage_core::HistoryArchiveTaskQuery>(body)
+        }
         TaskSubmissionOperation::Import => normalize::<ImportRequest>(body),
         TaskSubmissionOperation::Backup => normalize::<BackupRequest>(body),
         TaskSubmissionOperation::Export => normalize::<ExportRequest>(body),
@@ -191,6 +194,9 @@ fn original(operation: TaskSubmissionOperation, body: Value) -> Value {
 
 fn request(operation: TaskSubmissionOperation, changed: bool) -> (&'static str, Value) {
     match operation {
+        TaskSubmissionOperation::ArchiveQuery => {
+            unreachable!("Archive submissions use the source-pinning archive fixture")
+        }
         TaskSubmissionOperation::Import => (
             "/api/v1/imports",
             json!({"version":2,"dry_run":changed,"graph":{"principals":[{"name":"credential-bearing","kind":"human","identity_scope_key":{"name":"local"},"provider_managed":false,"password":"not-retained-password"}]}}),

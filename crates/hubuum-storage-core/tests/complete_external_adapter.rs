@@ -8,6 +8,9 @@
 
 use hubuum_domain::PrincipalIdentity;
 use hubuum_storage_core::artifacts::TaskArtifactCleanup;
+use hubuum_storage_core::{
+    HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
+};
 use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
 use hubuum_storage_core::{
     HistoryExpiryTaskAdmission, HistoryExpiryTaskSubmission, HistoryPolicyReference,
@@ -2815,6 +2818,22 @@ impl TaskArtifactStore for CompleteExternalAdapter {
 
 #[async_trait]
 impl HistoryArchiveStorage for CompleteExternalAdapter {
+    async fn lookup_history_archive_submission(
+        &self,
+        key: &HistoryArchiveSubmissionKey,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveKeyResolution, StorageError> {
+        fixture_result()
+    }
+
+    async fn review_history_archive_task(
+        &self,
+        request: HistoryArchiveCaptureRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<hubuum_storage_core::HistoryArchiveTaskReview, StorageError> {
+        fixture_result()
+    }
+
     async fn admit_history_archive_task(
         &self,
         admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
@@ -2828,6 +2847,15 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         targets: &HistoryArchiveRewriteTargets,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
+        fixture_result()
+    }
+
+    async fn history_archive_task_result(
+        &self,
+        task: TaskIdentity,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveReadyResult>, StorageError> {
         fixture_result()
     }
 

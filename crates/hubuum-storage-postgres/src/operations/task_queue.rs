@@ -428,9 +428,12 @@ pub(crate) async fn create_task_on(
             .optional()?
         {
             if existing.kind != kind.as_str() || existing.request_hash != new_task.request_hash {
-                return Err(PostgresStorageError::conflict(
-                    "Idempotency-Key is already in use for a different task submission",
-                ));
+                let message = "Idempotency-Key is already in use for a different task submission";
+                return Err(if kind == StorageTaskKind::ArchiveQuery {
+                    PostgresStorageError::idempotency_conflict(message)
+                } else {
+                    PostgresStorageError::conflict(message)
+                });
             }
             return Ok(StorageTaskSubmissionOutcome::DuplicateAvailable(
                 existing.into_storage()?,
@@ -443,7 +446,7 @@ pub(crate) async fn create_task_on(
         .returning(TaskRow::as_returning())
         .get_result::<TaskRow>(connection)
         .await?;
-    if let Some((capture, permit)) = archive {
+    let archive_scope = if let Some((capture, permit)) = archive {
         let evidence =
             super::task_retention::task_identity_evidence_on(connection, task.id).await?;
         let (capture, saved) = crate::backend::history_archive::capture_on_admission(
@@ -456,7 +459,10 @@ pub(crate) async fn create_task_on(
         if !saved {
             return Err(capture.staging_budget_error().into());
         }
-    }
+        capture.receipt_scope()
+    } else {
+        None
+    };
     if let Some(approval) = request.approval() {
         if kind != hubuum_storage_core::StorageTaskKind::Import
             || approval.claim().actor_id() != request.submitted_by()
@@ -479,8 +485,14 @@ pub(crate) async fn create_task_on(
         super::task_retention::capture_invocation_on(connection, task.id, invocation).await?;
     }
     if protected && let Some(binding) = request.receipt_binding() {
-        let ticket =
-            super::task_retention::record_admission_on(connection, &header, &task, binding).await?;
+        let ticket = super::task_retention::record_admission_on(
+            connection,
+            &header,
+            &task,
+            binding,
+            archive_scope,
+        )
+        .await?;
         Ok(StorageTaskSubmissionOutcome::PendingProtection(ticket))
     } else {
         emit_queued_on(connection, &task).await?;
@@ -848,7 +860,8 @@ fn build_task_query(
                 };
                 query = query.filter(sql::<Bool>("(CASE WHEN tasks.discovery_metadata->'data'->'output'->>'state' = 'produced' THEN CASE WHEN (tasks.discovery_metadata->'data'->'output'->>'expires_at')::timestamptz > ")
                     .bind::<diesel::sql_types::Timestamptz,_>(discovery.evaluated_at())
-                    .sql(" AND (EXISTS (SELECT 1 FROM export_task_outputs e WHERE e.task_id = tasks.id) OR EXISTS (SELECT 1 FROM schema_profile_outputs p WHERE p.task_id = tasks.id) OR EXISTS (SELECT 1 FROM backup_task_outputs b WHERE b.task_id = tasks.id)) THEN 'available' ELSE 'expired' END WHEN tasks.discovery_metadata->'data'->'output'->>'state' = 'not_produced' THEN 'not_produced' ELSE 'unknown' END) = ")
+                    .sql(" AND (EXISTS (SELECT 1 FROM export_task_outputs e WHERE e.task_id = tasks.id) OR EXISTS (SELECT 1 FROM schema_profile_outputs p WHERE p.task_id = tasks.id) OR EXISTS (SELECT 1 FROM backup_task_outputs b WHERE b.task_id = tasks.id)
+         OR (tasks.kind='archive_query' AND tasks.status='succeeded' AND public.hubuum_task_outputs_visible(tasks.id) AND EXISTS (SELECT 1 FROM artifact_task_owners o WHERE o.task_id=tasks.id AND o.task_identity=(tasks.logical_identity #>> '{subject,identity,identity}')::uuid AND o.archive_ready_at IS NOT NULL))) THEN 'available' ELSE 'expired' END WHEN tasks.discovery_metadata->'data'->'output'->>'state' = 'not_produced' THEN 'not_produced' ELSE 'unknown' END) = ")
                     .bind::<diesel::sql_types::Text,_>(state.to_string()));
             }
         }

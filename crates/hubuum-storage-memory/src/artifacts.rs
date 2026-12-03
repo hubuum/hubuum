@@ -1,6 +1,10 @@
 use super::*;
 use hubuum_storage_core::artifacts::*;
-use hubuum_storage_core::{TaskPurgeBlock, TaskReceiptActivation};
+use hubuum_storage_core::{
+    HistoryArchiveReadyResult, HistoryArchiveReceiptScope, HistoryArchiveRetrievalAccess,
+    HistoryArchiveTaskResultPublication,
+};
+use hubuum_storage_core::{TaskExplicitTarget, TaskPurgeBlock, TaskReceiptActivation};
 
 use super::task_retention::{PurgeWork, measured};
 
@@ -8,6 +12,14 @@ use super::task_retention::{PurgeWork, measured};
 pub(super) struct Artifacts {
     destinations: BTreeMap<DestinationId, String>,
     attempts: BTreeMap<ArtifactId, Attempt>,
+    archive_copies: BTreeMap<(ResourceIdentity, Option<VersionIdentity>), BTreeSet<ArtifactId>>,
+    archive_results: BTreeMap<TaskIdentity, ReadyArchiveResult>,
+}
+#[derive(Clone, serde::Serialize)]
+struct ReadyArchiveResult {
+    artifact: ArtifactId,
+    scope: HistoryArchiveReceiptScope,
+    ready_at: DateTime<Utc>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -21,6 +33,7 @@ enum Phase {
 struct Owner {
     lease: StorageTaskLease,
     task: TaskIdentity,
+    archive_source: Option<(ResourceIdentity, Option<VersionIdentity>)>,
     reservation: ArtifactReservation,
     reserved: u64,
     cleanup_after: Option<DateTime<Utc>>,
@@ -56,6 +69,46 @@ fn boundary(error: StorageError) -> ArtifactError {
     ArtifactError::Backend(error.to_string())
 }
 impl Artifacts {
+    pub(super) fn has_archive_result(&self, task: TaskIdentity) -> bool {
+        self.archive_results.contains_key(&task)
+    }
+
+    pub(super) fn result_copies_for(
+        &self,
+        target: StorageRecordIdentity,
+    ) -> impl Iterator<Item = ArtifactId> + '_ {
+        self.archive_copies
+            .get(&(target.resource(), Some(target.version())))
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
+    fn release_discarded_owner(&mut self, artifact: ArtifactId) {
+        let attempt = self.attempts.get_mut(&artifact).expect("selected attempt");
+        debug_assert!(attempt.phase == Phase::Discarded && attempt.blocks.is_empty());
+        let Some(owner) = attempt.owner.take() else {
+            return;
+        };
+        if self
+            .archive_results
+            .get(&owner.task)
+            .is_some_and(|result| result.artifact == artifact)
+        {
+            self.archive_results.remove(&owner.task);
+        }
+        if let Some(source) = owner.archive_source {
+            let copies = self
+                .archive_copies
+                .get_mut(&source)
+                .expect("indexed source");
+            copies.remove(&artifact);
+            if copies.is_empty() {
+                self.archive_copies.remove(&source);
+            }
+        }
+    }
+
     pub(super) fn has_available_task_output(&self, task: TaskIdentity, now: DateTime<Utc>) -> bool {
         self.attempts.values().any(|attempt| {
             attempt.phase == Phase::Published
@@ -123,6 +176,21 @@ impl Artifacts {
                 owner.cleanup_after,
                 owner.expires,
             ))?;
+            let owner_bytes = owner_bytes
+                + owner
+                    .archive_source
+                    .as_ref()
+                    .map(measured)
+                    .transpose()?
+                    .unwrap_or(0);
+            let owner_bytes = owner_bytes
+                + self
+                    .archive_results
+                    .get(&owner.task)
+                    .filter(|result| result.artifact == id)
+                    .map(measured)
+                    .transpose()?
+                    .unwrap_or(0);
             if owner.reservation.spool_bytes() > 0 && owner.cleanup_after.is_none() {
                 charge!(owner_bytes);
                 owner.cleanup_after = Some(
@@ -159,7 +227,7 @@ impl Artifacts {
                 attempt.phase = Phase::Discarded;
             }
             charge!(owner_bytes);
-            attempt.owner = None;
+            self.release_discarded_owner(id);
         }
         Ok(Ok(!self.attempts.values().any(|attempt| {
             attempt
@@ -232,6 +300,98 @@ impl Attempt {
     }
 }
 impl MemoryState {
+    pub(super) fn ready_archive_result(
+        &self,
+        stable: TaskIdentity,
+        principal: PrincipalIdentity,
+    ) -> Result<Option<HistoryArchiveReadyResult>, StorageError> {
+        let Some(result) = self.artifacts.archive_results.get(&stable) else {
+            return Ok(None);
+        };
+        let attempt = self
+            .artifacts
+            .attempts
+            .get(&result.artifact)
+            .ok_or_else(|| StorageError::internal("Missing archive result attempt"))?;
+        let Some(owner) = &attempt.owner else {
+            return Ok(None);
+        };
+        let id = owner.lease.task_id();
+        let Some((resource, _)) = owner.archive_source else {
+            return Ok(None);
+        };
+        let Some(task) = self.tasks.get(&id.id()) else {
+            return Ok(None);
+        };
+        if owner.task != stable
+            || owner.expires <= Utc::now()
+            || attempt.phase != Phase::Published
+            || task.kind != StorageTaskKind::ArchiveQuery
+            || task.status != StorageTaskStatus::Succeeded
+            || task.deleted_at.is_some()
+            || task.control.cancellation().is_some()
+            || !self.task_outputs_visible(id)
+            || super::history_archive::expiry_pending(self, resource)
+            || task.metadata.as_ref().and_then(|m| m.details().target())
+                != Some(TaskExplicitTarget::Collection {
+                    collection_id: result.scope.collection(),
+                })
+        {
+            return Ok(None);
+        }
+        let evidence = self
+            .logical_identities
+            .record(StorageIdentityTarget::Task(id))?;
+        if evidence.archive_task_identity(principal, resource).ok() != Some(stable) {
+            return Ok(None);
+        }
+        let reference = attempt
+            .reference
+            .clone()
+            .ok_or_else(|| StorageError::internal("Missing published archive result reference"))?;
+        HistoryArchiveReadyResult::from_published(
+            id,
+            result.scope,
+            reference,
+            result.ready_at,
+            owner.expires,
+        )
+        .map(Some)
+    }
+
+    pub(super) fn publish_archive_task_result(
+        &mut self,
+        lease: &StorageTaskLease,
+        output: &HistoryArchiveTaskResultPublication,
+    ) -> Result<DateTime<Utc>, StorageError> {
+        let identity = self.task_identity(lease.task_id())?;
+        if self.artifacts.has_archive_result(identity) {
+            return Err(StorageError::conflict(
+                "Archive task already has a published result",
+            ));
+        }
+        let source = self
+            .resume_archive_on(
+                output.capture(),
+                output.actor(),
+                HistoryArchiveRetrievalAccess::Inspect,
+                output.permit(),
+            )?
+            .ok_or_else(|| StorageError::conflict("Archive source is no longer available"))?;
+        let ready_at = Utc::now();
+        let expires = output.expires_at_publication(lease.task_id(), &source, ready_at)?;
+        let reference = self.publish_task_artifact(lease, output.artifact(), expires)?;
+        self.artifacts.archive_results.insert(
+            identity,
+            ReadyArchiveResult {
+                artifact: reference.identity().artifact(),
+                scope: output.scope(),
+                ready_at,
+            },
+        );
+        Ok(expires)
+    }
+
     pub(super) fn publish_task_artifact(
         &mut self,
         lease: &StorageTaskLease,
@@ -491,7 +651,19 @@ impl TaskArtifactStore for MemoryStorage {
                                     .get(&owner.lease.task_id().id())
                                     .and_then(|output| output.artifact_reference())
                             });
-                        if current != attempt.reference.as_ref() {
+                        let archive_current = state
+                            .artifacts
+                            .archive_results
+                            .get(&owner.task)
+                            .is_some_and(|result| {
+                                result.artifact == attempt.identity.artifact()
+                                    && task.is_some_and(|t| {
+                                        t.kind == StorageTaskKind::ArchiveQuery
+                                            && t.deleted_at.is_none()
+                                            && t.status == StorageTaskStatus::Succeeded
+                                    })
+                            });
+                        if !archive_current && current != attempt.reference.as_ref() {
                             return true;
                         }
                     }
@@ -531,7 +703,7 @@ impl TaskArtifactStore for MemoryStorage {
         if attempt.blocks.is_empty() {
             attempt.phase = Phase::Discarded;
             attempt.manifest = None;
-            attempt.owner = None;
+            state.artifacts.release_discarded_owner(id);
         }
         Ok(ArtifactCleanupBatch::Progress {
             removed_blocks: deleted,
@@ -577,6 +749,15 @@ impl TaskArtifactStore for MemoryStorage {
             return Err(conflict());
         }
         let task_identity = state.task_identity(lease.task_id()).map_err(boundary)?;
+        let archive_source = if task.kind == StorageTaskKind::ArchiveQuery {
+            Some(
+                state
+                    .archive_result_source(lease.task_id(), task_identity)
+                    .map_err(boundary)?,
+            )
+        } else {
+            None
+        };
         let attempt = state.artifacts.attempt(identity)?;
         attempt.writable()?;
         if attempt.owner.is_some() {
@@ -605,6 +786,7 @@ impl TaskArtifactStore for MemoryStorage {
         state.artifacts.attempt_mut(identity)?.owner = Some(Owner {
             lease: lease.clone(),
             task: task_identity,
+            archive_source,
             reservation,
             reserved,
             cleanup_after: None,
@@ -613,6 +795,14 @@ impl TaskArtifactStore for MemoryStorage {
         if let Err(error) = state.check_artifact_capacity(lease.task_id()) {
             state.artifacts.attempt_mut(identity)?.owner = None;
             return Err(boundary(error));
+        }
+        if let Some(source) = archive_source {
+            state
+                .artifacts
+                .archive_copies
+                .entry(source)
+                .or_default()
+                .insert(identity.artifact());
         }
         Ok(())
     }
@@ -735,6 +925,7 @@ impl MemoryRestoreArtifact {
                 StorageTaskClaimToken::new(uuid::Uuid::new_v4().to_string()),
             ),
             task: state.task_identity(self.header.task_id())?,
+            archive_source: None,
             reservation: ArtifactReservation::new(
                 *uuid::Uuid::new_v4().as_bytes(),
                 0,
@@ -887,6 +1078,7 @@ mod retention_tests {
                 owner: Some(Owner {
                     lease,
                     task: task_identity,
+                    archive_source: None,
                     reservation: ArtifactReservation::new(
                         *Uuid::new_v4().as_bytes(),
                         spool_bytes,

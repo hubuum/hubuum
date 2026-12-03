@@ -134,8 +134,9 @@ async fn every_available_storage_backend_supplies_enabled_task_state_machines() 
         let backend = environment.storage();
         let user = create_backend_user(&backend, &prefix("task_execution_user")).await;
         let mut fixture_ids = Vec::new();
+        let mut checked_kinds = HashSet::new();
         for task_kind in hubuum_storage_core::TaskWorkerKinds::STANDARD.iter() {
-            let task = backend
+            let submission = backend
                 .create_task(
                     StorageTaskCreateRequest::builder(
                         task_kind,
@@ -158,9 +159,17 @@ async fn every_available_storage_backend_supplies_enabled_task_state_machines() 
                     .try_build()
                     .expect("task execution request should be valid"),
                 )
-                .await
-                .map(expect_legacy_task)
-                .expect("certified backend should create an executable task");
+                .await;
+            if task_kind == StorageTaskKind::ArchiveQuery {
+                // The archive worker contract exercises reviewed submission through
+                // verified publication. A generic task must never bypass that path.
+                assert!(
+                    matches!(submission, Err(error) if error.kind() == StorageErrorKind::InvalidInput)
+                );
+                assert!(checked_kinds.insert(task_kind));
+                continue;
+            }
+            let task = expect_legacy_task(submission.expect("generic task should be admitted"));
             fixture_ids.push(task.id());
         }
         let lease_duration = StorageTaskLeaseDuration::from_milliseconds(60_000)
@@ -174,7 +183,6 @@ async fn every_available_storage_backend_supplies_enabled_task_state_machines() 
         );
 
         let mut completed_ids = HashSet::new();
-        let mut completed_kinds = HashSet::new();
         let worker = TaskWorkerId::generate();
         for (completed_index, task_id) in fixture_ids.iter().copied().enumerate() {
             // Queue selection is covered by isolated scheduler contracts. This shared
@@ -197,7 +205,7 @@ async fn every_available_storage_backend_supplies_enabled_task_state_machines() 
             };
             assert!(fixture_ids.contains(&claimed.task().id()));
             assert!(completed_ids.insert(claimed.task().id()));
-            assert!(completed_kinds.insert(claimed.task().kind()));
+            assert!(checked_kinds.insert(claimed.task().kind()));
             if completed_index == 0 {
                 assert!(
                     backend
@@ -258,7 +266,7 @@ async fn every_available_storage_backend_supplies_enabled_task_state_machines() 
             }
         }
         assert_eq!(
-            completed_kinds.len(),
+            checked_kinds.len(),
             hubuum_storage_core::TaskWorkerKinds::STANDARD
                 .iter()
                 .count()

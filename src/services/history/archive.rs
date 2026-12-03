@@ -1,5 +1,12 @@
-//! Inactive public-path, collection-only query service. A caller must already
-//! own a registered Legacy runtime; this module never advertises online expiry.
+//! Collection archive queries preserve their registered execution and historical scope.
+mod output;
+mod submission;
+mod worker;
+pub(crate) use output::{ArchiveDownloadBody, ArchiveTaskDocument};
+pub use output::{ArchiveTaskDownload, StagedArchiveTaskResult};
+pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
+pub(crate) use worker::execute_task;
+
 #[cfg(unix)]
 mod publication;
 #[cfg(unix)]
@@ -11,21 +18,24 @@ use std::sync::Arc;
 use hubuum_artifacts::ArtifactResult;
 use hubuum_artifacts::{ArtifactError, ArtifactReference, ArtifactStore, DestinationId};
 use hubuum_budget::ByteLimit;
-use hubuum_domain::{CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity};
+use hubuum_domain::{
+    CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity, TaskId, TaskIdentity,
+};
 use hubuum_storage_core::{
     AuthorizationDataStorage, ExecutionStorage, HistoryArchiveAuthorization, HistoryArchiveCapture,
     HistoryArchiveCaptureRequest, HistoryArchiveCatalogGeneration, HistoryArchiveCoverageState,
     HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit, HistoryArchivePoint,
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock, HistoryArchiveRetrievalRequest,
     HistoryArchiveRow, HistoryArchiveSelection, HistoryArchiveStorage, HistoryLifecycleStorage,
-    LogicalIdentityStorage, StorageAuthorizationResource, StorageAuthorizationResourceKey,
-    StorageAuthorizationResourcesQuery, StorageBackupHistorySection, StorageError,
-    StorageErrorKind, StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
-    StorageRecordIdentity,
+    HistoryProducerContext, LogicalIdentityStorage, StorageAuthorizationResource,
+    StorageAuthorizationResourceKey, StorageAuthorizationResourcesQuery,
+    StorageBackupHistorySection, StorageError, StorageErrorKind, StorageIdentityResourceKind,
+    StorageIdentitySubject, StorageIdentityTarget, StorageRecordIdentity,
 };
 use hubuum_storage_core::{
-    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
-    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
+    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as ATTEMPT_BYTES,
+    HistoryArchiveReadWindow as ArchiveReadWindow, HistoryArchiveReceiptScope,
+    HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState,
 };
 use tracing::{Instrument, instrument::WithSubscriber};
@@ -193,26 +203,6 @@ pub struct HistoryArchiveBudgetLimited {
     _owner: HistoryArchiveExecutionOwner,
 }
 
-#[derive(Clone, Copy)]
-enum ArchiveReadWindow {
-    Direct(DateTime<Utc>),
-    Retrieved(DateTime<Utc>),
-}
-impl ArchiveReadWindow {
-    fn until(self) -> DateTime<Utc> {
-        match self {
-            Self::Direct(until) | Self::Retrieved(until) => until,
-        }
-    }
-    fn permits(self, source: &HistoryArchiveRetrievalSnapshot, now: DateTime<Utc>) -> bool {
-        let current = match self {
-            Self::Direct(_) => source.preparation_until(),
-            Self::Retrieved(_) => source.readable_until(),
-        };
-        current.is_some_and(|until| until >= self.until()) && now < self.until()
-    }
-}
-
 /// Opaque request handle: neither the captured payload nor coverage can be read
 /// without a fresh configured authorization and original-fence check.
 pub struct HistoryArchiveQuery {
@@ -245,6 +235,22 @@ async fn principal<S: AuthzSubject + ?Sized>(
         )),
     }
 }
+async fn collection_resource(
+    storage: &StorageHandle,
+    collection: CollectionId,
+) -> Result<ResourceIdentity, ApiError> {
+    storage
+        .resolve_logical_identity(StorageIdentityTarget::Resource {
+            kind: StorageIdentityResourceKind::Collection,
+            id: ResourceId::from(collection),
+        })
+        .await?
+        .subject()
+        .and_then(StorageIdentitySubject::record_identity)
+        .map(|id| id.resource())
+        .ok_or_else(|| ApiError::ServiceUnavailable("Collection identity unavailable".into()))
+}
+
 async fn authorize<S: AuthzSubject + ?Sized>(
     context: &AppContext,
     subject: &S,
@@ -302,6 +308,83 @@ async fn authorize<S: AuthzSubject + ?Sized>(
     Ok(())
 }
 
+async fn authorize_task_source<S: AuthzSubject + ?Sized>(
+    context: &AppContext,
+    subject: &S,
+    scopes: Option<&TokenScope>,
+    task_id: TaskId,
+    stable: Uuid,
+    collection: CollectionId,
+) -> Result<(), ApiError> {
+    let task = load_authorized_task(context, subject, task_id, scopes).await?;
+    if task
+        .identity
+        .is_none_or(|identity| identity.as_bytes() != stable.as_bytes())
+    {
+        return Err(ApiError::NotFound("History request unavailable".into()));
+    }
+    if task.submitted_token_scoped {
+        let original = TokenScope::from_snapshot_json(&task.submitted_token_scopes)?;
+        if !original.allows_permissions(&[Permissions::ReadCollection])
+            || !original.allows_resource(&ResourceRef::collection(collection.id()))
+        {
+            return Err(ApiError::Forbidden(
+                "Submitting token cannot read this collection".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A result or receipt can outlive its staging pin. Reproduce the historical
+/// selection under this reader's current authority before disclosing it.
+async fn authorize_retained_source<S: AuthzSubject + ?Sized>(
+    context: &AppContext,
+    subject: &S,
+    scopes: Option<&TokenScope>,
+    task: TaskIdentity,
+    scope: HistoryArchiveReceiptScope,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<(), ApiError> {
+    let storage = storage_handle(context);
+    let actor = principal(context, subject).await?;
+    let resource = collection_resource(&storage, scope.collection()).await?;
+    let catalog = storage.history_archive_catalog(resource, permit).await?;
+    let request = HistoryArchiveCaptureRequest::new(
+        actor,
+        HistoryArchiveSelection::new(
+            StorageBackupHistorySection::CollectionHistory,
+            resource,
+            scope.point(),
+        ),
+        catalog.generation(),
+        Utc::now() + chrono::Duration::hours(48),
+    );
+    let review = || storage.review_history_archive_task(request.clone(), permit);
+    let original = review().await?;
+    if !scope.matches_review(task, &original) {
+        return Err(archive_unavailable());
+    }
+    authorize(
+        context,
+        subject,
+        scopes,
+        scope.collection(),
+        resource,
+        original.authorization(),
+    )
+    .await?;
+    if principal(context, subject).await? != actor || !scope.matches_review(task, &review().await?)
+    {
+        return Err(archive_unavailable());
+    }
+    Ok(())
+}
+
+fn archive_unavailable() -> ApiError {
+    ApiError::NotFound("History request unavailable".into())
+}
+
 async fn authorize_capture<S: AuthzSubject + ?Sized>(
     context: &AppContext,
     subject: &S,
@@ -310,23 +393,7 @@ async fn authorize_capture<S: AuthzSubject + ?Sized>(
     capture: &HistoryArchiveCapture,
 ) -> Result<(), ApiError> {
     if let Some(task_id) = capture.task_id() {
-        let task = load_authorized_task(context, subject, task_id, scopes).await?;
-        if task
-            .identity
-            .is_none_or(|identity| identity.as_bytes() != capture.id().as_bytes())
-        {
-            return Err(ApiError::NotFound("History request unavailable".into()));
-        }
-        if task.submitted_token_scoped {
-            let original = TokenScope::from_snapshot_json(&task.submitted_token_scopes)?;
-            if !original.allows_permissions(&[Permissions::ReadCollection])
-                || !original.allows_resource(&ResourceRef::collection(collection.id()))
-            {
-                return Err(ApiError::Forbidden(
-                    "Submitting token cannot read this collection".into(),
-                ));
-            }
-        }
+        authorize_task_source(context, subject, scopes, task_id, capture.id(), collection).await?;
     }
     authorize(
         context,
@@ -367,19 +434,7 @@ impl HistoryArchiveQuery {
         storage
             .clone()
             .run_in_scope(scope, async move {
-                let evidence = storage
-                    .resolve_logical_identity(StorageIdentityTarget::Resource {
-                        kind: StorageIdentityResourceKind::Collection,
-                        id: ResourceId::from(request.collection),
-                    })
-                    .await?;
-                let resource = evidence
-                    .subject()
-                    .and_then(StorageIdentitySubject::record_identity)
-                    .ok_or_else(|| {
-                        ApiError::ServiceUnavailable("Collection identity unavailable".into())
-                    })?
-                    .resource();
+                let resource = collection_resource(&storage, request.collection).await?;
                 authorize(context, subject, scopes, request.collection, resource, None).await?;
                 let principal = principal(context, subject).await?;
                 let catalog = storage.history_archive_catalog(resource, &permit).await?;
@@ -505,7 +560,6 @@ impl HistoryArchiveQuery {
         id: Uuid,
         owner: HistoryArchiveExecutionOwner,
     ) -> Result<HistoryArchiveResumption, ApiError> {
-        let storage = storage_handle(context);
         let permit = owner.permit().clone();
         let snapshot = Self::authorized_retrieval(
             context,
@@ -523,15 +577,28 @@ impl HistoryArchiveQuery {
                 owner: Box::new(owner),
             });
         };
+        let read =
+            Self::prepare_retrieved(context, subject, scopes, owner, &snapshot, horizon).await?;
+        Ok(HistoryArchiveResumption::Read(Box::new(read)))
+    }
+
+    async fn prepare_retrieved<S: AuthzSubject + ?Sized>(
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        owner: HistoryArchiveExecutionOwner,
+        snapshot: &HistoryArchiveRetrievalSnapshot,
+        horizon: DateTime<Utc>,
+    ) -> Result<HistoryArchiveResult, ApiError> {
         let capture = snapshot.capture();
         let query = Self {
-            id,
+            id: capture.id(),
             principal: capture.principal(),
             collection: snapshot.collection(),
             resource: capture.selection().resource(),
-            permit,
+            permit: owner.permit().clone(),
             owner,
-            storage,
+            storage: storage_handle(context),
             read_window: Some(
                 if snapshot.state() == HistoryArchiveRetrievalState::Preparing {
                     ArchiveReadWindow::Direct(horizon)
@@ -545,9 +612,7 @@ impl HistoryArchiveQuery {
                     .for_reference(descriptor.location())
             }),
         };
-        Ok(HistoryArchiveResumption::Read(Box::new(
-            query.execute(context, subject, scopes).await?,
-        )))
+        query.execute(context, subject, scopes).await
     }
 
     /// Cancel only this principal's subscription using a current registered execution.
@@ -586,9 +651,10 @@ impl HistoryArchiveQuery {
     ) -> Result<HistoryArchiveRetrievalSnapshot, ApiError> {
         let storage = storage_handle(context);
         let scope = permit.reenter_scope(&storage.current_execution_scope())?;
+        let subject = subject.validated_principal_id()?;
         storage
-            .run_in_scope(scope, async {
-                let actor = principal(context, subject).await?;
+            .run_in_scope_send(scope, async {
+                let actor = principal(context, &subject).await?;
                 let absent = || ApiError::NotFound("History request unavailable".into());
                 let lookup =
                     |mode| storage.resume_history_archive_retrieval(id, actor, mode, permit);
@@ -597,7 +663,7 @@ impl HistoryArchiveQuery {
                     .ok_or_else(absent)?;
                 authorize_capture(
                     context,
-                    subject,
+                    &subject,
                     scopes,
                     observed.collection(),
                     observed.capture(),
@@ -610,7 +676,7 @@ impl HistoryArchiveQuery {
                         "Cancel this archive query through its task".into(),
                     ));
                 }
-                if principal(context, subject).await? != actor {
+                if principal(context, &subject).await? != actor {
                     return Err(absent());
                 }
                 lookup(access).await?.ok_or_else(absent)
@@ -785,9 +851,10 @@ impl HistoryArchiveQuery {
         let prepared = tokio::spawn(work).await.map_err(|_| {
             ApiError::ServiceUnavailable("Archive read task completion unavailable".into())
         })??;
+        let task_joined = ArchiveReadTaskJoined(prepared.query.permit.producer().clone());
         Ok(HistoryArchiveResult {
             prepared,
-            task_joined: ArchiveReadTaskJoined,
+            task_joined,
         })
     }
 
@@ -913,7 +980,18 @@ impl HistoryArchiveQuery {
 
 // This receipt proves this application task joined, not remote provider or
 // transport quiescence. It cannot retire an owner or release byte accounting.
-struct ArchiveReadTaskJoined;
+struct ArchiveReadTaskJoined(HistoryProducerContext);
+
+impl ArchiveReadTaskJoined {
+    fn confirm(self, owner: &HistoryArchiveExecutionOwner) -> Result<(), StorageError> {
+        if &self.0 != owner.permit().producer() {
+            return Err(StorageError::unavailable(
+                "Joined archive reader does not own this execution",
+            ));
+        }
+        Ok(())
+    }
+}
 
 pub struct HistoryArchiveResult {
     prepared: PreparedArchiveRead,

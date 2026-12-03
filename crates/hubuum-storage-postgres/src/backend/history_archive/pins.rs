@@ -2,7 +2,7 @@ use super::*;
 use diesel::OptionalExtension;
 use diesel::sql_types::{Array, Integer};
 use hubuum_domain::VersionIdentity;
-use hubuum_storage_core::artifacts::ArtifactReference;
+use hubuum_storage_core::artifacts::{ArtifactId, ArtifactReference};
 
 #[derive(QueryableByName)]
 struct Pins {
@@ -18,6 +18,8 @@ struct Pins {
     reclaimed: Value,
     #[diesel(sql_type=Array<Binary>)]
     pending: Vec<Vec<u8>>,
+    #[diesel(sql_type=Array<SqlUuid>)]
+    result_copies: Vec<Uuid>,
 }
 
 pub(in crate::backend) async fn read_on(
@@ -88,7 +90,10 @@ async fn read_target(
                       FROM hubuum_control.history_archive_publication_claims a
                       WHERE (pg_catalog.convert_from(a.material,'UTF8')::jsonb -> 'identity')
                             = jsonb_build_object('resource',$1::text,'version',$2::text)
-                      LIMIT $6) AS pending
+                      LIMIT $6) AS pending,
+                ARRAY(SELECT r.artifact_id FROM public.artifact_task_owners r
+                      WHERE r.archive_resource=CAST($1::text AS uuid) AND r.archive_version=CAST($2::text AS uuid)
+                      ORDER BY r.artifact_id LIMIT $5) AS result_copies
          FROM image LEFT JOIN hubuum_control.history_archive_catalogs c ON c.resource=CAST($1::text AS uuid)
          WHERE control->>'incarnation'=$3 AND (control->>'revision')::bigint=$4",
     )
@@ -140,6 +145,15 @@ async fn read_target(
             })
         })
         .collect::<Result<Vec<[u8; 32]>, _>>()?;
+    let result_copies = row
+        .result_copies
+        .into_iter()
+        .map(|id| {
+            ArtifactId::from_bytes(*id.as_bytes()).map_err(|error| {
+                PostgresStorageError::invalid_persisted_value("archive result artifact", error)
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(HistoryArchiveCopyHistory::from_sources(
         target,
         fence,
@@ -147,7 +161,8 @@ async fn read_target(
         locations(row.locations)?,
         locations(row.reclaimed)?,
         pending,
-    )?)
+    )?
+    .with_result_copies(result_copies)?)
 }
 
 pub(super) async fn record_displacements(

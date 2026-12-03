@@ -2216,6 +2216,7 @@
             "history_archive_catalog",
             "history_archive_copy_history",
             "history_archive_rewrite_inventory",
+            "history_archive_task_result",
             "initialize_task_policy",
             "is_authorization_principal_group_member",
             "is_default_admin_bootstrap_required",
@@ -2302,6 +2303,7 @@
             "load_principal_collection_permissions",
             "load_runtime_settings",
             "load_token_metadata_by_ids",
+            "lookup_history_archive_submission",
             "lookup_task_submission",
             "manifest",
             "mark_event_delivery_dead",
@@ -2389,6 +2391,7 @@
             "resume_maintenance_without_restore",
             "resume_task",
             "resume_terminal_restore",
+            "review_history_archive_task",
             "revoke_all_local_collection_grants",
             "revoke_all_principal_tokens",
             "revoke_auth_sessions",
@@ -2745,6 +2748,7 @@
             "history_archive_catalog",
             "history_archive_copy_history",
             "history_archive_rewrite_inventory",
+            "history_archive_task_result",
             "initialize_task_policy",
             "is_authorization_principal_group_member",
             "is_default_admin_bootstrap_required",
@@ -2831,6 +2835,7 @@
             "load_principal_collection_permissions",
             "load_runtime_settings",
             "load_token_metadata_by_ids",
+            "lookup_history_archive_submission",
             "lookup_task_submission",
             "manifest",
             "mark_event_delivery_dead",
@@ -2918,6 +2923,7 @@
             "resume_maintenance_without_restore",
             "resume_task",
             "resume_terminal_restore",
+            "review_history_archive_task",
             "revoke_all_local_collection_grants",
             "revoke_all_principal_tokens",
             "revoke_auth_sessions",
@@ -4044,6 +4050,28 @@
       ],
       "minimum": null,
       "maximum": null,
+      "runtime_roles": [
+        "all",
+        "api",
+        "worker"
+      ],
+      "appears_in_running_configuration": true,
+      "source": "server",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS",
+      "owner": "exports",
+      "exposure": "public",
+      "value_kind": "integer",
+      "default_is_set": true,
+      "default": [
+        "172800"
+      ],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": 1,
+      "maximum": 9223372036854775,
       "runtime_roles": [
         "all",
         "api",
@@ -8965,6 +8993,25 @@
           "allowed_values": [
             "disabled"
           ],
+          "required": false,
+          "conflicts_with": [],
+          "requires": []
+        },
+        {
+          "id": "archive_result_retention_seconds",
+          "long": "archive-result-retention-seconds",
+          "short": null,
+          "environment": "HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS",
+          "value_kind": "integer",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [
+            "172800"
+          ],
+          "dynamic_default": null,
+          "allowed_values": [],
           "required": false,
           "conflicts_with": [],
           "requires": []

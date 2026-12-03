@@ -91,6 +91,13 @@ pub struct ArtifactOptions {
         default_value = "disabled"
     )]
     pub cold_retrieval: ArchiveColdRetrieval,
+    /// How long a verified archive task result remains available after publication.
+    #[arg(
+        long,
+        env = "HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS",
+        default_value_t = 172_800
+    )]
+    pub archive_result_retention_seconds: u64,
     #[arg(long, env = "HUBUUM_ARTIFACT_MAX_SPOOL_BYTES", default_value_t = 256 * 1024 * 1024)]
     pub max_spool_bytes: u64,
     #[arg(long, env = "HUBUUM_ARTIFACT_WORKER_RESIDENT_BYTES", default_value_t = 4 * 1024 * 1024 * 1024)]
@@ -100,6 +107,7 @@ impl Default for ArtifactOptions {
     fn default() -> Self {
         Self {
             cold_retrieval: ArchiveColdRetrieval::Disabled,
+            archive_result_retention_seconds: 172_800,
             max_spool_bytes: 256 * 1024 * 1024,
             worker_resident_bytes: 4 * 1024 * 1024 * 1024,
         }
@@ -111,6 +119,11 @@ impl ArtifactOptions {
         export_bytes: usize,
         backup_bytes: usize,
     ) -> Result<(), ApiError> {
+        hubuum_storage_core::StorageOutputAvailability::after_ready_seconds(
+            self.archive_result_retention_seconds,
+        )
+        .and_then(|window| window.expires_at(chrono::Utc::now()))
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
         let ceiling = ArtifactLimits::format_ceiling().artifact_bytes();
         if self.max_spool_bytes == 0
             || self.max_spool_bytes > ceiling

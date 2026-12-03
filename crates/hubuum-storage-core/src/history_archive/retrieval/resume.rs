@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use hubuum_domain::{CollectionId, PrincipalIdentity};
+use hubuum_domain::{CollectionId, PrincipalIdentity, TaskId};
 use uuid::Uuid;
 
 use super::{
@@ -198,6 +198,17 @@ impl HistoryArchiveRetrievalSnapshot {
     }
     pub const fn state(&self) -> HistoryArchiveRetrievalState {
         self.state
+    }
+
+    pub fn validate_task_wait(&self, task: TaskId) -> Result<(), StorageError> {
+        if self.capture.task_id() != Some(task)
+            || self.state != HistoryArchiveRetrievalState::Waiting
+        {
+            return Err(StorageError::conflict(
+                "Archive task is no longer waiting for the provider",
+            ));
+        }
+        Ok(())
     }
 }
 

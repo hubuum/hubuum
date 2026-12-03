@@ -7,8 +7,6 @@ use crate::models::{RemoteTargetInvokeRequest, StoredRemoteCallTaskPayload, Task
 use crate::services::deletion_recovery::TaskReceiptService;
 use crate::tasks::request_hash;
 
-pub(crate) const ARCHIVE_QUERY_OPERATION: &str = "archive_queries.create";
-
 #[derive(Clone, Copy)]
 pub(crate) enum TaskSubmissionOperation {
     Import,
@@ -17,6 +15,7 @@ pub(crate) enum TaskSubmissionOperation {
     TemplateExport,
     RemoteInvocation,
     SchemaProfile,
+    ArchiveQuery,
 }
 
 impl TaskSubmissionOperation {
@@ -27,6 +26,7 @@ impl TaskSubmissionOperation {
             Self::Export | Self::TemplateExport => TaskKind::Export,
             Self::RemoteInvocation => TaskKind::RemoteCall,
             Self::SchemaProfile => TaskKind::SchemaProfiling,
+            Self::ArchiveQuery => TaskKind::ArchiveQuery,
         }
     }
 
@@ -38,6 +38,7 @@ impl TaskSubmissionOperation {
             Self::TemplateExport => "export_templates.run",
             Self::RemoteInvocation => "remote_targets.invoke",
             Self::SchemaProfile => "schema_profiles.create",
+            Self::ArchiveQuery => "archive_queries.create",
         }
     }
 }
@@ -66,7 +67,11 @@ pub(crate) fn legacy_task_fingerprint(
                 return Ok(TaskFingerprint::LegacyUnverifiable);
             };
             service
-                .fingerprint(task.kind(), ARCHIVE_QUERY_OPERATION, &query)
+                .fingerprint(
+                    task.kind(),
+                    TaskSubmissionOperation::ArchiveQuery.as_str(),
+                    &query,
+                )
                 .map(TaskFingerprint::CanonicalV1)
         }
         TaskKind::Import | TaskKind::Backup | TaskKind::SchemaProfiling => service

@@ -100,10 +100,16 @@ fn task_worker_settings() -> TaskWorkerSettings {
 
 fn configured_task_worker_count() -> usize {
     // Worker counts belong to process startup, even inside a runtime policy scope.
-    TASK_WORKER_SETTINGS.get().map_or_else(
-        || task_worker_settings().worker_count(),
-        |settings| settings.worker_count(),
-    )
+    if let Some(settings) = TASK_WORKER_SETTINGS.get() {
+        return settings.worker_count();
+    }
+    // Library fixtures drive their own claims. A lazy worker would poll the
+    // shared PostgreSQL queue even when the submitting fixture uses memory.
+    if cfg!(test) {
+        0
+    } else {
+        task_worker_settings().worker_count()
+    }
 }
 
 fn configured_task_poll_interval() -> Duration {
@@ -309,6 +315,14 @@ pub(crate) async fn qualify_history_expiry_iteration(
             .expect("qualification kind"),
     )
     .await
+}
+
+#[cfg(all(test, feature = "integration-test-support"))]
+pub(crate) async fn run_standard_iteration_for_test(
+    context: &AppContext,
+    worker: TaskWorkerId,
+) -> Result<bool, ApiError> {
+    process_one_task_with_settings(context, worker, None, &configured_backup_settings()).await
 }
 
 async fn process_one_task_with_settings(
@@ -969,7 +983,7 @@ async fn process_claimed_task(
     if task_kind == TaskKind::HistoryExpiry {
         return crate::services::deletion_recovery::history_expiry::execute(context, task).await;
     }
-    if task.checkpoint.is_some() {
+    if task.checkpoint.is_some() && task_kind != TaskKind::ArchiveQuery {
         return Err(ApiError::BadRequest(
             "This worker does not support the task's stored checkpoint".to_string(),
         ));
@@ -1040,9 +1054,12 @@ async fn dispatch_claimed_task(
     );
 
     match task_kind {
-        TaskKind::ArchiveQuery => Err(ApiError::ServiceUnavailable(
-            "Archive query execution is unavailable on this worker".into(),
-        )),
+        TaskKind::ArchiveQuery => {
+            Box::pin(crate::services::archive::execute_task(
+                context, &principal, scopes, task,
+            ))
+            .await
+        }
         TaskKind::SchemaProfiling => {
             crate::services::schema_profiling::execute(context, task, &principal, scopes).await
         }
@@ -1079,6 +1096,18 @@ mod worker_future_tests {
 
     fn execution_future_size<'a, F: Future>(_: impl FnOnce(&'a ClaimedTask) -> F) -> usize {
         size_of::<F>()
+    }
+
+    #[test]
+    fn submitting_from_a_library_fixture_leaves_its_tasks_for_explicit_workers() {
+        let storage = StorageHandle::memory();
+        let context = AppContext::new(
+            storage.clone(),
+            Arc::new(LocalPermissionBackend::new(storage, "admin".into())),
+        );
+        kick_task_worker(context);
+        assert!(!TASK_WORKER.is_completed());
+        assert!(!TASK_WORKER_LISTENER.is_completed());
     }
 
     #[test]

@@ -142,6 +142,7 @@ pub(super) fn create_on(
     let record = MemoryTaskRecord {
         checkpoint: None,
         wait_token: None,
+        archive_wait_started_at: None,
         control: StorageTaskControl::new(StorageTaskKind::HistoryExpiry),
         id,
         kind: StorageTaskKind::HistoryExpiry,

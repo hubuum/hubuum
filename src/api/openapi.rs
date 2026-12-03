@@ -7,11 +7,11 @@ use crate::api::v1::handlers::auth;
 use crate::api::v1::handlers::collection_event_sinks;
 use crate::api::v1::handlers::history::HistoryResponse;
 use crate::api::v1::handlers::{
-    backups, classes, client_config, collections, computed_fields, credential_approvals,
-    event_deliveries, event_sinks, event_subscriptions, events, export_templates, exports, groups,
-    history_lifecycle, imports, lifecycle_receipts, me, principals, query_usage, relations,
-    remote_targets, restores, runtime_config, schema_evolution, search, service_accounts,
-    system_event_subscriptions, tasks, users,
+    archive_queries, backups, classes, client_config, collections, computed_fields,
+    credential_approvals, event_deliveries, event_sinks, event_subscriptions, events,
+    export_templates, exports, groups, history_lifecycle, imports, lifecycle_receipts, me,
+    principals, query_usage, relations, remote_targets, restores, runtime_config, schema_evolution,
+    search, service_accounts, system_event_subscriptions, tasks, users,
 };
 use crate::config::running::{
     AuthenticationConfig, BackupConfig, ClientAllowlistStatus, ClientConfig,
@@ -245,6 +245,8 @@ use utoipa::{Modify, OpenApi};
         backups::create_backup,
         backups::get_backup,
         backups::get_backup_output,
+        archive_queries::submit,
+        archive_queries::output,
         tasks::get_tasks,
         tasks::get_task,
         tasks::get_task_events,

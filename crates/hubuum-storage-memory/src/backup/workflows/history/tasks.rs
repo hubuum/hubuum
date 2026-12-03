@@ -98,6 +98,7 @@ pub(super) fn restore(
         let task = MemoryTaskRecord {
             checkpoint: None,
             wait_token: None,
+            archive_wait_started_at: None,
             control: StorageTaskControl::from_snapshot(
                 StorageTaskKind::from_persisted(r.text("kind")?).ok_or_else(|| invalid("kind"))?,
                 row,

@@ -43,7 +43,7 @@ impl HistoryArchiveRetrievalObservation {
         match self {
             Self::Missing | Self::Corrupt | Self::Direct => None,
             Self::Temporary { until } if until > now => Some(until),
-            _ => Some(now + Duration::minutes(15)),
+            _ => Some(now + HistoryArchiveRetrievalPoll::RECHECK_INTERVAL),
         }
     }
 }
@@ -68,6 +68,7 @@ impl fmt::Debug for HistoryArchiveRetrievalPoll {
 impl HistoryArchiveRetrievalPoll {
     pub const LEASE_SECONDS: i64 = 120;
     pub const MAX_POLLS: i32 = 672;
+    pub const RECHECK_INTERVAL: Duration = Duration::minutes(15);
 
     /// Adapter boundary for the committed lease and immutable stored binding.
     /// The retained block can only be compared with a reopened publication.

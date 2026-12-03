@@ -264,7 +264,10 @@ impl DeletionControlState {
                     "Archive inventory changed; review the exact version again",
                 ));
             }
-            if !inventory.locations().is_empty() || !inventory.pending_publications().is_empty() {
+            if !inventory.locations().is_empty()
+                || !inventory.pending_publications().is_empty()
+                || !inventory.result_copies().is_empty()
+            {
                 return Err(invalid(
                     "Recorded archive copies or unsettled publications block reviewed hot-copy cleanup",
                 ));

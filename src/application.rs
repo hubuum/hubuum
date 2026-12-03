@@ -754,7 +754,6 @@ pub(crate) async fn start_http_role(
     let background_worker_context = app_context.clone();
     let app_backup_settings = backup_settings.clone();
     let app_restore_settings = restore_settings.clone();
-    let owned_http_publication = server_app_context.backend().uses_online_history();
 
     let server = HttpServer::new(move || {
         let app = App::new()
@@ -790,11 +789,7 @@ pub(crate) async fn start_http_role(
 
         app.configure(api::config)
     })
-    .on_connect(move |io, extensions| {
-        if owned_http_publication {
-            middlewares::history_publication::on_connect(io, extensions);
-        }
-    });
+    .on_connect(middlewares::history_publication::on_connect);
 
     let bind_address = format!("{}:{}", config.bind_ip, config.port);
 

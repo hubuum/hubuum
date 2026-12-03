@@ -1,6 +1,7 @@
 //! PostgreSQL-owned task worker state machine.
-use hubuum_storage_core::StorageBackupTaskContent;
 use hubuum_storage_core::artifacts::VerifiedArtifact;
+use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveTaskResultPublication};
+use hubuum_storage_core::{StorageBackupTaskContent, TaskOutputMetadata};
 
 use std::time::Duration;
 
@@ -145,6 +146,9 @@ pub async fn claim_next_task(
             super::task_retention::lock_on(connection).await?;
             if !maintenance_is_normal(connection).await? {
                 return Ok(None);
+            }
+            if request.kinds().contains(StorageTaskKind::ArchiveQuery) {
+                super::task_control::resume_due_archive_wait(connection).await?;
             }
             let worker =
                 Uuid::parse_str(&request.worker().as_string()).expect("typed worker identity");
@@ -347,9 +351,9 @@ pub async fn recover_expired_task_leases(
                     recovered.push(super::task_control::finish_stopped_on(connection, stale_task, reason, &provenance).await?);
                     continue;
                 }
-                if stale_task.status != "queued" && (kind == StorageTaskKind::HistoryExpiry || (kind == StorageTaskKind::SchemaValidation && diesel::select(diesel::dsl::exists(crate::schema::schema_validation_work::table.filter(crate::schema::schema_validation_work::task_id.eq(stale_task.id)))).get_result::<bool>(connection).await?)) {
+                if stale_task.status != "queued" && (matches!(kind, StorageTaskKind::HistoryExpiry | StorageTaskKind::ArchiveQuery) || (kind == StorageTaskKind::SchemaValidation && diesel::select(diesel::dsl::exists(crate::schema::schema_validation_work::table.filter(crate::schema::schema_validation_work::task_id.eq(stale_task.id)))).get_result::<bool>(connection).await?)) {
                     append_task_lifecycle_event(connection, &stale_task,
-                        StorageTaskEventInput::new("queued", "Internal work resumed from durable checkpoint after lease expiry"),
+                        StorageTaskEventInput::new("queued", "Work requeued after lease expiry using its durable task state"),
                         &system_provenance(&stale_task)?).await?;
                     let row = diesel::update(tasks::tasks.filter(tasks::id.eq(stale_task.id))).set((
                         tasks::status.eq("queued"), tasks::lease_token.eq::<Option<Uuid>>(None),
@@ -480,6 +484,21 @@ pub async fn complete_task(
         )));
     }
     let row = match payload {
+        StorageTaskCompletionPayload::ArchiveQuery(output) => {
+            if update.status != StorageTaskStatus::Succeeded {
+                return Err(PostgresStorageError::invalid_input(
+                    "Only a successful archive task can publish a result",
+                ));
+            }
+            finalize_task(
+                runtime,
+                claimed,
+                update,
+                event,
+                Some(TaskArtifact::ArchiveQuery(output)),
+            )
+            .await?
+        }
         StorageTaskCompletionPayload::Import
         | StorageTaskCompletionPayload::HistoryExpiry
         | StorageTaskCompletionPayload::Reindex
@@ -636,6 +655,7 @@ pub async fn purge_expired_backup_outputs(
 }
 
 enum TaskArtifact {
+    ArchiveQuery(Box<HistoryArchiveTaskResultPublication>),
     SchemaProfiling(i32, StorageSchemaProfileArtifact),
     Export(StorageExportTaskArtifact),
     Backup(StorageBackupTaskArtifact),
@@ -649,37 +669,123 @@ async fn finalize_task(
     event: StorageTaskEventInput,
     artifact: Option<TaskArtifact>,
 ) -> Result<TaskRow, PostgresStorageError> {
-    runtime
-        .with_transaction(async move |connection| {
-            super::task_retention::lock_on(connection).await?;
-            require_claimed_execution(connection, claimed).await?;
-            super::task_control::lock_reindex_cleanup(connection, &[claimed.id]).await?;
-            let row = live_claimed_task(connection, claimed).await?;
-            if let Some(reason) = row
-                .control(stored_task_kind(&row)?)?
-                .stop_reason(database_now(connection).await?.and_utc())
-            {
-                // A received remote response is useful reconciliation evidence,
-                // even if cancellation won the terminal-state race.
-                if let Some(TaskArtifact::RemoteCall(output)) = artifact {
-                    upsert_remote_call_result(connection, output).await?;
-                }
-                let provenance = worker_provenance(&row)?;
-                return super::task_control::finish_stopped_on(
-                    connection,
-                    row,
-                    reason,
-                    &provenance,
-                )
+    let archive_permit = match &artifact {
+        Some(TaskArtifact::ArchiveQuery(output)) => Some(output.permit().clone()),
+        _ => None,
+    };
+    let publishes_archive = archive_permit.is_some();
+    let finish = async move |connection: &mut PostgresConnection| {
+        super::task_retention::lock_on(connection).await?;
+        require_claimed_execution(connection, claimed).await?;
+        super::task_control::lock_reindex_cleanup(connection, &[claimed.id]).await?;
+        let row = live_claimed_task(connection, claimed).await?;
+        if let Some(reason) = row
+            .control(stored_task_kind(&row)?)?
+            .stop_reason(database_now(connection).await?.and_utc())
+        {
+            // A received remote response is useful reconciliation evidence,
+            // even if cancellation won the terminal-state race.
+            if let Some(TaskArtifact::RemoteCall(output)) = artifact {
+                upsert_remote_call_result(connection, output).await?;
+            }
+            let provenance = worker_provenance(&row)?;
+            return super::task_control::finish_stopped_on(connection, row, reason, &provenance)
                 .await;
-            }
-            if let Some(artifact) = artifact {
-                let ready_at = database_now(connection).await?.and_utc();
-                persist_artifact(connection, claimed, artifact, ready_at).await?;
-            }
-            finalize_task_connection(connection, claimed, update, event).await
-        })
-        .await
+        }
+        if let Some(artifact) = artifact {
+            let ready_at = database_now(connection).await?.and_utc();
+            persist_artifact(connection, claimed, artifact, ready_at).await?;
+        }
+        let finalized = finalize_task_connection(connection, claimed, update, event).await?;
+        if publishes_archive && finalized.status != StorageTaskStatus::Succeeded.as_str() {
+            return Err(PostgresStorageError::conflict(
+                "Archive execution stopped during publication",
+            ));
+        }
+        Ok(finalized)
+    };
+    match archive_permit {
+        Some(permit) => {
+            runtime
+                .with_history_archive_transaction(&permit, finish)
+                .await
+        }
+        None => runtime.with_transaction(finish).await,
+    }
+}
+
+async fn publish_archive_result_on(
+    connection: &mut PostgresConnection,
+    claimed: ClaimedTask,
+    output: &HistoryArchiveTaskResultPublication,
+) -> Result<(), PostgresStorageError> {
+    use crate::schema::artifact_task_owners::dsl as owners;
+    let snapshot = crate::backend::history_archive::resume_on(
+        connection,
+        output.capture(),
+        output.actor(),
+        HistoryArchiveRetrievalAccess::Inspect,
+        output.permit(),
+    )
+    .await?
+    .ok_or_else(|| PostgresStorageError::conflict("Archive source is no longer available"))?;
+
+    let proof = output.artifact();
+    // Acquire the artifact and reservation locks while staging is still valid.
+    // The download window starts only after the bytes have been published.
+    crate::artifacts::publish_for_task(
+        connection,
+        claimed.id,
+        &claimed.token,
+        proof,
+        output.source_until(),
+    )
+    .await?;
+    let ready_at = database_now(connection).await?.and_utc();
+    let expires = output.expires_at_publication(TaskId::new(claimed.id)?, &snapshot, ready_at)?;
+    let id = Uuid::from_bytes(*proof.manifest().identity().artifact().as_bytes());
+    let scope = serde_json::to_value(output.scope())
+        .map_err(|e| PostgresStorageError::invalid_input(e.to_string()))?;
+    let changed = diesel::update(
+        owners::artifact_task_owners
+            .filter(owners::artifact_id.eq(id))
+            .filter(owners::archive_resource.is_not_null())
+            .filter(owners::archive_ready_at.is_null())
+            .filter(
+                owners::output_expires_at
+                    .gt(sql::<diesel::sql_types::Timestamptz>("clock_timestamp()")),
+            ),
+    )
+    .set((
+        owners::archive_ready_at.eq(ready_at),
+        owners::archive_scope.eq(scope),
+        owners::output_expires_at.eq(expires),
+    ))
+    .execute(connection)
+    .await?;
+    if changed != 1 {
+        return Err(PostgresStorageError::conflict(
+            "Archive result reservation changed or expired",
+        ));
+    }
+    let metadata = serde_json::to_value(TaskOutputMetadata::Produced {
+        expires_at: expires,
+    })
+    .map_err(|e| PostgresStorageError::invalid_input(e.to_string()))?;
+    let changed = diesel::sql_query(
+        "UPDATE tasks SET discovery_metadata=jsonb_set(discovery_metadata,'{data,output}',$3)
+          WHERE id=$1 AND lease_token=$2 AND discovery_metadata #>> '{data,target,type}'='collection'",
+    )
+    .bind::<Integer,_>(claimed.id)
+    .bind::<SqlUuid,_>(claimed.token)
+    .bind::<Jsonb,_>(metadata)
+    .execute(connection).await?;
+    if changed != 1 {
+        return Err(PostgresStorageError::conflict(
+            "Archive discovery metadata changed",
+        ));
+    }
+    Ok(())
 }
 
 async fn persist_artifact(
@@ -689,6 +795,9 @@ async fn persist_artifact(
     ready_at: DateTime<Utc>,
 ) -> Result<(), PostgresStorageError> {
     match artifact {
+        TaskArtifact::ArchiveQuery(output) => {
+            publish_archive_result_on(connection, claimed, &output).await?;
+        }
         TaskArtifact::SchemaProfiling(task_id, artifact) => {
             use crate::schema::schema_profile_outputs::dsl as outputs;
             diesel::insert_into(outputs::schema_profile_outputs)
@@ -1088,7 +1197,7 @@ pub(super) async fn maintenance_is_normal(
         .map_err(PostgresStorageError::from)
 }
 
-pub(super) async fn database_now(
+pub(crate) async fn database_now(
     connection: &mut PostgresConnection,
 ) -> Result<NaiveDateTime, PostgresStorageError> {
     Ok(diesel::sql_query(DATABASE_UTC_NOW_QUERY)

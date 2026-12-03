@@ -994,6 +994,7 @@ impl StorageSchemaProfileArtifact {
 /// Completion data whose variant determines the only compatible task kind.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StorageTaskCompletionPayload {
+    ArchiveQuery(Box<crate::HistoryArchiveTaskResultPublication>),
     HistoryExpiry,
     Import,
     Reindex,
@@ -1008,6 +1009,7 @@ impl StorageTaskCompletionPayload {
     #[must_use]
     pub const fn task_kind(&self) -> StorageTaskKind {
         match self {
+            Self::ArchiveQuery(_) => StorageTaskKind::ArchiveQuery,
             Self::HistoryExpiry => StorageTaskKind::HistoryExpiry,
             Self::Import => StorageTaskKind::Import,
             Self::SchemaProfiling(_) => StorageTaskKind::SchemaProfiling,

@@ -569,6 +569,9 @@ impl TaskExecutionStorage for MemoryStorage {
         }
         state.task_capacity = state.task_accounting_snapshot()?;
         let now = Utc::now();
+        if request.kinds().contains(StorageTaskKind::ArchiveQuery) {
+            state.resume_due_archive_wait(now)?;
+        }
         let Some(selection) = state.select_scheduled_task(request, now)? else {
             return Ok(None);
         };
@@ -699,6 +702,7 @@ impl TaskExecutionStorage for MemoryStorage {
                 .expect("selected task remains present");
             if (task.kind == StorageTaskKind::SchemaValidation && has_schema_work)
                 || task.kind == StorageTaskKind::HistoryExpiry
+                || task.kind == StorageTaskKind::ArchiveQuery
             {
                 task.status = StorageTaskStatus::Queued;
                 task.lease_expires_at = None;
@@ -709,7 +713,7 @@ impl TaskExecutionStorage for MemoryStorage {
                     task_id,
                     StorageTaskEventInput::new(
                         "queued",
-                        "Internal work resumed from durable checkpoint after lease expiry",
+                        "Work requeued after lease expiry using its durable task state",
                     ),
                 )?;
                 continue;
@@ -847,7 +851,13 @@ impl TaskExecutionStorage for MemoryStorage {
                 | StorageTaskCompletionPayload::SchemaValidation
         );
         let (lease, status, summary, counts, started_at) = update.into_parts();
-        let mut guard = self.state.write().await?;
+        let publishes_archive = matches!(payload, StorageTaskCompletionPayload::ArchiveQuery(_));
+        let mut guard = match &payload {
+            StorageTaskCompletionPayload::ArchiveQuery(output) => {
+                self.state.write_history_archive(output.permit()).await?
+            }
+            _ => self.state.write().await?,
+        };
         guard.ensure_task_lease_current(&lease)?;
         guard.require_task_details(lease.task_id())?;
         if produces_output {
@@ -904,6 +914,23 @@ impl TaskExecutionStorage for MemoryStorage {
             }
         }
         match payload {
+            StorageTaskCompletionPayload::ArchiveQuery(output) => {
+                if status.as_status() != StorageTaskStatus::Succeeded {
+                    return Err(StorageError::invalid_input(
+                        "Only a successful archive task can publish a result",
+                    ));
+                }
+                let expires = state.publish_archive_task_result(&lease, &output)?;
+                state
+                    .tasks
+                    .get_mut(&lease.task_id().id())
+                    .and_then(|t| t.metadata.as_mut())
+                    .ok_or_else(|| {
+                        StorageError::conflict("Archive task discovery metadata is unavailable")
+                    })?
+                    .record_archive_result(expires)
+                    .map_err(invalid_contract_value)?;
+            }
             StorageTaskCompletionPayload::Import
             | StorageTaskCompletionPayload::HistoryExpiry
             | StorageTaskCompletionPayload::Reindex
@@ -1047,6 +1074,18 @@ impl TaskExecutionStorage for MemoryStorage {
         let projection = state.projected_task(lease.task_id())?;
         state.task_capacity = state.task_accounting_snapshot()?;
         state.append_task_event_record(lease.task_id(), event)?;
+        if publishes_archive {
+            let original = guard
+                .tasks
+                .get(&lease.task_id().id())
+                .ok_or_else(invalid_task_lease)?;
+            if !original.lease_matches(&lease) || original.control.stop_reason(Utc::now()).is_some()
+            {
+                return Err(StorageError::conflict(
+                    "Archive execution stopped during publication",
+                ));
+            }
+        }
         *guard = state;
         Ok(projection)
     }
@@ -1779,9 +1818,12 @@ impl MemoryState {
                     .identified_task_projection(existing)
                     .map(StorageTaskSubmissionOutcome::DuplicateAvailable);
             }
-            return Err(StorageError::conflict(
-                "Idempotency-Key is already in use for a different task submission",
-            ));
+            let message = "Idempotency-Key is already in use for a different task submission";
+            return Err(if request.kind() == StorageTaskKind::ArchiveQuery {
+                StorageError::idempotency_conflict(message)
+            } else {
+                StorageError::conflict(message)
+            });
         }
         let id = TaskId::new(self.task_ids.allocate()?)
             .map_err(|error| StorageError::internal(error.to_string()))?;
@@ -1789,6 +1831,7 @@ impl MemoryState {
         let record = MemoryTaskRecord {
             checkpoint: None,
             wait_token: None,
+            archive_wait_started_at: None,
             control: StorageTaskControl::new(request.kind()),
             id,
             kind: request.kind(),
@@ -1825,7 +1868,7 @@ impl MemoryState {
                 .transpose()?,
         };
         self.store_task(id.id(), record)?;
-        if let Some((capture, permit)) = archive {
+        let archive_scope = if let Some((capture, permit)) = archive {
             let evidence = self
                 .logical_identities
                 .record(StorageIdentityTarget::Task(id))?;
@@ -1834,8 +1877,11 @@ impl MemoryState {
                 capture,
                 Some((id, &evidence)),
                 permit,
-            )?;
-        }
+            )?
+            .receipt_scope()
+        } else {
+            None
+        };
         let task = self.projected_task(id)?;
         let outcome = if protected {
             let receipt = TaskReceipt::admit(
@@ -1856,6 +1902,7 @@ impl MemoryState {
                     .next()
                     .map_err(invalid_contract_value)?,
             )
+            .and_then(|receipt| receipt.with_archive_scope(archive_scope))
             .map_err(invalid_contract_value)?;
             let ticket = receipt.ticket().clone();
             self.task_control = self
@@ -1926,7 +1973,12 @@ impl MemoryState {
             self.task_outputs_visible(task.id)
                 && (self.schema_profile_outputs.contains_key(&task.id.id())
                     || self.export_outputs.contains_key(&task.id.id())
-                    || self.backup_outputs.contains_key(&task.id.id())),
+                    || self.backup_outputs.contains_key(&task.id.id())
+                    || (task.kind == StorageTaskKind::ArchiveQuery
+                        && task.status == StorageTaskStatus::Succeeded
+                        && projection
+                            .identity()
+                            .is_some_and(|id| self.artifacts.has_archive_result(id)))),
         ));
         Ok(projection)
     }

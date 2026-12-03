@@ -3,6 +3,7 @@
 pub(crate) mod allocation;
 mod cleanup;
 mod packed;
+mod submission;
 use super::*;
 use crate::PostgresConnection;
 use chrono::{DateTime, Utc};
@@ -11,7 +12,10 @@ use diesel::sql_types::{
 };
 use diesel::{QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
-use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId};
+use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId, TaskIdentity};
+use hubuum_storage_core::{
+    HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use uuid::Uuid;
@@ -73,13 +77,17 @@ macro_rules! fenced {
     };
 }
 mod pins;
+mod result;
 mod retrieval;
-use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
+use hubuum_storage_core::{
+    HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot, HistoryArchiveTaskReview,
+};
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalObservation,
     HistoryArchiveRetrievalPoll, HistoryArchiveRetrievalRequest,
 };
 pub(super) use pins::read_on as read_copy_history_on;
+pub(crate) use retrieval::resume_on;
 
 fn decode<T: DeserializeOwned>(encoded: &str) -> Result<T, PostgresStorageError> {
     serde_json::from_str(encoded)
@@ -92,13 +100,18 @@ fn json(value: &impl serde::Serialize, max: usize) -> Result<Value, PostgresStor
     })
 }
 mod catalog;
-async fn hot_on(
+enum PrimaryProjection<'a> {
+    Authorization,
+    Payload(Option<&'a HistoryArchiveDescriptor>),
+}
+
+async fn select_primary(
     connection: &mut PostgresConnection,
     selection: &HistoryArchiveSelection,
-    descriptor: Option<&HistoryArchiveDescriptor>,
-) -> Result<HistoryArchiveInput, PostgresStorageError> {
+    projection: PrimaryProjection<'_>,
+) -> Result<Option<Hot>, PostgresStorageError> {
     if selection.family() != StorageBackupHistorySection::CollectionHistory {
-        return Ok(HistoryArchiveInput::Unavailable);
+        return Ok(None);
     }
     let visible =
         sql_query("SELECT public.hubuum_history_archive_resource_available($1) AS allowed")
@@ -107,7 +120,7 @@ async fn hot_on(
             .await?
             .allowed;
     if !visible {
-        return Ok(HistoryArchiveInput::Unavailable);
+        return Ok(None);
     }
     let (version, at) = match selection.point() {
         HistoryArchivePoint::Exact { version } => (
@@ -118,24 +131,41 @@ async fn hot_on(
     };
     // One statement snapshot. Limit both candidate count and returned text before
     // allocation in Rust; do not materialize an unbounded history page.
-    let projected_version = descriptor
-        .map(|entry| Uuid::from_bytes(*entry.identity().version().as_bytes()).to_string());
+    let projected_version = match projection {
+        PrimaryProjection::Payload(Some(entry)) => Some(entry.identity().version().to_string()),
+        _ => None,
+    };
     let rows = sql_query(include_str!("history_archive/hot.sql"))
         .bind::<Text, _>(Uuid::from_bytes(*selection.resource().as_bytes()).to_string())
         .bind::<Nullable<Text>, _>(version)
         .bind::<Nullable<Timestamptz>, _>(at)
         .bind::<Nullable<Text>, _>(projected_version)
+        .bind::<Bool, _>(matches!(projection, PrimaryProjection::Authorization))
         .get_result::<Hot>(connection)
         .await?;
+    Ok(rows.live.then_some(rows))
+}
+
+async fn hot_on(
+    connection: &mut PostgresConnection,
+    selection: &HistoryArchiveSelection,
+    descriptor: Option<&HistoryArchiveDescriptor>,
+) -> Result<HistoryArchiveInput, PostgresStorageError> {
+    let Some(rows) = select_primary(
+        connection,
+        selection,
+        PrimaryProjection::Payload(descriptor),
+    )
+    .await?
+    else {
+        return Ok(HistoryArchiveInput::Unavailable);
+    };
     let encoded: Vec<String> = serde_json::from_value(rows.material)
         .map_err(|e| PostgresStorageError::invalid_persisted_value("history capture", e))?;
     if encoded.len() > 1 {
         return Err(PostgresStorageError::database(
             "Ambiguous collection history intervals",
         ));
-    }
-    if !rows.live {
-        return Ok(HistoryArchiveInput::Unavailable);
     }
     let Some(bytes) = encoded.as_slice().first() else {
         return Ok(if rows.known_empty {
@@ -396,12 +426,7 @@ pub(crate) async fn capture_on_admission(
         .await?
         .recorded_at;
     let capture =
-        HistoryArchiveCapture::capture(request, &catalog, permit.application(), input, now)?
-            .bind_execution(permit)?;
-    let capture = match task {
-        Some((id, evidence)) => capture.bind_task(id, evidence)?,
-        None => capture,
-    };
+        HistoryArchiveCapture::capture_for_execution(request, &catalog, permit, input, now, task)?;
     let saved = save_on(connection, &capture, None, permit.application()).await?;
     // Capacity rejection must commit the bounded expired-pin cleanup
     // so later admissions can reclaim the next batch.
@@ -429,13 +454,65 @@ impl PostgresStorage {
 }
 #[async_trait]
 impl HistoryArchiveStorage for PostgresStorage {
+    async fn lookup_history_archive_submission(
+        &self,
+        key: &HistoryArchiveSubmissionKey,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveKeyResolution, StorageError> {
+        self.require_archive_owner(permit)?;
+        self.runtime()
+            .with_history_archive_connection(permit, async |connection| {
+                submission::lookup(connection, key).await
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn review_history_archive_task(
+        &self,
+        request: HistoryArchiveCaptureRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveTaskReview, StorageError> {
+        self.require_archive_owner(permit)?;
+        self.runtime()
+            .with_history_archive_connection(permit, async |connection| {
+                let rows = select_primary(
+                    connection,
+                    request.selection(),
+                    PrimaryProjection::Authorization,
+                )
+                .await?
+                .ok_or_else(|| PostgresStorageError::not_found("History request unavailable"))?;
+                let mut facts =
+                    serde_json::from_value::<Vec<HistoryArchiveAuthorization>>(rows.authorization)
+                        .map_err(|error| {
+                            PostgresStorageError::invalid_persisted_value(
+                                "archive task review",
+                                error,
+                            )
+                        })?;
+                if facts.len() > 1 {
+                    return Err(PostgresStorageError::database(
+                        "Ambiguous collection history intervals",
+                    ));
+                }
+                Ok::<_, PostgresStorageError>(HistoryArchiveTaskReview::from_observation(
+                    request,
+                    facts.pop(),
+                    permit,
+                )?)
+            })
+            .await
+            .map_err(Into::into)
+    }
+
     async fn admit_history_archive_task(
         &self,
         admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<hubuum_storage_core::StorageTaskSubmissionOutcome, StorageError> {
         self.require_archive_owner(permit)?;
-        let (task, capture) = admission.into_parts();
+        let (task, capture) = admission.into_parts(permit)?;
         let outcome = self
             .runtime()
             .with_history_archive_transaction(permit, async move |connection| {
@@ -465,6 +542,21 @@ impl HistoryArchiveStorage for PostgresStorage {
         self.runtime()
             .with_control_snapshot(async |connection| {
                 pins::read_rewrite_inventory(connection, targets, fence).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn history_archive_task_result(
+        &self,
+        task: TaskIdentity,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveReadyResult>, StorageError> {
+        self.require_archive_owner(permit)?;
+        self.runtime()
+            .with_history_archive_connection(permit, async |connection| {
+                result::load(connection, task, principal).await
             })
             .await
             .map_err(StorageError::from)

@@ -1,5 +1,5 @@
 //! Collection-only archive query snapshots. These catalog values are not lifecycle
-//! authorization proofs. Public task/API activation and source retirement are off.
+//! authorization proofs. Source retirement requires independent evidence.
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -8,7 +8,7 @@ use chrono::{DateTime, Duration, Utc};
 use hubuum_budget::{ByteLimit, LimitedWriter};
 use hubuum_domain::{
     CollectionId, PrincipalIdentity, ResourceId, ResourceIdentity, ResourceRevision, TaskId,
-    VersionIdentity,
+    TaskIdentity, VersionIdentity,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -80,6 +80,7 @@ impl HistoryArchiveCatalogGeneration {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum HistoryArchivePoint {
     Exact { version: VersionIdentity },
     AsOf { at: DateTime<Utc> },
@@ -87,6 +88,7 @@ pub enum HistoryArchivePoint {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HistoryArchiveSelection {
     family: StorageBackupHistorySection,
     resource: ResourceIdentity,
@@ -373,6 +375,7 @@ impl HistoryArchiveDescriptor {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum HistoryArchiveCoverageState {
     Complete,
     Unavailable,
@@ -617,6 +620,7 @@ pub struct HistoryArchiveCaptureRequest {
     generation: HistoryArchiveCatalogGeneration,
     available_until: DateTime<Utc>,
     retained_read: bool,
+    reviewed_source: Option<(CollectionId, task::ReviewedArchiveSource)>,
 }
 impl HistoryArchiveCaptureRequest {
     pub const fn new(
@@ -631,6 +635,7 @@ impl HistoryArchiveCaptureRequest {
             generation,
             available_until,
             retained_read: false,
+            reviewed_source: None,
         }
     }
     /// A retained query can reconstruct an already verified closed primary from
@@ -809,6 +814,8 @@ pub struct HistoryArchiveCapture {
     id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_scope: Option<HistoryArchiveReceiptScope>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -830,6 +837,8 @@ struct CaptureInput {
     id: Uuid,
     #[serde(default)]
     task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt_scope: Option<HistoryArchiveReceiptScope>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -851,6 +860,7 @@ impl TryFrom<CaptureInput> for HistoryArchiveCapture {
         let capture = Self {
             id: raw.id,
             task_id: raw.task_id,
+            receipt_scope: raw.receipt_scope,
             principal: raw.principal,
             selection: raw.selection,
             generation: raw.generation,
@@ -942,6 +952,15 @@ impl HistoryArchiveCapture {
                 (None, None, HistoryArchiveCoverageState::Unavailable)
             }
         };
+        if request
+            .reviewed_source
+            .as_ref()
+            .is_some_and(|(_, source)| source.authorization != authorization)
+        {
+            return Err(StorageError::conflict(
+                "Historical archive task source changed after authorization",
+            ));
+        }
         if hot.as_ref().is_some_and(|primary| {
             let (start, end) = primary.interval();
             !request
@@ -1038,6 +1057,7 @@ impl HistoryArchiveCapture {
         let capture = Self {
             id: Uuid::new_v4(),
             task_id: None,
+            receipt_scope: None,
             principal: request.principal,
             selection: request.selection,
             generation: catalog.generation,
@@ -1168,6 +1188,13 @@ impl HistoryArchiveCapture {
         }
     }
     fn validate(&self) -> Result<(), StorageError> {
+        if let Some(scope) = self.receipt_scope
+            && HistoryArchiveReceiptScope::from_capture(self, scope.collection())? != scope
+        {
+            return Err(invalid(
+                "Archive receipt scope differs from its bound source",
+            ));
+        }
         if self
             .execution
             .as_ref()
@@ -1323,6 +1350,22 @@ pub use retrieval::{
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {
+    /// Look up the original task before consulting the mutable catalog. Return only
+    /// the candidate identity needed to check visibility or complete receipt processing.
+    async fn lookup_history_archive_submission(
+        &self,
+        key: &HistoryArchiveSubmissionKey,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveKeyResolution, StorageError>;
+
+    /// Project only the historical collection identity and permission attributes before
+    /// task admission. No queue entry, receipt, source pin or read reservation is created.
+    async fn review_history_archive_task(
+        &self,
+        request: HistoryArchiveCaptureRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryArchiveTaskReview, StorageError>;
+
     /// Resolve submission retries before creating any capture. Commit the new
     /// task, original source pin and its reservation in the same transaction.
     async fn admit_history_archive_task(
@@ -1330,6 +1373,14 @@ pub trait HistoryArchiveStorage: Send + Sync {
         admission: HistoryArchiveTaskAdmission,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<crate::StorageTaskSubmissionOutcome, StorageError>;
+
+    /// Find the live, verified output by its stable task and submitting principal.
+    async fn history_archive_task_result(
+        &self,
+        task: TaskIdentity,
+        principal: PrincipalIdentity,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveReadyResult>, StorageError>;
 
     /// Inspect, debit a read, or withdraw the principal’s subscription under a fresh reader.
     /// Serialize reads and idempotent withdrawal on the capture and retain shared physical work.
@@ -1485,5 +1536,17 @@ pub use artifact_intent::{HistoryArchiveEncodedArtifactIntent, HistoryArchivePub
 mod cleanup;
 pub use cleanup::*;
 
+mod receipt;
+pub use receipt::HistoryArchiveReceiptScope;
+
+mod result;
+pub use result::{
+    HistoryArchiveReadWindow, HistoryArchiveReadyResult, HistoryArchiveTaskResultPublication,
+};
+
 mod task;
-pub use task::{HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery};
+pub use task::{
+    HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveReceiptReview,
+    HistoryArchiveSubmissionKey, HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery,
+    HistoryArchiveTaskReview,
+};

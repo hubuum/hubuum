@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Clients can submit exact-version and as-of collection queries to
+  `POST /api/v1/archive-queries`, poll the returned task, and download its
+  verified JSON result in a later authorized session, including when protected
+  task receipts are enabled. Lifecycle discovery
+  reports transport and credential support. Production AWS retrieval is disabled.
 - **Breaking (REST clients with closed task-kind enums):** the task vocabulary adds `archive_query`.
   Regenerate clients from OpenAPI or add `archive_query` to task response and
   event-subscription filter enums before upgrading.
@@ -17,7 +22,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   worker processes together for the new `archive_query` task kind. The
   archive retrieval migration copies the installation's export limits and
   scheduler weight into this ordinary task class. Complete adapters must
-  implement `admit_history_archive_task` and commit a fresh keyed task and its
+  implement `lookup_history_archive_submission` to resolve the original task
+  under the active key policy. A changed archive query can receive a key conflict
+  only while the caller can still read the original task or its receipt and
+  the original version. Upgrade control-recovery tooling with API and worker
+  processes before admitting reviewed archive tasks. Their protected receipts
+  retain the source authorization needed for an expired retry. Implement
+  `review_history_archive_task` to return the selected version and
+  collection permission attributes. Pass the execution permit to
+  `HistoryArchiveTaskAdmission::into_parts` and reject a changed source during
+  admission. Implement `admit_history_archive_task` and commit a fresh keyed task and its
   original collection snapshot together. If staging is full, reclaim a bounded
   batch of expired pins and allow the caller to retry with the same key. Store
   the task ID with its source pin. Supply the SHA-256 digest of the canonical
@@ -25,8 +39,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   and reject reuse of its key for another collection or point.
   On reader replacement, validate the retained task and pass its collection to
   `HistoryArchiveRetrievalSnapshot::from_task`. Direct preparation preserves
-  the original coverage and read budget across sessions. Drain archive-capable workers and
-  resolve retained archive tasks, receipts and reservations before downgrade.
+  the original coverage and read budget across sessions. Handle the new
+  `StorageTaskCompletionPayload::ArchiveQuery` variant by publishing the
+  verified result and its terminal task event in one lease-fenced transaction.
+  Results include the catalog generation captured at submission.
+  Start the configured result retention window when publication succeeds.
+  Implement `history_archive_task_result` to reopen that result for its original
+  principal in a later authorized session, including after the staging pin expires.
+  Storage adapters handling an archive wait must verify the request's
+  `archive_source()`, original capture, provider subscription and live task
+  lease in the transaction that records the checkpoint and releases the slot.
+  Standard workers can publish directly readable archive results or release
+  their execution slots while awaiting a provider. A replacement worker resumes
+  the original task after a wait or lost lease. Set
+  `HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS` to change the default 48-hour
+  download window. Apply `2026-12-02-000002_archive_task_results` before
+  starting these workers. Before downgrading, drain archive-capable workers and
+  resolve waiting tasks, retained result copies, receipts and reservations.
+  Terminal task backups omit the archive polling timestamp so backups made
+  before archive waits were introduced still pass restore verification.
 
 - Operators can repeat `--archive-copy-target` with `hubuum-admin --control-status`
   to review up to 1,000 exact versions in one snapshot. The report
@@ -96,7 +127,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   publication count and a fingerprint for detecting changes while reviewing
   erasure scope. A reserved or interrupted write remains visible until its
   claim settles, including writes without a catalog entry. An unsettled write
-  blocks archive rewrite planning for its exact version.
+  blocks archive rewrite planning for its exact version. The report also
+  counts derived archive task results from reservation through physical cleanup.
+  A retained result blocks reviewed hot-only deletion and archive rewrite
+  planning for the source version. Before downgrading the archive task result
+  migration, drain workers and clean up their retained results.
 
 - **Breaking storage SDK 0.20 change.** Pass the target version’s fenced copy
   history to `HistoryArchiveCleanupClaim::from_retained`. Upgrade recovery tools
@@ -963,6 +998,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   subscription and its pending deliveries intact.
 
 ### Security
+
+- Update `pin-project-lite` to 0.2.19, which rejects incompatible macro options
+  that could violate Rust's pinning guarantees.
+  [Upstream release notes](https://github.com/taiki-e/pin-project-lite/releases/tag/v0.2.19)
 
 - HTML export output is served with a sandboxed
   `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and

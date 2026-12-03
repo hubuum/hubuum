@@ -25,6 +25,20 @@ receipt and pass the selected authorization backend's task-read check. The
 response grants no old integer task location, output access or cancellation
 rights. External policy uses the resource identity `receipt:<task UUID>`.
 
+Archive query receipts also bind the original collection and selected history
+version to the submitting principal and the history authority in effect at
+admission. For an empty selection the receipt retains its lookup point.
+After task details expire, a matching retry can return HTTP 410 only after
+the caller passes the receipt's task-read policy and can read both the current
+collection and the original historical scope. The same checks apply before a
+changed request can return HTTP 409. If the archived scope cannot be verified or read, the receipt lookup returns
+HTTP 404. These checks create no retrieval work.
+
+Upgrade API, worker and control-recovery binaries together before admitting
+reviewed archive queries. Older readers reject the new protected metadata. If
+rolling back, use a recovery procedure that preserves the latest deletion and
+task-receipt authority with binaries that understand its format.
+
 The deduplication duration is captured at admission and anchored once at the
 first known terminal outcome. Retries and restore do not extend protected terminal
 deadlines; active work never

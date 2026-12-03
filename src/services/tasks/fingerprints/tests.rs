@@ -219,7 +219,7 @@ async fn protected_archive_replay_compares_the_original_collection_and_point(
             PrincipalIdentity::generate(),
             &IdempotencyKey::new("same-archive-query").unwrap(),
             TaskKind::ArchiveQuery,
-            ARCHIVE_QUERY_OPERATION,
+            TaskSubmissionOperation::ArchiveQuery.as_str(),
             &query,
             None,
         )

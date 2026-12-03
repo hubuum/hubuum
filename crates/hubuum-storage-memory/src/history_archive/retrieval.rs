@@ -113,13 +113,17 @@ impl Reservations {
         attempt.lease = None;
         Ok(())
     }
+    pub(super) fn is_withdrawn(&self, id: Uuid) -> bool {
+        self.withdrawn.contains(&id)
+    }
+
     pub(super) fn subscription_state(
         &self,
         capture: &HistoryArchiveCapture,
         fence: ApplicationFence,
         now: DateTime<Utc>,
     ) -> Result<Option<HistoryArchiveRetrievalState>, StorageError> {
-        if self.withdrawn.contains(&capture.id()) {
+        if self.is_withdrawn(capture.id()) {
             return Ok(Some(HistoryArchiveRetrievalState::Withdrawn));
         }
         let slots = self

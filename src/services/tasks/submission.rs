@@ -1,9 +1,11 @@
 use hubuum_domain::{PrincipalId, PrincipalIdentity, TaskIdentity};
 use hubuum_storage_core::{
-    ExpiredTaskSubmission, LogicalIdentityStorage, StorageIdentitySubject, StorageIdentityTarget,
+    ExpiredTaskSubmission, HistoryArchiveExecutionPermit, HistoryArchiveTaskReview,
+    LogicalIdentityStorage, StorageIdentitySubject, StorageIdentityTarget,
     StorageTaskSubmissionOutcome, TaskActivationOutcome, TaskAdmissionTicket, TaskReceiptBinding,
     TaskSubmissionResolution,
 };
+use hubuum_storage_core::{HistoryArchiveSubmissionKey, HistoryArchiveTaskQuery};
 use hubuum_task_core::IdempotencyKey;
 use serde::Serialize;
 
@@ -74,6 +76,22 @@ impl TaskSubmissionAttempt {
             key,
             scoped,
         })
+    }
+
+    pub(crate) fn archive_key(
+        &self,
+        principal: PrincipalId,
+        query: &HistoryArchiveTaskQuery,
+    ) -> Result<HistoryArchiveSubmissionKey, ApiError> {
+        let key = self.key.clone().ok_or_else(|| {
+            ApiError::BadRequest("Archive query requires an idempotency key".into())
+        })?;
+        Ok(HistoryArchiveSubmissionKey::new(
+            principal,
+            key,
+            query,
+            self.binding.clone(),
+        )?)
     }
 
     pub(crate) fn include_import_fingerprint(
@@ -149,10 +167,21 @@ impl TaskSubmissionAttempt {
         requestor: &S,
         submission: TaskSubmission,
     ) -> Result<TaskRecord, ApiError> {
+        self.submit_with_review(context, requestor, submission, None)
+            .await
+    }
+
+    pub(crate) async fn submit_with_review<S: AuthzSubject + ?Sized>(
+        self,
+        context: &AppContext,
+        requestor: &S,
+        submission: TaskSubmission,
+        archive: Option<(HistoryArchiveTaskReview, &HistoryArchiveExecutionPermit)>,
+    ) -> Result<TaskRecord, ApiError> {
         let submission = submission
             .idempotency_key(self.key.clone())
             .receipt_binding(self.binding.clone());
-        match submit_task(context, submission).await? {
+        match submit_task(context, submission, archive).await? {
             StorageTaskSubmissionOutcome::CreatedReady(task) => {
                 kick_task_worker(context.clone());
                 task_from_storage(task)
@@ -295,7 +324,7 @@ async fn require_current_owner<S: AuthzSubject + ?Sized>(
     requestor.validated_principal_id()
 }
 
-async fn authorize_receipt<S: AuthzSubject + ?Sized>(
+pub(crate) async fn authorize_receipt<S: AuthzSubject + ?Sized>(
     context: &impl AuthorizationContext,
     requestor: &S,
     owner: PrincipalIdentity,

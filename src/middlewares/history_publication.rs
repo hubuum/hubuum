@@ -18,9 +18,10 @@ use actix_web::dev::{Extensions, ServiceRequest, ServiceResponse};
 use actix_web::http::{Method, StatusCode, Version, header};
 use actix_web::middleware::Next;
 use actix_web::web::Bytes;
-use actix_web::{Error, ResponseError};
+use actix_web::{Error, HttpMessage, HttpRequest, ResponseError};
 use hubuum_storage_core::{
-    HistoryLifecycleStorage, HistoryPublicationKind, HistoryPublicationOwner,
+    HistoryArchiveExecutionOwner, HistoryLifecycleStorage, HistoryPublicationKind,
+    HistoryPublicationOwner,
 };
 use hubuum_task_core::{TaskExecutionContext, TaskStopHandle, TaskStopReason};
 use tokio::net::TcpStream;
@@ -52,10 +53,14 @@ struct Connection {
 struct DriverWitness {
     released: watch::Sender<Option<ThreadId>>,
     worker: ThreadId,
+    publication_started: Rc<Cell<bool>>,
 }
 
 impl Drop for DriverWitness {
     fn drop(&mut self) {
+        if !self.publication_started.get() {
+            return;
+        }
         let released = self.released.clone();
         let worker = self.worker;
         // Actix HTTP/1 drops connection data before I/O and write buffers. Run
@@ -82,18 +87,23 @@ fn attach(socket: &TcpStream, extensions: &mut Extensions) -> io::Result<()> {
     };
     let worker = thread::current().id();
     let (released, receiver) = watch::channel(None);
+    let publication_started = Rc::new(Cell::new(false));
     extensions.insert(Connection {
         socket: Arc::new(socket),
         released: receiver,
         worker,
-        publication_started: Rc::new(Cell::new(false)),
+        publication_started: publication_started.clone(),
     });
-    extensions.insert(DriverWitness { released, worker });
+    extensions.insert(DriverWitness {
+        released,
+        worker,
+        publication_started,
+    });
     Ok(())
 }
 
-/// Install only for a history-aware runtime. Unsupported transports have no
-/// witness and cannot enter owned productive HTTP work.
+/// Archive responses on both registered runtime protocols require a socket
+/// witness. Ordinary Legacy responses can finish without starting a publication.
 pub(crate) fn on_connect(io: &dyn Any, extensions: &mut Extensions) {
     // Windows socket shutdown has not demonstrated bounded driver retirement
     // under backpressure. Do not issue productive HTTP ownership without that
@@ -384,10 +394,16 @@ pub(super) async fn call(
         .backend()
         .clone();
     let scope = storage.current_execution_scope();
-    if !scope
-        .application_access_override()
-        .and_then(|permit| permit.owner())
-        .is_some_and(|owner| owner.history_protocol().supports_online())
+    let archive = scope.api_request_override().is_some()
+        && crate::api::v1::handlers::archive_queries::matches_request(
+            req.method(),
+            req.match_info().as_str(),
+        );
+    if !archive
+        && !scope
+            .application_access_override()
+            .and_then(|permit| permit.owner())
+            .is_some_and(|owner| owner.history_protocol().supports_online())
     {
         return next
             .call(req)
@@ -396,7 +412,7 @@ pub(super) async fn call(
     }
     if scope.api_request_override().is_some() {
         // The existing API supervisor already owns admission and handler waits.
-        return owned(req, next, storage).await;
+        return owned(req, next, storage, archive).await;
     }
     let (scope, stop) = if scope
         .task_execution_override()
@@ -412,7 +428,7 @@ pub(super) async fn call(
     let work_storage = storage.clone();
     let work = async move {
         work_storage
-            .run_in_scope(scope, owned(req, next, storage))
+            .run_in_scope(scope, owned(req, next, storage, false))
             .await
     };
     let mut disconnect = Disconnect(stop);
@@ -425,10 +441,24 @@ pub(super) async fn call(
     result
 }
 
+/// Archive result bytes and submission references are served only over a
+/// connection whose write buffers the production dispatcher can retire.
+pub(crate) fn supports_archive_transport(req: &HttpRequest) -> bool {
+    matches!(req.version(), Version::HTTP_10 | Version::HTTP_11)
+        && !req.headers().contains_key(header::UPGRADE)
+        && req.conn_data::<Connection>().is_some()
+}
+
+enum HttpPublication {
+    Response(HistoryPublicationOwner),
+    Archive(Box<HistoryArchiveExecutionOwner>),
+}
+
 async fn owned(
     req: ServiceRequest,
     next: Next<impl MessageBody + 'static>,
     storage: StorageHandle,
+    archive: bool,
 ) -> Result<ServiceResponse<BoxBody>, Error> {
     let connection = Connection::for_request(&req)?;
     let scope = storage.current_execution_scope();
@@ -437,11 +467,23 @@ async fn owned(
             .task_execution_override()
             .and_then(Option::as_ref)
             .map_or(REQUEST_TIMEOUT, TaskExecutionContext::remaining);
-    let owner = storage
-        .admit_history_publication(HistoryPublicationKind::HttpResponse)
-        .await
-        .map_err(ApiError::from)?;
-    let scope = scope.with_history_read(owner.context());
+    let (owner, scope) = if archive {
+        let owner = storage
+            .admit_history_archive_execution()
+            .await
+            .map_err(ApiError::from)?;
+        let permit = owner.permit().clone();
+        let scope = permit.execution_scope().clone();
+        req.extensions_mut().insert(permit);
+        (HttpPublication::Archive(Box::new(owner)), scope)
+    } else {
+        let owner = storage
+            .admit_history_publication(HistoryPublicationKind::HttpResponse)
+            .await
+            .map_err(ApiError::from)?;
+        let scope = scope.with_history_read(owner.context());
+        (HttpPublication::Response(owner), scope)
+    };
     let (completed, producer) = oneshot::channel();
     let (sender, transmission) = oneshot::channel();
     let transfer = Transmission(Some(sender));
@@ -492,19 +534,25 @@ async fn owned(
 
 async fn settle(
     storage: StorageHandle,
-    owner: HistoryPublicationOwner,
+    owner: HttpPublication,
     driver: impl Future<Output = Result<(), StorageError>>,
     producer: oneshot::Receiver<()>,
 ) -> Result<(), StorageError> {
-    let settlement = owner
-        .after_drained(driver, async {
-            timeout(DRAIN_TIMEOUT, producer)
-                .await
-                .map_err(|_| StorageError::unavailable("HTTP producer did not confirm completion"))?
-                .map_err(|_| StorageError::unavailable("HTTP producer completion witness was lost"))
-        })
-        .await?;
-    storage.settle_history_publication(settlement).await
+    let producer = async {
+        timeout(DRAIN_TIMEOUT, producer)
+            .await
+            .map_err(|_| StorageError::unavailable("HTTP producer did not confirm completion"))?
+            .map_err(|_| StorageError::unavailable("HTTP producer completion witness was lost"))
+    };
+    let publication = match owner {
+        HttpPublication::Response(owner) => owner.after_drained(driver, producer).await?,
+        HttpPublication::Archive(owner) => {
+            let settled = owner.after_drained(driver, producer).await?;
+            storage.settle_history_producer(settled.producer()).await?;
+            settled.into_publication()
+        }
+    };
+    storage.settle_history_publication(publication).await
 }
 
 #[cfg(test)]

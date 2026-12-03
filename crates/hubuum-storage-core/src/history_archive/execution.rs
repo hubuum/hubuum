@@ -51,6 +51,12 @@ impl fmt::Debug for HistoryArchiveExecutionPermit {
             .finish_non_exhaustive()
     }
 }
+impl PartialEq for HistoryArchiveExecutionPermit {
+    fn eq(&self, other: &Self) -> bool {
+        // The admitted parent and single-assignment child identify one captured scope.
+        self.producer == other.producer && self.deadline == other.deadline
+    }
+}
 impl HistoryArchiveExecutionPermit {
     pub fn producer(&self) -> &HistoryProducerContext {
         &self.producer

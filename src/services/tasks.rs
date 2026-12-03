@@ -1,11 +1,16 @@
 mod fingerprints;
 pub(crate) use fingerprints::{TaskSubmissionOperation, legacy_task_fingerprint};
 mod submission;
-pub(crate) use submission::{AuthorizedExpiredTaskSubmission, TaskSubmissionAttempt};
+pub(crate) use submission::{
+    AuthorizedExpiredTaskSubmission, TaskSubmissionAttempt, authorize_receipt,
+};
 
 use crate::models::task::task_kind_from_db;
 use hubuum_domain::{GroupId, PrincipalId};
-use hubuum_storage_core::StorageTaskClaimRequest;
+use hubuum_storage_core::{
+    HistoryArchiveExecutionPermit, HistoryArchiveStorage, HistoryArchiveTaskReview,
+    StorageTaskClaimRequest,
+};
 use hubuum_task_core::IdempotencyKey;
 use std::ops::Deref;
 use std::time::Duration;
@@ -398,9 +403,10 @@ pub(crate) fn task_scope_snapshot(
     )
 }
 
-pub(crate) async fn submit_task(
+async fn submit_task(
     backend: &impl StorageContext,
     submission: TaskSubmission,
+    archive: Option<(HistoryArchiveTaskReview, &HistoryArchiveExecutionPermit)>,
 ) -> Result<StorageTaskSubmissionOutcome, ApiError> {
     let approval_actor = submission
         .approval
@@ -430,10 +436,16 @@ pub(crate) async fn submit_task(
     .try_build()?
     .with_approval(submission.approval);
     async move {
-        let result = storage_handle(backend)
-            .create_task(request)
-            .await
-            .map_err(ApiError::from);
+        let storage = storage_handle(backend);
+        let result = match archive {
+            Some((review, permit)) => {
+                storage
+                    .admit_history_archive_task(review.into_admission(request)?, permit)
+                    .await
+            }
+            None => storage.create_task(request).await,
+        }
+        .map_err(ApiError::from);
         if let Some(actor_id) = approval_actor {
             match &result {
                 Ok(_) => tracing::info!(message = "Credential-approved import admitted", actor_id,),

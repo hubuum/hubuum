@@ -447,7 +447,10 @@ async fn worker_persists_the_provider_outcome_after_the_submitting_user_leaves(
     .await;
 }
 
-async fn record_for_consumer(ctx: &TestContext, outcome: HistoryArchiveRetrievalObservation) {
+pub(super) async fn record_for_consumer(
+    ctx: &TestContext,
+    outcome: HistoryArchiveRetrievalObservation,
+) {
     let claim = ctx
         .with_archive(
             ctx.storage
@@ -486,6 +489,11 @@ pub(super) async fn replacement_reader(
         )
         .await
         .unwrap();
+    let context = task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
+    (context, runtime, owner)
+}
+
+pub(super) fn task_reader_context(ctx: &TestContext, storage: StorageHandle) -> AppContext {
     let policy = Arc::new(MockTreetopBackend::new());
     policy.add_task_read_rule(ctx.fixture.owned_group.as_ref().unwrap().id().id(), None);
     policy.add_rule(MockAllowRule {
@@ -498,14 +506,7 @@ pub(super) async fn replacement_reader(
             ..Default::default()
         },
     });
-    (
-        AppContext::new(
-            ctx.storage.clone().with_runtime_owner(runtime.owner()),
-            policy,
-        ),
-        runtime,
-        owner,
-    )
+    AppContext::new(storage, policy).with_task_receipts(ctx.context.task_receipts().clone())
 }
 
 #[actix_web::test]

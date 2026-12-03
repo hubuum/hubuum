@@ -1,10 +1,45 @@
-# Collection history archive read foundation
+# Collection history archive reads
 
-This internal service slice of [#514](https://github.com/hubuum/hubuum/issues/514)
-persists catalogs and query captures in both complete storage adapters. It builds
-on the retained [segment format](performance/history_segment_prototype.md).
-Public archive tasks/routes, primary-copy retirement, production AWS cold
-retrieval and predicate search remain disabled.
+The archive query API retrieves a single collection version by UUID or as of a
+timestamp. The standard worker reads the captured primary row or a verified
+[archive segment](performance/history_segment_prototype.md). Production AWS
+retrieval is disabled. Timeline and predicate search remain pending.
+
+## Submit and download a query
+
+Check `GET /api/v1/config/lifecycle` for the modes available to the current
+credential and connection. Submit up to 4096 bytes of JSON to
+`POST /api/v1/archive-queries` with a bearer token and an `Idempotency-Key`.
+For example, this selects the collection version effective at midnight UTC.
+
+```json
+{"collection_id":12,"point":{"kind":"as_of","at":"2026-12-01T00:00:00Z"}}
+```
+
+For an exact version, use `{"kind":"exact","version":"<version UUID>"}` as the
+point. A successful submission returns HTTP 202 with `id` and `task_identity`.
+Poll the task URL in `Location`. The `Link` header gives the download URL,
+`/api/v1/archive-queries/{task_identity}/output`. After signing in again, list
+`GET /api/v1/tasks?kind=archive_query` and follow `links.archive_output`
+on the visible task. An authorized retry with
+the same key and query returns the original task. A changed query can return
+409 after the server checks access to the original.
+
+Once the task succeeds, an authorized session of the submitting principal
+can download its complete JSON document. Inspect `coverage` even when the
+HTTP response succeeds. The document includes the selection, capture time and
+UUID, and the selected row when available. New results also identify the
+catalog generation captured at submission. `Content-Digest` contains the
+base64-encoded SHA-256 of the entire body. The server sends identity encoding,
+disables caching and serves complete documents for range requests. Read
+`X-Hubuum-Result-Ready-At` and `X-Hubuum-Result-Expires-At` for the UTC
+download window. An unavailable result returns 404.
+
+Submission and download require an HTTP/1 connection on which the server
+can confirm that its response has drained. The server closes that connection
+after each archive response. On supported listeners, budget one additional
+socket descriptor per connection for this check. Windows listeners and multiplexed connections currently
+report these modes as unsupported.
 
 ## Supported mode
 
@@ -37,9 +72,16 @@ well as retained catalog records or query pins.
 
 ## Archive tasks and upgrade
 
-The storage adapters can admit a keyed collection query to the task queue.
+The submission service checks the collection's current and historical permissions
+before placing a fresh keyed query on the task queue. Reviewing the historical
+version and name requires no payload read or source pin. If a concurrent write
+changes the selected version before admission, the caller can retry the same key.
 The task and the original source pin share a UUID and commit together. Retries
 return the existing task even after a later publication changes the catalog.
+Before reporting that a key was used for a different query, the service checks
+permission to read the original task and its original historical collection.
+A caller who has lost that permission receives the same unavailable response
+as a caller who cannot see the request.
 The query uses the ordinary task capacity pools with its own class limits.
 A replacement reader can prepare the same primary row or published segment after
 the admitting runtime exits. The original task must still permit execution and
@@ -53,16 +95,52 @@ An unenrolled task reports `Preparing` during source preparation. A verified
 segment read spends the original capture's budget. Cancelling the task or
 revoking collection access prevents delivery even after preparation. Task
 cancellation also releases that task's provider subscriptions. Another request
-for the same block keeps its subscription and the shared physical charge. The
-public submission route and standard production worker are still pending.
+for the same block keeps its subscription and the shared physical charge.
+
+The standard worker processes directly readable sources in its first claim.
+When the provider is still preparing a copy, storage rechecks the original
+subscription and task lease before recording a wait. This releases the
+execution slot and preserves the task UUID, source pin, original deadline and
+cumulative charges. A replacement worker can resume a wait fifteen minutes
+after it was recorded. Later changes to the task or submitting credential
+preserve that clock. Each scheduling pass considers one due wait and uses normal task
+scheduling for its next claim. A lost execution lease also returns the
+original archive task to the queue.
+
+A worker holding the task lease can stage the prepared result in the primary
+artifact store. It reserves space before encoding the collection's public fields,
+original catalog generation, selected version, validity interval and coverage. An empty or unavailable result
+has a null row and retains its specific coverage. The worker seals the artifact,
+reads its blocks back to verify the digest, then rechecks access to the captured
+source. Staging uses the input deadline. Publication checks the original source
+and worker lease again, then records the verified artifact, its expiry and the
+successful task event in one transaction. The result has its own retention
+window starting at publication. Set `HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS`
+to change that window. Its default is 172800 seconds (48 hours).
+The worker releases its source reader after
+the read task has joined and the artifact store has confirmed publication or
+accepted cleanup of the staging attempt. If cleanup is unconfirmed, the
+reader remains registered. A new authorized session can read the verified
+document by stable task UUID after the input pin expires. The reader checks
+task access, the submitting token's scope and the current and original
+collection permissions before opening the artifact and again before returning
+the verified bytes. A completed task with a protected receipt keeps the same
+download window. After expiry, the task's result link returns HTTP 404 and
+task discovery reports an expired output while the details remain visible.
+Its physical copy stays in the source version's erasure inventory until cleanup
+removes the bytes. With protected retention enabled, a task hold preserves the
+expired bytes until the hold is released. The public download still expires
+at its original deadline.
 
 Stop API, worker and recovery processes before installing
-`2026-12-02-000001_archive_retrieval`. Back up the database and matching
+`2026-12-02-000001_archive_retrieval` and
+`2026-12-02-000002_archive_task_results`. Back up the database and matching
 independent recovery state, run `hubuum-admin --migrate`, reconcile runtime
 grants, and deploy matching binaries. Earlier processes expect the eight-kind
 task policy. The new class inherits the existing export limits and scheduler
-weight. Downgrade requires drained archive-capable workers and settlement of
-retained archive tasks, accounting, receipts and physical retrieval obligations.
+weight. Before downgrading, drain archive-capable workers, finish or cancel
+tasks with a saved archive checkpoint, clean up retained result copies, and
+settle outstanding accounting, receipts and physical retrieval obligations.
 
 ## Reopening an attached retrieval
 
@@ -87,8 +165,7 @@ outcomes. Once every attached block is readable, the service reserves 16 MiB
 from the capture's 64-MiB cumulative read budget and reads the pinned segment.
 It verifies the archive identity, interval and payload and repeats the authority
 and availability checks before returning a row. The earliest temporary-copy
-deadline and the capture's original expiry bound this read. The public task
-workflow and a guaranteed post-ready download window still require integration.
+deadline and the capture's original expiry bound this read.
 
 ## PostgreSQL catalog upgrade
 

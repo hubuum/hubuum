@@ -4,9 +4,12 @@ use actix_web::{HttpRequest, Responder, get, http::StatusCode, web};
 use crate::config::running::{ClientConfig, RunningConfig};
 use crate::errors::ApiError;
 use crate::extractors::Authenticated;
+use crate::middlewares::history_publication::supports_archive_transport;
+use crate::models::Permissions;
 use crate::models::lifecycle_capabilities::LifecycleCapabilities;
 use crate::pagination::PageLimits;
 use crate::permissions::AppContext;
+use crate::traits::scope_allows;
 
 #[utoipa::path(
     get,
@@ -57,11 +60,14 @@ pub async fn get_client_config(
 )]
 #[get("")]
 pub async fn get_lifecycle_capabilities(
+    request: HttpRequest,
     context: AppContext,
     requestor: Authenticated,
     config: web::Data<RunningConfig>,
 ) -> Result<impl Responder, ApiError> {
-    let public = LifecycleCapabilities::for_authenticated_session();
+    let archive = supports_archive_transport(&request)
+        && scope_allows(requestor.scopes(), &[Permissions::ReadCollection]);
+    let public = LifecycleCapabilities::for_authenticated_session(archive);
     let capabilities = match requestor.into_runtime_admin(&context).await {
         Ok(admin) => public.with_administration(&admin, &context, &config),
         Err(ApiError::Forbidden(_)) => public,

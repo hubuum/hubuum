@@ -86,7 +86,7 @@ impl HistoryArchiveInventoryScan {
         }
         self.frames_left = self
             .frames_left
-            .checked_sub(observation.locations().len())
+            .checked_sub(observation.locations().len() + observation.result_copies().len())
             .ok_or_else(|| {
                 StorageError::input_too_large("Too many selected physical history frames")
             })?;
@@ -140,6 +140,14 @@ impl HistoryArchiveRewriteInventory {
         {
             return Err(StorageError::conflict(
                 "The selected history version has an unsettled archive publication",
+            ));
+        }
+        if observations
+            .iter()
+            .any(|item| !item.result_copies().is_empty())
+        {
+            return Err(StorageError::conflict(
+                "The selected history version has a retained task result",
             ));
         }
         Ok(observations)

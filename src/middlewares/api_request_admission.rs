@@ -19,8 +19,11 @@ use crate::permissions::AppContext;
 use crate::storage::ExecutionStorage;
 
 /// Selected expensive routes only. This intentionally excludes task discovery,
-/// cancellation, event streams, artifact downloads and ordinary resource reads.
+/// cancellation, event streams, ordinary artifact downloads and resource reads.
 pub(crate) fn operation(method: &Method, path: &str) -> Option<ApiRequestClass> {
+    if crate::api::v1::handlers::archive_queries::matches_request(method, path) {
+        return Some(ApiRequestClass::History);
+    }
     let path = path.trim_end_matches('/');
     if method == Method::POST {
         return match path {
@@ -318,6 +321,8 @@ mod tests {
     #[case("/api/v1/lifecycle-receipts")]
     #[case("/api/v1/lifecycle-receipts/42/missing")]
     #[case("/api/v1/exports/42/output")]
+    #[case("/api/v1/archive-queries")]
+    #[case("/api/v1/archive-queries/extra/path/output")]
     fn cheap_and_operational_paths_are_exempt(#[case] path: &str) {
         assert_eq!(operation(&Method::GET, path), None);
     }
@@ -329,6 +334,10 @@ mod tests {
         ApiRequestClass::Aggregate
     )]
     #[case("/api/v1/collections/42/history", ApiRequestClass::History)]
+    #[case(
+        "/api/v1/archive-queries/700a3d35-6c71-41b3-87d5-a691cd0774b7/output",
+        ApiRequestClass::History
+    )]
     #[case("/api/v1/classes/42/objects/history/as-of", ApiRequestClass::History)]
     #[case(
         "/api/v1/classes/42/43/history/computed/as-of",
@@ -342,5 +351,13 @@ mod tests {
     #[case("/api/v1/iam/users/42/events", ApiRequestClass::Audit)]
     fn measured_paths_are_selected(#[case] path: &str, #[case] class: ApiRequestClass) {
         assert_eq!(operation(&Method::GET, path), Some(class));
+    }
+
+    #[test]
+    fn archive_submission_uses_the_history_budget() {
+        assert_eq!(
+            operation(&Method::POST, "/api/v1/archive-queries"),
+            Some(ApiRequestClass::History)
+        );
     }
 }

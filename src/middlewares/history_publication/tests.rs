@@ -351,9 +351,14 @@ pub(crate) async fn verify_middleware(
         .unwrap();
     let (completed, producer) = oneshot::channel();
     completed.send(()).unwrap();
-    settle(storage, owner, async { Ok(()) }, producer)
-        .await
-        .unwrap();
+    settle(
+        storage,
+        HttpPublication::Response(owner),
+        async { Ok(()) },
+        producer,
+    )
+    .await
+    .unwrap();
 }
 
 #[rstest]
@@ -381,7 +386,7 @@ async fn missing_positive_completion_retains_the_durable_owner(#[case] producer_
     }
     let result = settle(
         storage,
-        owner,
+        HttpPublication::Response(owner),
         async {
             if producer_lost {
                 Ok(())

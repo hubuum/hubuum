@@ -504,15 +504,18 @@ that version. `recorded_locations` counts distinct immutable locations in the
 current catalog, retained query captures and recorded prior locations.
 `pending_publications` counts producer claims for that same resource and
 version awaiting settlement. It includes attempts whose bytes have yet to
-reach a catalog and can overlap a recorded location after handoff. Keep the
-two counts separate when reviewing the scope. An interrupted or abandoned
-producer can still own a physical copy. Archive rewrite planning stops before
-reading segment indexes if a selected version has an unsettled publication.
-Retry after settlement. Cutover still requires current deletion authority and
+reach a catalog and can overlap a recorded location after handoff.
+`retained_result_copies` counts archive task results derived from this version.
+The count begins when a worker reserves storage, before it writes any bytes.
+Cancelled and abandoned results stay in the count until physical cleanup
+finishes. An as-of result counts against the version it selected. Archive
+rewrite planning waits for unsettled publications and retained results before
+reading segment indexes. Cutover requires current deletion authority and
 revalidation of the observed catalogs.
 
 Compare `inventory_fingerprint` across reviews of the same target. It changes
-when a pending claim changes or settles, or when the recorded locations,
+when a pending claim changes or settles, a result reservation is created or
+released, or when the recorded locations,
 their manifests, current catalog membership,
 catalog generation, application incarnation or deletion revision change. Run
 the command again after such a change. The review is an observation at the

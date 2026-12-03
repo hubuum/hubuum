@@ -260,6 +260,7 @@ pub(crate) async fn record_admission_on(
     header: &ControlHeader,
     task: &TaskRow,
     binding: &TaskReceiptBinding,
+    archive_scope: Option<HistoryArchiveReceiptScope>,
 ) -> Result<TaskAdmissionTicket, PostgresStorageError> {
     let policy = header.policy.as_ref().ok_or_else(|| {
         PostgresStorageError::unavailable("Protected task retention policy is missing")
@@ -286,7 +287,8 @@ pub(crate) async fn record_admission_on(
         )?,
         policy,
         header.revision.next()?,
-    )?;
+    )?
+    .with_archive_scope(archive_scope)?;
     diesel::sql_query("SELECT public.hubuum_task_receipt_admit($1,$2,$3,$4) AS changed")
         .bind::<Integer, _>(task.id)
         .bind::<BigInt, _>(header.revision.value())

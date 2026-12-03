@@ -527,6 +527,23 @@ required.
 
 `HistoryArchiveStorage::publish_history_archive` installs immutable descriptors
 under a catalog generation check after confirming retained primary versions.
+`HistoryArchiveStorage::history_archive_task_result` reads the published
+reference and retention deadline for one stable task and principal under an
+admitted reader. The operation checks the physical publication, visible
+succeeded task, original collection identity, expiry and deletion authority.
+It neither consumes a query read reservation nor extends result retention.
+
+`HistoryArchiveStorage::lookup_history_archive_submission` reads one submission
+by its principal and key under the active receipt policy. Checking a retained
+key consumes no capacity. The service rechecks the same identity and decision
+after authorizing access to the original task.
+
+`HistoryArchiveStorage::review_history_archive_task` reads the selected historical
+collection ID, version and name under the archive execution permit. The service
+checks current and historical collection permission outside the transaction.
+The adapter compares the reviewed source and owner during atomic admission.
+A changed as-of selection leaves the submission key available for a fresh review.
+
 `HistoryArchiveStorage::admit_history_archive_task` uses the existing receipt
 and capacity transaction. A fresh submission records the task's logical
 principal and collection, pins the catalog selection with its task UUID, and

@@ -2,16 +2,17 @@
 
 use diesel::dsl::sql;
 use diesel::prelude::*;
-use diesel::sql_types::{Integer, Nullable, Text, Timestamp};
+use diesel::sql_types::{Bool, Integer, Nullable, Text, Timestamp};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::TaskId;
 use hubuum_events_core::MutationProvenance;
 use hubuum_storage_core::{
-    StorageTask, StorageTaskCancellationChange, StorageTaskCancellationOutcome,
-    StorageTaskCancellationRequest, StorageTaskEventInput, StorageTaskExecutionAdmission,
-    StorageTaskExecutionObservation, StorageTaskKind, StorageTaskLease, StorageTaskRemoteDispatch,
-    StorageTaskResultCounts, StorageTaskResumeOutcome, StorageTaskResumeRequest, StorageTaskStatus,
-    StorageTaskWait, StorageTaskWaitRequest, StorageTaskWaitToken,
+    HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalPoll, StorageTask,
+    StorageTaskCancellationChange, StorageTaskCancellationOutcome, StorageTaskCancellationRequest,
+    StorageTaskEventInput, StorageTaskExecutionAdmission, StorageTaskExecutionObservation,
+    StorageTaskKind, StorageTaskLease, StorageTaskRemoteDispatch, StorageTaskResultCounts,
+    StorageTaskResumeOutcome, StorageTaskResumeRequest, StorageTaskStatus, StorageTaskWait,
+    StorageTaskWaitRequest, StorageTaskWaitToken,
 };
 use hubuum_task_core::TaskStopReason;
 use serde_json::json;
@@ -29,114 +30,143 @@ pub async fn wait_task(
     runtime: &PostgresRuntime,
     request: StorageTaskWaitRequest,
 ) -> Result<StorageTaskWait, PostgresStorageError> {
+    let archive = request
+        .archive_source()
+        .map(|(permit, actor)| (permit.clone(), actor));
     let (lease, checkpoint) = request.into_parts();
     let claimed = claimed_task(&lease)?;
     let token = uuid::Uuid::new_v4();
-    let row = runtime
-        .with_transaction(async move |connection| {
-            // Checkpoint growth acquires resident capacity. Follow the same
-            // policy-before-task lock order as claim and admission.
-            diesel::sql_query("SELECT public.hubuum_task_capacity_lock()")
-                .execute(connection)
-                .await?;
-            // Existing progress/completion writers take the task row before
-            // accounting's policy lock. Never wait for their row while holding
-            // that policy lock: let the caller retry after the writer commits.
-            use crate::schema::tasks::dsl as tasks;
-            let locked = tasks::tasks
-                .filter(tasks::id.eq(claimed.id))
-                .for_update()
-                .skip_locked()
-                .select(tasks::id)
-                .first::<i32>(connection)
-                .await
-                .optional()?;
-            if locked.is_none() {
-                let exists = diesel::select(diesel::dsl::exists(
-                    tasks::tasks.filter(tasks::id.eq(claimed.id)),
-                ))
-                .get_result::<bool>(connection)
-                .await?;
-                return Err(if exists {
-                    PostgresStorageError::conflict("Task is busy; retry checkpointing")
-                } else {
-                    PostgresStorageError::not_found("Task was not found")
-                });
-            }
-            require_claimed_execution(connection, claimed).await?;
-            let row = live_claimed_task(connection, claimed).await?;
-            if !matches!(
-                stored_task_kind(&row)?,
-                StorageTaskKind::Export | StorageTaskKind::Backup | StorageTaskKind::HistoryExpiry
-            ) || row.import_effects_committed_at.is_some()
-                || row.remote_dispatched_at.is_some()
+    let wait = async |connection: &mut PostgresConnection| {
+        // Checkpoint growth acquires resident capacity. Follow the same
+        // policy-before-task lock order as claim and admission.
+        diesel::sql_query("SELECT public.hubuum_task_capacity_lock()")
+            .execute(connection)
+            .await?;
+        // Existing progress/completion writers take the task row before
+        // accounting's policy lock. Never wait for their row while holding
+        // that policy lock: let the caller retry after the writer commits.
+        use crate::schema::tasks::dsl as tasks;
+        let locked = tasks::tasks
+            .filter(tasks::id.eq(claimed.id))
+            .for_update()
+            .skip_locked()
+            .select(tasks::id)
+            .first::<i32>(connection)
+            .await
+            .optional()?;
+        if locked.is_none() {
+            let exists = diesel::select(diesel::dsl::exists(
+                tasks::tasks.filter(tasks::id.eq(claimed.id)),
+            ))
+            .get_result::<bool>(connection)
+            .await?;
+            return Err(if exists {
+                PostgresStorageError::conflict("Task is busy; retry checkpointing")
+            } else {
+                PostgresStorageError::not_found("Task was not found")
+            });
+        }
+        require_claimed_execution(connection, claimed).await?;
+        let row = live_claimed_task(connection, claimed).await?;
+        if !matches!(
+            stored_task_kind(&row)?,
+            StorageTaskKind::Export
+                | StorageTaskKind::Backup
+                | StorageTaskKind::HistoryExpiry
+                | StorageTaskKind::ArchiveQuery
+        ) || row.import_effects_committed_at.is_some()
+            || row.remote_dispatched_at.is_some()
+        {
+            return Err(PostgresStorageError::invalid_input(
+                "Only uncommitted export, backup, history expiry or archive query tasks may wait",
+            ));
+        }
+        if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
+            let original = super::history_expiry_task::checkpoint_for(connection, &row)
+                .await?
+                .encode()?;
+            if row.task_checkpoint.as_deref() != Some(checkpoint.encoded())
+                || original != checkpoint
             {
                 return Err(PostgresStorageError::invalid_input(
-                    "Only uncommitted export, backup or checkpointed history expiry tasks may wait",
+                    "History expiry wait must preserve its committed checkpoint",
                 ));
             }
-            if stored_task_kind(&row)? == StorageTaskKind::HistoryExpiry {
-                let original = super::history_expiry_task::checkpoint_for(connection, &row)
-                    .await?
-                    .encode()?;
-                if row.task_checkpoint.as_deref() != Some(checkpoint.encoded())
-                    || original != checkpoint
-                {
-                    return Err(PostgresStorageError::invalid_input(
-                        "History expiry wait must preserve its committed checkpoint",
-                    ));
-                }
-            }
-            runnable_claimed_task(connection, claimed).await?;
-            if row.execution_deadline_at.is_none() {
-                return Err(PostgresStorageError::conflict(
-                    "Task execution requires a pinned deadline before waiting",
-                ));
-            }
-            append_task_lifecycle_event(
+        }
+        if (stored_task_kind(&row)? == StorageTaskKind::ArchiveQuery) != archive.is_some() {
+            return Err(PostgresStorageError::invalid_input(
+                "Archive wait requires its original provider subscription",
+            ));
+        }
+        if let Some((permit, actor)) = &archive {
+            let identity =
+                super::task_retention::task_identity_on(connection, lease.task_id().id()).await?;
+            checkpoint.validate_archive_retrieval(identity)?;
+            crate::backend::history_archive::resume_on(
                 connection,
-                &row,
-                StorageTaskEventInput::new(
-                    "waiting",
-                    "Task checkpointed while awaiting external work",
-                )
+                uuid::Uuid::from_bytes(*identity.as_bytes()),
+                *actor,
+                HistoryArchiveRetrievalAccess::Inspect,
+                permit,
+            )
+            .await?
+            .ok_or_else(|| PostgresStorageError::not_found("Archive task source unavailable"))?
+            .validate_task_wait(lease.task_id())?;
+        }
+        runnable_claimed_task(connection, claimed).await?;
+        if row.execution_deadline_at.is_none() {
+            return Err(PostgresStorageError::conflict(
+                "Task execution requires a pinned deadline before waiting",
+            ));
+        }
+        append_task_lifecycle_event(
+            connection,
+            &row,
+            StorageTaskEventInput::new("waiting", "Task checkpointed while awaiting external work")
                 .with_data(Some(json!({
                     "checkpoint_format": checkpoint.format(),
                     "checkpoint_version": checkpoint.version(),
                     "checkpoint_bytes": checkpoint.byte_size(),
                 }))),
-                &worker_provenance(&row)?,
-            )
-            .await?;
-            // Recheck the lease and stop fence after event writes/locks too.
-            runnable_claimed_task(connection, claimed).await?;
-            let now = database_now(connection).await?;
-            diesel::update(
-                tasks::tasks
-                    .filter(tasks::id.eq(row.id))
-                    .filter(tasks::lease_token.eq(Some(claimed.token)))
-                    .filter(tasks::lease_expires_at.gt(sql::<Nullable<Timestamp>>(
-                        "clock_timestamp() AT TIME ZONE 'UTC'",
-                    )))
-                    .filter(tasks::execution_deadline_at.gt(sql::<Nullable<Timestamp>>(
-                        "clock_timestamp() AT TIME ZONE 'UTC'",
-                    )))
-                    .filter(tasks::cancel_requested_at.is_null()),
-            )
-            .set((
-                tasks::status.eq("waiting"),
-                tasks::task_checkpoint.eq(Some(checkpoint.encoded())),
-                tasks::wait_token.eq(Some(token)),
-                tasks::lease_token.eq::<Option<uuid::Uuid>>(None),
-                tasks::lease_expires_at.eq::<Option<chrono::NaiveDateTime>>(None),
-                tasks::updated_at.eq(now),
-            ))
-            .returning(TaskRow::as_returning())
-            .get_result::<TaskRow>(connection)
-            .await
-            .map_err(PostgresStorageError::from)
-        })
+            &worker_provenance(&row)?,
+        )
         .await?;
+        // Recheck the lease and stop fence after event writes/locks too.
+        runnable_claimed_task(connection, claimed).await?;
+        let now = database_now(connection).await?;
+        diesel::update(
+            tasks::tasks
+                .filter(tasks::id.eq(row.id))
+                .filter(tasks::lease_token.eq(Some(claimed.token)))
+                .filter(tasks::lease_expires_at.gt(sql::<Nullable<Timestamp>>(
+                    "clock_timestamp() AT TIME ZONE 'UTC'",
+                )))
+                .filter(tasks::execution_deadline_at.gt(sql::<Nullable<Timestamp>>(
+                    "clock_timestamp() AT TIME ZONE 'UTC'",
+                )))
+                .filter(tasks::cancel_requested_at.is_null()),
+        )
+        .set((
+            tasks::status.eq("waiting"),
+            tasks::task_checkpoint.eq(Some(checkpoint.encoded())),
+            tasks::wait_token.eq(Some(token)),
+            tasks::lease_token.eq::<Option<uuid::Uuid>>(None),
+            tasks::lease_expires_at.eq::<Option<chrono::NaiveDateTime>>(None),
+            tasks::updated_at.eq(now),
+        ))
+        .returning(TaskRow::as_returning())
+        .get_result::<TaskRow>(connection)
+        .await
+        .map_err(PostgresStorageError::from)
+    };
+    let row = match &archive {
+        Some((permit, _)) => {
+            runtime
+                .with_history_archive_transaction(permit, wait)
+                .await?
+        }
+        None => runtime.with_transaction(wait).await?,
+    };
     let token = StorageTaskWaitToken::try_new(token.to_string())
         .map_err(|error| PostgresStorageError::invalid_persisted_value("task wait token", error))?;
     crate::validate_persisted(
@@ -194,6 +224,35 @@ pub async fn resume_task(
             resume_on(connection, row).await
         })
         .await
+}
+
+/// Recheck one due archive consumer before scheduling. The partial index lets
+/// an idle poll stop after the oldest eligible row, even with a large history.
+pub(super) async fn resume_due_archive_wait(
+    connection: &mut PostgresConnection,
+) -> Result<(), PostgresStorageError> {
+    use crate::schema::tasks::dsl as tasks;
+    diesel::sql_query("SELECT public.hubuum_task_capacity_lock()")
+        .execute(connection)
+        .await?;
+    let cutoff = database_now(connection).await? - HistoryArchiveRetrievalPoll::RECHECK_INTERVAL;
+    let row = tasks::tasks
+        .filter(sql::<Bool>(
+            "kind='archive_query' AND status='waiting' AND deleted_at IS NULL",
+        ))
+        .filter(tasks::archive_wait_started_at.le(cutoff))
+        .order((tasks::archive_wait_started_at.asc(), tasks::id.asc()))
+        .limit(1)
+        .for_update()
+        .skip_locked()
+        .select(TaskRow::as_select())
+        .first::<TaskRow>(connection)
+        .await
+        .optional()?;
+    if let Some(row) = row {
+        resume_on(connection, row).await?;
+    }
+    Ok(())
 }
 
 /// Caller holds capacity and the matching task row; history recovery also holds

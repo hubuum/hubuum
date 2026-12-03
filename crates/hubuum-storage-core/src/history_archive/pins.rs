@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::str::FromStr;
 
+use crate::artifacts::ArtifactId;
 use crate::{HistoryPublicationRegistry, StorageValidationError};
 
 /// Canonical unpadded base64url SHA-256 commitment to one version's observed inventory.
@@ -56,6 +57,7 @@ pub struct HistoryArchiveCopyHistory {
     current: Option<ArtifactReference>,
     locations: Vec<ArtifactReference>,
     pending_publications: Vec<[u8; 32]>,
+    result_copies: Vec<ArtifactId>,
 }
 
 impl HistoryArchiveCopyHistory {
@@ -143,7 +145,32 @@ impl HistoryArchiveCopyHistory {
             current: current.cloned(),
             locations: distinct.into_values().collect(),
             pending_publications,
+            result_copies: Vec::new(),
         })
+    }
+
+    /// Task results are derived documents with independent physical lifetimes.
+    /// Keep their identities separate from readable archive segments.
+    pub fn with_result_copies(
+        mut self,
+        copies: impl IntoIterator<Item = ArtifactId>,
+    ) -> Result<Self, StorageError> {
+        self.result_copies
+            .extend(copies.into_iter().take(HISTORY_ARCHIVE_MAX_CAPTURES + 1));
+        if self.result_copies.len() + self.locations.len() > HISTORY_ARCHIVE_MAX_CAPTURES {
+            return Err(StorageError::input_too_large(
+                "Archive copy inventory exceeds capacity",
+            ));
+        }
+        self.result_copies.sort_unstable();
+        if self.result_copies.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(StorageError::conflict("Duplicate archive result copy"));
+        }
+        Ok(self)
+    }
+
+    pub fn result_copies(&self) -> &[ArtifactId] {
+        &self.result_copies
     }
 
     pub fn inventory_fingerprint(&self) -> ArchiveInventoryFingerprint {
@@ -176,7 +203,18 @@ impl HistoryArchiveCopyHistory {
         for commitment in pending {
             digest.update(commitment);
         }
-        ArchiveInventoryFingerprint(URL_SAFE_NO_PAD.encode(digest.finalize()))
+        let mut fingerprint = digest.finalize();
+        if !self.result_copies.is_empty() {
+            let mut bound = Sha256::new();
+            bound.update(b"hubuum/archive-copy-inventory/v3\0");
+            bound.update(fingerprint);
+            bound.update((self.result_copies.len() as u64).to_be_bytes());
+            for copy in &self.result_copies {
+                bound.update(copy.as_bytes());
+            }
+            fingerprint = bound.finalize();
+        }
+        ArchiveInventoryFingerprint(URL_SAFE_NO_PAD.encode(fingerprint))
     }
 
     pub const fn target(&self) -> StorageRecordIdentity {
@@ -251,6 +289,40 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(error.kind(), crate::StorageErrorKind::Conflict);
+    }
+
+    #[rstest::rstest]
+    #[case::duplicate(2, crate::StorageErrorKind::Conflict)]
+    #[case::over_budget(HISTORY_ARCHIVE_MAX_CAPTURES + 1, crate::StorageErrorKind::InputTooLarge)]
+    fn result_copy_inventory_rejects_invalid_reservations(
+        #[case] count: usize,
+        #[case] kind: crate::StorageErrorKind,
+    ) {
+        let copy = ArtifactId::generate();
+        let error = observe([])
+            .unwrap()
+            .with_result_copies(std::iter::repeat_n(copy, count))
+            .unwrap_err();
+        assert_eq!(error.kind(), kind);
+    }
+
+    #[test]
+    fn result_copy_fingerprint_identifies_the_physical_set_independently_of_order() {
+        let observed = observe([]).unwrap();
+        let first = ArtifactId::generate();
+        let second = ArtifactId::generate();
+        let fingerprint = |copies| {
+            observed
+                .clone()
+                .with_result_copies(copies)
+                .unwrap()
+                .inventory_fingerprint()
+        };
+        assert_eq!(fingerprint([first, second]), fingerprint([second, first]));
+        assert_ne!(
+            fingerprint([first, second]),
+            fingerprint([first, ArtifactId::generate()])
+        );
     }
 
     #[rstest::rstest]

@@ -31,7 +31,7 @@ ipnet = "2"
 sha2 = "0.11"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
-utoipa = { version = "6", optional = true }
+utoipa = { version = "6", features = ["chrono"], optional = true }
 
 [features]
 openapi = ["dep:utoipa", "hubuum-domain/openapi"]

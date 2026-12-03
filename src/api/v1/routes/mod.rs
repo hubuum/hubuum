@@ -68,6 +68,28 @@ pub fn config(cfg: &mut web::ServiceConfig) {
     )
     .service(web::scope("/iam/principals").configure(crate::api::v1::handlers::principals::config))
     .service(web::scope("/iam/me").configure(me::config))
+    .service(
+        web::scope("/archive-queries")
+            .app_data(
+                web::JsonConfig::default()
+                    .limit(4096)
+                    .error_handler(|error, _| {
+                        use crate::errors::ApiError;
+                        use actix_web::error::JsonPayloadError;
+                        match error {
+                            JsonPayloadError::Overflow { .. }
+                            | JsonPayloadError::OverflowKnownLength { .. } => {
+                                ApiError::PayloadTooLarge("Archive query exceeds 4096 bytes".into())
+                            }
+                            _ => ApiError::BadRequest("Invalid collection archive query".into()),
+                        }
+                        .into()
+                    }),
+            )
+            .wrap(actix_web::middleware::DefaultHeaders::new().add(("Cache-Control", "no-store")))
+            .service(crate::api::v1::handlers::archive_queries::submit)
+            .service(crate::api::v1::handlers::archive_queries::output),
+    )
     .service(web::scope("/imports").configure(imports::config))
     .service(web::scope("/backups").configure(backups::config))
     .service(web::scope("/restores").configure(restores::config))

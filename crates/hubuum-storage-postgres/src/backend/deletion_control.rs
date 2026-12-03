@@ -653,12 +653,13 @@ impl DeletionControlStorage for PostgresStorage {
                 lock_authority(connection, &expected).await?;
                 let inventory = if request.requires_inventory(&expected) {
                     // Recovery settlement can retire records even under quarantine.
-                    // Serialize all four inventory sources through the decision commit.
+                    // Serialize inventory and physical result ownership through the decision commit.
                     // Fail fast if a writer already holds a conflicting relation lock.
                     sql_query("LOCK TABLE hubuum_control.history_archive_catalogs,
                         hubuum_control.history_archive_captures,
                         hubuum_control.history_archive_reclaimed_pins,
-                        hubuum_control.history_archive_publication_claims IN SHARE MODE NOWAIT")
+                        hubuum_control.history_archive_publication_claims,
+                        public.artifact_task_owners IN SHARE MODE NOWAIT")
                         .execute(connection).await?;
                     let fence = read_application_on(connection).await?.fence();
                     Some(super::history_archive::read_copy_history_on(connection, request.target(), fence).await?)
