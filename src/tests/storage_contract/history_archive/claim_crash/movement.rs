@@ -218,6 +218,16 @@ async fn assert_worker_publishes(
     let user = owner_user(&runtime, &source.fixture).await;
     let policy = Arc::new(MockTreetopBackend::new());
     policy.add_admin_rule(source.fixture.owned_group.as_ref().unwrap().id().id());
+    policy.add_rule(MockAllowRule {
+        group_id: source.fixture.owned_group.as_ref().unwrap().id().id(),
+        action: crate::models::Permissions::ReadCollection,
+        resource_kind: ResourceKind::Collection,
+        resource_id: None,
+        attrs: ResourceFields {
+            collection_id: Some(source.fixture.collection.id().id()),
+            ..Default::default()
+        },
+    });
     let config = format!(
         "{}={}",
         String::from(source.location.destination()),
@@ -363,7 +373,7 @@ async fn assert_worker_publishes(
             "policy": selected.sample().policy(),
         })
     );
-    if let Some(admin) = admin {
+    let check_retirement = async |source: &ArchiveSource, admin: &PostgresPool, waiting: bool| {
         let current = fixture.storage.capture_history_lifecycle().await.unwrap();
         let candidate = scan
             .candidates()
@@ -375,13 +385,17 @@ async fn assert_worker_publishes(
             .unwrap()
             .unwrap();
         super::retired_source::check_worker_retirement_window(
-            &source,
+            source,
             admin,
             &catalog,
             submitted.task_identity.unwrap(),
             &review,
+            waiting,
         )
         .await;
+    };
+    if let Some(admin) = admin {
+        check_retirement(&source, admin, true).await;
         // Rewind just the queue to its authentic pre-claim shape. The protected
         // handoff still owns the file and its original execution deadline.
         let changed = with_connection(admin, async |c| {
@@ -420,27 +434,75 @@ async fn assert_worker_publishes(
         .published_manifest(archived.location())
         .await
         .unwrap();
-    let drained = source
-        .owner
-        .take()
-        .unwrap()
-        .after_drained(ready(Ok(())), ready(Ok(())))
-        .await
-        .unwrap();
-    source
-        .storage
-        .settle_history_producer(drained.producer())
-        .await
-        .unwrap();
-    source
-        .storage
-        .settle_history_publication(drained.into_publication())
-        .await
-        .unwrap();
+    settle_reader(&source.storage, source.owner.take().unwrap()).await;
+    if let Some(admin) = admin {
+        // A later reader can use the settled catalog. Its lifetime must not
+        // indefinitely postpone retiring this version on a busy deployment.
+        let application = source.storage.admit_application_work().await.unwrap();
+        let later = source
+            .storage
+            .run_in_scope(
+                StorageExecutionScope::default().with_application_access(application),
+                source.storage.admit_history_archive_execution(),
+            )
+            .await
+            .unwrap();
+        check_retirement(&source, admin, false).await;
+        let retired = archive_inventory(fixture, target).await;
+        assert_eq!(
+            retired["source_retirement"]["publication"],
+            inventory["settled_handoff"]["publication"]
+        );
+        assert_eq!(retired["source_retirement"]["authorization_retained"], true);
+        let user = source
+            .storage
+            .run_in_scope(
+                later.permit().execution_scope().clone(),
+                source
+                    .storage
+                    .get_authentication_identity(user.principal_id),
+            )
+            .await
+            .unwrap()
+            .into_parts()
+            .0;
+        let row = source.capture.hot().unwrap();
+        for point in [
+            HistoryArchivePoint::Exact {
+                version: target.version(),
+            },
+            HistoryArchivePoint::AsOf {
+                at: row.valid_from(),
+            },
+        ] {
+            let request = HistoryArchiveRequest::collection(
+                row.collection().id(),
+                point,
+                Utc::now() + TimeDelta::hours(1),
+            );
+            super::retired_source::assert_archived_row(&context, &user, request, row).await;
+        }
+        settle_reader(&source.storage, later).await;
+    }
     if !scheduled_first {
         assert_scheduled_backlog(&source, &context, policy_record, &runtime).await;
     }
     source.lifetime.release();
+}
+
+async fn settle_reader(storage: &StorageHandle, reader: HistoryArchiveExecutionOwner) {
+    let drained = reader
+        .after_drained(ready(Ok(())), ready(Ok(())))
+        .await
+        .unwrap();
+    storage
+        .settle_history_producer(drained.producer())
+        .await
+        .unwrap();
+    storage
+        .settle_history_publication(drained.into_publication())
+        .await
+        .unwrap();
 }
 
 /// Close more versions than fit one poll. The scheduler has to cross a page

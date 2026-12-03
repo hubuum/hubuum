@@ -42,6 +42,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   the original operation and its actor, initiator and task in the erasable record.
   For task-backed publications, PostgreSQL accepts a retirement review only
   after handoff settlement and enforces the original deadline through hot-row removal.
+  It waits for readers admitted before the handoff to release their ownership.
   Removing the source or erasing the record invalidates prior inventory reviews.
 - Administrators reviewing an exact archive version with `hubuum-admin --control-status`
   can see whether the producer or recovery settled the filesystem handoff, which

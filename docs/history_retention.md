@@ -136,6 +136,10 @@ handoff settlement. The review and the hot-row removal must both precede the
 earliest original task, execution, capture or policy deadline. A later review
 can shorten that window. A legacy handoff without a recorded task deadline
 retains its hot row.
+PostgreSQL records the reader admission revision when a task's handoff settles.
+Each reader admitted through that revision must release its ownership before
+the hot row can be removed. Readers admitted later can use the published catalog
+while retirement proceeds. Readers already active at upgrade must also drain.
 Exact-version control status retains the removing publication, governing policy
 and removal time after erasure. It also reports whether historical authorization
 remains under `source_retirement`. This also identifies the

@@ -9,14 +9,15 @@ struct Record {
     record: serde_json::Value,
 }
 
-/// Exercise the native stage with a genuine worker handoff. Roll back the valid
-/// stage as well, so the existing reader and the restored worker keep their copy.
+/// Exercise native retirement with a genuine worker handoff on either side
+/// of the original reader's confirmed release.
 pub(super) async fn check_worker_retirement_window(
     source: &ArchiveSource,
     admin: &PostgresPool,
     catalog: &HistoryArchiveCatalog,
     run: hubuum_domain::TaskIdentity,
     selection: &HistoryWarmArchiveSelection,
+    waiting_for_reader: bool,
 ) {
     let handoff: HistoryArchiveHandoffRecord = with_connection(admin, async |c| {
         let found = sql_query(
@@ -56,6 +57,13 @@ pub(super) async fn check_worker_retirement_window(
             .bind::<sql_types::Jsonb, _>(value)
         };
         let cutoff = handoff.manifest().movement_resume_cutoff();
+        if waiting_for_reader {
+            c.batch_execute("SAVEPOINT active_reader").await?;
+            let refused = stage(material).execute(c).await.unwrap_err();
+            assert!(refused.to_string().contains("waiting for readers admitted before handoff"), "{refused}");
+            c.batch_execute("ROLLBACK TO SAVEPOINT active_reader").await?;
+            return Ok::<_, PostgresStorageError>(());
+        }
         for (field, invalid) in [
             ("recheck_at", json!(null)),
             ("recheck_at", json!(cutoff + TimeDelta::seconds(1))),
@@ -87,7 +95,7 @@ pub(super) async fn check_worker_retirement_window(
             "clock_timestamp() + interval '1 second'",
         )).get_result::<chrono::DateTime<Utc>>(c).await?;
         assert!(until < cutoff);
-        let mut shortened = material;
+        let mut shortened = material.clone();
         shortened["recheck_at"] = json!(until);
         assert_eq!(stage(shortened).execute(c).await?, 1);
         sql_query("SELECT pg_sleep_until($1)").bind::<sql_types::Timestamptz, _>(until)
@@ -97,6 +105,10 @@ pub(super) async fn check_worker_retirement_window(
         assert!(refused.to_string().contains("requires a new retention or dependency review"), "{refused}");
         c.batch_execute("ROLLBACK TO SAVEPOINT valid_window")
             .await?;
+        assert_eq!(stage(material).execute(c).await?, 1);
+        let removed = sql_query("DELETE FROM public.collections_history WHERE logical_identity #>> '{subject,version}'=$1")
+            .bind::<sql_types::Text, _>(source_id.version().to_string()).execute(c).await?;
+        assert_eq!(removed, 1);
         Ok::<_, PostgresStorageError>(())
     })
     .await
@@ -386,21 +398,7 @@ pub(super) async fn read_after_hot_removal(
             HistoryArchiveQuery::capture(&denied, &subject, None, read()).await,
             Err(ApiError::Forbidden(_))
         ));
-        let HistoryArchiveAdmission::Captured(query) =
-            HistoryArchiveQuery::capture(&allowed, &subject, None, read())
-                .await
-                .unwrap()
-        else {
-            panic!("Small retired source exceeded the archive budget")
-        };
-        let view = HistoryArchiveQuery::execute(*query, &allowed, &subject, None)
-            .await
-            .unwrap()
-            .access(&allowed, &subject, None)
-            .await
-            .unwrap();
-        assert_eq!(view.coverage(), HistoryArchiveCoverageState::Complete);
-        assert_eq!(view.row(), Some(row));
+        assert_archived_row(&allowed, &subject, read(), row).await;
     }
     let before_erasure = archive_inventory(fixture, id).await;
     with_connection(admin, async |c| {
@@ -471,4 +469,27 @@ pub(super) async fn read_after_hot_removal(
         .settle_history_publication(drained.into_publication())
         .await
         .unwrap();
+}
+
+pub(super) async fn assert_archived_row(
+    context: &AppContext,
+    subject: &impl crate::traits::AuthzSubject,
+    request: HistoryArchiveRequest,
+    expected: &HistoryArchiveRow,
+) {
+    let HistoryArchiveAdmission::Captured(query) =
+        HistoryArchiveQuery::capture(context, subject, None, request)
+            .await
+            .unwrap()
+    else {
+        panic!("Small retired source exceeded the archive budget")
+    };
+    let view = HistoryArchiveQuery::execute(*query, context, subject, None)
+        .await
+        .unwrap()
+        .access(context, subject, None)
+        .await
+        .unwrap();
+    assert_eq!(view.coverage(), HistoryArchiveCoverageState::Complete);
+    assert_eq!(view.row(), Some(expected));
 }

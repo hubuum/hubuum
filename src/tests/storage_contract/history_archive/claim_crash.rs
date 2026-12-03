@@ -431,9 +431,11 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
     let root = fixture.root.canonicalize().unwrap();
     let live = archive_source_for_policy(runtime.clone(), &root, Some(&fixture)).await;
     assert_live_completion_rolls_back_and_replays(live, &admin, &fixture).await;
-    let source = archive_source(runtime.clone(), &root).await;
+    movement::assert_native_worker_publishes(&fixture, runtime.clone(), &admin).await;
+    // This final scenario deliberately leaves a displaced producer outstanding.
+    // Its durable ownership must survive the catalog conflict.
+    let source = archive_source(runtime, &root).await;
     assert_catalog_rollback_can_resume(&source, &admin).await;
-    movement::assert_native_worker_publishes(&fixture, runtime, &admin).await;
 }
 
 async fn assert_live_completion_rolls_back_and_replays(
