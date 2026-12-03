@@ -179,6 +179,8 @@ retry backoff.
 
 A due LDAP lookup has one owner across API and worker replicas. A concurrent
 request can receive HTTP 503 with `Retry-After: 1` while that lookup runs.
+The total refresh lookup budget is 55 seconds, including claim acquisition.
+A timeout follows the same backoff and maximum-stale policy as an outage.
 Once an outage exceeds the allowed age, the 503 carries the seconds remaining
 in the shared retry cooldown. Install migration `2026-12-03-000001` and
 upgrade all replicas to use cross-replica coordination.

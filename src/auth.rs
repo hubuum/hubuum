@@ -5,7 +5,7 @@ use hubuum_auth_ldap::{LdapIdentityProvider, LdapScopeConfig, LdapSecretSource};
 use hubuum_domain::{PrincipalId, ResourceRevision};
 use hubuum_secrets::{SecretValue, SecretVersion};
 use hubuum_storage_core::{
-    ExternalIdentityStorage, RUNTIME_AUTHENTICATION_PASSWORD_ENVELOPE_FIELD,
+    ExternalIdentityStorage, LdapRefreshClaim, RUNTIME_AUTHENTICATION_PASSWORD_ENVELOPE_FIELD,
     StorageAuthenticationProvider, StorageAuthenticationProviderKind,
     StorageAuthenticationProviders, StorageExternalPrincipalState, StorageExternalSyncFailure,
     StorageUser,
@@ -19,6 +19,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock, RwLock as StdRwLock};
 
+use tokio::time::{Instant, timeout_at};
 use tracing::{Instrument, field, info_span};
 
 use crate::errors::ApiError;
@@ -973,6 +974,12 @@ async fn refresh_principal_with_registry(
         ApiError::ServiceUnavailable("Authentication configuration is not reconciled".into())
     })?;
     let provider = registry.provider(&state.identity_scope)?;
+    // Start the clock before acquiring the claim. Reserve time to persist a timeout
+    // while this replica still owns the lease, so peers share the outage backoff.
+    let lookup_budget = (LdapRefreshClaim::LEASE - chrono::Duration::seconds(5))
+        .to_std()
+        .expect("LDAP lease exceeds its completion margin");
+    let deadline = Instant::now() + lookup_budget;
     let Some(claim) = storage
         .claim_ldap_refresh(revision, principal, observed)
         .await?
@@ -985,9 +992,7 @@ async fn refresh_principal_with_registry(
         auth.operation = "identity_refresh",
         auth.result = field::Empty
     );
-    let result = provider
-        .backend
-        .refresh(&state)
+    let result = ldap_lookup_before(deadline, provider.backend.refresh(&state))
         .instrument(span.clone())
         .await;
     let (result, error) = match result {
@@ -1022,6 +1027,17 @@ async fn refresh_principal_with_registry(
         }
         Some(error) => Err(provider_error(error)),
     }
+}
+
+async fn ldap_lookup_before(
+    deadline: Instant,
+    lookup: AuthProviderRefreshFuture<'_>,
+) -> Result<AuthenticatedExternalUser, AuthProviderError> {
+    timeout_at(deadline, lookup).await.unwrap_or_else(|_| {
+        Err(AuthProviderError::Unavailable(
+            "LDAP refresh timed out".into(),
+        ))
+    })
 }
 
 // Re-read committed authority after losing a claim or recording an outage. A peer

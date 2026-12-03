@@ -170,6 +170,12 @@ fn refresh_policy() -> RefreshPolicy {
     RefreshPolicy::new(300, 3600).unwrap()
 }
 
+#[tokio::test]
+async fn stalled_ldap_lookup_is_a_temporary_outage() {
+    let result = ldap_lookup_before(Instant::now(), Box::pin(std::future::pending())).await;
+    assert!(matches!(result, Err(AuthProviderError::Unavailable(_))));
+}
+
 #[test]
 fn provider_names_include_local_and_sorted_external_scopes() {
     let registry = AuthProviderRegistry::from_config(AuthProvidersConfig {
