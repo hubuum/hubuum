@@ -894,7 +894,14 @@ impl DeletionControlStorage for PostgresStorage {
         self.runtime()
             .with_control_transaction(async move |connection| {
                 lock_authority(connection, change.previous()).await?;
-                store_control(connection, change.next()).await
+                store_control(connection, change.next()).await?;
+                #[cfg(feature = "integration-test-support")]
+                crate::reach_fault_point(
+                    crate::PostgresFaultPoint::DeletionControlBeforeReceiptCommit,
+                    Some(connection),
+                )
+                .await?;
+                Ok::<_, PostgresStorageError>(())
             })
             .await
             .map_err(StorageError::from)

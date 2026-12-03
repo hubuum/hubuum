@@ -102,6 +102,26 @@ impl SurvivorFixture {
         other.register_destination(&self.destination).await.unwrap();
         assert!(apply(Some(copy), config(&wrong_root)).await.is_err());
 
+        if operator.descriptor().kind() == StorageBackendKind::Postgres {
+            use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+            let lost = PostgresFaultController::failing(
+                PostgresFaultPoint::DeletionControlBeforeReceiptCommit,
+            );
+            assert!(
+                lost.run(apply(Some(copy), original_fs.clone()))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(operator.read_deletion_control().await.unwrap(), protected);
+            assert!(matches!(
+                provider.resolve_owned(&provider_intent).await.unwrap(),
+                OwnedArtifactResolution::Established {
+                    phase: OwnedArtifactPhase::Published(_),
+                    ..
+                }
+            ));
+        }
+
         let first =
             serde_json::to_value(apply(Some(copy), original_fs.clone()).await.unwrap()).unwrap();
         assert_eq!(first["retirement_step"]["verified_surviving_frames"], 1);
