@@ -3,7 +3,10 @@ use hubuum_domain::{
     IdentityScopeName, InteractionAuthority, InteractionBinding, InteractionClientId,
     InteractionId, InteractionProviderId, ResourceRevision,
 };
-use openidconnect::{JsonWebKeyId, PrivateSigningKey, core::CoreRsaPrivateSigningKey};
+use openidconnect::{
+    JsonWebKeyId, PrivateSigningKey,
+    core::{CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey},
+};
 use rstest::rstest;
 use serde_json::json;
 use uuid::Uuid;
@@ -25,7 +28,15 @@ fn metadata() -> Value {
         "response_modes_supported":["query"], "token_endpoint_auth_methods_supported":["client_secret_basic"]})
 }
 fn fixture() -> (OidcAdapter, Discovered, ExternalAuthenticationContext) {
-    let definition = definition();
+    let key = serde_json::to_value(signing_key("current").as_verification_key()).unwrap();
+    fixture_with(definition(), json!({"keys":[key]}), metadata())
+}
+
+fn fixture_with(
+    definition: OidcProviderDefinition,
+    keys: Value,
+    discovery: Value,
+) -> (OidcAdapter, Discovered, ExternalAuthenticationContext) {
     let adapter = OidcAdapter::new(
         definition.clone(),
         SecretValue::new(b"secret".to_vec()).unwrap(),
@@ -33,11 +44,10 @@ fn fixture() -> (OidcAdapter, Discovered, ExternalAuthenticationContext) {
         false,
     )
     .unwrap();
-    let metadata: CoreProviderMetadata = serde_json::from_value(metadata()).unwrap();
-    let key = signing_key("current");
+    let metadata: Metadata = serde_json::from_value(discovery).unwrap();
     let discovered = Discovered {
-        client: CoreClient::from_provider_metadata(
-            metadata.set_jwks(CoreJsonWebKeySet::new(vec![key.as_verification_key()])),
+        client: Client::from_provider_metadata(
+            metadata.set_jwks(serde_json::from_value(keys).unwrap()),
             ClientId::new("hubuum".into()),
             Some(ClientSecret::new("secret".into())),
         ),
@@ -93,7 +103,7 @@ fn response(
     key: &str,
     algorithm: CoreJwsSigningAlgorithm,
     tamper: bool,
-) -> CoreTokenResponse {
+) -> ProviderTokenResponse {
     signed_response(&claims.to_string(), key, algorithm, tamper)
 }
 
@@ -102,7 +112,7 @@ fn signed_response(
     key: &str,
     algorithm: CoreJwsSigningAlgorithm,
     tamper: bool,
-) -> CoreTokenResponse {
+) -> ProviderTokenResponse {
     let header = json!({"alg": algorithm, "kid": key});
     let input = format!(
         "{}.{}",
@@ -645,7 +655,7 @@ fn discovery_uses_defaults_only_for_optional_fields(#[case] field: &str, #[case]
         accepted
     );
     if accepted {
-        serde_json::from_value::<CoreProviderMetadata>(document).unwrap();
+        serde_json::from_value::<Metadata>(document).unwrap();
     }
 }
 
@@ -732,3 +742,5 @@ async fn userinfo_rejects_unsupported_token_types_before_dispatch(#[case] token_
         Err(OidcError::Configuration)
     ));
 }
+
+mod ml_dsa;

@@ -20,6 +20,7 @@ import secrets
 import shutil
 import ssl
 import struct
+import sys
 import subprocess
 import tempfile
 import time
@@ -27,6 +28,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from integration.auth_transport import verify_peer
 
 KEYCLOAK = "quay.io/keycloak/keycloak:26.8.2@sha256:c68e286cacd87b942ac1939a0a1481461109d6acd3a57dc496969a319a76bbf0"
 POSTGRES = "postgres:18.6@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722"
@@ -158,7 +162,7 @@ class Fixture:
         self.last_begin = 0.0
         self.stage = "initialization"
         self.evidence.mkdir(parents=True, exist_ok=True)
-        for name in ("failure.json", "results.json", "images.json"):
+        for name in ("failure.json", "results.json", "images.json", "cryptography.json"):
             (self.evidence / name).unlink(missing_ok=True)
 
     def env(self, name, values):
@@ -264,6 +268,20 @@ class Fixture:
         self.server = self.run("server", "--network", "container:" + self.keycloak,
             "--env-file", server_env, "--mount", f"type=bind,src={mount},dst=/fixture,readonly", self.image)
         self.wait(self.origin + "/healthz")
+        status, _, discovery = self.browser.request(self.issuer + "/.well-known/openid-configuration")
+        assert status == 200, "Provider discovery unavailable"
+        advertised = json.loads(discovery)["id_token_signing_alg_values_supported"]
+        status, _, keys = self.browser.request(self.issuer + "/protocol/openid-connect/certs")
+        assert status == 200, "Provider public keys unavailable"
+        evidence = {
+            "provider_image": KEYCLOAK,
+            "advertised_id_token_algorithms": advertised,
+            "realm_signing_key_algorithms": sorted({key["alg"] for key in json.loads(keys)["keys"]
+                                                   if key.get("use") == "sig" and key.get("alg")}),
+            "openssl_probe_to_server": verify_peer("localhost", self.server_port, cafile=mount / "ca.pem"),
+            "openssl_probe_to_keycloak": verify_peer("localhost", self.provider_port, cafile=mount / "ca.pem"),
+        }
+        (self.evidence / "cryptography.json").write_text(json.dumps(evidence, indent=2) + "\n")
         output = command("docker", "exec", self.server, "hubuum-admin", "--reset-password", "admin")
         self.local_password = output.rsplit("reset to: ", 1)[1].splitlines()[0]
         self.admin = self.api("/api/v1/auth/login", {"name": "admin", "password": self.local_password,
@@ -405,12 +423,18 @@ class Fixture:
 
     def qualify(self):
         definition = {"issuer": self.issuer, "client_id": "hubuum", "client_authentication": "client_secret_basic",
-            "scopes": ["openid", "profile", "email"], "signing_algorithms": ["RS256"], "retain_refresh_tokens": True,
+            "scopes": ["openid", "profile", "email"], "signing_algorithms": ["RS256", "ML-DSA-65"], "retain_refresh_tokens": True,
             "membership": {"mode": "provider_groups", "refresh_interval_seconds": 5, "max_stale_seconds": 15,
                 "claim_source": self.group_source, "claim_pointer": "/groups", "key_mode": "full_path"},
             "admission": {"mode": "provision_without_grants"},
             "credential": {"action": "replace", "value": self.client_secret}}
         self.provider_definition = {"name": "company", "enabled": True, "source": "runtime", "kind": "oidc", "configuration": definition}
+        pq_only = {**self.provider_definition, "configuration": {**definition, "signing_algorithms": ["ML-DSA-65"]}}
+        refusal = self.api("/api/v1/admin/runtime-settings/security-candidates",
+            {"group": "authentication", "expected_revision": 1, "providers": [pq_only]},
+            token=self.admin, expected=(422,))
+        assert refusal["reason"] == "capability_unsupported", "Unexpected PQ-only candidate result"
+        self.passed("stock realm rejects a PQ-only candidate before activation")
         candidate = self.api("/api/v1/admin/runtime-settings/security-candidates",
             {"group": "authentication", "expected_revision": 1, "providers": [self.provider_definition]}, token=self.admin)
         self.provider_id = candidate["providers"][0]["provider_id"]

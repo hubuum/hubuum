@@ -9,6 +9,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- OIDC providers can opt in to ML-DSA-44, ML-DSA-65 and ML-DSA-87 ID-token
+  signatures for login and refresh. Upgrade all replicas and administrator
+  clients before selecting a new algorithm. The qualified stock Keycloak
+  26.8.2 profile continues to use RS256. **Breaking for Rust consumers of the
+  unreleased 0.11 domain SDK:** update exhaustive matches on
+  `OidcSigningAlgorithm` to handle all three new variants.
+
 - `hubuum-server --validate` checks the selected role, required secrets,
   listener configuration and storage readiness, then exits before starting
   workers or serving traffic.

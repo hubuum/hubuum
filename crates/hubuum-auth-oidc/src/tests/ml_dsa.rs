@@ -1,0 +1,109 @@
+use super::*;
+use jose4rs::jwk::{MlDsaJsonWebKey, MlDsaParameterSet, OutputControlLevel};
+
+fn issuer_key(algorithm: &str, id: &str, seed: u8) -> MlDsaJsonWebKey {
+    let parameters = MlDsaParameterSet::from_jose_name(algorithm).unwrap();
+    let mut key = MlDsaJsonWebKey::from_seed(parameters, [seed; 32]).unwrap();
+    key.set_key_id(id);
+    key
+}
+
+fn public(key: &MlDsaJsonWebKey) -> Value {
+    serde_json::from_str(&key.to_json(OutputControlLevel::PublicOnly)).unwrap()
+}
+
+fn provider(
+    allowed: &str,
+    keys: Vec<Value>,
+) -> (OidcAdapter, Discovered, ExternalAuthenticationContext) {
+    let mut config = serde_json::to_value(definition()).unwrap();
+    config["signing_algorithms"] = json!([allowed]);
+    let definition = serde_json::from_value(config).unwrap();
+    let mut document = metadata();
+    document["id_token_signing_alg_values_supported"] =
+        json!(["RS256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]);
+    validate_metadata(&document, &definition).unwrap();
+    fixture_with(definition, json!({"keys":keys}), document)
+}
+
+fn grant(key: &MlDsaJsonWebKey, claims: &Value) -> ProviderTokenResponse {
+    let header = json!({"alg": key.alg().unwrap(), "kid": key.key_id().unwrap()});
+    let input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    let token = format!(
+        "{input}.{}",
+        URL_SAFE_NO_PAD.encode(key.sign(input.as_bytes()).unwrap())
+    );
+    serde_json::from_value(json!({"id_token":token,"access_token":"access","token_type":"Bearer","refresh_token":"replacement"})).unwrap()
+}
+
+#[rstest]
+#[case("ML-DSA-44")]
+#[case("ML-DSA-65")]
+#[case("ML-DSA-87")]
+#[tokio::test]
+async fn accepts_oidc_login(#[case] algorithm: &str) {
+    let key = issuer_key(algorithm, "current", 1);
+    let (adapter, discovered, context) = provider(algorithm, vec![public(&key)]);
+    let mut claims = claims();
+    // First 32 bytes of SHAKE256("access", 64), computed independently.
+    claims["at_hash"] = json!("oDOmyPbvuzcxsliscHcdCNLqHW3FMGhgOwZr2GeRfBQ");
+    adapter
+        .verify(&discovered, grant(&key, &claims), "nonce", &context, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn refresh_accepts_rotated_key() {
+    let old = issuer_key("ML-DSA-65", "old", 3);
+    let new = issuer_key("ML-DSA-65", "next", 4);
+    let (adapter, discovered, context) = provider("ML-DSA-65", vec![public(&old)]);
+    let claims = claims();
+    let credential = adapter
+        .verify(&discovered, grant(&old, &claims), "nonce", &context, None)
+        .await
+        .unwrap()
+        .credentials
+        .unwrap();
+    let (_, rotated, _) = provider("ML-DSA-65", vec![public(&new)]);
+    adapter
+        .verify_refresh(&rotated, grant(&new, &claims), credential, &context)
+        .await
+        .unwrap();
+}
+
+#[rstest]
+#[case::provider_disallows("RS256", "ML-DSA-65", false)]
+#[case::parameter_mismatch("ML-DSA-44", "ML-DSA-65", false)]
+#[case::wrong_key("ML-DSA-65", "ML-DSA-65", true)]
+#[tokio::test]
+async fn rejects_untrusted_signature(
+    #[case] allowed: &str,
+    #[case] signer_alg: &str,
+    #[case] different_key: bool,
+) {
+    let key = issuer_key(signer_alg, "current", 1);
+    let advertised = issuer_key(signer_alg, "current", if different_key { 2 } else { 1 });
+    let (adapter, discovered, context) = provider(allowed, vec![public(&advertised)]);
+    assert!(
+        adapter
+            .verify(&discovered, grant(&key, &claims()), "nonce", &context, None)
+            .await
+            .is_err()
+    );
+}
+
+#[rstest]
+#[case("priv", json!("AA"))]
+#[case("key_ops", json!(["sign"]))]
+#[case("pub", json!("AA"))]
+#[case("alg", json!("ES256"))]
+fn rejects_invalid_public_key(#[case] field: &str, #[case] invalid: Value) {
+    let mut key = public(&issuer_key("ML-DSA-65", "test", 1));
+    key[field] = invalid;
+    assert!(serde_json::from_value::<signing::VerificationKey>(key).is_err());
+}

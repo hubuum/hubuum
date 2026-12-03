@@ -145,6 +145,24 @@ impl ProviderMembership {
 pub enum OidcSigningAlgorithm {
     RS256,
     ES256,
+    #[serde(rename = "ML-DSA-44")]
+    MlDsa44,
+    #[serde(rename = "ML-DSA-65")]
+    MlDsa65,
+    #[serde(rename = "ML-DSA-87")]
+    MlDsa87,
+}
+
+impl OidcSigningAlgorithm {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::RS256 => "RS256",
+            Self::ES256 => "ES256",
+            Self::MlDsa44 => "ML-DSA-44",
+            Self::MlDsa65 => "ML-DSA-65",
+            Self::MlDsa87 => "ML-DSA-87",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,7 +200,7 @@ impl TryFrom<OidcDefinitionInput> for OidcProviderDefinition {
         if value.client_authentication != ProviderClientAuthentication::ClientSecretBasic
             || !value.scopes.iter().any(|scope| scope == "openid")
             || value.signing_algorithms.is_empty()
-            || value.signing_algorithms.len() > 2
+            || value.signing_algorithms.len() > 5
             || value
                 .signing_algorithms
                 .iter()

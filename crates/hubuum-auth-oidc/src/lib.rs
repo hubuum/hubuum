@@ -13,18 +13,12 @@ use hubuum_auth_core::{
     FreshExternalAuthentication, FreshExternalAuthenticationRequest, MembershipClaims,
     VerifiedExternalAuthentication,
 };
-use hubuum_domain::{
-    MembershipClaimSource, OidcProviderDefinition, OidcSigningAlgorithm, ProviderMembership,
-};
+use hubuum_domain::{MembershipClaimSource, OidcProviderDefinition, ProviderMembership};
 use hubuum_secrets::SecretValue;
 use openidconnect::{
-    AccessTokenHash, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet,
-    EndpointNotSet, EndpointSet, HttpRequest, HttpResponse, Nonce, NonceVerifier,
-    OAuth2TokenResponse, PkceCodeVerifier, RedirectUrl, RefreshToken, Scope, TokenResponse,
-    core::{
-        CoreAuthenticationFlow, CoreClient, CoreJsonWebKeySet, CoreJwsSigningAlgorithm,
-        CoreProviderMetadata, CoreTokenResponse,
-    },
+    AccessTokenHash, AuthorizationCode, ClientId, ClientSecret, CsrfToken, HttpRequest,
+    HttpResponse, JsonWebKeySet, Nonce, NonceVerifier, OAuth2TokenResponse, PkceCodeVerifier,
+    RedirectUrl, RefreshToken, Scope, TokenResponse, core::CoreAuthenticationFlow,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,14 +27,9 @@ use url::Url;
 pub use hubuum_auth_core::protocol::ProtocolError as OidcError;
 use hubuum_auth_core::protocol::{CodeState, Transport, profile};
 
-type Client = CoreClient<
-    EndpointSet,
-    EndpointNotSet,
-    EndpointNotSet,
-    EndpointNotSet,
-    EndpointMaybeSet,
-    EndpointMaybeSet,
->;
+mod signing;
+use signing::{Client, Metadata, ProviderTokenResponse, SigningAlgorithm};
+
 /// Selected by trusted server configuration, never from callback parameters.
 pub struct OidcAdapter {
     definition: OidcProviderDefinition,
@@ -118,7 +107,7 @@ impl OidcAdapter {
                 })?;
             }
         }
-        let metadata: CoreProviderMetadata =
+        let metadata: Metadata =
             serde_json::from_value(document.clone()).map_err(|_| OidcError::InvalidResponse)?;
         let keys = self.transport.json(metadata.jwks_uri().as_str()).await?;
         let key_count = keys
@@ -128,7 +117,7 @@ impl OidcAdapter {
         if key_count == 0 || key_count > 32 {
             return Err(OidcError::InvalidResponse);
         }
-        let jwks: CoreJsonWebKeySet =
+        let jwks: JsonWebKeySet<signing::VerificationKey> =
             serde_json::from_value(keys).map_err(|_| OidcError::InvalidResponse)?;
         let optional = |name: &str| {
             document
@@ -137,7 +126,7 @@ impl OidcAdapter {
                 .map(ToOwned::to_owned)
         };
         Ok(Discovered {
-            client: CoreClient::from_provider_metadata(
+            client: Client::from_provider_metadata(
                 metadata.set_jwks(jwks),
                 ClientId::new(self.definition.client_id().to_owned()),
                 Some(ClientSecret::new(
@@ -289,7 +278,7 @@ impl OidcAdapter {
     async fn verify_refresh(
         &self,
         discovered: &Discovered,
-        response: CoreTokenResponse,
+        response: ProviderTokenResponse,
         retained: RetainedCredentials,
         context: &ExternalAuthenticationContext,
     ) -> Result<Authentication, OidcError> {
@@ -309,7 +298,7 @@ impl OidcAdapter {
     async fn verify(
         &self,
         discovered: &Discovered,
-        response: CoreTokenResponse,
+        response: ProviderTokenResponse,
         nonce: &str,
         context: &ExternalAuthenticationContext,
         expected: Option<(&str, Option<DateTime<Utc>>)>,
@@ -323,7 +312,7 @@ impl OidcAdapter {
                 self.definition
                     .signing_algorithms()
                     .iter()
-                    .map(signing_algorithm),
+                    .map(SigningAlgorithm::from),
             )
             .set_issue_time_verifier_fn(move |issued| {
                 if issued > now + chrono::Duration::seconds(60) {
@@ -633,12 +622,6 @@ fn serialize_secret(value: &impl Serialize) -> Result<SecretValue, OidcError> {
     SecretValue::new(serde_json::to_vec(value).map_err(|_| OidcError::InvalidResponse)?)
         .map_err(|_| OidcError::InvalidResponse)
 }
-fn signing_algorithm(value: &OidcSigningAlgorithm) -> CoreJwsSigningAlgorithm {
-    match value {
-        OidcSigningAlgorithm::RS256 => CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
-        OidcSigningAlgorithm::ES256 => CoreJwsSigningAlgorithm::EcdsaP256Sha256,
-    }
-}
 fn endpoint(value: &str) -> Result<(), OidcError> {
     let url = Url::parse(value).map_err(|_| OidcError::Configuration)?;
     if value.len() > 2048
@@ -723,10 +706,7 @@ fn validate_metadata(value: &Value, definition: &OidcProviderDefinition) -> Resu
         .and_then(Value::as_array)
         .ok_or(OidcError::Configuration)?;
     if !definition.signing_algorithms().iter().any(|algorithm| {
-        let name = match algorithm {
-            OidcSigningAlgorithm::RS256 => "RS256",
-            OidcSigningAlgorithm::ES256 => "ES256",
-        };
+        let name = algorithm.as_str();
         advertised.iter().any(|value| value.as_str() == Some(name))
     }) {
         return Err(OidcError::Configuration);
@@ -780,8 +760,8 @@ impl GrantResponse {
 
     fn decode(
         self,
-        response: Result<CoreTokenResponse, TokenError>,
-    ) -> Result<CoreTokenResponse, OidcError> {
+        response: Result<ProviderTokenResponse, TokenError>,
+    ) -> Result<ProviderTokenResponse, OidcError> {
         match self.envelope.get() {
             Some(Ok(())) => response.map_err(|error| match error {
                 openidconnect::RequestTokenError::Parse(..) => OidcError::InvalidResponse,
