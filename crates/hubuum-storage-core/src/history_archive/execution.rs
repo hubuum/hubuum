@@ -360,6 +360,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn retirement_worker_can_verify_publication_without_the_recovery_isolation_identity() {
+        let fixture = retirement_fixture();
+        let mut stored = serde_json::to_value(&fixture.handoff).unwrap();
+        stored.as_object_mut().unwrap().remove("isolation").unwrap();
+        assert!(
+            serde_json::from_value::<crate::HistoryArchiveHandoffRecord>(stored.clone()).is_err()
+        );
+        let publication: crate::HistoryArchiveSettledPublication =
+            serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&publication).unwrap(), stored);
+        let row = fixture.capture.hot().unwrap();
+        let projected = crate::HistoryArchiveRetiredSource::from_publication(
+            row,
+            &publication,
+            &fixture.readback,
+            &fixture.catalog,
+            &fixture.selection,
+        )
+        .unwrap();
+        let original = crate::HistoryArchiveRetiredSource::from_primary(
+            row,
+            &fixture.handoff,
+            &fixture.readback,
+            &fixture.catalog,
+            &fixture.selection,
+        )
+        .unwrap();
+        assert!(projected == original);
+    }
+
     #[rstest::rstest]
     #[case::original(0, true)]
     #[case::missing_parent(1, false)]
@@ -645,7 +676,40 @@ mod tests {
         selection: crate::HistoryWarmArchiveSelection,
     }
 
+    impl RetirementFixture {
+        fn worker_handoff(&self) -> serde_json::Value {
+            use crate::{HistoryExpiryOrigin, HistoryWarmArchiveTask};
+            use serde_json::json;
+
+            let captured = self.capture.captured_at();
+            let cutoff = captured + chrono::Duration::minutes(1);
+            let task = HistoryWarmArchiveTask::new(
+                &self.selection,
+                HistoryExpiryOrigin::Manual {
+                    principal: self.capture.principal(),
+                },
+            )
+            .unwrap();
+            let mut assignment = task.queue_payload().unwrap();
+            assignment["selected_at"] = json!(captured - chrono::Duration::seconds(2));
+            assignment["location"] = json!(self.handoff.manifest().location());
+            let mut record = json!(self.handoff);
+            let manifest = &mut record["manifest"];
+            manifest["execution"]["deadline"] = json!(cutoff);
+            manifest["available_until"] = json!(cutoff);
+            manifest["movement"] = json!({
+                "task": 1, "run": Uuid::new_v4(), "assignment": assignment,
+                "task_deadline": cutoff + chrono::Duration::minutes(1)
+            });
+            record
+        }
+    }
+
     fn retirement_fixture() -> RetirementFixture {
+        retirement_fixture_at(chrono::Duration::zero())
+    }
+
+    fn retirement_fixture_at(review_delay: chrono::Duration) -> RetirementFixture {
         use crate::artifacts::{
             ArtifactIdentity, ArtifactLimits, ArtifactPublicationReceipt, DestinationId,
             ManifestBuilder,
@@ -707,7 +771,7 @@ mod tests {
             applied.next().clone(),
             permit.application().fence().incarnation(),
             base.fence().deletion_revision(),
-            capture.captured_at(),
+            capture.captured_at() + review_delay,
         )
         .unwrap();
         let candidate = HistoryExpiryCandidate::from_evidence(
@@ -729,6 +793,10 @@ mod tests {
             capture.captured_at(),
         )
         .unwrap();
+        let publication_response = [23_u8; 32];
+        let manifest = manifest
+            .with_live_publication_commitment(Sha256::digest(publication_response).into())
+            .unwrap();
         let response = [8_u8; 32];
         let commitment: [u8; 32] = Sha256::digest(response).into();
         let intent = serde_json::to_vec(&json!({"protocol":2, "identity":location,
@@ -740,9 +808,13 @@ mod tests {
         builder.push(bytes).unwrap();
         let mut stream = builder.finish().unwrap().verifier();
         stream.push(bytes).unwrap();
-        let readback =
-            ArtifactPublicationReceipt::from_provider(intent, response, stream.finish().unwrap())
-                .unwrap();
+        let readback = ArtifactPublicationReceipt::from_provider_with_completion(
+            intent,
+            response,
+            stream.finish().unwrap(),
+            publication_response,
+        )
+        .unwrap();
         let descriptor =
             HistoryArchiveDescriptor::new(row, vec![], 1, readback.reference().clone()).unwrap();
         let catalog = HistoryArchiveCatalog::empty(row.identity().resource());
@@ -816,6 +888,68 @@ mod tests {
                 crate::StorageErrorKind::Conflict
             );
         }
+    }
+
+    #[rstest::rstest]
+    #[case::before_cutoff(0, true, true)]
+    #[case::before_settlement(-1, true, false)]
+    #[case::at_cutoff(60, true, false)]
+    #[case::after_cutoff(61, true, false)]
+    #[case::legacy_without_task_deadline(0, false, false)]
+    fn retirement_cannot_outlive_the_original_worker_capture(
+        #[case] review_seconds: i64,
+        #[case] has_task_deadline: bool,
+        #[case] eligible: bool,
+    ) {
+        use crate::{HistoryArchiveHandoffRecord, HistoryArchiveRetiredSource};
+        use serde_json::json;
+        let fixture = retirement_fixture_at(chrono::Duration::seconds(review_seconds));
+        let captured = fixture.capture.captured_at();
+        let cutoff = captured + chrono::Duration::minutes(1);
+        let mut record = fixture.worker_handoff();
+        if !has_task_deadline {
+            record["manifest"]["movement"]
+                .as_object_mut()
+                .unwrap()
+                .remove("task_deadline");
+        }
+        let handoff: HistoryArchiveHandoffRecord = serde_json::from_value(record).unwrap();
+        let result = HistoryArchiveRetiredSource::from_primary(
+            fixture.capture.hot().unwrap(),
+            &handoff,
+            &fixture.readback,
+            &fixture.catalog,
+            &fixture.selection,
+        );
+        if eligible {
+            assert_eq!(json!(result.unwrap())["recheck_at"], json!(cutoff));
+        } else {
+            assert_eq!(
+                result.err().expect("expired handoff").kind(),
+                crate::StorageErrorKind::Conflict
+            );
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::missing_commitment(None)]
+    #[case::different_provider(Some([77; 32]))]
+    fn worker_retirement_requires_the_original_publication_response(
+        #[case] commitment: Option<[u8; 32]>,
+    ) {
+        use crate::{HistoryArchiveHandoffRecord, HistoryArchiveRetiredSource};
+        let fixture = retirement_fixture();
+        let mut record = fixture.worker_handoff();
+        record["manifest"]["live_publication_commitment"] = serde_json::json!(commitment);
+        let handoff: HistoryArchiveHandoffRecord = serde_json::from_value(record).unwrap();
+        let result = HistoryArchiveRetiredSource::from_primary(
+            fixture.capture.hot().unwrap(),
+            &handoff,
+            &fixture.readback,
+            &fixture.catalog,
+            &fixture.selection,
+        );
+        assert!(matches!(result, Err(error) if error.kind() == crate::StorageErrorKind::Conflict));
     }
 
     #[rstest::rstest]

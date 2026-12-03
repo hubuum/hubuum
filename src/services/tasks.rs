@@ -8,8 +8,8 @@ pub(crate) use submission::{
 use crate::models::task::task_kind_from_db;
 use hubuum_domain::{GroupId, PrincipalId};
 use hubuum_storage_core::{
-    HistoryArchiveExecutionPermit, HistoryArchiveStorage, HistoryArchiveTaskReview,
-    StorageTaskClaimRequest,
+    HistoryArchiveExecutionPermit, HistoryArchiveRetrievalAttempt, HistoryArchiveStorage,
+    HistoryArchiveTaskReview, StorageTaskClaimRequest,
 };
 use hubuum_task_core::IdempotencyKey;
 use std::ops::Deref;
@@ -407,7 +407,13 @@ async fn submit_task(
     backend: &impl StorageContext,
     submission: TaskSubmission,
     archive: Option<(HistoryArchiveTaskReview, &HistoryArchiveExecutionPermit)>,
-) -> Result<StorageTaskSubmissionOutcome, ApiError> {
+) -> Result<
+    (
+        StorageTaskSubmissionOutcome,
+        Vec<HistoryArchiveRetrievalAttempt>,
+    ),
+    ApiError,
+> {
     let approval_actor = submission
         .approval
         .as_ref()
@@ -438,12 +444,14 @@ async fn submit_task(
     async move {
         let storage = storage_handle(backend);
         let result = match archive {
-            Some((review, permit)) => {
-                storage
-                    .admit_history_archive_task(review.into_admission(request)?, permit)
-                    .await
-            }
-            None => storage.create_task(request).await,
+            Some((review, permit)) => storage
+                .admit_history_archive_task(review.into_admission(request)?, permit)
+                .await
+                .map(|outcome| outcome.into_parts()),
+            None => storage
+                .create_task(request)
+                .await
+                .map(|task| (task, Vec::new())),
         }
         .map_err(ApiError::from);
         if let Some(actor_id) = approval_actor {

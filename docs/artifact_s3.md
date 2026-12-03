@@ -193,6 +193,10 @@ temporary-copy expiry. A two-minute lease fences late replies from a previous
 worker. Pending or unavailable versions become eligible for another check in
 fifteen minutes. Each physical attempt allows up to 672 claims, including
 abandoned claims. A temporary copy becomes due at its provider deadline.
+A standard worker with a registered observation provider checks at most one
+due block for that destination per pass before trying the ordinary queue.
+Another destination cannot spend the block's polling budget. Production AWS
+retrieval remains disabled.
 
 The candidate adapter consumes the first dispatch grant and compares its
 publication, ordinal, exact provider version, byte charge and ticket with the
@@ -247,6 +251,26 @@ server outcome for a case to pass.
 | Cancellation and authorization | Cancel one waiting consumer, then revoke another consumer while a block is becoming ready. Recheck access at publication and download. Account for a physical retrieval that finishes after its last consumer leaves. |
 | Corruption, locks and erasure | Substitute bytes from the newer version, hold an exact version, and race erasure with a late provider completion in separate runs. Corruption prevents complete coverage. A locked managed version retains a blocker. A late completion cannot republish an erased version. |
 | Directly readable or unsupported destination | An immediately readable warm segment proceeds through its normal path. A generic S3 endpoint or an unverified storage-class configuration cannot advertise the AWS cold profile. |
+
+The Unix reconnect test submits an exact-version query over HTTP, logs out, stops
+the listener, and replaces the worker while the provider is restoring the source.
+A fresh login on a new listener discovers the original task and downloads the
+verified response. The ordinary suite runs the immediate reconnect case.
+
+Run the elapsed-time case on a dedicated split-role PostgreSQL fixture:
+
+```bash
+source .env
+case_name=tests::storage_contract::history_archive::task::review::reconnect::next_day_login_downloads_the_original_delayed_result
+./run_tests.sh "$case_name" -- --exact --ignored --nocapture
+```
+
+This case waits until 25 hours after publication and again until the original
+48-hour expiry. It also works with synchronized clocks on the test executable
+and its disposable PostgreSQL server. At each printed deadline, advance both
+fixture wall clocks past that timestamp. Leave the host clock and process
+timeout clocks running normally. The test checks PostgreSQL and application
+time before each fresh login. At expiry the output URL must return HTTP 404.
 
 ### Live AWS evidence
 

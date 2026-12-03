@@ -17,3 +17,29 @@ pub mod s3;
 pub use filesystem::{FilesystemArtifactStore, FilesystemError};
 pub use hubuum_storage_core::artifacts::*;
 pub use producer::stage_producer;
+
+use hubuum_storage_core::{
+    HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalObservation,
+    HistoryArchiveRetrievalPlan, HistoryArchiveRetrievalPoll,
+};
+
+/// Resolve immutable bindings before admission. Only a committed physical grant
+/// permits dispatch. Later workers use read-only observation.
+#[async_trait::async_trait]
+pub trait ArchiveRetrievalProvider: Send + Sync {
+    async fn plan(
+        &self,
+        reference: &ArtifactReference,
+    ) -> ArtifactResult<HistoryArchiveRetrievalPlan>;
+    /// Reopen the publication once, and issue each granted restore once. Individual
+    /// ambiguous outcomes are reconciled from their durable tickets.
+    async fn dispatch(
+        &self,
+        reference: &ArtifactReference,
+        attempts: Vec<HistoryArchiveRetrievalAttempt>,
+    ) -> ArtifactResult<()>;
+    async fn observe(
+        &self,
+        poll: &HistoryArchiveRetrievalPoll,
+    ) -> ArtifactResult<HistoryArchiveRetrievalObservation>;
+}

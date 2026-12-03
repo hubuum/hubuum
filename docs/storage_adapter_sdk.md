@@ -323,6 +323,14 @@ version. Return the original compatible task on a retry. Its immutable attempt
 and initiator must survive coalescing. A worker may claim the task only when its
 registered filesystem destination matches the stored assignment.
 
+**Breaking warm archive retirement capability.** Implement
+`HistoryArchiveStorage::review_warm_archive_retirement` and
+`retire_warm_archive_source`. Return the settled publication only to the
+leased task after readers admitted through its handoff have drained. Bind the
+filesystem readback to the original publication. Recheck the current authority
+and catalog, then commit the exact removal, its receipt and historical read
+authorization together.
+
 Implement `discover_history_warm_archive_tasks` to advance one finite scan
 per destination across worker restarts. Limit the native page before filtering,
 restart after the captured upper position, and recheck eligibility on admission.
@@ -340,6 +348,9 @@ Before retiring a verified source, load the settled handoff and use
 digest. Run `FilesystemArtifactStore::verify_retained_publication` outside the
 database transaction. Pass that receipt to `HistoryArchiveRetiredSource::from_primary`
 along with the locked source, handoff, current catalog and policy selection.
+For task-backed publications, the receipt must also answer the filesystem
+challenge committed by the original publisher. An older task handoff without
+that commitment retains its hot source.
 Preserve the earlier of the original and current policy recheck times.
 
 **Breaking shared admission capability:** implement
@@ -1304,7 +1315,8 @@ Preserve each physical attempt and its byte charge even after the last consumer
 leaves. A later eligible capture can join the outstanding attempt.
 
 `HistoryArchiveStorage::claim_history_archive_retrieval_poll` leases one due
-physical attempt to a currently admitted archive worker, including after the
+physical attempt for the supplied immutable destination to a currently admitted
+archive worker, including after the
 submitting session or the last consumer has gone. Order by due time and attempt
 UUID, skip leased work, and check the current application and deletion fence.
 Each claim has a fresh private nonce, a two-minute lease and a lifetime budget
@@ -1347,6 +1359,14 @@ receipt or task even if the catalog generation has since advanced. A staging
 capacity rejection rolls back the new task, receipt and key. Commit bounded
 reclamation of up to 16 expired, unclaimed captures so retries can make
 progress. Preserve shared physical retrieval reservations.
+
+The optional retrieval plan covers every block of one immutable publication.
+For a new task, bind the plan to the saved capture and reserve its blocks in
+the task admission transaction. Roll back the task, key, pin and new
+reservations together if any block conflicts or exceeds capacity. Return the
+task outcome and only newly created physical dispatch grants in
+`HistoryArchiveTaskOutcome`. A second subscriber can join existing attempts.
+A replay of the same task returns zero grants.
 
 `HistoryArchiveStorage::history_archive_task_result` looks up a published result
 by stable task and submitting principal under a registered archive reader.

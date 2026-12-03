@@ -453,8 +453,8 @@ impl MemoryState {
             .tasks
             .get_mut(&id.id())
             .ok_or_else(invalid_task_lease)?;
-        if let Some(started) = task.archive_wait_started_at.take() {
-            self.archive_waits.remove(&(started, id));
+        if let Some((queue, started)) = task.archive_wait.take() {
+            self.archive_waits.remove(queue, started, id);
         }
         task.status = status;
         if status == StorageTaskStatus::Cancelled {

@@ -9,8 +9,8 @@ use diesel::prelude::*;
 use diesel::sql_types::{Nullable, Timestamp};
 use diesel_async::RunQueryDsl;
 use hubuum_storage_core::{
-    HistoryExpiryTaskCheckpoint, HistoryExpiryTaskRequest, StorageExecutionPermit,
-    StorageIdentityEvidence, StorageTaskEventInput,
+    HistoryExpiryTaskCheckpoint, HistoryExpiryTaskRequest, HistoryWarmArchiveTask,
+    StorageExecutionPermit, StorageIdentityEvidence, StorageRecordIdentity, StorageTaskEventInput,
 };
 use uuid::Uuid;
 
@@ -158,12 +158,57 @@ pub(super) async fn validated_task_checkpoint(
 ) -> Result<Option<hubuum_storage_core::StorageTaskCheckpoint>, PostgresStorageError> {
     let stored = row.clone().into_storage()?;
     let evidence = task_evidence(connection, row.id).await?;
-    if hubuum_storage_core::HistoryWarmArchiveTask::from_task(&stored, &evidence)?.is_some() {
+    if HistoryWarmArchiveTask::from_task(&stored, &evidence)?.is_some() {
         return Ok(stored.checkpoint().cloned());
     }
     Ok(Some(
         HistoryExpiryTaskCheckpoint::from_task(&stored, &evidence)?.encode()?,
     ))
+}
+
+async fn warm_source_retired(
+    connection: &mut crate::PostgresConnection,
+    id: i32,
+    lease: Uuid,
+) -> Result<bool, PostgresStorageError> {
+    use diesel::sql_types::{Bool, Integer, Uuid as SqlUuid};
+    Ok(diesel::select(
+        sql::<Bool>("public.hubuum_history_warm_source_retired(")
+            .bind::<Integer, _>(id)
+            .sql(",")
+            .bind::<SqlUuid, _>(lease)
+            .sql(")"),
+    )
+    .get_result(connection)
+    .await?)
+}
+
+pub(super) async fn completed_removal_count(
+    connection: &mut crate::PostgresConnection,
+    row: &super::task_rows::TaskRow,
+    lease: Uuid,
+) -> Result<i32, PostgresStorageError> {
+    let stored = row.clone().into_storage()?;
+    let evidence = task_evidence(connection, row.id).await?;
+    if let Some(work) = HistoryWarmArchiveTask::from_task(&stored, &evidence)? {
+        if stored.checkpoint() != Some(&work.publication_checkpoint()?)
+            || !warm_source_retired(connection, row.id, lease).await?
+        {
+            return Err(PostgresStorageError::conflict(
+                "Warm archive task lacks its exact source removal receipt",
+            ));
+        }
+        return Ok(1);
+    }
+    let checkpoint = HistoryExpiryTaskCheckpoint::from_task(&stored, &evidence)?;
+    checkpoint
+        .validate_completion(&crate::backend::capture_history_lifecycle_on(connection).await?)?;
+    if !checkpoint.finished() {
+        return Err(PostgresStorageError::invalid_input(
+            "History expiry task cannot complete while its admitted batch remains pending",
+        ));
+    }
+    Ok(checkpoint.removed_count() as i32)
 }
 
 /// Recovery can settle the file while an older queue image still has no
@@ -172,19 +217,21 @@ pub(super) async fn claim_continuation(
     connection: &mut crate::PostgresConnection,
     row: super::task_rows::TaskRow,
     lease_token: Uuid,
-) -> Result<super::task_rows::TaskRow, PostgresStorageError> {
+) -> Result<(super::task_rows::TaskRow, Option<StorageRecordIdentity>), PostgresStorageError> {
     use crate::schema::tasks::dsl as tasks;
     use diesel::sql_types::{Integer, Timestamptz, Uuid as SqlUuid};
-    use hubuum_storage_core::HistoryWarmArchiveTask;
 
     let stored = row.clone().into_storage()?;
     let evidence = task_evidence(connection, row.id).await?;
     let Some(work) = HistoryWarmArchiveTask::from_task(&stored, &evidence)? else {
         HistoryExpiryTaskCheckpoint::from_task(&stored, &evidence)?.encode()?;
-        return Ok(row);
+        return Ok((row, None));
     };
     if stored.checkpoint().is_some() {
-        return Ok(row);
+        let retired = warm_source_retired(connection, row.id, lease_token)
+            .await?
+            .then_some(work.sample().target());
+        return Ok((row, retired));
     }
     let cutoff = diesel::select(
         sql::<Nullable<Timestamptz>>("public.hubuum_history_warm_claim_deadline(")
@@ -196,10 +243,10 @@ pub(super) async fn claim_continuation(
     .get_result::<Option<chrono::DateTime<chrono::Utc>>>(connection)
     .await?;
     let Some(cutoff) = cutoff else {
-        return Ok(row);
+        return Ok((row, None));
     };
     let cutoff = cutoff.naive_utc();
-    Ok(diesel::update(tasks::tasks.find(row.id))
+    let row = diesel::update(tasks::tasks.find(row.id))
         .set((
             tasks::task_checkpoint.eq(work.publication_checkpoint()?.encoded()),
             tasks::execution_deadline_at.eq(row
@@ -208,7 +255,11 @@ pub(super) async fn claim_continuation(
         ))
         .returning(super::task_rows::TaskRow::as_returning())
         .get_result(connection)
-        .await?)
+        .await?;
+    let retired = warm_source_retired(connection, row.id, lease_token)
+        .await?
+        .then_some(work.sample().target());
+    Ok((row, retired))
 }
 
 async fn task_evidence(

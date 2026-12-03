@@ -122,6 +122,29 @@ deadline can confirm the publication but grants no further execution time.
 A resumed worker with the original checkpoint skips file creation. Expiry and retained
 batch recovery continue to use their original version 1 and 2 payloads.
 
+After the earlier readers drain, the leased worker opens the original file at
+the assigned destination, verifies its contents and checks the filesystem
+issuer's response against the handoff. It then rechecks the policy, catalog,
+dependencies and exact hot row in the removal transaction. A failed readback
+leaves the hot row available for a later attempt.
+
+When PostgreSQL has already confirmed physical removal, each new worker lease
+checks the receipt for the assigned version. The original publication checkpoint
+allows another worker to reclaim the task if the current worker stops. Completion
+rechecks the task, policy, version, removal receipt and absence of the hot row
+before recording one success.
+
+During the coordinated offline upgrade, stop API, worker and recovery processes
+and back up PostgreSQL and its matching recovery state. Apply the source
+retirement migration and reconcile runtime grants before starting matching
+binaries. Existing warm waits take their initial wait time from the last task
+update. Roll forward after a confirmed removal.
+
+A worker with the assigned filesystem revisits the oldest movement that has
+waited at least 30 seconds. It wakes at most one movement per poll. The wait
+retains the original execution deadline and capacity reservation. Signing out or
+updating task metadata preserves the time at which the wait began.
+
 After a verified source retirement, collection archive reads use the original
 collection ID, name, and validity interval to authorize the historical version.
 PostgreSQL keeps the original operation, actor kind and ID, initiating user ID,
@@ -131,6 +154,15 @@ PostgreSQL confirms the removal only when the same transaction stages that
 projection and deletes the matching closed hot row. It pins the deletion authority,
 application incarnation, policy revision and catalog generation through commit.
 A changed dependency or elapsed retention deadline requires a fresh selection.
+For a task-backed handoff, PostgreSQL requires a retirement review at or after
+handoff settlement. The review and the hot-row removal must both precede the
+earliest original task, execution, capture or policy deadline. A later review
+can shorten that window. A legacy handoff without a recorded task deadline
+retains its hot row.
+PostgreSQL records the reader admission revision when a task's handoff settles.
+Each reader admitted through that revision must release its ownership before
+the hot row can be removed. Readers admitted later can use the published catalog
+while retirement proceeds. Readers already active at upgrade must also drain.
 Exact-version control status retains the removing publication, governing policy
 and removal time after erasure. It also reports whether historical authorization
 remains under `source_retirement`. This also identifies the

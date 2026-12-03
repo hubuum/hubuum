@@ -261,7 +261,7 @@ impl HistoryArchiveHandoffSettlement {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum HandoffOrigin {
     Recovery(ApplicationFence),
@@ -270,8 +270,18 @@ enum HandoffOrigin {
 
 /// Durable handoff evidence after release of the original producer and capture pin.
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "StoredHandoff")]
 pub struct HistoryArchiveHandoffRecord {
+    #[serde(flatten)]
+    publication: HistoryArchiveSettledPublication,
+    isolation: RuntimeIsolationDomain,
+}
+
+// The persisted object has one flat origin discriminator. Decode it in one
+// pass so unknown fields remain errors for both the full and worker projections.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredHandoff {
     manifest: HistoryArchivePublicationManifest,
     intent_digest: [u8; 32],
     verified_digest: [u8; 32],
@@ -279,6 +289,36 @@ pub struct HistoryArchiveHandoffRecord {
     #[serde(flatten)]
     origin: HandoffOrigin,
     isolation: RuntimeIsolationDomain,
+    reconciled_at: DateTime<Utc>,
+}
+
+impl From<StoredHandoff> for HistoryArchiveHandoffRecord {
+    fn from(stored: StoredHandoff) -> Self {
+        Self {
+            isolation: stored.isolation,
+            publication: HistoryArchiveSettledPublication {
+                manifest: stored.manifest,
+                intent_digest: stored.intent_digest,
+                verified_digest: stored.verified_digest,
+                generation: stored.generation,
+                origin: stored.origin,
+                reconciled_at: stored.reconciled_at,
+            },
+        }
+    }
+}
+
+/// Immutable publication evidence accessible to its assigned retirement worker.
+/// The offline isolation identity remains in the recovery record.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryArchiveSettledPublication {
+    manifest: HistoryArchivePublicationManifest,
+    intent_digest: [u8; 32],
+    verified_digest: [u8; 32],
+    generation: HistoryArchiveCatalogGeneration,
+    #[serde(flatten)]
+    origin: HandoffOrigin,
     reconciled_at: DateTime<Utc>,
 }
 
@@ -325,7 +365,11 @@ enum HandoffSettlementPath {
     Recovery,
 }
 
-impl HistoryArchiveHandoffRecord {
+impl HistoryArchiveSettledPublication {
+    pub(super) const fn settled_at(&self) -> DateTime<Utc> {
+        self.reconciled_at
+    }
+
     pub const fn manifest(&self) -> &HistoryArchivePublicationManifest {
         &self.manifest
     }
@@ -378,6 +422,9 @@ impl HistoryArchiveHandoffRecord {
                 "Retirement requires readback of the original published archive",
             ));
         }
+        if self.manifest.movement_task().is_some() {
+            self.manifest.publication_response(evidence)?;
+        }
         Ok(receipt)
     }
 
@@ -409,6 +456,32 @@ impl HistoryArchiveHandoffRecord {
             }),
         })
     }
+}
+
+impl HistoryArchiveHandoffRecord {
+    pub const fn publication(&self) -> &HistoryArchiveSettledPublication {
+        &self.publication
+    }
+
+    pub const fn manifest(&self) -> &HistoryArchivePublicationManifest {
+        self.publication.manifest()
+    }
+
+    pub fn retained_artifact(&self) -> Result<(ArtifactReference, [u8; 32]), StorageError> {
+        self.publication.retained_artifact()
+    }
+
+    pub fn source_receipt(&self) -> Result<HistoryArchiveSourceReceipt, StorageError> {
+        self.publication.source_receipt()
+    }
+
+    pub(super) fn audit(
+        &self,
+        target: StorageRecordIdentity,
+        current: Option<&ArtifactReference>,
+    ) -> Result<HistoryArchiveHandoffAudit, StorageError> {
+        self.publication.audit(target, current)
+    }
 
     pub fn from_settlement(
         settlement: &HistoryArchiveHandoffSettlement,
@@ -417,13 +490,15 @@ impl HistoryArchiveHandoffRecord {
         let handoff = settlement.handoff();
         let attempt = handoff.attempt();
         Self {
-            manifest: attempt.manifest().clone(),
-            intent_digest: Sha256::digest(attempt.encoded_intent()).into(),
-            verified_digest: *handoff.reference().manifest_digest(),
-            generation: handoff.committed_generation(),
-            origin: HandoffOrigin::Recovery(attempt.request().fence()),
+            publication: HistoryArchiveSettledPublication {
+                manifest: attempt.manifest().clone(),
+                intent_digest: Sha256::digest(attempt.encoded_intent()).into(),
+                verified_digest: *handoff.reference().manifest_digest(),
+                generation: handoff.committed_generation(),
+                origin: HandoffOrigin::Recovery(attempt.request().fence()),
+                reconciled_at: now,
+            },
             isolation: attempt.request().isolation().clone(),
-            reconciled_at: now,
         }
     }
 
@@ -435,23 +510,32 @@ impl HistoryArchiveHandoffRecord {
     ) -> Self {
         let request = completion.request();
         Self {
-            manifest: request.manifest().clone(),
-            intent_digest: *request.intent().digest(),
-            verified_digest: *completion.descriptor().location().manifest_digest(),
-            generation,
-            origin: HandoffOrigin::LiveProducer(completion.permit().producer().id()),
+            publication: HistoryArchiveSettledPublication {
+                manifest: request.manifest().clone(),
+                intent_digest: *request.intent().digest(),
+                verified_digest: *completion.descriptor().location().manifest_digest(),
+                generation,
+                origin: HandoffOrigin::LiveProducer(completion.permit().producer().id()),
+                reconciled_at: now,
+            },
             isolation,
-            reconciled_at: now,
         }
     }
 
     pub fn confirm_live(&self, completion: &HistoryArchiveLiveHandoff) -> Result<(), StorageError> {
         let request = completion.request();
-        if !matches!(self.origin, HandoffOrigin::LiveProducer(id) if id == completion.permit().producer().id())
-            || self.manifest != *request.manifest()
-            || self.intent_digest != *request.intent().digest()
-            || self.verified_digest != *completion.descriptor().location().manifest_digest()
-            || self.manifest.generation().value().checked_add(1) != Some(self.generation.value())
+        if !matches!(self.publication.origin, HandoffOrigin::LiveProducer(id) if id == completion.permit().producer().id())
+            || self.publication.manifest != *request.manifest()
+            || self.publication.intent_digest != *request.intent().digest()
+            || self.publication.verified_digest
+                != *completion.descriptor().location().manifest_digest()
+            || self
+                .publication
+                .manifest
+                .generation()
+                .value()
+                .checked_add(1)
+                != Some(self.publication.generation.value())
         {
             return Err(StorageError::conflict(
                 "Completed handoff differs from the original producer",
@@ -463,10 +547,10 @@ impl HistoryArchiveHandoffRecord {
     /// A retry under the same offline isolation may read the original completion
     /// after a recovery-fence rotation. It issues no new physical work.
     pub fn confirm(&self, request: &HistoryArchiveCleanupRequest) -> Result<(), StorageError> {
-        let original = self.manifest.original_history().incarnation();
-        if self.settlement_path().is_none()
-            || !self.coherent()
-            || self.manifest.publication_id() != request.publication()
+        let original = self.publication.manifest.original_history().incarnation();
+        if self.publication.settlement_path().is_none()
+            || !self.publication.coherent()
+            || self.publication.manifest.publication_id() != request.publication()
             || request.fence().incarnation() == original
             || !self.isolation.same_lock(request.isolation())
         {

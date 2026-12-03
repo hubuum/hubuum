@@ -241,6 +241,7 @@ pub(super) struct ReviewedArchiveSource {
 pub struct HistoryArchiveTaskReview {
     request: HistoryArchiveCaptureRequest,
     source: ReviewedArchiveSource,
+    retrieval: Option<HistoryArchiveRetrievalPlan>,
 }
 
 impl HistoryArchiveTaskReview {
@@ -260,6 +261,7 @@ impl HistoryArchiveTaskReview {
         }
         Ok(Self {
             request,
+            retrieval: None,
             source: ReviewedArchiveSource {
                 authorization,
                 execution: permit.binding(),
@@ -271,12 +273,18 @@ impl HistoryArchiveTaskReview {
         self.source.authorization.as_ref()
     }
 
+    pub fn with_retrieval(mut self, plan: HistoryArchiveRetrievalPlan) -> Self {
+        self.retrieval = Some(plan);
+        self
+    }
+
     /// Admit only the selection and historical facts checked by the caller.
     pub fn into_admission(
         self,
         submission: StorageTaskCreateRequest,
     ) -> Result<HistoryArchiveTaskAdmission, StorageError> {
         let mut admission = HistoryArchiveTaskAdmission::new(submission, self.request)?;
+        admission.retrieval = self.retrieval;
         admission.capture.reviewed_source = Some((admission.collection, self.source));
         Ok(admission)
     }
@@ -287,6 +295,7 @@ pub struct HistoryArchiveTaskAdmission {
     collection: CollectionId,
     submission: StorageTaskCreateRequest,
     capture: HistoryArchiveCaptureRequest,
+    retrieval: Option<HistoryArchiveRetrievalPlan>,
 }
 
 impl HistoryArchiveTaskAdmission {
@@ -321,6 +330,7 @@ impl HistoryArchiveTaskAdmission {
             submission,
             capture: capture.for_retained_read(),
             collection: query.collection(),
+            retrieval: None,
         })
     }
 
@@ -329,7 +339,14 @@ impl HistoryArchiveTaskAdmission {
     pub fn into_parts(
         self,
         permit: &HistoryArchiveExecutionPermit,
-    ) -> Result<(StorageTaskCreateRequest, HistoryArchiveCaptureRequest), StorageError> {
+    ) -> Result<
+        (
+            StorageTaskCreateRequest,
+            HistoryArchiveCaptureRequest,
+            Option<HistoryArchiveRetrievalPlan>,
+        ),
+        StorageError,
+    > {
         if self
             .capture
             .reviewed_source
@@ -340,7 +357,49 @@ impl HistoryArchiveTaskAdmission {
                 "Historical task review belongs to another archive execution",
             ));
         }
-        Ok((self.submission, self.capture))
+        Ok((self.submission, self.capture, self.retrieval))
+    }
+}
+
+/// A storage transaction releases dispatch grants only for newly reserved physical versions.
+#[derive(Debug)]
+pub struct HistoryArchiveTaskOutcome {
+    task: crate::StorageTaskSubmissionOutcome,
+    dispatch: Vec<HistoryArchiveRetrievalAttempt>,
+}
+
+impl HistoryArchiveTaskOutcome {
+    pub fn from_committed(
+        task: crate::StorageTaskSubmissionOutcome,
+        dispatch: Vec<HistoryArchiveRetrievalAttempt>,
+    ) -> Self {
+        Self { task, dispatch }
+    }
+    pub fn into_parts(
+        self,
+    ) -> (
+        crate::StorageTaskSubmissionOutcome,
+        Vec<HistoryArchiveRetrievalAttempt>,
+    ) {
+        (self.task, self.dispatch)
+    }
+}
+
+impl crate::StorageTaskSubmissionOutcome {
+    /// Only a newly created task can enroll blocks under this original producer.
+    pub fn new_archive_capture(&self) -> Result<Option<Uuid>, StorageError> {
+        let identity = match self {
+            Self::CreatedReady(task) => task
+                .identity()
+                .ok_or_else(|| invalid("Admitted archive task lacks a stable identity"))?,
+            Self::PendingProtection(ticket) => ticket.receipt().task(),
+            Self::DuplicatePendingProtection(_)
+            | Self::DuplicateAvailable(_)
+            | Self::DuplicateDetailsExpired(_)
+            | Self::ExpiryProtectionRequired(_)
+            | Self::LegacyUnverifiable(_) => return Ok(None),
+        };
+        Ok(Some(Uuid::from_bytes(*identity.as_bytes())))
     }
 }
 

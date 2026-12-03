@@ -11,8 +11,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ApplicationFence, StorageError, StorageRemoteTargetHttpMethod, StorageRemoteTargetSubjectType,
-    StorageTask, StorageTaskDurations, StorageTaskKind, StorageTaskStatus, StorageValidationError,
+    ApplicationFence, StorageError, StorageRecordIdentity, StorageRemoteTargetHttpMethod,
+    StorageRemoteTargetSubjectType, StorageTask, StorageTaskDurations, StorageTaskKind,
+    StorageTaskStatus, StorageValidationError,
 };
 
 /// Validated lease duration shared with a storage adapter.
@@ -67,6 +68,7 @@ pub struct StorageTaskLease {
     task_id: TaskId,
     token: StorageTaskClaimToken,
     execution_fence: Option<ApplicationFence>,
+    retired_warm_source: Option<StorageRecordIdentity>,
 }
 
 impl StorageTaskLease {
@@ -76,6 +78,7 @@ impl StorageTaskLease {
             task_id,
             token,
             execution_fence: None,
+            retired_warm_source: None,
         }
     }
 
@@ -86,6 +89,18 @@ impl StorageTaskLease {
     }
     pub const fn execution_fence(&self) -> Option<ApplicationFence> {
         self.execution_fence
+    }
+
+    /// Storage observed an exact removal receipt under this lease. Completion
+    /// must recheck that receipt and the absence of the hot source atomically.
+    #[must_use]
+    pub const fn with_retired_warm_source(mut self, source: StorageRecordIdentity) -> Self {
+        self.retired_warm_source = Some(source);
+        self
+    }
+
+    pub const fn retired_warm_source(&self) -> Option<StorageRecordIdentity> {
+        self.retired_warm_source
     }
 
     pub const fn task_id(&self) -> TaskId {

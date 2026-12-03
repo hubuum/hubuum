@@ -95,17 +95,18 @@ async fn concurrent_archive_task_submissions_share_the_original_captured_version
             ))
         };
         let (left, right) = tokio::join!(submit(), submit());
-        let (created, duplicate) = match (left.unwrap(), right.unwrap()) {
-            (
-                StorageTaskSubmissionOutcome::CreatedReady(created),
-                StorageTaskSubmissionOutcome::DuplicateAvailable(duplicate),
-            )
-            | (
-                StorageTaskSubmissionOutcome::DuplicateAvailable(duplicate),
-                StorageTaskSubmissionOutcome::CreatedReady(created),
-            ) => (created, duplicate),
-            pair => panic!("expected one fresh task and one duplicate: {pair:?}"),
-        };
+        let (created, duplicate) =
+            match (left.unwrap().into_parts().0, right.unwrap().into_parts().0) {
+                (
+                    StorageTaskSubmissionOutcome::CreatedReady(created),
+                    StorageTaskSubmissionOutcome::DuplicateAvailable(duplicate),
+                )
+                | (
+                    StorageTaskSubmissionOutcome::DuplicateAvailable(duplicate),
+                    StorageTaskSubmissionOutcome::CreatedReady(created),
+                ) => (created, duplicate),
+                pair => panic!("expected one fresh task and one duplicate: {pair:?}"),
+            };
         assert_eq!(created.identity(), duplicate.identity());
         let identity = created.identity().unwrap();
         let original = pin(ctx, identity).await;
@@ -113,7 +114,8 @@ async fn concurrent_archive_task_submissions_share_the_original_captured_version
         // Publishing the selected version after admission changes the catalog.
         // Retrying the original key must not plan against the newer generation.
         ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
-        let StorageTaskSubmissionOutcome::DuplicateAvailable(replayed) = submit().await.unwrap()
+        let StorageTaskSubmissionOutcome::DuplicateAvailable(replayed) =
+            submit().await.unwrap().into_parts().0
         else {
             panic!("expected replay")
         };
@@ -218,6 +220,8 @@ async fn legacy_archive_task(ctx: &TestContext) -> (HistoryArchivePoint, String,
         )
         .await
         .unwrap()
+        .into_parts()
+        .0
     else {
         panic!("expected a new legacy task")
     };
@@ -317,7 +321,7 @@ async fn failed_archive_task_capture_does_not_consume_the_key_or_admit_work(
             .await
             .unwrap();
         assert!(matches!(
-            outcome,
+            outcome.into_parts().0,
             StorageTaskSubmissionOutcome::CreatedReady(_)
         ));
     })
@@ -402,7 +406,9 @@ async fn postgres_archive_task_retry_reclaims_expired_staging_without_consuming_
             error.history_archive_budget_evidence().is_some(),
             "{error:?}"
         );
-        let StorageTaskSubmissionOutcome::CreatedReady(task) = submit().await.unwrap() else {
+        let StorageTaskSubmissionOutcome::CreatedReady(task) =
+            submit().await.unwrap().into_parts().0
+        else {
             panic!("the rejected archive submission must leave its key available");
         };
         let captured = pin(ctx, task.identity().unwrap()).await;
@@ -454,7 +460,7 @@ async fn later_task_discovery_finds_the_admitted_query_without_its_id() {
             ))
             .await
             .unwrap();
-        let StorageTaskSubmissionOutcome::CreatedReady(task) = accepted else {
+        let StorageTaskSubmissionOutcome::CreatedReady(task) = accepted.into_parts().0 else {
             panic!("expected a new archive query")
         };
         let options = QueryOptions::new(vec![], vec![], Some(10), None, true).unwrap();
@@ -493,7 +499,7 @@ async fn queued(ctx: &TestContext, point: HistoryArchivePoint) -> StorageTask {
         ))
         .await
         .unwrap();
-    let StorageTaskSubmissionOutcome::CreatedReady(task) = accepted else {
+    let StorageTaskSubmissionOutcome::CreatedReady(task) = accepted.into_parts().0 else {
         panic!("expected queued task");
     };
     task
@@ -746,7 +752,7 @@ async fn new_task_reader_requires_both_token_scopes(
             ))
             .await
             .unwrap();
-        let StorageTaskSubmissionOutcome::CreatedReady(task) = outcome else {
+        let StorageTaskSubmissionOutcome::CreatedReady(task) = outcome.into_parts().0 else {
             panic!("expected queued task")
         };
         let id = uuid::Uuid::from_bytes(*task.identity().unwrap().as_bytes());

@@ -52,6 +52,9 @@ impl TryFrom<Assignment> for HistoryWarmArchiveTask {
 }
 
 impl HistoryWarmArchiveTask {
+    /// Revisit one parked movement per qualified worker poll after this interval.
+    pub const RETIREMENT_RECHECK_INTERVAL: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
+
     pub fn new(
         selection: &HistoryWarmArchiveSelection,
         origin: HistoryExpiryOrigin,

@@ -313,11 +313,20 @@ async fn replacement_worker_observes_an_orphan_once_without_the_original_capture
             .unwrap();
         drop(query);
 
+        assert!(
+            ctx.with_archive(ctx.storage.claim_history_archive_retrieval_poll(
+                DestinationId::generate(),
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap()
+            .is_none()
+        );
         let claim = || {
-            ctx.with_archive(
-                ctx.storage
-                    .claim_history_archive_retrieval_poll(&ctx.archive_permit),
-            )
+            ctx.with_archive(ctx.storage.claim_history_archive_retrieval_poll(
+                source.reference().identity().destination(),
+                &ctx.archive_permit,
+            ))
         };
         let (first, second) = tokio::join!(claim(), claim());
         let claims = [first.unwrap(), second.unwrap()];
@@ -359,10 +368,10 @@ async fn a_poll_cannot_rebind_a_temporary_deadline_to_different_bytes() {
             .await
             .unwrap();
         let poll = ctx
-            .with_archive(
-                ctx.storage
-                    .claim_history_archive_retrieval_poll(&ctx.archive_permit),
-            )
+            .with_archive(ctx.storage.claim_history_archive_retrieval_poll(
+                source.reference().identity().destination(),
+                &ctx.archive_permit,
+            ))
             .await
             .unwrap()
             .unwrap();
@@ -392,10 +401,10 @@ async fn a_poll_cannot_rebind_a_temporary_deadline_to_different_bytes() {
         );
         record(&poll).await.unwrap();
         assert!(
-            ctx.with_archive(
-                ctx.storage
-                    .claim_history_archive_retrieval_poll(&ctx.archive_permit)
-            )
+            ctx.with_archive(ctx.storage.claim_history_archive_retrieval_poll(
+                source.reference().identity().destination(),
+                &ctx.archive_permit
+            ))
             .await
             .unwrap()
             .is_none()
@@ -426,20 +435,30 @@ async fn worker_persists_the_provider_outcome_after_the_submitting_user_leaves(
             .await
             .unwrap();
         drop(query);
-        let result = reconcile_archive_retrieval(&ctx.storage, &ctx.archive_permit, async |poll| {
-            assert!(poll.matches(&binding));
-            if missing {
-                Err(ArtifactError::NotFound)
-            } else {
-                Err(ArtifactError::Backend("provider offline".into()))
-            }
-        })
+        let result = reconcile_archive_retrieval(
+            &ctx.storage,
+            source.reference().identity().destination(),
+            &ctx.archive_permit,
+            async |poll| {
+                assert!(poll.matches(&binding));
+                if missing {
+                    Err(ArtifactError::NotFound)
+                } else {
+                    Err(ArtifactError::Backend("provider offline".into()))
+                }
+            },
+        )
         .await
         .unwrap();
         assert_eq!(result, Some(expected));
-        let next = reconcile_archive_retrieval(&ctx.storage, &ctx.archive_permit, async |_| {
-            panic!("settlement must commit before another worker can contact the provider");
-        })
+        let next = reconcile_archive_retrieval(
+            &ctx.storage,
+            source.reference().identity().destination(),
+            &ctx.archive_permit,
+            async |_| {
+                panic!("settlement must commit before another worker can contact the provider");
+            },
+        )
         .await
         .unwrap();
         assert_eq!(next, None);
@@ -447,15 +466,16 @@ async fn worker_persists_the_provider_outcome_after_the_submitting_user_leaves(
     .await;
 }
 
-pub(super) async fn record_for_consumer(
+async fn record_for_consumer(
     ctx: &TestContext,
+    source: &HistoryArchiveRetrievalSource,
     outcome: HistoryArchiveRetrievalObservation,
 ) {
     let claim = ctx
-        .with_archive(
-            ctx.storage
-                .claim_history_archive_retrieval_poll(&ctx.archive_permit),
-        )
+        .with_archive(ctx.storage.claim_history_archive_retrieval_poll(
+            source.reference().identity().destination(),
+            &ctx.archive_permit,
+        ))
         .await
         .unwrap()
         .unwrap();
@@ -527,7 +547,12 @@ async fn a_new_runtime_reads_the_original_consumers_verified_row() {
             .unwrap();
         drop(query);
         let until = chrono::DateTime::from_timestamp(Utc::now().timestamp() + 1800, 0).unwrap();
-        record_for_consumer(ctx, HistoryArchiveRetrievalObservation::Temporary { until }).await;
+        record_for_consumer(
+            ctx,
+            &source,
+            HistoryArchiveRetrievalObservation::Temporary { until },
+        )
+        .await;
         let (context, runtime, owner) = replacement_reader(ctx).await;
         let user = ctx
             .storage
@@ -568,6 +593,10 @@ async fn a_new_runtime_reads_the_original_consumers_verified_row() {
     Some(HistoryArchiveRetrievalObservation::Corrupt),
     HistoryArchiveRetrievalState::Corrupt
 )]
+#[case::provider_temporarily_unreachable(
+    Some(HistoryArchiveRetrievalObservation::Unavailable),
+    HistoryArchiveRetrievalState::Waiting
+)]
 #[case::provider_copy_expired(Some(HistoryArchiveRetrievalObservation::Temporary{until:chrono::DateTime::UNIX_EPOCH}), HistoryArchiveRetrievalState::TemporaryCopyExpired)]
 #[actix_web::test]
 async fn resumed_consumer_observes_pending_or_unreadable_blocks_without_issuing_a_read(
@@ -584,7 +613,7 @@ async fn resumed_consumer_observes_pending_or_unreadable_blocks_without_issuing_
             .await
             .unwrap();
         if let Some(observed) = observed {
-            record_for_consumer(ctx, observed).await;
+            record_for_consumer(ctx, &source, observed).await;
         }
         let (context, runtime, owner) = replacement_reader(ctx).await;
         let HistoryArchiveResumption::Observed { status, .. } =
@@ -679,7 +708,7 @@ async fn reader_replacement_preserves_the_original_cumulative_budget() {
         ))
         .await
         .unwrap();
-        record_for_consumer(ctx, HistoryArchiveRetrievalObservation::Direct).await;
+        record_for_consumer(ctx, &source, HistoryArchiveRetrievalObservation::Direct).await;
         let (context, runtime, owner) = replacement_reader(ctx).await;
         let storage = storage_handle(&context);
         let permit = owner.permit();
@@ -748,7 +777,7 @@ async fn prepared_resumed_bytes_require_live_access_before_release(#[case] withd
             .reserve_retrieval(&ctx.context, &ctx.subject, None, block(&source, b"ready"))
             .await
             .unwrap();
-        record_for_consumer(ctx, HistoryArchiveRetrievalObservation::Direct).await;
+        record_for_consumer(ctx, &source, HistoryArchiveRetrievalObservation::Direct).await;
         let (context, runtime, owner) = replacement_reader(ctx).await;
         let HistoryArchiveResumption::Read(result) =
             HistoryArchiveQuery::resume_retrieval(&context, &ctx.subject, None, query.id(), owner)
@@ -854,13 +883,17 @@ async fn a_new_login_can_repeat_cancellation_without_disturbing_a_shared_consume
             .unwrap();
         assert_eq!(cancelled.state(), HistoryArchiveRetrievalState::Withdrawn);
         assert_eq!(cancelled.capture().reserved_read_bytes(), 0);
-        let observed =
-            crate::services::archive::reconcile_archive_retrieval(&storage, permit, async |poll| {
+        let observed = crate::services::archive::reconcile_archive_retrieval(
+            &storage,
+            source.reference().identity().destination(),
+            permit,
+            async |poll| {
                 assert_eq!(poll.attempt(), attempt.id());
                 Ok(HistoryArchiveRetrievalObservation::Direct)
-            })
-            .await
-            .unwrap();
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(observed, Some(HistoryArchiveRetrievalObservation::Direct));
         let HistoryArchiveResumption::Read(read) =
             HistoryArchiveQuery::resume_retrieval(&context, &other_subject, None, second_id, owner)
@@ -956,7 +989,7 @@ async fn cancelling_from_a_new_login_fences_a_prepared_original_read() {
             )
             .await
             .unwrap();
-        record_for_consumer(ctx, HistoryArchiveRetrievalObservation::Direct).await;
+        record_for_consumer(ctx, &source, HistoryArchiveRetrievalObservation::Direct).await;
         let read = query
             .execute(&ctx.context, &ctx.subject, None)
             .await
@@ -1033,6 +1066,7 @@ async fn repeated_ready_status_checks_preserve_the_budget_for_a_later_verified_r
         .unwrap();
         record_for_consumer(
             ctx,
+            &source,
             HistoryArchiveRetrievalObservation::Temporary {
                 until: provider_until,
             },

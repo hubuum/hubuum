@@ -7,7 +7,7 @@
 #![allow(unused_variables)]
 
 use hubuum_domain::PrincipalIdentity;
-use hubuum_storage_core::artifacts::TaskArtifactCleanup;
+use hubuum_storage_core::artifacts::{DestinationId, TaskArtifactCleanup};
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
 };
@@ -2846,11 +2846,26 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         fixture_result()
     }
 
+    async fn review_warm_archive_retirement(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<hubuum_storage_core::HistoryArchiveSettledPublication>, StorageError> {
+        fixture_result()
+    }
+
+    async fn retire_warm_archive_source(
+        &self,
+        readback: &hubuum_storage_core::HistoryWarmArchiveReadback,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        fixture_result()
+    }
+
     async fn admit_history_archive_task(
         &self,
         admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
         permit: &HistoryArchiveExecutionPermit,
-    ) -> Result<StorageTaskSubmissionOutcome, StorageError> {
+    ) -> Result<hubuum_storage_core::HistoryArchiveTaskOutcome, StorageError> {
         fixture_result()
     }
 
@@ -2883,6 +2898,7 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
 
     async fn claim_history_archive_retrieval_poll(
         &self,
+        destination: DestinationId,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
         fixture_result()

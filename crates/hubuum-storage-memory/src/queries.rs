@@ -477,7 +477,7 @@ impl ComputedFieldStorage for MemoryStorage {
         let record = MemoryTaskRecord {
             checkpoint: None,
             wait_token: None,
-            archive_wait_started_at: None,
+            archive_wait: None,
             id: task_id,
             kind: StorageTaskKind::Reindex,
             status: StorageTaskStatus::Queued,

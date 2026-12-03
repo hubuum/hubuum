@@ -47,11 +47,15 @@ impl StorageObserver for Observations {
     }
 }
 impl Observations {
+    pub(crate) fn settlements(&self) -> usize {
+        self.settled.load(Ordering::SeqCst)
+    }
+
     pub(crate) async fn wait_for_settlements(&self, expected: usize) {
         timeout(Duration::from_secs(5), async {
             loop {
                 let changed = self.changed.notified();
-                if self.settled.load(Ordering::SeqCst) >= expected {
+                if self.settlements() >= expected {
                     break;
                 }
                 changed.await;

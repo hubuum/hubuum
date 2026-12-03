@@ -97,11 +97,21 @@ revoking collection access prevents delivery even after preparation. Task
 cancellation also releases that task's provider subscriptions. Another request
 for the same block keeps its subscription and the shared physical charge.
 
+When a delayed provider serves the selected destination, submission resolves
+the exact publication before admitting the task. Storage reserves every block
+with the task and its original source pin. A conflict on any block rolls back
+the whole admission, leaving the original idempotency key available for retry.
+The provider receives a dispatch grant only for a newly reserved physical
+version. After a lost dispatch reply, workers inspect the saved ticket.
+
 The standard worker processes directly readable sources in its first claim.
 When the provider is still preparing a copy, storage rechecks the original
 subscription and task lease before recording a wait. This releases the
 execution slot and preserves the task UUID, source pin, original deadline and
-cumulative charges. A replacement worker can resume a wait fifteen minutes
+cumulative charges. If the provider cannot be reached, the consumer remains
+waiting while the original deadline and polling budget allow another attempt.
+A missing or corrupt block prevents delivery.
+A replacement worker can resume a wait fifteen minutes
 after it was recorded. Later changes to the task or submitting credential
 preserve that clock. Each scheduling pass considers one due wait and uses normal task
 scheduling for its next claim. A lost execution lease also returns the

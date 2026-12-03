@@ -15,7 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::artifacts::ArtifactReference;
+use crate::artifacts::{ArtifactReference, DestinationId};
 use crate::{
     ApplicationFence, StorageBackupHistorySection, StorageCollection, StorageError,
     StorageExecutionPermit, StorageIdentityEvidence, StorageRecordIdentity, StorageRecordMetadata,
@@ -1459,7 +1459,7 @@ mod retrieval;
 pub use retrieval::{
     HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalBlock,
-    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
+    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPlan, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalRequest, HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalSource,
     HistoryArchiveRetrievalState,
 };
@@ -1482,13 +1482,28 @@ pub trait HistoryArchiveStorage: Send + Sync {
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<HistoryArchiveTaskReview, StorageError>;
 
+    /// Return the leased task's settled publication once pre-handoff readers have drained.
+    /// Verification of retained provider bytes takes place after this short read.
+    async fn review_warm_archive_retirement(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveSettledPublication>, StorageError>;
+
+    /// Revalidate the leased publication, retention authority and exact hot source,
+    /// then atomically retire the source and retain its read projection and receipt.
+    async fn retire_warm_archive_source(
+        &self,
+        readback: &HistoryWarmArchiveReadback,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError>;
+
     /// Resolve submission retries before creating any capture. Commit the new
     /// task, original source pin and its reservation in the same transaction.
     async fn admit_history_archive_task(
         &self,
         admission: HistoryArchiveTaskAdmission,
         permit: &HistoryArchiveExecutionPermit,
-    ) -> Result<crate::StorageTaskSubmissionOutcome, StorageError>;
+    ) -> Result<HistoryArchiveTaskOutcome, StorageError>;
 
     /// Find the live, verified output by its stable task and submitting principal.
     async fn history_archive_task_result(
@@ -1511,6 +1526,7 @@ pub trait HistoryArchiveStorage: Send + Sync {
     /// Lease one due physical observation under a current archive worker.
     async fn claim_history_archive_retrieval_poll(
         &self,
+        destination: DestinationId,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError>;
 
@@ -1660,6 +1676,7 @@ pub use movement_admission::{HistoryLifecycleQueuePayload, HistoryWarmArchiveSub
 mod retirement;
 pub use retirement::{
     HistoryArchiveRetiredPrimary, HistoryArchiveRetiredSource, HistoryArchiveSourceReceipt,
+    HistoryWarmArchiveReadback,
 };
 
 mod receipt;
@@ -1673,6 +1690,6 @@ pub use result::{
 mod task;
 pub use task::{
     HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveReceiptReview,
-    HistoryArchiveSubmissionKey, HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery,
-    HistoryArchiveTaskReview,
+    HistoryArchiveSubmissionKey, HistoryArchiveTaskAdmission, HistoryArchiveTaskOutcome,
+    HistoryArchiveTaskQuery, HistoryArchiveTaskReview,
 };

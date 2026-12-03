@@ -417,6 +417,13 @@ async fn process_admitted_task(
     kinds: TaskWorkerKinds,
 ) -> Result<bool, ApiError> {
     maybe_recover_expired_task_leases(context, kinds).await?;
+    let mut observed = false;
+    if kinds.contains(hubuum_storage_core::StorageTaskKind::ArchiveQuery) {
+        match crate::services::archive::poll_provider(context).await {
+            Ok(worked) => observed = worked,
+            Err(error) => warn!(message = "Archive provider observation failed", error = %error),
+        }
+    }
 
     let settings = task_worker_settings();
     let claim_started_at = TokioInstant::now();
@@ -441,7 +448,7 @@ async fn process_admitted_task(
 
     let Some(task) = task else {
         metrics::task_worker_iteration("idle");
-        return Ok(false);
+        return Ok(observed);
     };
     metrics::task_worker_iteration("claimed");
     metrics::task_claimed(&task.kind, duration_since(task.created_at));

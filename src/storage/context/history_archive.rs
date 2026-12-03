@@ -1,5 +1,7 @@
 use super::*;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskIdentity};
+use hubuum_storage_core::HistoryWarmArchiveReadback;
+use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
     ApplicationFence, HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
     HistoryArchiveCatalogGeneration, HistoryArchiveCatalogHandoff, HistoryArchiveCleanupClaim,
@@ -9,7 +11,8 @@ use hubuum_storage_core::{
     HistoryArchivePublicationRequest, HistoryArchiveRetrievalAdmission,
     HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalRequest, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
-    HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint, StorageRecordIdentity,
+    HistoryArchiveSettledPublication, HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint,
+    StorageRecordIdentity,
 };
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
@@ -55,11 +58,46 @@ impl HistoryArchiveStorage for StorageHandle {
         .await
     }
 
+    async fn review_warm_archive_retirement(
+        &self,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<Option<HistoryArchiveSettledPublication>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "review_warm_archive_retirement",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .review_warm_archive_retirement(permit)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn retire_warm_archive_source(
+        &self,
+        readback: &HistoryWarmArchiveReadback,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "retire_warm_archive_source",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .retire_warm_archive_source(readback, permit)
+                    .await)
+            },
+        )
+        .await
+    }
+
     async fn admit_history_archive_task(
         &self,
         admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
         permit: &HistoryArchiveExecutionPermit,
-    ) -> Result<hubuum_storage_core::StorageTaskSubmissionOutcome, StorageError> {
+    ) -> Result<hubuum_storage_core::HistoryArchiveTaskOutcome, StorageError> {
         self.observe_storage_call(
             self.backend_name(),
             StorageCapability::History,
@@ -131,6 +169,7 @@ impl HistoryArchiveStorage for StorageHandle {
 
     async fn claim_history_archive_retrieval_poll(
         &self,
+        destination: DestinationId,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
         self.observe_storage_call(
@@ -139,7 +178,7 @@ impl HistoryArchiveStorage for StorageHandle {
             "claim_history_archive_retrieval_poll",
             async {
                 dispatch_backend!(self, |backend| backend
-                    .claim_history_archive_retrieval_poll(permit)
+                    .claim_history_archive_retrieval_poll(destination, permit)
                     .await)
             },
         )

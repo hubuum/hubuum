@@ -7,7 +7,8 @@ use aws_sdk_s3::primitives::{DateTime, DateTimeFormat};
 use aws_sdk_s3::types::{GlacierJobParameters, RestoreRequest, StorageClass, Tier};
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalBlock,
-    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll, HistoryArchiveRetrievalSource,
+    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPlan, HistoryArchiveRetrievalPoll,
+    HistoryArchiveRetrievalSource,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -84,6 +85,55 @@ impl S3RetrievalTicket {
             return Err(invalid());
         }
         Ok(Self(ticket))
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::ArchiveRetrievalProvider for S3ArtifactStore {
+    async fn plan(
+        &self,
+        reference: &ArtifactReference,
+    ) -> ArtifactResult<HistoryArchiveRetrievalPlan> {
+        self.require_glacier_endpoint()?;
+        let published = self.published_retrieval(reference).await?;
+        HistoryArchiveRetrievalPlan::from_manifest(&published.source, |ordinal| {
+            let block = published
+                .blocks
+                .get(ordinal as usize)
+                .ok_or_else(|| ArtifactError::Corrupt("Published S3 block is missing".into()))?;
+            published.bind(ordinal, block).reservation()
+        })
+    }
+
+    async fn dispatch(
+        &self,
+        reference: &ArtifactReference,
+        attempts: Vec<HistoryArchiveRetrievalAttempt>,
+    ) -> ArtifactResult<()> {
+        self.require_glacier_endpoint()?;
+        let publication = self.published_retrieval(reference).await?;
+        let mut result = Ok(());
+        for attempt in attempts {
+            let dispatched = async {
+                let ticket = S3RetrievalTicket::decode(attempt.block().ticket())?;
+                publication
+                    .resume(&ticket)?
+                    .request_glacier_restore(attempt)
+                    .await?;
+                Ok(())
+            }
+            .await;
+            // An ambiguous response for one block does not spend the other grants.
+            result = result.and(dispatched);
+        }
+        result
+    }
+
+    async fn observe(
+        &self,
+        poll: &HistoryArchiveRetrievalPoll,
+    ) -> ArtifactResult<HistoryArchiveRetrievalObservation> {
+        self.observe_retrieval_poll(poll).await
     }
 }
 

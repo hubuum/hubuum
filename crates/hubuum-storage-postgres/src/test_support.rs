@@ -1548,13 +1548,14 @@ impl IsolatedRestoreTarget {
     }
 }
 
-/// Move one existing, lease-free archive wait past the scheduler's due time.
-/// Only the task's age changes. The fixture must obtain readiness from the
-/// provider observation path and a fresh claim through the regular scheduler.
+/// Advance the due clocks for a parked task and its retryable provider observation.
+/// Readiness, the observation and its budget remain worker-owned.
 pub async fn age_isolated_archive_wait(
     pool: &PostgresPool,
     target: &IsolatedRestoreTarget,
     identity: hubuum_domain::TaskIdentity,
+    observation: hubuum_storage_core::HistoryArchiveRetrievalObservation,
+    polls: i32,
 ) -> Result<(), PostgresStorageError> {
     crate::with_transaction(pool, async |connection| {
         target.validate_connection(connection).await?;
@@ -1577,6 +1578,20 @@ pub async fn age_isolated_archive_wait(
             return Err(PostgresStorageError::invalid_input(
                 "Expected one parked archive task",
             ));
+        }
+        let advanced = diesel::sql_query(
+            "UPDATE hubuum_control.archive_retrieval_attempts a SET due_at=clock_timestamp()
+             FROM hubuum_control.archive_retrieval_consumers c
+             WHERE c.capture_id=$1 AND c.attempt_id=a.id AND a.observation IN ('restoring','unavailable') AND a.observation=$2
+               AND a.poll_count=$3 AND a.poll_until IS NULL AND a.due_at>clock_timestamp()",
+        )
+        .bind::<diesel::sql_types::Uuid, _>(uuid::Uuid::from_bytes(*identity.as_bytes()))
+        .bind::<Text, _>(observation.as_str())
+        .bind::<Integer,_>(polls)
+        .execute(connection)
+        .await?;
+        if advanced != 1 {
+            return Err(PostgresStorageError::invalid_input("Expected the parked task’s recorded provider outcome and poll count"));
         }
         Ok(())
     })
