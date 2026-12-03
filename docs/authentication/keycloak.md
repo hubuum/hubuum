@@ -174,6 +174,8 @@ The client sends its access token in the HTTP `Authorization: Bearer` header.
 The API verifies an RS256 signature with a public key from the configured
 realm's `protocol/openid-connect/certs` endpoint on each request. It checks
 issuer, subject, access-token type, audience, calling client and token times.
+Use ordinary bearer tokens. The endpoint rejects tokens bound to a client
+certificate or proof-of-possession key.
 The API returns 503 if the keys are unavailable. A short access-token lifetime
 bounds the time before upstream logout is reflected in offline token checks.
 

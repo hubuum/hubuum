@@ -68,7 +68,12 @@ impl<'a> PresentedAccessToken<'a> {
         {
             return Err(OidcError::Denied);
         }
-        let claims = serde_json::from_value(object(claims)?).map_err(|_| OidcError::Denied)?;
+        let claims = object(claims)?;
+        // This endpoint authenticates bearers and cannot validate a sender's key.
+        if claims.get("cnf").is_some() {
+            return Err(OidcError::Denied);
+        }
+        let claims = serde_json::from_value(claims).map_err(|_| OidcError::Denied)?;
         Ok(Self {
             signed,
             signature: decode(sig)?,
@@ -104,7 +109,7 @@ impl<'a> PresentedAccessToken<'a> {
         definition: &OidcProviderDefinition,
         private_targets: bool,
     ) -> Result<ExternalSubject, OidcError> {
-        if !self.matches(definition) {
+        if !self.matches(definition) || !self.current(Utc::now().timestamp()) {
             return Err(OidcError::Denied);
         }
         // This is the selected administrator-configured realm. No token field can supply a URL.
@@ -162,6 +167,9 @@ mod tests {
     #[case::accepted("typ", json!("Bearer"), true)]
     #[case::id_token("typ", json!("ID"), false)]
     #[case::refresh_token("typ", json!("Refresh"), false)]
+    #[case::certificate_bound("cnf", json!({"x5t#S256":"thumbprint"}), false)]
+    #[case::key_bound("cnf", json!({"jkt":"thumbprint"}), false)]
+    #[case::malformed_confirmation("cnf", Value::Null, false)]
     #[case::another_api("aud", json!(["another-api"]), false)]
     #[case::multiple_audiences("aud", json!(["account", "catalog-api"]), true)]
     #[case::another_client("azp", json!("unregistered"), false)]
@@ -204,9 +212,11 @@ mod tests {
             sig[0] ^= 1;
         }
         let raw = format!("{}.{}", signed, URL_SAFE_NO_PAD.encode(sig));
-        let token = PresentedAccessToken::parse(&raw).unwrap();
         assert_eq!(
-            token.matches(&definition) && token.verify_keys(&json!({"keys":[public]}), 100).is_ok(),
+            PresentedAccessToken::parse(&raw).is_ok_and(|token| {
+                token.matches(&definition)
+                    && token.verify_keys(&json!({"keys":[public]}), 100).is_ok()
+            }),
             allowed
         );
     }
