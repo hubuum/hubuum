@@ -25,14 +25,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   receipt retains the archive review fingerprint and original descriptor count.
   New mixed-segment decisions on a registered filesystem reserve one owned
   replacement in the independent checkpoint. Retries publish and verify the
-  same surviving frames and report their count.
+  same surviving frames, move bounded batches of current catalog descriptors,
+  and report how many still point at the old source.
   Segments awaiting a survivor handoff or publication-owner evidence report
   as blocked. Offline retries reclaim expired source inputs for the selected
   copy in bounded batches before retiring its bytes. Other managed copies
   retain their own outstanding obligations.
   **Breaking for storage adapters and downgrade:** implement
   `DeletionControlStorage::prepare_archive_erasure`,
-  `DeletionControlStorage::withdraw_archive_catalogs` and
+  `DeletionControlStorage::withdraw_archive_catalogs`,
+  `DeletionControlStorage::observe_archive_survivors`,
+  `DeletionControlStorage::handoff_archive_survivors` and
   `DeletionControlStorage::authorize_archive_segment_retirement`. Upgrade the server
   and migrator before the first archive withdrawal. The migrator reports an
   offline upgrade while the archive-reader migration is pending. Stop API

@@ -11,6 +11,7 @@ use uuid::{Uuid, Variant};
 use crate::{
     ArchiveInventoryFingerprint, StorageError, StorageIdentityResourceKind, StorageValidationError,
 };
+use crate::{HistoryArchiveCatalogGeneration, HistoryArchiveDescriptor};
 
 mod archive;
 pub use archive::*;
@@ -805,6 +806,18 @@ pub trait DeletionControlStorage: Send + Sync {
         &self,
         request: ArchiveCatalogWithdrawal,
     ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageError>;
+    /// Read a bounded prefix of the current protected source under the application fence.
+    async fn observe_archive_survivors(
+        &self,
+        request: &ArchiveSurvivorHandoff,
+    ) -> Result<ArchiveSurvivorCatalogBatch, StorageError>;
+    /// Move only verified survivors and record displaced locations in the same transaction.
+    async fn handoff_archive_survivors(
+        &self,
+        request: ArchiveSurvivorHandoff,
+        expected: HistoryArchiveCatalogGeneration,
+        replacements: Vec<HistoryArchiveDescriptor>,
+    ) -> Result<(), StorageError>;
     /// Recheck the current catalog, readers, holds and application image under the
     /// control lock before authorizing one issuer-bound physical retirement.
     async fn authorize_archive_segment_retirement(

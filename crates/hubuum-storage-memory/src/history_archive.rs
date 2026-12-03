@@ -750,6 +750,13 @@ pub(super) fn rewrite_inventory(
 }
 
 impl MemoryHistoryArchive {
+    pub(super) fn protected_catalog(
+        &self,
+        resource: ResourceIdentity,
+    ) -> Option<&HistoryArchiveCatalog> {
+        self.catalogs.get(&resource)
+    }
+
     pub(super) fn plan_archive_withdrawal(
         &self,
         decision: &hubuum_storage_core::ArchiveErasureDecision,

@@ -1,17 +1,66 @@
 //! Recover the same filesystem producer from the independently protected erasure decision.
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, sync::Arc};
 
 use hubuum_artifacts::{ArtifactCreationIntent, OwnedArtifactAdmission, OwnedArtifactStore};
-use hubuum_budget::ByteLimit;
+use hubuum_budget::{ByteBudget, ByteLimit};
 use hubuum_storage_core::{ArchiveSegmentObligation, ArchiveSurvivorAttempt, DeletionControlState};
 use uuid::Uuid;
 
-use crate::config::artifacts::HistoryArchiveFilesystem;
+use crate::config::artifacts::{HistoryArchiveFilesystem, RegisteredHistoryStore};
 use crate::errors::ApiError;
 use crate::services::artifacts::error as artifact_error;
 use crate::services::history::segments::{
     HistorySegment, RetainedHistorySegment, SegmentRewriteSelection,
 };
+use crate::storage::StorageHandle;
+use hubuum_artifacts::ArtifactPublicationReceipt;
+use hubuum_storage_core::{
+    ArchiveCatalogWithdrawal, ArchiveSurvivorHandoff, DeletionControlStorage,
+    HISTORY_ARCHIVE_BATCH_ROWS,
+};
+
+pub(super) struct VerifiedSurvivors {
+    pub(super) receipt: ArtifactPublicationReceipt,
+    store: Arc<RegisteredHistoryStore>,
+    source_format: u16,
+    budget: ByteBudget,
+}
+
+impl VerifiedSurvivors {
+    pub(super) async fn handoff(
+        mut self,
+        storage: &StorageHandle,
+        withdrawal: ArchiveCatalogWithdrawal,
+        copy: Uuid,
+    ) -> Result<(usize, usize), ApiError> {
+        let request = ArchiveSurvivorHandoff::new(withdrawal, copy, &self.receipt)?;
+        let batch = storage.observe_archive_survivors(&request).await?;
+        if batch.remaining() == 0 {
+            return Ok((0, 0));
+        }
+        let segment = RetainedHistorySegment::open(
+            self.store.as_ref(),
+            self.receipt.reference(),
+            &mut self.budget,
+        )
+        .await
+        .map_err(artifact_error)?;
+        let (members, _) = segment
+            .verified_relocations(
+                self.store.as_ref(),
+                batch.members(),
+                self.source_format,
+                NonZeroUsize::new(HISTORY_ARCHIVE_BATCH_ROWS).expect("positive archive batch size"),
+                &mut self.budget,
+            )
+            .await?;
+        let moved = members.len();
+        storage
+            .handoff_archive_survivors(request, batch.generation(), members)
+            .await?;
+        Ok((moved, batch.remaining() - moved))
+    }
+}
 
 pub(super) async fn publish_survivors(
     filesystem: &HistoryArchiveFilesystem,
@@ -20,7 +69,7 @@ pub(super) async fn publish_survivors(
     erasure: Uuid,
     attempt: &ArchiveSurvivorAttempt,
     max_read_bytes: NonZeroUsize,
-) -> Result<hubuum_artifacts::ArtifactPublicationReceipt, ApiError> {
+) -> Result<VerifiedSurvivors, ApiError> {
     let decision = authority.archive_erasure(erasure)?;
     let (destination, store) = filesystem.open().await?;
     let intent = ArtifactCreationIntent::decode(attempt.encoded()).map_err(artifact_error)?;
@@ -101,8 +150,14 @@ pub(super) async fn publish_survivors(
             .await
             .map_err(|e| artifact_error(e.into()))?,
     };
-    store
+    let receipt = store
         .verify_owned_publication(&intent, &reference)
         .await
-        .map_err(artifact_error)
+        .map_err(artifact_error)?;
+    Ok(VerifiedSurvivors {
+        receipt,
+        store,
+        source_format: segment.format_version(),
+        budget,
+    })
 }

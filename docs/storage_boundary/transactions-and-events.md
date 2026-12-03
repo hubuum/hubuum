@@ -245,6 +245,11 @@ for an exception.
   and physical copies under the authority, hold and inventory locks.
   `DeletionControlStorage::withdraw_archive_catalogs` verifies the protected
   decision and commits every catalog change with its displaced copy records.
+  `DeletionControlStorage::observe_archive_survivors` returns a bounded prefix
+  of current descriptors at the old source after verifying the fence and holds.
+  `DeletionControlStorage::handoff_archive_survivors` rechecks the generation,
+  original source and verified replacement before committing the moves and
+  preserving the displaced locations for reader drain and future erasures.
   `DeletionControlStorage::authorize_archive_segment_retirement` rechecks the
   application fence, holds, catalog and readers under those same locks. When
   selected query inputs remain, one transaction reclaims up to 16 that have

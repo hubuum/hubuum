@@ -65,6 +65,14 @@ struct RetirementStep {
     expired_source_inputs_reclaimed: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     verified_surviving_frames: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    survivor_handoff: Option<SurvivorHandoff>,
+}
+
+#[derive(Serialize)]
+struct SurvivorHandoff {
+    moved_descriptors: usize,
+    remaining_descriptors: usize,
 }
 
 pub(crate) async fn withdraw_archive_catalogs(
@@ -212,7 +220,7 @@ async fn retire_copy(
         .get(&copy)
         .ok_or_else(|| ApiError::Conflict("Unknown physical archive copy".into()))?;
     if let Some(attempt) = source.survivor_attempt() {
-        let receipt = publish_survivors(
+        let verified = publish_survivors(
             filesystem,
             expected,
             source,
@@ -225,13 +233,26 @@ async fn retire_copy(
         let checkpoint =
             DeletionCheckpointIdentity::new(session.checkpoint().identity().to_owned())
                 .map_err(super::invalid_control)?;
-        let change =
-            expected.record_archive_survivor_publication(intent, copy, &receipt, checkpoint)?;
+        let change = expected.record_archive_survivor_publication(
+            intent,
+            copy,
+            &verified.receipt,
+            checkpoint,
+        )?;
         let published = change.next().clone();
         if change.previous() != &published {
             storage.commit_deletion_control(change).await?;
         }
         let session = publish_archive_state(storage, session, &published).await?;
+        let withdrawal = ArchiveCatalogWithdrawal::new(
+            published,
+            intent,
+            DeletionCheckpointIdentity::new(session.checkpoint().identity().to_owned())
+                .map_err(super::invalid_control)?,
+            storage.read_application_control().await?.fence(),
+        )?;
+        let (moved_descriptors, remaining_descriptors) =
+            verified.handoff(storage, withdrawal, copy).await?;
         return Ok((
             session,
             RetirementStep {
@@ -239,6 +260,10 @@ async fn retire_copy(
                 physical_absence_verified: false,
                 expired_source_inputs_reclaimed: 0,
                 verified_surviving_frames: Some(frames),
+                survivor_handoff: Some(SurvivorHandoff {
+                    moved_descriptors,
+                    remaining_descriptors,
+                }),
             },
         ));
     }
@@ -284,6 +309,7 @@ async fn retire_copy(
                     physical_absence_verified: false,
                     expired_source_inputs_reclaimed: count.get(),
                     verified_surviving_frames: None,
+                    survivor_handoff: None,
                 },
             ));
         }
@@ -306,6 +332,7 @@ async fn retire_copy(
                 physical_absence_verified: false,
                 expired_source_inputs_reclaimed: 0,
                 verified_surviving_frames: None,
+                survivor_handoff: None,
             },
         ));
     };
@@ -336,6 +363,7 @@ async fn retire_copy(
             physical_absence_verified: true,
             expired_source_inputs_reclaimed: 0,
             verified_surviving_frames: None,
+            survivor_handoff: None,
         },
     ))
 }

@@ -12,7 +12,7 @@ use hubuum_storage_core::HistoryArchiveRewriteInventory;
 use hubuum_storage_core::{
     ApplicationFence, ArchiveErasureInspection, ArchiveRewriteFingerprint,
     HISTORY_ARCHIVE_BATCH_BYTES, HISTORY_ARCHIVE_BATCH_ROWS, HistoryArchiveCatalog,
-    HistoryArchiveCatalogGeneration, HistoryArchiveExecutionPermit,
+    HistoryArchiveCatalogGeneration, HistoryArchiveDescriptor, HistoryArchiveExecutionPermit,
     HistoryArchivePublicationBudget, HistoryArchiveRow, HistoryArchiveStorage,
     StorageBackupHistorySection,
 };
@@ -217,22 +217,62 @@ impl ObservedArchiveRewrite {
             source.manifest.identity().clone(),
             source.manifest.manifest_digest(),
         );
-        // Match current members in physical frame order to share block reads.
-        // A displaced member may still exist in the replacement, but must never
-        // be reintroduced into this catalog by a retry.
-        let mut members = BTreeMap::new();
-        for member in catalog.versions().iter().filter(|member| {
+        let candidates = catalog.versions().iter().filter(|member| {
             member.location() == &original
                 && !selection
                     .targets
                     .versions()
                     .contains_key(&member.identity().version())
-        }) {
-            let key = output.key_width.key(member.identity().version());
-            let position = output.versions.get(&key).ok_or_else(|| {
+        });
+        let (additions, survivor_count) = output
+            .verified_relocations(
+                store.as_ref(),
+                candidates,
+                source.format_version(),
+                row_limit,
+                budget,
+            )
+            .await?;
+        if additions.is_empty() {
+            return Ok(SurvivorHandoffProgress {
+                catalog,
+                remaining_survivors: 0,
+            });
+        }
+        let remaining_survivors = survivor_count - additions.len();
+        let catalog = storage
+            .publish_history_archive(*expected, additions, permit)
+            .await?;
+        Ok(SurvivorHandoffProgress {
+            catalog,
+            remaining_survivors,
+        })
+    }
+}
+
+impl RetainedHistorySegment {
+    pub(crate) async fn verified_relocations<'a, S: ArtifactStore + ?Sized>(
+        &self,
+        store: &S,
+        candidates: impl IntoIterator<Item = &'a HistoryArchiveDescriptor>,
+        original_format: u16,
+        row_limit: NonZeroUsize,
+        budget: &mut ByteBudget,
+    ) -> Result<(Vec<HistoryArchiveDescriptor>, usize), ApiError> {
+        let location = ArtifactReference::from_catalog(
+            self.manifest.identity().clone(),
+            self.manifest.manifest_digest(),
+        );
+        // Match current members in physical frame order to share block reads.
+        // A displaced member may still exist in the replacement, but must never
+        // be reintroduced into this catalog by a retry.
+        let mut members = BTreeMap::new();
+        for member in candidates {
+            let key = self.key_width.key(member.identity().version());
+            let position = self.versions.get(&key).ok_or_else(|| {
                 ApiError::Conflict("Replacement omits a current catalog member".into())
             })?;
-            if member.format_version() != source.format_version()
+            if member.format_version() != original_format
                 || members.insert(*position, member).is_some()
             {
                 return Err(ApiError::Conflict(
@@ -242,19 +282,16 @@ impl ObservedArchiveRewrite {
         }
         let survivor_count = members.len();
         if survivor_count == 0 {
-            return Ok(SurvivorHandoffProgress {
-                catalog,
-                remaining_survivors: 0,
-            });
+            return Ok((Vec::new(), 0));
         }
-        let mut reader = SegmentBlockReader::new(store.as_ref(), &output.manifest, budget);
+        let mut reader = SegmentBlockReader::new(store, &self.manifest, budget);
         reader.sequential = true;
         let row_limit = row_limit.get().min(HISTORY_ARCHIVE_BATCH_ROWS);
         let mut additions = Vec::with_capacity(survivor_count.min(row_limit));
         let mut publication = HistoryArchivePublicationBudget::default();
         let mut frame_bytes = 0;
         for (position, member) in members.into_iter().take(row_limit) {
-            let entry = &output.entries[position];
+            let entry = &self.entries[position];
             if frame_bytes + entry.length as usize > HISTORY_ARCHIVE_BATCH_BYTES {
                 break;
             }
@@ -263,11 +300,11 @@ impl ObservedArchiveRewrite {
                 .range(u64::from(entry.offset), entry.length as usize)
                 .await
                 .map_err(artifact_error)?;
-            let record = output.decode_frame(entry, &bytes).map_err(artifact_error)?;
+            let record = self.decode_frame(entry, &bytes).map_err(artifact_error)?;
             let replacement = member.relocate_to_frame(
                 &record.archive_frame(),
-                output.format_version(),
-                location,
+                self.format_version(),
+                &location,
             )?;
             let primary = HistoryArchiveRow::new(
                 member.identity(),
@@ -285,14 +322,7 @@ impl ObservedArchiveRewrite {
                 "A survivor cannot fit one archive publication".into(),
             ));
         }
-        let remaining_survivors = survivor_count - additions.len();
-        let catalog = storage
-            .publish_history_archive(*expected, additions, permit)
-            .await?;
-        Ok(SurvivorHandoffProgress {
-            catalog,
-            remaining_survivors,
-        })
+        Ok((additions, survivor_count))
     }
 }
 

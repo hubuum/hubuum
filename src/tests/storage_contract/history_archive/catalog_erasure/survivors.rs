@@ -122,6 +122,32 @@ impl SurvivorFixture {
             ));
         }
 
+        if operator.descriptor().kind() == StorageBackendKind::Postgres {
+            use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+            let rollback = PostgresFaultController::failing(
+                PostgresFaultPoint::ArchiveSurvivorsBeforeHandoffCommit,
+            );
+            assert!(
+                rollback
+                    .run(apply(Some(copy), original_fs.clone()))
+                    .await
+                    .is_err()
+            );
+            let state = operator.read_deletion_control().await.unwrap();
+            assert!(
+                state.intents()[&intent]
+                    .survivor_publication(copy)
+                    .is_some()
+            );
+            let fence = operator.read_application_control().await.unwrap().fence();
+            let before = operator
+                .history_archive_copy_history(survivor, fence)
+                .await
+                .unwrap();
+            assert_eq!(before.current_location(), Some(&self.original));
+            assert_eq!(before.locations(), std::slice::from_ref(&self.original));
+        }
+
         let first =
             serde_json::to_value(apply(Some(copy), original_fs.clone()).await.unwrap()).unwrap();
         assert_eq!(first["retirement_step"]["verified_surviving_frames"], 1);
@@ -174,38 +200,76 @@ impl SurvivorFixture {
             &reference
         );
         let retry = serde_json::to_value(apply(Some(copy), original_fs).await.unwrap()).unwrap();
-        assert_eq!(first["retirement_step"], retry["retirement_step"]);
+        assert_eq!(
+            first["retirement_step"]["survivor_handoff"]["moved_descriptors"],
+            1
+        );
+        assert_eq!(
+            first["retirement_step"]["survivor_handoff"]["remaining_descriptors"],
+            0
+        );
+        assert_eq!(
+            retry["retirement_step"]["survivor_handoff"]["moved_descriptors"],
+            0
+        );
+        assert_eq!(
+            retry["retirement_step"]["survivor_handoff"]["remaining_descriptors"],
+            0
+        );
         assert_eq!(operator.read_deletion_control().await.unwrap(), published);
-        // A new erasure must include the reserved physical copy even while the
-        // surviving catalog descriptor still points at the original file.
-        let later = status(
-            operator,
-            &repository.directory,
-            &repository.key,
-            Some(ArchiveCopyReview::Single(survivor)),
+        let fence = operator.read_application_control().await.unwrap().fence();
+        let inventory = operator
+            .history_archive_copy_history(survivor, fence)
+            .await
+            .unwrap();
+        assert_eq!(inventory.current_location(), Some(&reference));
+        let readback = provider
+            .verify_owned_publication(&provider_intent, &reference)
+            .await
+            .unwrap();
+        let withdrawal = ArchiveCatalogWithdrawal::new(
+            published.clone(),
+            intent,
+            repository.checkpoint_identity().await,
+            fence,
         )
-        .await
         .unwrap();
-        let later_review = serde_json::from_value(
-            serde_json::to_value(later).unwrap()["archive_rewrite_fingerprint"].clone(),
+        let handoff =
+            hubuum_storage_core::ArchiveSurvivorHandoff::new(withdrawal, copy, &readback).unwrap();
+        let batch = operator.observe_archive_survivors(&handoff).await.unwrap();
+        assert_eq!(batch.remaining(), 0);
+        assert_eq!(batch.generation(), inventory.catalog_generation());
+        let replacement = HistoryArchiveDescriptor::new(
+            &self.rows[1],
+            vec![],
+            output.format_version(),
+            reference.clone(),
         )
         .unwrap();
-        let outcome = withdraw_archive_catalogs(
-            operator,
-            &repository.directory,
-            &repository.key,
-            ArchiveWithdrawalOptions {
-                intent: uuid::Uuid::new_v4(),
-                retire_copy: None,
-                targets: HistoryArchiveRewriteTargets::try_new([survivor]).unwrap(),
-                review: later_review,
-                max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
-                filesystem: Some(config(&self.root)),
-            },
-        )
-        .await;
-        assert!(outcome.is_err_and(|e| e.to_string().contains("prior survivor replacement")));
-        assert_eq!(operator.read_deletion_control().await.unwrap(), published);
+        assert!(
+            operator
+                .handoff_archive_survivors(handoff, batch.generation(), vec![replacement])
+                .await
+                .is_err()
+        );
+        let unchanged = operator
+            .history_archive_copy_history(survivor, fence)
+            .await
+            .unwrap();
+        assert_eq!(unchanged.catalog_generation(), batch.generation());
+        assert_eq!(unchanged.current_location(), Some(&reference));
+
+        assert_eq!(inventory.locations().len(), 2);
+        assert!(inventory.locations().contains(&self.original));
+        assert!(inventory.locations().contains(&reference));
+        assert!(
+            operator
+                .history_archive_copy_history(selected, fence)
+                .await
+                .unwrap()
+                .current_location()
+                .is_none()
+        );
         assert!(provider.published_manifest(&self.original).await.is_ok());
     }
 }

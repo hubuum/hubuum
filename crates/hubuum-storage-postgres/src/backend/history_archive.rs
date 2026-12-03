@@ -86,7 +86,9 @@ mod pins;
 mod result;
 mod retrieval;
 pub(super) mod scheduled;
-pub(super) use catalog::withdraw_protected_catalogs;
+pub(super) use catalog::{
+    load_protected_catalog, store_protected_catalog, withdraw_protected_catalogs,
+};
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot, HistoryArchiveTaskReview,
 };

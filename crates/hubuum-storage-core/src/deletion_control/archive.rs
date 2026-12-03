@@ -1,5 +1,7 @@
 //! Exact archive versions and their managed physical copies retained by an erasure decision.
 use super::*;
+mod handoff;
+pub use handoff::{ArchiveSurvivorCatalogBatch, ArchiveSurvivorHandoff};
 mod retirement;
 mod survivor;
 use crate::artifacts::{ArtifactIdentity, ArtifactReference};

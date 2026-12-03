@@ -1,3 +1,4 @@
+mod handoff;
 use super::*;
 use crate::artifacts::DestinationId;
 use crate::{HistoryArchiveCopyHistory, HistoryArchiveDescriptor, StorageErrorKind};

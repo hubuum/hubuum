@@ -668,9 +668,12 @@ publishes the surviving frames to the reserved replacement. A retry checks
 the same producer and published bytes at the original filesystem. The report's
 `retirement_step.verified_surviving_frames` counts the verified replacement
 records. The signed checkpoint retains the exact published manifest. A later
-erasure of a surviving version must account for that replacement. Physical
-retirement still requires moving surviving catalog descriptors
-and draining readers of the original. A decision recorded without a replacement
+erasure of a surviving version must account for that replacement. Each invocation
+moves a bounded batch of current descriptors and records the old locations.
+The report exposes `survivor_handoff.moved_descriptors` and
+`survivor_handoff.remaining_descriptors` under `retirement_step`. Repeat the
+command until the remaining count reaches zero. The old source stays present
+while physical retirement and reader drain are outstanding. A decision recorded without a replacement
 keeps its original scope after recovery.
 
 The report counts pending and blocked segments separately. A mixed segment

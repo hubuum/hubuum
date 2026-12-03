@@ -744,6 +744,59 @@ impl DeletionControlStorage for PostgresStorage {
             .map_err(StorageError::from)
     }
 
+    async fn observe_archive_survivors(
+        &self,
+        request: &ArchiveSurvivorHandoff,
+    ) -> Result<ArchiveSurvivorCatalogBatch, StorageError> {
+        self.runtime()
+            .with_control_transaction(async move |connection| {
+                let inventory =
+                    archive_withdrawal_inventory(connection, request.withdrawal()).await?;
+                request
+                    .withdrawal()
+                    .decision()
+                    .confirm_locations(inventory, request.withdrawal().fence())?;
+                let catalog =
+                    super::history_archive::load_protected_catalog(connection, request.resource())
+                        .await?;
+                Ok::<_, PostgresStorageError>(request.observe(&catalog)?)
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn handoff_archive_survivors(
+        &self,
+        request: ArchiveSurvivorHandoff,
+        expected: HistoryArchiveCatalogGeneration,
+        replacements: Vec<HistoryArchiveDescriptor>,
+    ) -> Result<(), StorageError> {
+        self.runtime()
+            .with_control_transaction(async move |connection| {
+                let inventory =
+                    archive_withdrawal_inventory(connection, request.withdrawal()).await?;
+                request
+                    .withdrawal()
+                    .decision()
+                    .confirm_locations(inventory, request.withdrawal().fence())?;
+                let catalog =
+                    super::history_archive::load_protected_catalog(connection, request.resource())
+                        .await?;
+                let update = request.update(&catalog, expected, replacements)?;
+                super::history_archive::store_protected_catalog(connection, expected, &update)
+                    .await?;
+                #[cfg(feature = "integration-test-support")]
+                crate::reach_fault_point(
+                    crate::PostgresFaultPoint::ArchiveSurvivorsBeforeHandoffCommit,
+                    Some(connection),
+                )
+                .await?;
+                Ok::<_, PostgresStorageError>(())
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn authorize_archive_segment_retirement(
         &self,
         request: ArchiveSegmentRetirementRequest,
