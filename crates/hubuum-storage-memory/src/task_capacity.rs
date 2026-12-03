@@ -571,6 +571,22 @@ impl MemoryState {
         let candidate = TaskAccounting::new(owner, &task)?;
         capacity.check(&candidate, CapacityChange::Admission)?;
         if let Some(target) = task.active_warm_archive_target()
+            && let Ok(target) = serde_json::from_value(target.clone())
+            && let Some((id, run, work)) = self.history_archive.warm_version_owner(target)
+        {
+            let original = serde_json::to_value(work).map_err(|_| {
+                StorageError::internal("Unable to encode the pinned archive assignment")
+            })?;
+            if task.id != id
+                || self.task_identity(id)? != run
+                || task.request_payload.as_ref() != Some(&original)
+            {
+                return Err(StorageError::conflict(
+                    "A previous archive producer still owns this collection version",
+                ));
+            }
+        }
+        if let Some(target) = task.active_warm_archive_target()
             && self.tasks.values().any(|other| {
                 other.id != task.id && other.active_warm_archive_target() == Some(target)
             })

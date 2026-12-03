@@ -1,7 +1,7 @@
 //! Exercise normal lifecycle claim and publication under a protected runtime.
 use super::*;
 
-#[tokio::test]
+#[actix_web::test]
 async fn lifecycle_worker_publishes_its_assigned_warm_version_before_waiting_for_retirement() {
     let storage = StorageHandle::memory();
     let fixture = Fixture::with_storage(storage.clone()).await;
@@ -12,9 +12,165 @@ async fn lifecycle_worker_publishes_its_assigned_warm_version_before_waiting_for
     assert_worker_publishes(&fixture, storage).await;
 }
 
-// The native crash contract calls this with its existing signed repository and
-// runtime-role connection. Its durable task survives alongside the other work.
-pub(super) async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageHandle) {
+/// Exercise the installed native write and replay gates while the real worker
+/// still has a verified claim. Each fault rolls back before normal publication.
+pub(super) async fn assert_native_worker_publishes(
+    fixture: &Fixture,
+    runtime: StorageHandle,
+    admin: &PostgresPool,
+) {
+    use diesel_async::SimpleAsyncConnection;
+    #[derive(QueryableByName)]
+    struct ProbeCoverage {
+        #[diesel(sql_type = sql_types::Bool)]
+        valid: bool,
+    }
+    with_connection(admin, async |c| {
+        c.batch_execute(r#"
+            CREATE TABLE public.archive_lease_probe(fault text PRIMARY KEY);
+            CREATE FUNCTION public.probe_archive_lease() RETURNS trigger
+                LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $probe$
+            DECLARE manifest jsonb := convert_from(NEW.material,'UTF8')::jsonb;
+                task integer := (manifest #>> '{movement,task}')::integer; fault text; replacement uuid;
+            BEGIN
+                IF task IS NULL THEN RETURN NULL; END IF;
+                IF public.hubuum_history_producer_execution(NEW.publication_id,NEW.producer_id,NEW.producer_ownership) IS NOT TRUE THEN
+                    RAISE EXCEPTION 'Original archive worker lost its lease before the probe'; END IF;
+                FOREACH fault IN ARRAY ARRAY['cancelled','lease_expired','deadline_elapsed','replaced','omitted'] LOOP
+                    BEGIN
+                        CASE fault
+                            WHEN 'cancelled' THEN UPDATE public.tasks SET cancel_requested_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE id=task;
+                            WHEN 'lease_expired' THEN UPDATE public.tasks SET lease_expires_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE id=task;
+                            WHEN 'deadline_elapsed' THEN UPDATE public.tasks SET execution_deadline_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE id=task;
+                            WHEN 'replaced' THEN
+                                replacement := gen_random_uuid();
+                                UPDATE public.tasks SET lease_token=replacement WHERE id=task;
+                                UPDATE hubuum_control.task_execution_claims SET lease_token=replacement WHERE task_id=task;
+                            WHEN 'omitted' THEN NULL;
+                        END CASE;
+                        IF fault<>'omitted' AND public.hubuum_history_producer_execution(NEW.publication_id,NEW.producer_id,NEW.producer_ownership) THEN
+                            RAISE EXCEPTION 'Productive replay accepted %',fault; END IF;
+                        BEGIN
+                            PERFORM hubuum_control.require_live_archive_movement(NEW.capture_id,
+                                CASE WHEN fault='omitted' THEN manifest-'movement' ELSE manifest END);
+                        EXCEPTION WHEN object_not_in_prerequisite_state THEN
+                            RAISE SQLSTATE 'ZP001'; -- revert the injected fault
+                        END;
+                        RAISE EXCEPTION 'Live archive write accepted %',fault;
+                    EXCEPTION WHEN SQLSTATE 'ZP001' THEN NULL;
+                    END;
+                    INSERT INTO public.archive_lease_probe VALUES (fault);
+                END LOOP;
+                -- Even after the queue slot is released, the unsettled producer still
+                -- owns its version. Roll the simulated terminal task back afterwards.
+                BEGIN
+                    UPDATE public.tasks SET status='failed',finished_at=clock_timestamp() AT TIME ZONE 'UTC',
+                        lease_token=NULL,lease_expires_at=NULL WHERE id=task;
+                    BEGIN
+                        INSERT INTO public.tasks(kind,status,request_payload,discovery_metadata)
+                            SELECT kind,'queued',request_payload,discovery_metadata FROM public.tasks WHERE id=task;
+                    EXCEPTION WHEN object_not_in_prerequisite_state THEN
+                        IF SQLERRM <> 'hubuum_archive_movement_pending' THEN RAISE; END IF;
+                        RAISE SQLSTATE 'ZP001';
+                    END;
+                    RAISE EXCEPTION 'Ending the task released an outstanding archive producer';
+                EXCEPTION WHEN SQLSTATE 'ZP001' THEN NULL;
+                END;
+                INSERT INTO public.archive_lease_probe VALUES ('replacement_admission');
+                RETURN NULL;
+            END $probe$;
+            REVOKE ALL ON FUNCTION public.probe_archive_lease() FROM PUBLIC;
+            CREATE TRIGGER probe_archive_lease AFTER UPDATE OF verified_manifest_digest ON hubuum_control.history_archive_publication_claims
+                FOR EACH ROW WHEN (OLD.verified_manifest_digest IS NULL AND NEW.verified_manifest_digest IS NOT NULL)
+                EXECUTE FUNCTION public.probe_archive_lease();
+        "#).await?;
+        Ok::<_, PostgresStorageError>(())
+    }).await.unwrap();
+    assert_worker_publishes(fixture, runtime).await;
+    with_connection(admin, async |c| {
+        let coverage = sql_query("SELECT count(*)=6 AS valid FROM public.archive_lease_probe")
+            .get_result::<ProbeCoverage>(c)
+            .await?;
+        assert!(
+            coverage.valid,
+            "Expected all six lease and assignment checks"
+        );
+        c.batch_execute(
+            "DROP TRIGGER probe_archive_lease ON hubuum_control.history_archive_publication_claims;
+            DROP FUNCTION public.probe_archive_lease(); DROP TABLE public.archive_lease_probe;",
+        )
+        .await?;
+        Ok::<_, PostgresStorageError>(())
+    })
+    .await
+    .unwrap();
+}
+
+async fn submit_over_http(
+    context: AppContext,
+    target: StorageRecordIdentity,
+    bearer: &str,
+) -> hubuum_domain::TaskId {
+    use crate::middlewares::{actor_context, history_publication, reject_during_maintenance};
+    use actix_web::{App, HttpServer, middleware::from_fn, web};
+    let server = HttpServer::new(move || {
+        App::new()
+            .app_data(web::Data::new(context.clone()))
+            .wrap(from_fn(actor_context))
+            .wrap(from_fn(history_publication::transmit))
+            .wrap(from_fn(reject_during_maintenance))
+            .configure(crate::api::config)
+    })
+    .on_connect(history_publication::on_connect)
+    .disable_signals()
+    .workers(1)
+    .bind(("127.0.0.1", 0))
+    .unwrap();
+    let url = format!(
+        "http://{}/api/v1/admin/history-lifecycle/archive-runs",
+        server.addrs()[0]
+    );
+    let server = server.run();
+    let handle = server.handle();
+    let server = actix_web::rt::spawn(server);
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let submit = || async {
+        let response = client
+            .post(&url)
+            .bearer_auth(bearer)
+            .json(&target)
+            .send()
+            .await?;
+        let status = response.status();
+        let body = response.bytes().await?;
+        Ok::<_, reqwest::Error>((status, body))
+    };
+    let (first, second) = tokio::join!(submit(), submit());
+    handle.stop(true).await;
+    server.await.unwrap().unwrap();
+    let (first, second) = (first.unwrap(), second.unwrap());
+    let mut statuses = [first.0.as_u16(), second.0.as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(
+        statuses,
+        [200, 202],
+        "Archive submissions returned {:?} and {:?}",
+        first.1,
+        second.1
+    );
+    let first: crate::models::TaskResponse = serde_json::from_slice(&first.1).unwrap();
+    let second: crate::models::TaskResponse = serde_json::from_slice(&second.1).unwrap();
+    assert_eq!(first.id, second.id);
+    assert!(first.task_identity.is_some());
+    assert_eq!(first.task_identity, second.task_identity);
+    hubuum_domain::TaskId::new(first.id).unwrap()
+}
+
+async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageHandle) {
     // The persisted failure summary is intentionally sanitized. Capture worker
     // warnings in the test output so a failed lifecycle transition is diagnosable.
     let _diagnostics = tracing::subscriber::set_default(
@@ -51,11 +207,6 @@ pub(super) async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageH
         .expect("selected closed version");
 
     let user = owner_user(&runtime, &source.fixture).await;
-    let admin = crate::extractors::AdminAccess {
-        user: crate::services::identity::user_from_storage(
-            runtime.get_user(user.id).await.unwrap(),
-        ),
-    };
     let policy = Arc::new(MockTreetopBackend::new());
     policy.add_admin_rule(source.fixture.owned_group.as_ref().unwrap().id().id());
     let config = format!(
@@ -87,24 +238,8 @@ pub(super) async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageH
         .unwrap();
     let application = source.storage.admit_application_work().await.unwrap();
     let scope = StorageExecutionScope::default().with_application_access(application);
-    let (first, duplicate) = source
-        .storage
-        .run_in_scope(scope.clone(), async {
-            tokio::join!(
-                crate::services::deletion_recovery::history_expiry::submit_manual_archive(
-                    &context, &admin, target
-                ),
-                crate::services::deletion_recovery::history_expiry::submit_manual_archive(
-                    &context, &admin, target
-                ),
-            )
-        })
-        .await;
-    let first = first.unwrap();
-    let duplicate = duplicate.unwrap();
-    assert_ne!(first.created(), duplicate.created());
-    assert_eq!(first.task().id(), duplicate.task().id());
-    let task = first.task();
+    let id = submit_over_http(context.clone(), target, &user.raw_token).await;
+    let task = runtime.get_task_access(id).await.unwrap().into_parts().0;
     let assignment = HistoryWarmArchiveTask::decode(task.request_payload().unwrap())
         .unwrap()
         .unwrap();

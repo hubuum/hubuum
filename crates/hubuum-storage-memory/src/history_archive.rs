@@ -12,6 +12,7 @@ use hubuum_storage_core::{
 };
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveSubmissionKey,
+    HistoryWarmArchiveTask,
 };
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
@@ -66,6 +67,16 @@ impl MemoryHistoryArchive {
         self.catalogs
             .get(&target.resource())
             .is_some_and(|catalog| catalog.versions().iter().any(|v| v.identity() == target))
+    }
+    pub(super) fn warm_version_owner(
+        &self,
+        target: StorageRecordIdentity,
+    ) -> Option<(TaskId, TaskIdentity, &HistoryWarmArchiveTask)> {
+        self.claims
+            .values()
+            .map(RetainedPublication::manifest)
+            .filter(|manifest| manifest.identity() == target)
+            .find_map(HistoryArchivePublicationManifest::movement_task)
     }
     pub(super) fn receipt_scope_for_task(
         &self,
@@ -1265,6 +1276,16 @@ impl HistoryArchiveStorage for MemoryStorage {
             .get(&request.manifest().capture())
             .ok_or_else(|| StorageError::unavailable("Original archive capture is unavailable"))?;
         request.validate_capture(capture, permit, Utc::now())?;
+        if request.manifest().movement_task().is_some()
+            && state
+                .history_archive
+                .warm_version_owner(request.manifest().identity())
+                .is_some()
+        {
+            return Err(StorageError::conflict(
+                "Collection version already has a warm archive producer",
+            ));
+        }
         if state
             .history_archive
             .claims

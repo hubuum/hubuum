@@ -169,6 +169,149 @@ END
 $function$;
 REVOKE ALL ON FUNCTION public.hubuum_history_archive_retired_source(uuid,uuid,uuid,uuid,uuid,bigint) FROM PUBLIC;
 
+-- A movement capture remembers its original task lease for live writes. The
+-- commitment is local to one capture and stays out of manifests and audit data.
+ALTER TABLE hubuum_control.history_archive_captures ADD COLUMN movement_lease_digest BYTEA;
+
+-- A crashed worker can outlive its queue row. The protected capture pin owns
+-- the version until live settlement or independently verified recovery.
+CREATE UNIQUE INDEX history_archive_pinned_movement_version ON hubuum_control.history_archive_captures
+    ((material #> '{movement,assignment,sample,target}'))
+    WHERE publication_claimed AND movement_lease_digest IS NOT NULL; -- hubuum-compat: bounded-transactional-index
+
+CREATE FUNCTION hubuum_control.check_archive_task_version()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $function$
+DECLARE original JSONB;
+BEGIN
+    SELECT c.material->'movement' INTO original FROM hubuum_control.history_archive_captures c
+        WHERE c.publication_claimed AND c.movement_lease_digest IS NOT NULL
+          AND c.material #> '{movement,assignment,sample,target}'=NEW.request_payload #> '{sample,target}';
+    IF FOUND AND (NEW.id IS DISTINCT FROM (original->>'task')::integer
+        OR NEW.logical_identity #>> '{subject,identity,identity}' IS DISTINCT FROM original->>'run'
+        OR NEW.request_payload IS DISTINCT FROM original->'assignment') THEN
+        RAISE EXCEPTION 'hubuum_archive_movement_pending' USING ERRCODE='55000';
+    END IF;
+    RETURN NEW;
+END
+$function$;
+REVOKE ALL ON FUNCTION hubuum_control.check_archive_task_version() FROM PUBLIC;
+CREATE TRIGGER check_archive_task_version BEFORE INSERT OR UPDATE OF status,kind,request_payload ON public.tasks
+    FOR EACH ROW WHEN (NEW.kind='history_expiry' AND NEW.status IN ('queued','validating','running','waiting')
+        AND NEW.request_payload->>'action'='archive_selected_warm_history')
+    EXECUTE FUNCTION hubuum_control.check_archive_task_version();
+
+CREATE FUNCTION hubuum_control.archive_movement_lease_current(source UUID, movement JSONB, commitment BYTEA)
+RETURNS BOOLEAN LANGUAGE plpgsql VOLATILE SET search_path=pg_catalog AS $function$
+DECLARE token UUID; original_id INTEGER := (movement->>'task')::INTEGER;
+BEGIN
+    IF octet_length(commitment) IS DISTINCT FROM 32 THEN RETURN FALSE; END IF;
+    -- Productive entry already holds application/history authority. Never wait
+    -- behind a task-control transaction which may need those locks itself.
+    SELECT t.lease_token INTO token FROM public.tasks t
+        JOIN hubuum_control.task_execution_claims q ON q.task_id=t.id AND q.lease_token=t.lease_token
+        WHERE t.id=original_id AND q.incarnation=(movement #>> '{assignment,fence,incarnation}')::uuid
+        AND q.revision=(movement #>> '{assignment,fence,deletion_revision}')::bigint
+        AND t.kind='history_expiry' AND t.status IN ('validating','running')
+        AND t.cancel_requested_at IS NULL AND t.lease_token IS NOT NULL
+        AND t.lease_expires_at > clock_timestamp() AT TIME ZONE 'UTC'
+        AND t.execution_deadline_at > clock_timestamp() AT TIME ZONE 'UTC'
+        AND t.logical_identity #>> '{subject,identity,identity}'=movement->>'run'
+        AND t.request_payload=movement->'assignment'
+        AND t.request_payload->>'action'='archive_selected_warm_history'
+        AND t.request_payload->'version'='3'::jsonb
+        FOR SHARE OF t NOWAIT;
+    IF NOT FOUND THEN RETURN FALSE; END IF;
+    RETURN sha256(uuid_send(source) || uuid_send(token))=commitment;
+END
+$function$;
+REVOKE ALL ON FUNCTION hubuum_control.archive_movement_lease_current(UUID,JSONB,BYTEA) FROM PUBLIC;
+
+-- Replayed checkpoints and handoffs can succeed without a row update. Check
+-- the original lease on productive entry as well as on the actual writes.
+CREATE OR REPLACE FUNCTION public.hubuum_history_producer_execution(parent UUID, identity UUID, ownership UUID)
+RETURNS BOOLEAN LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $function$
+DECLARE claimed BOOLEAN; source UUID; movement JSONB; commitment BYTEA;
+BEGIN
+    SELECT c.publication_claimed INTO claimed FROM hubuum_control.history_publication_producers c
+        WHERE c.publication_id=parent AND c.id=identity AND c.ownership_token=ownership
+            AND NOT c.retired FOR SHARE NOWAIT;
+    IF NOT FOUND THEN RETURN FALSE; END IF;
+    IF NOT claimed THEN RETURN TRUE; END IF;
+    SELECT h.id, CASE WHEN h.movement_lease_digest IS NOT NULL THEN h.material->'movement' END,
+            h.movement_lease_digest INTO source,movement,commitment
+        FROM hubuum_control.history_archive_publication_claims a
+        JOIN hubuum_control.history_archive_captures h ON h.id=a.capture_id
+        WHERE a.publication_id=parent AND a.producer_id=identity;
+    IF NOT FOUND THEN RETURN FALSE; END IF;
+    IF commitment IS NULL THEN RETURN TRUE; END IF;
+    RETURN hubuum_control.archive_movement_lease_current(source,movement,commitment);
+EXCEPTION WHEN lock_not_available THEN RETURN FALSE;
+END
+$function$;
+
+CREATE FUNCTION hubuum_control.pin_archive_movement_lease()
+RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $function$
+DECLARE movement JSONB := NEW.material->'movement'; selection JSONB := NEW.material->'selection';
+BEGIN
+    NEW.movement_lease_digest := decode(current_setting('hubuum.archive_movement_lease',true),'hex');
+    IF hubuum_control.archive_movement_lease_current(NEW.id,movement,NEW.movement_lease_digest) IS NOT TRUE
+        OR selection #>> '{point,kind}' IS DISTINCT FROM 'exact'
+        OR selection->'resource' IS DISTINCT FROM movement #> '{assignment,sample,target,resource}'
+        OR selection #> '{point,version}' IS DISTINCT FROM movement #> '{assignment,sample,target,version}'
+        OR NEW.material #> '{execution,history}' IS DISTINCT FROM movement #> '{assignment,fence}' THEN
+        RAISE EXCEPTION 'Archive capture requires its original active task assignment' USING ERRCODE='55000';
+    END IF;
+    RETURN NEW;
+END
+$function$;
+REVOKE ALL ON FUNCTION hubuum_control.pin_archive_movement_lease() FROM PUBLIC;
+CREATE TRIGGER pin_archive_movement_lease BEFORE INSERT ON hubuum_control.history_archive_captures
+    FOR EACH ROW WHEN (NEW.material ? 'movement') EXECUTE FUNCTION hubuum_control.pin_archive_movement_lease();
+
+CREATE FUNCTION hubuum_control.require_live_archive_movement(source UUID, manifest JSONB)
+RETURNS VOID LANGUAGE plpgsql SET search_path=pg_catalog AS $function$
+DECLARE movement JSONB; commitment BYTEA;
+BEGIN
+    SELECT c.material->'movement',c.movement_lease_digest INTO STRICT movement,commitment
+        FROM hubuum_control.history_archive_captures c WHERE c.id=source;
+    IF movement IS DISTINCT FROM manifest->'movement' THEN
+        RAISE EXCEPTION 'Archive claim differs from its captured movement' USING ERRCODE='55000';
+    END IF;
+    IF movement IS NOT NULL AND (
+        movement #> '{assignment,location}' IS DISTINCT FROM manifest->'location'
+        OR movement #> '{assignment,sample,target}' IS DISTINCT FROM manifest->'identity'
+        OR hubuum_control.archive_movement_lease_current(source,movement,commitment) IS NOT TRUE) THEN
+        RAISE EXCEPTION 'Archive publication lost its original task assignment' USING ERRCODE='55000';
+    END IF;
+END
+$function$;
+REVOKE ALL ON FUNCTION hubuum_control.require_live_archive_movement(UUID,JSONB) FROM PUBLIC;
+
+CREATE FUNCTION hubuum_control.fence_archive_movement_claim()
+RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $function$
+BEGIN
+    PERFORM hubuum_control.require_live_archive_movement(NEW.capture_id,convert_from(NEW.material,'UTF8')::jsonb);
+    RETURN NEW;
+END
+$function$;
+REVOKE ALL ON FUNCTION hubuum_control.fence_archive_movement_claim() FROM PUBLIC;
+CREATE TRIGGER fence_archive_movement_claim BEFORE INSERT OR UPDATE OF material,verified_manifest_digest,catalog_generation
+    ON hubuum_control.history_archive_publication_claims FOR EACH ROW
+    EXECUTE FUNCTION hubuum_control.fence_archive_movement_claim();
+
+CREATE FUNCTION hubuum_control.fence_live_archive_movement_receipt()
+RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $function$
+BEGIN
+    PERFORM hubuum_control.require_live_archive_movement((NEW.record #>> '{manifest,capture}')::uuid,NEW.record->'manifest');
+    RETURN NEW;
+END
+$function$;
+REVOKE ALL ON FUNCTION hubuum_control.fence_live_archive_movement_receipt() FROM PUBLIC;
+-- Offline settlement separately requires proven producer quiescence. Its
+-- original live task may already have expired or been purged.
+CREATE TRIGGER fence_live_archive_movement_receipt BEFORE INSERT ON hubuum_control.history_archive_reconciled_handoffs
+    FOR EACH ROW WHEN (NEW.live_receipt IS NOT NULL) EXECUTE FUNCTION hubuum_control.fence_live_archive_movement_receipt();
+
 -- A version awaiting retirement must not occupy the hot-expiry slot for its
 -- complete policy scope. Competing movement runs can own a version only once.
 CREATE UNIQUE INDEX tasks_warm_archive_version_active ON public.tasks

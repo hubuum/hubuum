@@ -15,6 +15,28 @@ END
 $guard$;
 DROP FUNCTION public.hubuum_history_archive_retired_source(uuid,uuid,uuid,uuid,uuid,bigint);
 DROP TRIGGER confirm_collection_archive_removal ON public.collections_history;
+DROP TRIGGER fence_live_archive_movement_receipt ON hubuum_control.history_archive_reconciled_handoffs;
+DROP FUNCTION hubuum_control.fence_live_archive_movement_receipt();
+DROP TRIGGER fence_archive_movement_claim ON hubuum_control.history_archive_publication_claims;
+DROP FUNCTION hubuum_control.fence_archive_movement_claim();
+DROP FUNCTION hubuum_control.require_live_archive_movement(UUID,JSONB);
+DROP TRIGGER pin_archive_movement_lease ON hubuum_control.history_archive_captures;
+DROP FUNCTION hubuum_control.pin_archive_movement_lease();
+CREATE OR REPLACE FUNCTION public.hubuum_history_producer_execution(parent UUID, identity UUID, ownership UUID)
+RETURNS BOOLEAN LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $function$
+BEGIN
+    PERFORM 1 FROM hubuum_control.history_publication_producers c
+        WHERE c.publication_id=parent AND c.id=identity AND c.ownership_token=ownership
+            AND NOT c.retired FOR SHARE NOWAIT;
+    RETURN FOUND;
+EXCEPTION WHEN lock_not_available THEN RETURN FALSE;
+END
+$function$;
+DROP FUNCTION hubuum_control.archive_movement_lease_current(UUID,JSONB,BYTEA);
+DROP TRIGGER check_archive_task_version ON public.tasks;
+DROP FUNCTION hubuum_control.check_archive_task_version();
+DROP INDEX hubuum_control.history_archive_pinned_movement_version;
+ALTER TABLE hubuum_control.history_archive_captures DROP COLUMN movement_lease_digest;
 DROP FUNCTION hubuum_control.confirm_collection_archive_removal();
 DROP TABLE hubuum_control.history_archive_retired_sources;
 DROP FUNCTION hubuum_control.stage_collection_archive_removal();

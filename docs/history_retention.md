@@ -81,6 +81,14 @@ when admitting a producer, recording a capture and publishing a filesystem
 handoff. A worker whose lease expires during file I/O must leave its outstanding
 claim for recovery.
 
+PostgreSQL pins a digest of the original task lease to each movement capture.
+Claim, verification, catalog publication and live settlement check that same
+lease and assignment. Replacing the worker lease or requesting cancellation
+also closes the original producer to repeated publication calls. Offline
+settlement continues to require evidence that the original producer stopped.
+An outstanding publication reserves its exact version even if the queue task
+ends. A new movement task can acquire the version after reconciliation.
+
 An unscoped human administrator can submit an exact collection version from
 the inspection samples to `POST /api/v1/admin/history-lifecycle/archive-runs`.
 The JSON body contains the `resource` and `version` UUIDs. Admission checks the

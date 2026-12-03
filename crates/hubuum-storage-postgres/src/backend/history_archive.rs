@@ -534,7 +534,8 @@ pub(crate) async fn capture_on_admission(
     task: Option<(TaskId, &StorageIdentityEvidence)>,
     permit: &HistoryArchiveExecutionPermit,
 ) -> Result<(HistoryArchiveCapture, bool), PostgresStorageError> {
-    if let Some(id) = request.movement_task() {
+    let movement = request.movement_task();
+    if let Some(id) = movement {
         use crate::schema::tasks::dsl as tasks;
         use diesel::{ExpressionMethods, QueryDsl};
         let payload = tasks::tasks
@@ -586,6 +587,26 @@ pub(crate) async fn capture_on_admission(
         .recorded_at;
     let capture =
         HistoryArchiveCapture::capture_for_execution(request, &catalog, permit, input, now, task)?;
+    if let Some(id) = movement {
+        let lease = permit
+            .execution_scope()
+            .task_lease()
+            .filter(|lease| lease.task_id() == id)
+            .ok_or_else(|| {
+                PostgresStorageError::conflict("Archive capture lost its worker lease")
+            })?;
+        // The capture trigger independently compares this one-capture commitment
+        // with the locked native task. Neither the setting nor the stored pin
+        // contains a usable lease token.
+        sql_query(
+            "SELECT set_config('hubuum.archive_movement_lease',
+            encode(sha256(uuid_send($1) || uuid_send($2::text::uuid)), 'hex'), true)",
+        )
+        .bind::<SqlUuid, _>(capture.id())
+        .bind::<Text, _>(lease.token().adapter_value())
+        .execute(connection)
+        .await?;
+    }
     let saved = save_on(connection, &capture, None, permit.application()).await?;
     // Capacity rejection must commit the bounded expired-pin cleanup
     // so later admissions can reclaim the next batch.

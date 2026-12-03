@@ -411,7 +411,7 @@ async fn isolated_claim_database() -> (PostgresPool, StorageHandle) {
     )
 }
 
-#[tokio::test]
+#[actix_web::test]
 async fn interrupted_filesystem_publication_requires_exact_cleanup_before_release() {
     let _guard = crate::test_support::RESTORE_TEST_LOCK.lock().await;
     let (admin, runtime) = isolated_claim_database().await;
@@ -433,7 +433,7 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
     assert_live_completion_rolls_back_and_replays(live, &admin, &fixture).await;
     let source = archive_source(runtime.clone(), &root).await;
     assert_catalog_rollback_can_resume(&source, &admin).await;
-    movement::assert_worker_publishes(&fixture, runtime).await;
+    movement::assert_native_worker_publishes(&fixture, runtime, &admin).await;
 }
 
 async fn assert_live_completion_rolls_back_and_replays(
