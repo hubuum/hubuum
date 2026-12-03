@@ -6,13 +6,14 @@ use diesel::sql_types::{Bool, Integer, Nullable, Text, Timestamp};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::TaskId;
 use hubuum_events_core::MutationProvenance;
+use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
-    HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalPoll, StorageTask,
-    StorageTaskCancellationChange, StorageTaskCancellationOutcome, StorageTaskCancellationRequest,
-    StorageTaskEventInput, StorageTaskExecutionAdmission, StorageTaskExecutionObservation,
-    StorageTaskKind, StorageTaskLease, StorageTaskRemoteDispatch, StorageTaskResultCounts,
-    StorageTaskResumeOutcome, StorageTaskResumeRequest, StorageTaskStatus, StorageTaskWait,
-    StorageTaskWaitRequest, StorageTaskWaitToken,
+    HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalPoll, HistoryWarmArchiveTask,
+    StorageTask, StorageTaskCancellationChange, StorageTaskCancellationOutcome,
+    StorageTaskCancellationRequest, StorageTaskEventInput, StorageTaskExecutionAdmission,
+    StorageTaskExecutionObservation, StorageTaskKind, StorageTaskLease, StorageTaskRemoteDispatch,
+    StorageTaskResultCounts, StorageTaskResumeOutcome, StorageTaskResumeRequest, StorageTaskStatus,
+    StorageTaskWait, StorageTaskWaitRequest, StorageTaskWaitToken,
 };
 use hubuum_task_core::TaskStopReason;
 use serde_json::json;
@@ -239,6 +240,45 @@ pub(super) async fn resume_due_archive_wait(
         .filter(sql::<Bool>(
             "kind='archive_query' AND status='waiting' AND deleted_at IS NULL",
         ))
+        .filter(tasks::archive_wait_started_at.le(cutoff))
+        .order((tasks::archive_wait_started_at.asc(), tasks::id.asc()))
+        .limit(1)
+        .for_update()
+        .skip_locked()
+        .select(TaskRow::as_select())
+        .first::<TaskRow>(connection)
+        .await
+        .optional()?;
+    if let Some(row) = row {
+        resume_on(connection, row).await?;
+    }
+    Ok(())
+}
+
+/// Revisit only the oldest due published assignment for the filesystem opened
+/// by this worker. Its wait keeps the same reservation, checkpoint and deadline.
+pub(super) async fn resume_due_warm_wait(
+    connection: &mut PostgresConnection,
+    destination: DestinationId,
+) -> Result<(), PostgresStorageError> {
+    use crate::schema::tasks::dsl as tasks;
+    diesel::sql_query("SELECT public.hubuum_task_capacity_lock()")
+        .execute(connection)
+        .await?;
+    let cutoff =
+        database_now(connection).await? - HistoryWarmArchiveTask::RETIREMENT_RECHECK_INTERVAL;
+    let row = tasks::tasks
+        .filter(
+            sql::<Bool>(
+                "kind='history_expiry' AND status='waiting' AND deleted_at IS NULL
+             AND request_payload->>'action'='archive_selected_warm_history'
+             AND request_payload->'version'='3'::jsonb
+             AND task_checkpoint::jsonb->>'format'='hubuum.history_archive_published'
+             AND task_checkpoint::jsonb->'version'='1'::jsonb
+             AND request_payload #>> '{sample,destination}' = ",
+            )
+            .bind::<Text, _>(String::from(destination)),
+        )
         .filter(tasks::archive_wait_started_at.le(cutoff))
         .order((tasks::archive_wait_started_at.asc(), tasks::id.asc()))
         .limit(1)

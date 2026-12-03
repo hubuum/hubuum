@@ -128,6 +128,11 @@ allows another worker to reclaim the task if the current worker stops. Completio
 rechecks the task, policy, version, removal receipt and absence of the hot row
 before recording one success.
 
+A worker with the assigned filesystem revisits the oldest movement that has
+waited at least 30 seconds. It wakes at most one movement per poll. The wait
+retains the original execution deadline and capacity reservation. Signing out or
+updating task metadata preserves the time at which the wait began.
+
 After a verified source retirement, collection archive reads use the original
 collection ID, name, and validity interval to authorize the historical version.
 PostgreSQL keeps the original operation, actor kind and ID, initiating user ID,

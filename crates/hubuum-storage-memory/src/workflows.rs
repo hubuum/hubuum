@@ -570,7 +570,15 @@ impl TaskExecutionStorage for MemoryStorage {
         state.task_capacity = state.task_accounting_snapshot()?;
         let now = Utc::now();
         if request.kinds().contains(StorageTaskKind::ArchiveQuery) {
-            state.resume_due_archive_wait(now)?;
+            state.resume_due_archive_wait(task_waits::ArchiveWaitQueue::Retrieval, now)?;
+        }
+        if request.kinds().contains(StorageTaskKind::HistoryExpiry)
+            && let Some(destination) = request.warm_archive_destination()
+        {
+            state.resume_due_archive_wait(
+                task_waits::ArchiveWaitQueue::Retirement(destination),
+                now,
+            )?;
         }
         let Some(selection) = state.select_scheduled_task(request, now)? else {
             return Ok(None);
@@ -1845,7 +1853,7 @@ impl MemoryState {
         let record = MemoryTaskRecord {
             checkpoint: None,
             wait_token: None,
-            archive_wait_started_at: None,
+            archive_wait: None,
             control: StorageTaskControl::new(request.kind()),
             id,
             kind: request.kind(),

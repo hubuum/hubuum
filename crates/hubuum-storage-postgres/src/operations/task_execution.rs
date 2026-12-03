@@ -160,6 +160,9 @@ pub async fn claim_next_task(
             // Older workers leave this unset. Each poll advertises the destination
             // opened by this process, including an empty value for hot-only workers.
             if request.kinds().contains(StorageTaskKind::HistoryExpiry) {
+                if let Some(destination) = request.warm_archive_destination() {
+                    super::task_control::resume_due_warm_wait(connection, destination).await?;
+                }
                 diesel::sql_query("SELECT set_config('hubuum.history_warm_archive_destination',$1,true)")
                     .bind::<Text,_>(request.warm_archive_destination().map(String::from).unwrap_or_default())
                     .execute(connection).await?;

@@ -104,3 +104,27 @@ RETURNS boolean LANGUAGE sql VOLATILE STRICT SECURITY DEFINER SET search_path=pg
     );
 $function$;
 REVOKE ALL ON FUNCTION public.hubuum_history_warm_source_retired(integer,uuid) FROM PUBLIC;
+
+-- A wait clock belongs to its token. A credential change can refresh updated_at
+-- without restarting the wait. Existing movements start from their last update.
+ALTER TABLE public.tasks DROP CONSTRAINT archive_wait_original_capture;
+CREATE TRIGGER clock_warm_archive_wait BEFORE INSERT OR UPDATE OF kind,status,wait_token
+    ON public.tasks FOR EACH ROW WHEN (NEW.kind='history_expiry' AND
+        (NEW.status <> 'waiting' OR NEW.request_payload->>'action'='archive_selected_warm_history'))
+    EXECUTE FUNCTION hubuum_control.clock_archive_task_wait();
+UPDATE public.tasks SET archive_wait_started_at=updated_at WHERE kind='history_expiry'
+    AND status='waiting' AND request_payload->>'action'='archive_selected_warm_history';
+ALTER TABLE public.tasks ADD CONSTRAINT archive_wait_original_capture CHECK (
+    ((status='waiting' AND (kind='archive_query' OR (kind='history_expiry' AND
+        coalesce(request_payload->>'action'='archive_selected_warm_history',false)))) =
+        (archive_wait_started_at IS NOT NULL))
+    AND (kind<>'archive_query' OR task_checkpoint IS NULL OR
+    ((logical_identity #>> '{subject,identity,identity}') IS NOT NULL AND task_checkpoint::jsonb =
+      jsonb_build_object('format','hubuum.archive_retrieval','version',1,'data',
+        jsonb_build_object('capture',logical_identity #>> '{subject,identity,identity}'))))
+) NOT VALID;
+ALTER TABLE public.tasks VALIDATE CONSTRAINT archive_wait_original_capture;
+CREATE INDEX tasks_due_warm_archive_waits ON public.tasks
+    ((request_payload #>> '{sample,destination}'),archive_wait_started_at,id)
+    WHERE kind='history_expiry' AND status='waiting' AND deleted_at IS NULL
+      AND request_payload->>'action'='archive_selected_warm_history'; -- hubuum-compat: bounded-transactional-index

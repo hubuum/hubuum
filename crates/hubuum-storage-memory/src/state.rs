@@ -100,7 +100,7 @@ impl MemoryState {
             api_requests: Default::default(),
             artifacts: Default::default(),
             history_archive: Default::default(),
-            archive_waits: BTreeMap::new(),
+            archive_waits: Default::default(),
             application_control: ApplicationControlState::initial(&deletion_control),
             pending_restore: false,
             deletion_control,

@@ -1,6 +1,20 @@
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';
 
+DROP INDEX public.tasks_due_warm_archive_waits;
+DROP TRIGGER clock_warm_archive_wait ON public.tasks;
+ALTER TABLE public.tasks DROP CONSTRAINT archive_wait_original_capture;
+UPDATE public.tasks SET archive_wait_started_at=NULL
+    WHERE kind='history_expiry' AND archive_wait_started_at IS NOT NULL;
+ALTER TABLE public.tasks ADD CONSTRAINT archive_wait_original_capture CHECK (
+    ((kind='archive_query' AND status='waiting') = (archive_wait_started_at IS NOT NULL))
+    AND (kind<>'archive_query' OR task_checkpoint IS NULL OR
+    ((logical_identity #>> '{subject,identity,identity}') IS NOT NULL AND task_checkpoint::jsonb =
+      jsonb_build_object('format','hubuum.archive_retrieval','version',1,'data',
+        jsonb_build_object('capture',logical_identity #>> '{subject,identity,identity}'))))
+) NOT VALID;
+ALTER TABLE public.tasks VALIDATE CONSTRAINT archive_wait_original_capture;
+
 DROP FUNCTION public.hubuum_history_warm_source_retired(integer,uuid);
 DROP TRIGGER guard_archive_retirement_window ON hubuum_control.history_archive_retired_sources;
 DROP FUNCTION hubuum_control.guard_archive_retirement_window();
