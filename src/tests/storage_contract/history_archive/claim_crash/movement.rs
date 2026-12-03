@@ -342,7 +342,7 @@ async fn assert_worker_publishes(fixture: &Fixture, runtime: StorageHandle) {
         .settle_history_publication(drained.into_publication())
         .await
         .unwrap();
-    assert_scheduled_backlog(&source, &context, policy_record).await;
+    assert_scheduled_backlog(&source, &context, policy_record, &runtime).await;
     source.lifetime.release();
 }
 
@@ -352,6 +352,7 @@ async fn assert_scheduled_backlog(
     source: &ArchiveSource,
     context: &AppContext,
     policy: &HistoryPolicyRecord,
+    fixture_storage: &StorageHandle,
 ) {
     use std::collections::BTreeSet;
     let storage = &source.storage;
@@ -367,7 +368,7 @@ async fn assert_scheduled_backlog(
     poll().await.unwrap();
     let mut expected = BTreeSet::new();
     for index in 0..=HistoryWarmArchiveSubmission::SCAN_ROWS {
-        let version = storage
+        let version = fixture_storage
             .resolve_logical_identity(StorageIdentityTarget::Resource {
                 kind: StorageIdentityResourceKind::Collection,
                 id: id.into(),
@@ -378,7 +379,7 @@ async fn assert_scheduled_backlog(
             .and_then(StorageIdentitySubject::record_identity)
             .unwrap();
         expected.insert(version.version());
-        storage
+        fixture_storage
             .collection_store()
             .update_collection(
                 id,
@@ -390,6 +391,10 @@ async fn assert_scheduled_backlog(
             .into_value();
     }
     let mut found = BTreeSet::new();
+    let initial = fixture_storage.task_policy().await.unwrap();
+    let kind = initial.policy().for_kind(StorageTaskKind::HistoryExpiry);
+    assert_eq!(kind.principal_outstanding().get(), 1);
+    let mut expanded = None;
     for _ in 0..32 {
         poll().await.unwrap();
         let query = StorageTaskListQuery::new(
@@ -398,10 +403,14 @@ async fn assert_scheduled_backlog(
             Some(StorageTaskStatus::Queued),
             QueryOptions::new(vec![], vec![], Some(100), None, false).unwrap(),
         );
-        let (tasks, _) = storage.list_tasks(query).await.unwrap().into_parts();
+        let (tasks, _) = fixture_storage
+            .list_tasks(query)
+            .await
+            .unwrap()
+            .into_parts();
         let previous = found.len();
         for task in tasks {
-            let task = storage
+            let task = fixture_storage
                 .get_task_access(task.id())
                 .await
                 .unwrap()
@@ -425,9 +434,36 @@ async fn assert_scheduled_backlog(
             }
         }
         assert!(found.len() - previous <= HistoryWarmArchiveSubmission::SCAN_ROWS);
+        if previous == 1 && expanded.is_none() {
+            // A scheduled principal has one outstanding slot by default. Make
+            // room in this fixture and require the next passes to revisit work.
+            assert_eq!(found.len(), 1);
+            let room = TaskCapacityLimit::new(expected.len() as u64).unwrap();
+            let policy = initial.policy().clone().with_kind(TaskKindCapacity::new(
+                StorageTaskKind::HistoryExpiry,
+                kind.capacity(),
+                room,
+            ));
+            expanded = Some(
+                fixture_storage
+                    .replace_task_policy(StorageTaskPolicyUpdate::new(initial.revision(), policy))
+                    .await
+                    .unwrap()
+                    .revision(),
+            );
+        }
         if found == expected {
             break;
         }
+    }
+    if let Some(revision) = expanded {
+        fixture_storage
+            .replace_task_policy(StorageTaskPolicyUpdate::new(
+                revision,
+                initial.policy().clone(),
+            ))
+            .await
+            .unwrap();
     }
     assert_eq!(
         found, expected,
