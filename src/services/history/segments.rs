@@ -25,6 +25,7 @@ use serde_json::{Value, from_slice, to_writer};
 mod index;
 mod rewrite;
 use index::{IndexedEntry, KeyWidth, SegmentFormat, VersionKey};
+pub(crate) use rewrite::VerifiedArchiveSegments;
 pub use rewrite::{
     AdmittedRewriteSources, FullySelectedHistorySegment, ObservedArchiveRewrite,
     RewriteSourceAdmission, SegmentRewriteSelection, SurvivorHandoffProgress,

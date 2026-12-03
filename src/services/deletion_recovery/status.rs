@@ -1,22 +1,28 @@
+use std::num::NonZeroUsize;
 use std::path::Path;
 
+use hubuum_budget::ByteLimit;
+
 use hubuum_storage_core::{
-    ApplicationControlState, ArchiveInventoryFingerprint, ControlCheckpointCapture, DeletionAudit,
-    DeletionControlStorage, DeletionCopyState, HistoryArchiveCatalogGeneration,
-    HistoryArchiveCopyHistory, HistoryArchiveHandoffAudit, HistoryArchiveRewriteTargets,
-    HistoryArchiveSourceRetirement, HistoryArchiveStorage, StorageError, StorageRecordIdentity,
-    TaskRetentionStorage,
+    ApplicationControlState, ArchiveInventoryFingerprint, ArchiveRewriteFingerprint,
+    ControlCheckpointCapture, DeletionAudit, DeletionControlStorage, DeletionCopyState,
+    HistoryArchiveCatalogGeneration, HistoryArchiveCopyHistory, HistoryArchiveHandoffAudit,
+    HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets, HistoryArchiveSourceRetirement,
+    HistoryArchiveStorage, StorageError, StorageRecordIdentity, TaskRetentionStorage,
 };
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::{RecoveryEvidence, evidence};
+use crate::config::artifacts::HistoryArchiveFilesystem;
 use crate::errors::ApiError;
 use crate::extractors::UnscopedRuntimeAdmin;
 use crate::models::lifecycle_receipt::{
     ErasureReceipt, ErasureReceiptMembership, ErasureReceiptScope, NextAction, RecoveryProtection,
 };
 use crate::permissions::AppContext;
+use crate::services::archive::HistoryArchiveReaders;
+use crate::services::history::segments::{SegmentRewriteSelection, VerifiedArchiveSegments};
 use crate::storage::{StorageContext, storage_handle};
 
 #[derive(Serialize)]
@@ -40,13 +46,54 @@ pub(crate) struct DeletionStatusReport {
     intents: Vec<IntentStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_copy_inventory: Option<ArchiveCopyInventory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_rewrite_fingerprint: Option<ArchiveRewriteFingerprint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verified_archive_segments: Option<VerifiedArchiveSegments>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     archive_copy_inventories: Vec<ArchiveCopyInventory>,
+}
+
+impl DeletionStatusReport {
+    fn record_rewrite_inventory(
+        &mut self,
+        inventory: HistoryArchiveRewriteInventory,
+        targets: &HistoryArchiveRewriteTargets,
+        fence: hubuum_storage_core::ApplicationFence,
+    ) -> Result<(), StorageError> {
+        self.archive_rewrite_fingerprint = Some(inventory.fingerprint());
+        let mut observations = inventory.into_review(targets, fence)?;
+        if observations.len() == 1 {
+            self.archive_copy_inventory = observations.pop().map(Into::into);
+        } else {
+            self.archive_copy_inventories = observations.into_iter().map(Into::into).collect();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn confirm_archive_rewrite(
+        &self,
+        expected: &ArchiveRewriteFingerprint,
+    ) -> Result<(), ApiError> {
+        self.archive_rewrite_fingerprint
+            .as_ref()
+            .ok_or_else(|| {
+                ApiError::BadRequest("Archive rewrite review requires exact targets".into())
+            })?
+            .require_match(expected)?;
+        Ok(())
+    }
 }
 
 pub(crate) enum ArchiveCopyReview {
     Single(StorageRecordIdentity),
     Batch(HistoryArchiveRewriteTargets),
+    VerifySegments {
+        targets: HistoryArchiveRewriteTargets,
+        expected: ArchiveRewriteFingerprint,
+        max_read_bytes: NonZeroUsize,
+        filesystem: Option<HistoryArchiveFilesystem>,
+    },
 }
 
 impl ArchiveCopyReview {
@@ -162,16 +209,38 @@ pub(crate) async fn status(
                         "Archive observation differs from the requested version or fence".into(),
                     ));
                 }
+                report.archive_rewrite_fingerprint = Some(history.rewrite_fingerprint());
                 report.archive_copy_inventory = Some(history.into());
             }
             ArchiveCopyReview::Batch(targets) => {
-                report.archive_copy_inventories = storage
+                let inventory = storage
                     .history_archive_rewrite_inventory(&targets, fence)
-                    .await?
-                    .into_review(&targets, fence)?
-                    .into_iter()
-                    .map(ArchiveCopyInventory::from)
-                    .collect();
+                    .await?;
+                report.record_rewrite_inventory(inventory, &targets, fence)?;
+            }
+            ArchiveCopyReview::VerifySegments {
+                targets,
+                expected,
+                max_read_bytes,
+                filesystem,
+            } => {
+                let inventory = storage
+                    .history_archive_rewrite_inventory(&targets, fence)
+                    .await?;
+                inventory.fingerprint().require_match(&expected)?;
+                let mut readers = HistoryArchiveReaders::new(storage.artifact_store());
+                readers.configure_filesystem(filesystem.as_ref()).await?;
+                let mut budget = ByteLimit::new(max_read_bytes.get()).start();
+                let plan = SegmentRewriteSelection::from(targets.clone())
+                    .admit_reviewed_inventory(inventory, &readers, fence, &expected, &mut budget)
+                    .await?;
+                let verified = plan.verify_contents(&readers, &mut budget).await?;
+                let latest = storage
+                    .history_archive_rewrite_inventory(&targets, fence)
+                    .await?;
+                report.record_rewrite_inventory(latest, &targets, fence)?;
+                report.confirm_archive_rewrite(&expected)?;
+                report.verified_archive_segments = Some(verified);
             }
         }
     }
@@ -368,6 +437,8 @@ fn observe(
         intents,
         archive_copy_inventory: None,
         archive_copy_inventories: Vec::new(),
+        archive_rewrite_fingerprint: None,
+        verified_archive_segments: None,
     }
 }
 

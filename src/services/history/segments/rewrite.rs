@@ -1,5 +1,6 @@
 //! Stage a replacement for a mixed segment. The published source stays intact.
 mod observed;
+pub(crate) use observed::VerifiedArchiveSegments;
 pub use observed::{ObservedArchiveRewrite, SurvivorHandoffProgress};
 
 use std::collections::{BTreeMap, BTreeSet, btree_map};
@@ -28,6 +29,16 @@ pub struct SegmentRewriteSelection {
     source_digest: Option<[u8; 32]>,
 }
 
+impl From<HistoryArchiveRewriteTargets> for SegmentRewriteSelection {
+    fn from(targets: HistoryArchiveRewriteTargets) -> Self {
+        Self {
+            source_versions: targets.versions().keys().copied().collect(),
+            targets,
+            source_digest: None,
+        }
+    }
+}
+
 impl SegmentRewriteSelection {
     pub fn new(members: impl IntoIterator<Item = StorageRecordIdentity>) -> ArtifactResult<Self> {
         let targets = HistoryArchiveRewriteTargets::try_new(members).map_err(|error| {
@@ -37,11 +48,7 @@ impl SegmentRewriteSelection {
                 ArtifactError::Invalid(error.to_string())
             }
         })?;
-        Ok(Self {
-            source_versions: targets.versions().keys().copied().collect(),
-            targets,
-            source_digest: None,
-        })
+        Ok(Self::from(targets))
     }
 
     /// Accumulate the fixed batch from published indexes, one source at a time.

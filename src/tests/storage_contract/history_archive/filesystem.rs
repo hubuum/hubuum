@@ -40,6 +40,50 @@ async fn configure(
     store
 }
 
+#[cfg(feature = "integration-test-support")]
+#[actix_web::test]
+async fn operator_verifies_recorded_archive_segments_on_registered_filesystem() {
+    use crate::services::deletion_recovery::{ArchiveCopyReview, status, tests::Fixture};
+
+    with_overflow_backend(async |ctx| {
+        let rows = [ctx.closed().await, ctx.closed().await];
+        let root = ArchiveRoot::create();
+        let destination =
+            Destination::new(DestinationId::generate(), prefix("physical-review")).unwrap();
+        let store = configure(ctx, &root, &destination).await;
+        publish_shared_segment_to(ctx, &rows, &store, &destination).await;
+        let repository = Fixture::with_storage(pin_operator(ctx)).await;
+        let review = async |selection| {
+            status(
+                &repository.storage,
+                &repository.directory,
+                &repository.key,
+                Some(selection),
+            )
+            .await
+        };
+        let prior = review(ArchiveCopyReview::Single(rows[0].identity()))
+            .await
+            .unwrap();
+        let expected = serde_json::to_value(prior).unwrap()["archive_rewrite_fingerprint"].clone();
+        let config = format!("{}={}", String::from(destination.id()), root.0.display())
+            .parse()
+            .unwrap();
+        let report = review(ArchiveCopyReview::VerifySegments {
+            targets: HistoryArchiveRewriteTargets::try_new([rows[0].identity()]).unwrap(),
+            expected: serde_json::from_value(expected).unwrap(),
+            max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
+            filesystem: Some(config),
+        })
+        .await
+        .unwrap();
+        let value = serde_json::to_value(report).unwrap();
+        assert_eq!(value["verified_archive_segments"]["mixed_segments"], 1);
+        assert_eq!(value["verified_archive_segments"]["surviving_frames"], 1);
+    })
+    .await;
+}
+
 async fn stage(
     store: &dyn ArtifactStore,
     identity: ArtifactIdentity,
@@ -315,6 +359,7 @@ async fn erasure_checks_displaced_and_current_copies_on_their_own_stores(#[case]
                 &pin_operator(ctx),
                 readers,
                 ctx.permit.fence(),
+                &rewrite_review(&pin_operator(ctx), ctx.permit.fence(), [row.identity()]).await,
                 &mut budget,
             )
             .await
@@ -362,6 +407,7 @@ async fn erasure_checks_displaced_sealed_copy_even_when_primary_has_identical_pu
                 &pin_operator(ctx),
                 ctx.context.history_archive_readers(),
                 ctx.permit.fence(),
+                &rewrite_review(&pin_operator(ctx), ctx.permit.fence(), [row.identity()]).await,
                 &mut budget,
             )
             .await;
@@ -445,6 +491,7 @@ async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
                 &operator,
                 ctx.context.history_archive_readers(),
                 ctx.permit.fence(),
+                &rewrite_review(&operator, ctx.permit.fence(), [rows[0].identity()]).await,
                 &mut budget,
             )
             .await
@@ -557,6 +604,7 @@ async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
                     &operator,
                     ctx.context.history_archive_readers(),
                     ctx.permit.fence(),
+                    &rewrite_review(&operator, ctx.permit.fence(), [rows[0].identity()]).await,
                     &mut budget,
                 )
                 .await
@@ -608,6 +656,7 @@ async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
                 &operator,
                 ctx.context.history_archive_readers(),
                 ctx.permit.fence(),
+                &rewrite_review(&operator, ctx.permit.fence(), [rows[0].identity()]).await,
                 &mut budget,
             )
             .await

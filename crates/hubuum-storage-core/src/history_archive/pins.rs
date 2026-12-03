@@ -45,6 +45,44 @@ impl ArchiveInventoryFingerprint {
     }
 }
 
+/// Domain-separated commitment to the complete, ordered exact-version rewrite review.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct ArchiveRewriteFingerprint(ArchiveInventoryFingerprint);
+
+impl FromStr for ArchiveRewriteFingerprint {
+    type Err = StorageValidationError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map(Self)
+    }
+}
+
+impl ArchiveRewriteFingerprint {
+    pub(super) fn from_observations(observations: &[HistoryArchiveCopyHistory]) -> Self {
+        let mut digest = Sha256::new();
+        digest.update(b"hubuum/archive-rewrite-review/v1\0");
+        digest.update((observations.len() as u64).to_be_bytes());
+        // The scan enforces resource/version order. Each fixed-width commitment
+        // covers its own target, incarnation, revision and observed copies.
+        for observation in observations {
+            digest.update(observation.inventory_fingerprint().as_str().as_bytes());
+        }
+        Self(ArchiveInventoryFingerprint(
+            URL_SAFE_NO_PAD.encode(digest.finalize()),
+        ))
+    }
+
+    pub fn require_match(&self, expected: &Self) -> Result<(), StorageError> {
+        if self != expected {
+            return Err(StorageError::conflict(
+                "The selected archive inventory changed; review every target again",
+            ));
+        }
+        Ok(())
+    }
+}
+
 use super::{
     ApplicationFence, ArtifactReference, HISTORY_ARCHIVE_MAX_CAPTURES, HistoryArchiveCatalog,
     HistoryArchiveCatalogGeneration, HistoryArchiveHandoffAudit, HistoryArchiveHandoffRecord,
@@ -481,6 +519,11 @@ impl HistoryArchiveCopyHistory {
 
     pub fn retrieval_attempts(&self) -> &[Uuid] {
         &self.retrieval_attempts
+    }
+
+    /// Commit a one-version operator review using the same encoding as the batch scan.
+    pub fn rewrite_fingerprint(&self) -> ArchiveRewriteFingerprint {
+        ArchiveRewriteFingerprint::from_observations(std::slice::from_ref(self))
     }
 
     pub fn inventory_fingerprint(&self) -> ArchiveInventoryFingerprint {

@@ -595,6 +595,26 @@ recorded locations. An unfinished producer appears in the affected entry's
 UUIDs are invalid. A batch exceeding 1,000 versions or 1,000 physical frames
 fails as a whole. Reviewing the batch grants no deletion authority.
 
+Every review with exact targets also returns `archive_rewrite_fingerprint`.
+It covers the complete selection, including versions with no recorded archive
+location. Repeat the status command with the same targets and
+`--expect-archive-rewrite FINGERPRINT` to confirm the review. Target order
+does not affect the result. A changed target, application fence or observed
+copy invalidates it. Rewrite planning checks this fingerprint before opening
+any segment. The single-version `inventory_fingerprint` remains the value
+for reviewed hot-copy cleanup.
+
+To check the archive data itself, add `--verify-archive-segments MAX_READ_BYTES`
+to the command that confirms the fingerprint. The byte budget covers opening
+indexes and reading every frame across all recorded sources. For a registered
+Unix destination, supply `--history-archive-filesystem UUID=ABSOLUTE_DIRECTORY`
+or set `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM`. The command checks surviving
+records for dependencies on selected versions, then rechecks the catalog and
+pins. On success, `verified_archive_segments` reports whole and mixed segment
+counts, selected and surviving frame counts, and the bytes read. An exhausted
+budget or a changed observation requires a new verification. Physical removal
+and its receipt are separate operations.
+
 The format-1 response contains these fields:
 
 | Field | Meaning |

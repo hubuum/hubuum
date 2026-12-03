@@ -1150,7 +1150,13 @@ async fn assert_rewrite_admission(fixture: &Fixture, target: StorageRecordIdenti
     let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
     let plan = SegmentRewriteSelection::new([target])
         .unwrap()
-        .admit_observed_archive_copies(&fixture.storage, &readers, fence, &mut budget)
+        .admit_observed_archive_copies(
+            &fixture.storage,
+            &readers,
+            fence,
+            &rewrite_review(&fixture.storage, fence, [target]).await,
+            &mut budget,
+        )
         .await;
     if blocked {
         assert!(

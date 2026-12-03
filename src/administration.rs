@@ -1,18 +1,21 @@
 mod task_retention;
 
+use crate::config::artifacts::HistoryArchiveFilesystem;
 use crate::config::{ControlRecoveryOptions, SchemaValidationOptions};
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use hubuum_domain::ClassId;
 use hubuum_domain::{JsonSchemaLimits, ResourceIdentity, VersionIdentity};
 use hubuum_storage_core::{
-    ArchiveInventoryFingerprint, DeletionControlStorage, ExecutionStorage, StorageBackupBudget,
-    StorageRecordIdentity, StorageRestoreArtifact, StorageRestoreIdentityContext,
+    ArchiveInventoryFingerprint, ArchiveRewriteFingerprint, DeletionControlStorage,
+    ExecutionStorage, HistoryArchiveRewriteTargets, StorageBackupBudget, StorageRecordIdentity,
+    StorageRestoreArtifact, StorageRestoreIdentityContext,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -123,6 +126,27 @@ struct AdminCli {
     /// Review recorded archive copies in control status. Repeat for a batch of up to 1,000 exact versions
     #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "control_status", value_parser = parse_archive_copy_target)]
     archive_copy_target: Vec<StorageRecordIdentity>,
+
+    /// Require the complete exact-version selection to match its earlier archive rewrite review
+    #[arg(long, value_name = "FINGERPRINT", requires = "archive_copy_target")]
+    expect_archive_rewrite: Option<ArchiveRewriteFingerprint>,
+
+    /// Verify every frame in the reviewed segments within a cumulative byte budget
+    #[arg(
+        long,
+        value_name = "MAX_READ_BYTES",
+        requires = "expect_archive_rewrite"
+    )]
+    verify_archive_segments: Option<NonZeroUsize>,
+
+    /// Registered Unix archive destination used for physical segment verification
+    #[arg(
+        long,
+        env = "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM",
+        value_name = "UUID=ABSOLUTE_DIRECTORY",
+        hide_env_values = true
+    )]
+    history_archive_filesystem: Option<HistoryArchiveFilesystem>,
 
     /// Recover the latest authenticated control checkpoint; all runtime replicas must be stopped
     #[arg(long, value_name = "DIRECTORY", requires = "control_checkpoint_key", conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
@@ -764,13 +788,24 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
             .control_checkpoint_key
             .as_deref()
             .expect("Clap requires the status authentication key");
-        let report = crate::services::deletion_recovery::status(
-            &storage,
-            directory,
-            key,
-            ArchiveCopyReview::from_targets(admin_cli.archive_copy_target)?,
-        )
-        .await?;
+        let review = if let Some(max_read_bytes) = admin_cli.verify_archive_segments {
+            Some(ArchiveCopyReview::VerifySegments {
+                targets: HistoryArchiveRewriteTargets::try_new(admin_cli.archive_copy_target)?,
+                expected: admin_cli
+                    .expect_archive_rewrite
+                    .clone()
+                    .expect("Clap requires a reviewed selection"),
+                max_read_bytes,
+                filesystem: admin_cli.history_archive_filesystem,
+            })
+        } else {
+            ArchiveCopyReview::from_targets(admin_cli.archive_copy_target)?
+        };
+        let report =
+            crate::services::deletion_recovery::status(&storage, directory, key, review).await?;
+        if let Some(expected) = &admin_cli.expect_archive_rewrite {
+            report.confirm_archive_rewrite(expected)?;
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&report).map_err(|_| {
@@ -1974,6 +2009,62 @@ mod tests {
             ),
             valid
         );
+    }
+
+    #[rstest]
+    #[case::canonical_with_target(true, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", true)]
+    #[case::requires_target(false, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", false)]
+    #[case::malformed(true, "short", false)]
+    fn archive_rewrite_confirmation_requires_a_canonical_fingerprint_and_selection(
+        #[case] with_target: bool,
+        #[case] fingerprint: &str,
+        #[case] valid: bool,
+    ) {
+        let mut args = vec![
+            "hubuum-admin",
+            "--control-status",
+            "/control",
+            "--control-checkpoint-key",
+            "/key",
+            "--expect-archive-rewrite",
+            fingerprint,
+        ];
+        if with_target {
+            args.extend([
+                "--archive-copy-target",
+                "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            ]);
+        }
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case::positive_budget("1", true, true)]
+    #[case::empty_budget("0", true, false)]
+    #[case::missing_review("1", false, false)]
+    fn segment_verification_requires_a_budget_and_review(
+        #[case] bytes: &str,
+        #[case] with_review: bool,
+        #[case] valid: bool,
+    ) {
+        let mut args = vec![
+            "hubuum-admin",
+            "--control-status",
+            "/control",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-copy-target",
+            "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            "--verify-archive-segments",
+            bytes,
+        ];
+        if with_review {
+            args.extend([
+                "--expect-archive-rewrite",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            ]);
+        }
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
     }
 
     fn history_cleanup_arguments() -> Vec<String> {

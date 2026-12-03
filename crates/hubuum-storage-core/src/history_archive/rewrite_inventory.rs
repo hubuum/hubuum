@@ -4,8 +4,9 @@ use std::sync::Arc;
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
 
 use crate::{
-    ApplicationFence, HISTORY_ARCHIVE_MAX_CAPTURES, HistoryArchiveCopyHistory,
-    HistoryArchiveRetrievalInventory, HistoryExpiryManifest, StorageError, StorageRecordIdentity,
+    ApplicationFence, ArchiveRewriteFingerprint, HISTORY_ARCHIVE_MAX_CAPTURES,
+    HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory, HistoryExpiryManifest,
+    StorageError, StorageRecordIdentity,
 };
 
 /// Immutable exact versions shared by the storage observation and every segment in a rewrite.
@@ -146,6 +147,10 @@ pub struct HistoryArchiveRewriteInventory {
 }
 
 impl HistoryArchiveRewriteInventory {
+    pub fn fingerprint(&self) -> ArchiveRewriteFingerprint {
+        ArchiveRewriteFingerprint::from_observations(&self.observations)
+    }
+
     /// Return the complete review, including the claims blocking a rewrite.
     pub fn into_review(
         self,

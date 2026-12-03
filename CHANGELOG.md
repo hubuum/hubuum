@@ -12,7 +12,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Archive erasure review reports how many other catalogued versions still use
   the selected version's current or displaced segments. Changing those versions
   invalidates the review even when the count stays the same. Mixed-segment
-  handoff can resume across multiple bounded catalog publications.
+  handoff can resume across multiple bounded catalog publications. Operators
+  can confirm the complete version selection with `--expect-archive-rewrite`.
+  A stale review stops rewrite planning before it reads archive data.
+  Operators can verify the selected and surviving frames in every recorded
+  segment within a read budget using `--verify-archive-segments`.
 
 - The filesystem artifact adapter supports resumable retirement of an exact
   published object. **Breaking for mixed-version filesystem roots.** Upgrade

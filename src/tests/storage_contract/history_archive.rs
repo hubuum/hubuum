@@ -655,6 +655,20 @@ async fn catalog_replacement_keeps_admitted_location_and_generation() {
 }
 
 #[cfg(feature = "integration-test-support")]
+async fn rewrite_review(
+    operator: &StorageHandle,
+    fence: ApplicationFence,
+    members: impl IntoIterator<Item = StorageRecordIdentity>,
+) -> ArchiveRewriteFingerprint {
+    let targets = HistoryArchiveRewriteTargets::try_new(members).unwrap();
+    operator
+        .history_archive_rewrite_inventory(&targets, fence)
+        .await
+        .unwrap()
+        .fingerprint()
+}
+
+#[cfg(feature = "integration-test-support")]
 fn pin_operator(ctx: &TestContext) -> StorageHandle {
     match ctx.storage.descriptor().kind() {
         StorageBackendKind::Memory => ctx.storage.clone(),
@@ -816,6 +830,154 @@ async fn operator_batch_review_matches_single_target_fingerprints_in_uuid_order(
             review(vec![second]).await["archive_copy_inventory"].clone(),
         ];
         assert_eq!(batch["archive_copy_inventories"], json!(expected));
+    })
+    .await;
+}
+
+#[cfg(all(unix, feature = "integration-test-support"))]
+#[derive(Clone, Copy)]
+enum ArchiveReviewChange {
+    SingleUnchanged,
+    Reorder,
+    DropHotOnlyVersion,
+    ReplaceHotOnlyVersion,
+    AddReader,
+    UseHotCopyFingerprint,
+}
+
+#[cfg(all(unix, feature = "integration-test-support"))]
+#[rstest]
+#[case::single_unchanged(ArchiveReviewChange::SingleUnchanged)]
+#[case::reordered_selection(ArchiveReviewChange::Reorder)]
+#[case::dropped_hot_only_version(ArchiveReviewChange::DropHotOnlyVersion)]
+#[case::different_hot_only_version(ArchiveReviewChange::ReplaceHotOnlyVersion)]
+#[case::new_reader(ArchiveReviewChange::AddReader)]
+#[case::single_copy_fingerprint(ArchiveReviewChange::UseHotCopyFingerprint)]
+#[actix_web::test]
+async fn operator_rewrite_review_matches_planning_before_provider_reads(
+    #[case] change: ArchiveReviewChange,
+) {
+    use crate::services::deletion_recovery::{ArchiveCopyReview, status, tests::Fixture};
+
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let second = ctx.closed().await.identity();
+        let third = ctx.closed().await.identity();
+        ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
+        let repository = Fixture::with_storage(pin_operator(ctx)).await;
+        let review = async |targets| {
+            status(&repository.storage, &repository.directory, &repository.key,
+                ArchiveCopyReview::from_targets(targets).unwrap()).await.unwrap()
+        };
+        let original = if matches!(change, ArchiveReviewChange::UseHotCopyFingerprint | ArchiveReviewChange::SingleUnchanged) {
+            vec![row.identity()]
+        } else {
+            vec![row.identity(), second]
+        };
+        let document = serde_json::to_value(review(original.clone()).await).unwrap();
+        let token = if matches!(change, ArchiveReviewChange::UseHotCopyFingerprint) {
+            &document["archive_copy_inventory"]["inventory_fingerprint"]
+        } else {
+            &document["archive_rewrite_fingerprint"]
+        };
+        let expected: ArchiveRewriteFingerprint = serde_json::from_value(token.clone()).unwrap();
+        let selected = match change {
+            ArchiveReviewChange::Reorder => vec![second, row.identity()],
+            ArchiveReviewChange::DropHotOnlyVersion => vec![row.identity()],
+            ArchiveReviewChange::ReplaceHotOnlyVersion => vec![row.identity(), third],
+            ArchiveReviewChange::AddReader => {
+                ctx.capture(HistoryArchivePoint::Exact { version: row.identity().version() }).await;
+                original
+            }
+            ArchiveReviewChange::UseHotCopyFingerprint | ArchiveReviewChange::SingleUnchanged => original,
+        };
+        let confirmation = review(selected.clone()).await.confirm_archive_rewrite(&expected);
+        let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
+        let plan = SegmentRewriteSelection::new(selected).unwrap()
+            .admit_observed_archive_copies(&repository.storage, ctx.context.history_archive_readers(),
+                ctx.permit.fence(), &expected, &mut budget).await;
+        if matches!(change, ArchiveReviewChange::Reorder | ArchiveReviewChange::SingleUnchanged) {
+            confirmation.unwrap();
+            assert_eq!(plan.unwrap().locations().len(), 1);
+            assert!(budget.used() > 0);
+        } else {
+            assert!(matches!(confirmation, Err(crate::errors::ApiError::Conflict(_))));
+            assert!(matches!(plan, Err(crate::errors::ApiError::Conflict(message)) if message.contains("selected archive inventory changed")));
+            assert_eq!(budget.used(), 0);
+        }
+    }).await;
+}
+
+#[cfg(all(unix, feature = "integration-test-support"))]
+#[rstest]
+#[case::whole_segment(2, false, SEGMENT_BYTES)]
+#[case::mixed_segment(1, false, SEGMENT_BYTES)]
+#[case::hot_only(1, true, 1)]
+#[case::budget_exhausted(1, false, 1)]
+#[actix_web::test]
+async fn operator_verifies_recorded_archive_segments(
+    #[case] selected: usize,
+    #[case] hot_only: bool,
+    #[case] budget: usize,
+) {
+    use crate::services::deletion_recovery::{ArchiveCopyReview, status, tests::Fixture};
+
+    with_overflow_backend(async |ctx| {
+        let rows = [ctx.closed().await, ctx.closed().await];
+        if !hot_only {
+            publish_shared_segment(ctx, &rows).await;
+        }
+        let targets: Vec<_> = rows[..selected]
+            .iter()
+            .map(HistoryArchiveRow::identity)
+            .collect();
+        let repository = Fixture::with_storage(pin_operator(ctx)).await;
+        let review = async |selection| {
+            status(
+                &repository.storage,
+                &repository.directory,
+                &repository.key,
+                selection,
+            )
+            .await
+        };
+        let prior = review(ArchiveCopyReview::from_targets(targets.clone()).unwrap())
+            .await
+            .unwrap();
+        let previous = serde_json::to_value(prior).unwrap();
+        let verification = review(Some(ArchiveCopyReview::VerifySegments {
+            targets: HistoryArchiveRewriteTargets::try_new(targets).unwrap(),
+            expected: serde_json::from_value(previous["archive_rewrite_fingerprint"].clone())
+                .unwrap(),
+            max_read_bytes: budget.try_into().unwrap(),
+            filesystem: None,
+        }))
+        .await;
+        if !hot_only && budget == 1 {
+            assert!(matches!(
+                verification,
+                Err(crate::errors::ApiError::PayloadTooLarge(_))
+            ));
+            return;
+        }
+        let current = serde_json::to_value(verification.unwrap()).unwrap();
+        let mut observation = current.as_object().unwrap().clone();
+        let counts = observation.remove("verified_archive_segments").unwrap();
+        assert_eq!(serde_json::Value::Object(observation), previous);
+        let stored = usize::from(!hot_only);
+        assert_eq!(
+            counts["whole_segments"],
+            stored * usize::from(selected == 2)
+        );
+        assert_eq!(
+            counts["mixed_segments"],
+            stored * usize::from(selected == 1)
+        );
+        assert_eq!(counts["selected_frames"], stored * selected);
+        assert_eq!(counts["surviving_frames"], stored * (rows.len() - selected));
+        let bytes = counts["read_bytes"].as_u64().unwrap();
+        assert!(bytes <= budget as u64);
+        assert_eq!(bytes == 0, hot_only);
     })
     .await;
 }
@@ -1292,6 +1454,7 @@ async fn rewrite_verifies_displaced_and_current_copies_without_a_query_id(
                 &pin_operator(ctx),
                 ctx.context.history_archive_readers(),
                 ctx.permit.fence(),
+                &rewrite_review(&pin_operator(ctx), ctx.permit.fence(), selected).await,
                 &mut budget,
             )
             .await
@@ -1494,12 +1657,13 @@ async fn observed_rewrite_admits_shared_segments_once(#[case] include_hot_only: 
         let (reference, generation) = publish_shared_segment(ctx, &rows).await;
         let store = ctx.storage.artifact_store();
         let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
-        let plan = SegmentRewriteSelection::new(selected)
+        let plan = SegmentRewriteSelection::new(selected.iter().copied())
             .unwrap()
             .admit_observed_archive_copies(
                 &pin_operator(ctx),
                 ctx.context.history_archive_readers(),
                 ctx.permit.fence(),
+                &rewrite_review(&pin_operator(ctx), ctx.permit.fence(), selected).await,
                 &mut budget,
             )
             .await

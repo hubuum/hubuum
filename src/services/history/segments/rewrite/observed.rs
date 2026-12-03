@@ -8,12 +8,14 @@ use crate::services::archive::HistoryArchiveReaders;
 use crate::services::artifacts::error as artifact_error;
 use crate::storage::storage_handle;
 use hubuum_domain::ResourceIdentity;
+use hubuum_storage_core::HistoryArchiveRewriteInventory;
 use hubuum_storage_core::{
-    ApplicationFence, HISTORY_ARCHIVE_BATCH_BYTES, HISTORY_ARCHIVE_BATCH_ROWS,
-    HistoryArchiveCatalog, HistoryArchiveCatalogGeneration, HistoryArchiveExecutionPermit,
-    HistoryArchivePublicationBudget, HistoryArchiveRow, HistoryArchiveStorage,
-    StorageBackupHistorySection,
+    ApplicationFence, ArchiveRewriteFingerprint, HISTORY_ARCHIVE_BATCH_BYTES,
+    HISTORY_ARCHIVE_BATCH_ROWS, HistoryArchiveCatalog, HistoryArchiveCatalogGeneration,
+    HistoryArchiveExecutionPermit, HistoryArchivePublicationBudget, HistoryArchiveRow,
+    HistoryArchiveStorage, StorageBackupHistorySection,
 };
+use serde::Serialize;
 
 /// A planning observation. A catalog handoff must recheck these generations and
 /// deletion authority before replacing a published source.
@@ -41,6 +43,17 @@ impl SurvivorHandoffProgress {
     }
 }
 
+/// Frame counts across the immutable segments in an exact review, returned only
+/// after every frame and surviving dependency has been checked.
+#[derive(Default, Serialize)]
+pub(crate) struct VerifiedArchiveSegments {
+    whole_segments: usize,
+    mixed_segments: usize,
+    selected_frames: usize,
+    surviving_frames: usize,
+    read_bytes: usize,
+}
+
 impl ObservedArchiveRewrite {
     pub const fn fence(&self) -> ApplicationFence {
         self.fence
@@ -59,6 +72,36 @@ impl ObservedArchiveRewrite {
         source: &RetainedHistorySegment,
     ) -> ArtifactResult<&SegmentRewriteSelection> {
         self.admitted.for_source(source)
+    }
+
+    pub(crate) async fn verify_contents(
+        &self,
+        readers: &HistoryArchiveReaders,
+        budget: &mut ByteBudget,
+    ) -> Result<VerifiedArchiveSegments, ApiError> {
+        let mut verified = VerifiedArchiveSegments::default();
+        for reference in &self.locations {
+            let store = readers.for_reference(reference);
+            let source = RetainedHistorySegment::open(store.as_ref(), reference, budget)
+                .await
+                .map_err(artifact_error)?;
+            let selection = self.for_source(&source).map_err(artifact_error)?;
+            source
+                .visit_survivors(store.as_ref(), selection, budget, async |_, _| Ok(()))
+                .await
+                .map_err(artifact_error)?;
+            let selected = selection.source_versions.len();
+            let survivors = source.entries.len() - selected;
+            if survivors == 0 {
+                verified.whole_segments += 1;
+            } else {
+                verified.mixed_segments += 1;
+            }
+            verified.selected_frames += selected;
+            verified.surviving_frames += survivors;
+        }
+        verified.read_bytes = budget.used();
+        Ok(verified)
     }
 
     /// Switch a bounded prefix of the still-current survivors. Each step validates
@@ -194,15 +237,29 @@ impl SegmentRewriteSelection {
         operator: &impl HistoryArchiveStorage,
         readers: &HistoryArchiveReaders,
         fence: ApplicationFence,
+        expected: &ArchiveRewriteFingerprint,
         index_budget: &mut ByteBudget,
     ) -> Result<ObservedArchiveRewrite, ApiError> {
+        let inventory = operator
+            .history_archive_rewrite_inventory(&self.targets, fence)
+            .await?;
+        self.admit_reviewed_inventory(inventory, readers, fence, expected, index_budget)
+            .await
+    }
+
+    pub(crate) async fn admit_reviewed_inventory(
+        &self,
+        inventory: HistoryArchiveRewriteInventory,
+        readers: &HistoryArchiveReaders,
+        fence: ApplicationFence,
+        expected: &ArchiveRewriteFingerprint,
+        index_budget: &mut ByteBudget,
+    ) -> Result<ObservedArchiveRewrite, ApiError> {
+        inventory.fingerprint().require_match(expected)?;
         let mut catalogs = BTreeMap::new();
         let mut physical =
             BTreeMap::<ArtifactIdentity, (ArtifactReference, Vec<StorageRecordIdentity>)>::new();
         let mut admission = self.start_admission();
-        let inventory = operator
-            .history_archive_rewrite_inventory(&self.targets, fence)
-            .await?;
         for observation in inventory.into_settled_observations(&self.targets, fence)? {
             let target = observation.target();
             let resource = target.resource();
