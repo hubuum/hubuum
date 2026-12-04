@@ -26,6 +26,7 @@ INTEGRATION = {
     "ecosystem": "integration.ecosystem",
     "oauth": "integration.oauth",
     "auth-browser-fixture": "integration.auth_browser_fixture",
+    "tls-listener": "integration.tls_listener",
     "monitoring": "integration.monitoring",
     "monitoring-fixture": "integration.monitoring_fixture",
     "event-transports": "integration.event_transports",
