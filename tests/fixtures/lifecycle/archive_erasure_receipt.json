@@ -1,0 +1,17 @@
+{
+  "receipt_uuid": "5c4c363b-a2f5-4457-ab52-99a73aa77751",
+  "generation": "1",
+  "scope": "declared_managed_copies",
+  "unmanaged_exports_covered": false,
+  "archive_rewrite_fingerprint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "archive_descriptors_withdrawn": 1,
+  "application_access_restricted": true,
+  "recovery_protection": "protected",
+  "pending_copies": 0,
+  "blocked_copies": 1,
+  "unbound_copies": 0,
+  "recorded_removed_copies": 0,
+  "confirmed_managed_scope_completion": false,
+  "next_action": "resolve_copy_obligations",
+  "membership": null
+}

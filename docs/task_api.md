@@ -33,7 +33,7 @@ Access rules:
 
 ## Task kinds
 
-Current task kinds:
+Enabled task kinds:
 
 - `import`
 - `export`
@@ -42,12 +42,18 @@ Current task kinds:
 - `remote_call`
 - `schema_validation`
 - `schema_profiling`
+- `archive_query`
+
+The closed task vocabulary also includes `history_expiry` for the gated history
+lifecycle foundation. Production workers do not claim it, and no public or
+periodic producer submits it. See [history retention](history_retention.md).
 
 Public task-producing endpoints today:
 
 - `POST /api/v1/classes/{class_id}/schema/profiles` ([profiling options and reports](schema_profiling.md))
 - `POST /api/v1/imports`
 - `POST /api/v1/exports`
+- `POST /api/v1/archive-queries` ([collection archive queries](history_archive_reads.md))
 - `POST /api/v1/backups`
 - `POST /api/v1/remote-targets/{target_id}/invoke`
 - `POST /api/v1/classes/{class_id}/computed-fields/rebuild`
@@ -57,10 +63,17 @@ Public task-producing endpoints today:
 - `queued`
 - `validating`
 - `running`
+- `waiting`
 - `succeeded`
 - `failed`
 - `partially_succeeded`
 - `cancelled`
+
+`waiting` is a durable, nonterminal state with no execution lease. Its original
+execution deadline continues to apply. An archive worker can enter this state
+while a provider prepares the captured source. The scheduler resumes the same
+task when its wait is due. Checkpoint contents and wake tokens stay private.
+See [durable waiting](task_admission.md#durable-waiting-foundation).
 
 Terminal statuses:
 
@@ -68,6 +81,36 @@ Terminal statuses:
 - `failed`
 - `partially_succeeded`
 - `cancelled`
+
+## Return to an export from another session
+
+Keep the `task_identity` UUID and the task link from the export submission.
+Logging out ends that session
+and leaves the accepted task with its submitting principal. A worker can
+finish the export while the API is offline. After signing in again, request
+`GET /api/v1/tasks?kind=export&status=succeeded` to discover visible results,
+or use `GET /api/v1/tasks?task_identity=UUID` for one exact task. A fresh login
+can use this filter even if a restore changed numeric IDs. An inaccessible,
+purged or unknown UUID yields an empty page. A malformed UUID yields HTTP 400.
+Older responses and records with unresolved identity can omit `task_identity`.
+Use `links.export_output` from the discovered task and the reported
+`details.export.output_expires_at` to retrieve the output during its retention
+window. The download checks the current caller's authorization.
+
+The packaged `task-reconnect` integration test logs out with the export still
+queued, stops the API, and starts a separate worker. It checks the completed
+result from a new login after restarting the API and tests a second principal's
+access. Its 48-hour warm-output configuration leaves more than 24 hours on the
+reported deadline when the worker finishes.
+
+For the elapsed-time check, run the command below on a host that can keep the
+disposable PostgreSQL container available for 25 hours. It stops the worker,
+waits, then starts the API and downloads the original output with a new login.
+The normal CI run checks reconnect and the reported deadline immediately.
+
+```bash
+python3 -I -S tests/python/run.py integration task-reconnect --image hubuum-server:verify --next-day
+```
 
 ## Cancel a task
 
@@ -84,7 +127,7 @@ A reason must be a nonempty single line of at most 512 UTF-8 bytes. Unknown
 request fields are rejected. `expected_status` returns `409 Conflict` if a
 previously uncancelled, nonterminal task has moved to another status.
 
-A queued task becomes terminal atomically and returns `200 OK`. An active task
+A queued or waiting task becomes terminal atomically and returns `200 OK`. An active task
 retains its status and lease while its durable cancellation request returns
 `202 Accepted`. Poll the task until cleanup is acknowledged with a terminal
 status. Repeating a request returns the existing state without replacing the
@@ -200,16 +243,49 @@ Example:
 
 ### Progress
 
-`progress` is generic and item-count oriented:
+`progress` reports item counts and the activity recorded for the task.
 
 ```json
 {
   "total_items": 10,
   "processed_items": 7,
   "success_items": 6,
-  "failed_items": 1
+  "failed_items": 1,
+  "observation": {
+    "updated_at": "2026-11-27T12:10:00Z",
+    "phase": "waiting",
+    "wait_reason": "awaiting_resume"
+  }
 }
 ```
+
+The four counters measure logical items. A positive `total_items` can be used
+as a denominator when it covers the reported items. Zero can mean that the
+producer supplied no total, including when the task has processed items.
+Waiting and resuming preserve the counters. They do not measure the physical
+work of retries or provide a phase-specific percentage.
+
+| Recorded state | `observation.phase` | `observation.wait_reason` |
+| --- | --- | --- |
+| Queued, including after a wake-up | `waiting` | `awaiting_claim` |
+| Waiting with a durable checkpoint | `waiting` | `awaiting_resume` |
+| Validating | `validating` | Omitted |
+| Running | `processing` | Omitted |
+| Validating or running with recorded cancellation intent | `cancellation_pending` | Omitted |
+| Any terminal status | `finished` | Omitted |
+
+`updated_at` is the UTC timestamp of the task row's last persisted update.
+Polling the same row preserves that time. An update can include a lease renewal.
+An authorized caller may request cancellation while a task is nonterminal.
+`cancel_requested_at` records durable intent and `terminal_reason` reports a
+terminal stop. Each cancellation request checks the caller's current permissions.
+The task's execution deadline, the client's local wait timeout and a ready
+result's expiration are independent. Stopping a local wait leaves the task active.
+
+Clients reading older servers can use the existing status and counters when
+`observation` is absent. If a future phase or reason is unfamiliar, display
+the task status and follow its original task link. Queue position, provider
+readiness and retry timing cannot be inferred from these phases.
 
 ### Links
 
@@ -301,7 +377,7 @@ Sorting:
 Filters:
 
 - `kind` (optional, comma-separated): `import`, `export`, `backup`, `reindex`, `remote_call`, `schema_validation`
-- `status` (optional, comma-separated): `queued`, `validating`, `running`, `succeeded`, `failed`, `partially_succeeded`, `cancelled`
+- `status` (optional, comma-separated): `queued`, `validating`, `running`, `waiting`, `succeeded`, `failed`, `partially_succeeded`, `cancelled`
 - `submitted_by` (optional): admin-only filter by user ID; non-admin callers are always restricted to their own tasks regardless of this parameter
 - `terminal`: `true` selects succeeded, failed, partially succeeded, or cancelled;
   `false` selects queued, validating, or running. Explicit statuses must agree.
@@ -357,7 +433,7 @@ Additional task filters:
 | `export_has_warnings`, `export_truncated` | Known boolean outcomes |
 | `import_dry_run`, `import_atomicity`, `import_collision_policy`, `import_permission_policy`, `import_has_failed_items` | Retained effective options and known terminal outcome |
 | `backup_include_history` | Effective backup history option |
-| `output_state` | `available`, `expired`, `not_produced`, `unknown`; exports/backups only |
+| `output_state` | `available`, `expired`, `not_produced`, or `unknown` for exports, backups, schema profiles, and archive queries |
 
 Task-specific filters imply applicable kinds. Conflicting kind restrictions return
 `400`. Boolean predicates match known values only. Output expiry uses one instant

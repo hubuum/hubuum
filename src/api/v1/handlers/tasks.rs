@@ -35,6 +35,7 @@ struct TaskListFilters {
 
 fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFilters), ApiError> {
     const FILTERS: &[&str] = &[
+        "task_identity",
         "kind",
         "status",
         "terminal",
@@ -115,7 +116,13 @@ fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFi
             _ => Err(invalid("terminal_reason")),
         })
         .transpose()?;
+    let identity = values
+        .get("task_identity")
+        .map(|value| value.parse())
+        .transpose()
+        .map_err(|_| invalid("task_identity"))?;
     let search = StorageTaskSearch::default()
+        .with_identity(identity)
         .lifecycle(kinds, statuses, boolean("terminal")?)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?
         .time_ranges(range("created")?, range("started")?, range("finished")?)
@@ -147,6 +154,7 @@ fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFi
     tag = "tasks",
     security(("bearer_auth" = [])),
     params(
+        ("task_identity" = Option<uuid::Uuid>, Query, description = "Exact immutable task UUID, subject to current visibility and retention"),
         ("class_id" = Option<i32>, Query, description = "Explicit target class"),
         ("object_id" = Option<i32>, Query, description = "Explicit target object"),
         ("collection_id" = Option<i32>, Query, description = "Explicit target collection"),
@@ -168,8 +176,8 @@ fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFi
         ("import_permission_policy" = Option<String>, Query, description = "abort or continue"),
         ("import_has_failed_items" = Option<bool>, Query, description = "Known terminal import failure count is nonzero"),
         ("backup_include_history" = Option<bool>, Query, description = "Captured backup history option"),
-        ("output_state" = Option<String>, Query, description = "available, expired, not_produced or unknown; exports and backups"),
-        ("kind" = Option<String>, Query, description = "Comma-separated task kinds (import|export|backup|reindex|remote_call|schema_validation; schema tasks require administrator access)"),
+        ("output_state" = Option<String>, Query, description = "available, expired, not_produced or unknown for exports, backups, schema profiles and archive queries"),
+        ("kind" = Option<String>, Query, description = "Comma-separated task kinds, including archive_query. Schema validation tasks require administrator access."),
         ("status" = Option<String>, Query, description = "Comma-separated task statuses"),
         ("terminal" = Option<bool>, Query, description = "Restrict to terminal or nonterminal states; must agree with status"),
         ("cancel_requested" = Option<bool>, Query, description = "Match durable cancellation intent"),
@@ -462,6 +470,7 @@ mod search_tests {
     #[rstest]
     #[case("kind=import,export&status=succeeded,failed&terminal=true")]
     #[case("terminal=false")]
+    #[case("task_identity=00000000-0000-4000-8000-000000000001")]
     #[case("created_after=2026-01-01T00:00:00Z&created_before=2026-01-02T01:00:00%2B01:00")]
     #[case("cancel_requested=false&terminal_reason=deadline_exceeded")]
     #[case("trace_id=ABCDEF1234567890abcdef1234567890")]
@@ -471,6 +480,11 @@ mod search_tests {
 
     #[rstest]
     #[case("kind=")]
+    #[case("task_identity=42")]
+    #[case("task_identity=00000000-0000-0000-0000-000000000000")]
+    #[case(
+        "task_identity=00000000-0000-4000-8000-000000000001&task_identity=00000000-0000-4000-8000-000000000002"
+    )]
     #[case("kind=import,")]
     #[case("kind=import&kind=export")]
     #[case("sort=id.asc&sort=kind.asc")]

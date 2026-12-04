@@ -1,10 +1,13 @@
+use crate::extractors::UnscopedRuntimeAdmin;
 use crate::models::SystemEventSubscription;
 use crate::models::event_subscription::validate_webhook_templates;
 use hubuum_domain::{ClassId, CollectionId, ObjectId, PrincipalId};
 use hubuum_events_core::EventSubscriptionScope;
+use hubuum_storage_core::ProtectedErasureMembership;
 use hubuum_storage_core::{EventSinkGrantAction, StorageAuditSubject, StorageEventSinkGrantChange};
 use std::collections::HashMap;
 use std::str::FromStr;
+use uuid::Uuid;
 
 use crate::errors::ApiError;
 use crate::events::{Action, ActorKind, EntityType, EventContext, EventResponse};
@@ -70,6 +73,16 @@ fn audit_event_from_storage(event: StorageAuditEvent) -> Result<EventResponse, A
         before_revision,
         after_revision,
     })
+}
+
+pub(crate) async fn protected_erasure_membership(
+    backend: &impl StorageContext,
+    _administrator: &UnscopedRuntimeAdmin,
+    event: Uuid,
+) -> Result<Option<ProtectedErasureMembership>, ApiError> {
+    Ok(storage_handle(backend)
+        .read_protected_erasure_membership(event)
+        .await?)
 }
 
 pub(crate) async fn list_audit_events(

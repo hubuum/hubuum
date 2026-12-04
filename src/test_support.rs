@@ -6,6 +6,8 @@
 
 use hubuum_auth_core::AuthenticatedExternalUser;
 use hubuum_domain::EventSinkId;
+#[cfg(test)]
+use reqwest::Url;
 use std::sync::OnceLock;
 use tracing::Dispatch;
 use tracing_subscriber::layer::SubscriberExt;
@@ -30,6 +32,75 @@ use hubuum_storage_postgres::{PostgresPool, PostgresStorage};
 
 pub use crate::logger::test_support::JsonLogWriter;
 pub use crate::middlewares::rate_limit::LOGIN_RATE_LIMIT_TEST_LOCK;
+
+/// Bind a qualification-only online runtime to the ordinary local authorization
+/// backend and independently protected history repository.
+pub fn history_expiry_qualification_context(
+    storage: StorageHandle,
+    owner: hubuum_storage_core::RuntimeOwner,
+    options: crate::config::ControlRecoveryOptions,
+) -> (StorageHandle, crate::permissions::AppContext) {
+    let storage = storage.with_runtime_owner(owner);
+    let permissions = std::sync::Arc::new(crate::permissions::LocalPermissionBackend::new(
+        storage.clone(),
+        "admin".into(),
+    ));
+    (
+        storage.clone(),
+        crate::permissions::AppContext::new(storage, permissions).with_history_retention(options),
+    )
+}
+
+/// Run one explicitly opted-in expiry iteration through the real worker.
+/// The production STANDARD kind set and runtime protocol remain unchanged.
+pub async fn qualify_history_expiry_iteration(
+    context: &crate::permissions::AppContext,
+) -> Result<bool, ApiError> {
+    crate::tasks::qualify_history_expiry_iteration(context).await
+}
+
+/// Compose a separate qualification process without modifying its database.
+/// Pool limits are supplied explicitly by the resource fixture.
+pub fn history_expiry_qualification_storage(pool: PostgresPool) -> StorageHandle {
+    StorageHandle::postgres(pool)
+}
+
+/// Include the ordinary HTTP router, middleware and driver in measured workers.
+/// The test owns the returned server and must drain it before unregistering.
+pub async fn start_history_expiry_qualification_api(
+    context: &crate::permissions::AppContext,
+) -> std::io::Result<(actix_web::dev::Server, std::net::SocketAddr)> {
+    let mut config = crate::config::get_config()
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .clone();
+    config.bind_ip = "127.0.0.1".into();
+    config.port = 0;
+    config.runtime_role = crate::config::RuntimeRole::Api;
+    config.actix_workers = 2;
+    config.tls_cert_path = None;
+    config.tls_key_path = None;
+    let backup = crate::backups::BackupSettings::new(
+        config.backup_output_retention_hours,
+        config
+            .backup_budget()
+            .map_err(|error| std::io::Error::other(error.to_string()))?,
+    )
+    .map_err(std::io::Error::other)?;
+    let restore = crate::restores::RestoreSettings::new(
+        config.restore_stage_retention_minutes,
+        config.restore_max_upload_bytes,
+    )
+    .map_err(std::io::Error::other)?;
+    crate::application::start_http_role(
+        &config,
+        context,
+        &backup,
+        &restore,
+        None,
+        crate::tls::PreparedListener::Plain,
+    )
+    .await
+}
 
 static TEST_TRACING_BASELINE: OnceLock<()> = OnceLock::new();
 
@@ -448,6 +519,10 @@ pub fn persisted_test_task_request(
     submitted_by: i32,
 ) -> Result<hubuum_storage_postgres::test_support::TestTaskCreate, ApiError> {
     let kind = match kind {
+        crate::models::TaskKind::ArchiveQuery => hubuum_storage_core::StorageTaskKind::ArchiveQuery,
+        crate::models::TaskKind::HistoryExpiry => {
+            hubuum_storage_core::StorageTaskKind::HistoryExpiry
+        }
         crate::models::TaskKind::Import => hubuum_storage_core::StorageTaskKind::Import,
         crate::models::TaskKind::Export => hubuum_storage_core::StorageTaskKind::Export,
         crate::models::TaskKind::Backup => hubuum_storage_core::StorageTaskKind::Backup,
@@ -464,6 +539,7 @@ pub fn persisted_test_task_request(
         crate::models::TaskStatus::Queued => hubuum_storage_core::StorageTaskStatus::Queued,
         crate::models::TaskStatus::Validating => hubuum_storage_core::StorageTaskStatus::Validating,
         crate::models::TaskStatus::Running => hubuum_storage_core::StorageTaskStatus::Running,
+        crate::models::TaskStatus::Waiting => hubuum_storage_core::StorageTaskStatus::Waiting,
         crate::models::TaskStatus::Succeeded => hubuum_storage_core::StorageTaskStatus::Succeeded,
         crate::models::TaskStatus::Failed => hubuum_storage_core::StorageTaskStatus::Failed,
         crate::models::TaskStatus::PartiallySucceeded => {
@@ -486,6 +562,7 @@ pub fn persisted_internal_reindex_task_request(
         crate::models::TaskStatus::Queued => hubuum_storage_core::StorageTaskStatus::Queued,
         crate::models::TaskStatus::Validating => hubuum_storage_core::StorageTaskStatus::Validating,
         crate::models::TaskStatus::Running => hubuum_storage_core::StorageTaskStatus::Running,
+        crate::models::TaskStatus::Waiting => hubuum_storage_core::StorageTaskStatus::Waiting,
         crate::models::TaskStatus::Succeeded => hubuum_storage_core::StorageTaskStatus::Succeeded,
         crate::models::TaskStatus::Failed => hubuum_storage_core::StorageTaskStatus::Failed,
         crate::models::TaskStatus::PartiallySucceeded => {
@@ -598,4 +675,96 @@ fn restore_contract_storage(
 }
 
 mod recovery;
-pub use recovery::{RestoreContractFixture, capture_backup_document};
+pub use crate::services::deletion_recovery::history_replay_fixture_protection;
+pub use recovery::{
+    RestoreContractFixture, capture_backup_document, create_history_remapping_object,
+    history_application_context, history_population_as_of, prepare_history_read_fixture,
+    with_preserved_restore_image,
+};
+
+/// Serialize all consumers of the runner-owned destructive restore database.
+/// Cargo runs test binaries sequentially; callers within each binary share this
+/// lock for the complete setup, assertion, and restoration interval.
+pub static RESTORE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Runner-provisioned destructive restore authority; never use the shared test database.
+pub fn restore_test_migration_database_url() -> String {
+    std::env::var("HUBUUM_RESTORE_TEST_MIGRATION_DATABASE_URL")
+        .expect("The test runner must provide isolated destructive restore authority")
+}
+
+/// Runner-provisioned runtime role for the isolated restore database.
+pub fn restore_test_runtime_database_url() -> String {
+    std::env::var("HUBUUM_RESTORE_TEST_DATABASE_URL")
+        .expect("The test runner must provide isolated runtime restore authority")
+}
+
+/// Separate archive fixture authority; retained publication owners must not
+/// contaminate ordinary backup inputs or destructive restore certification.
+pub fn archive_test_migration_database_url() -> String {
+    std::env::var("HUBUUM_ARCHIVE_TEST_MIGRATION_DATABASE_URL")
+        .expect("The test runner must provide isolated archive fixture authority")
+}
+
+/// Runtime role for the isolated archive fixture database.
+pub fn archive_test_runtime_database_url() -> String {
+    std::env::var("HUBUUM_ARCHIVE_TEST_DATABASE_URL")
+        .expect("The test runner must provide isolated archive fixture storage")
+}
+
+/// Administrative observer for the runner's isolated archive database. Preserve
+/// the runtime URL's target and TLS options while selecting the fixture login.
+#[cfg(test)]
+pub(crate) fn archive_test_observer_url(runtime_url: &Url) -> Url {
+    let login = std::env::var("HUBUUM_TEST_DB_USER").unwrap_or_else(|_| "postgres".into());
+    assert_ne!(
+        runtime_url.username(),
+        login,
+        "use split roles for the page diagnostic"
+    );
+    let password = std::env::var("HUBUUM_TEST_DB_PASSWORD")
+        .expect("the test runner must supply the database fixture credentials");
+    let mut observer = runtime_url.clone();
+    observer
+        .set_username(&login)
+        .expect("database URL must support a login");
+    observer
+        .set_password(Some(&password))
+        .expect("database URL must support a password");
+    observer
+}
+
+/// Recovery authority for subprocess tests that advance the application generation.
+pub fn crash_test_migration_database_url() -> String {
+    std::env::var("HUBUUM_CRASH_TEST_MIGRATION_DATABASE_URL")
+        .expect("The test runner must provide isolated crash recovery authority")
+}
+
+/// Runtime role for the independently provisioned crash recovery fixture.
+pub fn crash_test_runtime_database_url() -> String {
+    std::env::var("HUBUUM_CRASH_TEST_DATABASE_URL")
+        .expect("The test runner must provide isolated crash recovery storage")
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn claim_test_migration_database_url() -> String {
+    std::env::var("HUBUUM_CLAIM_TEST_MIGRATION_DATABASE_URL")
+        .expect("The test runner must provide isolated archive claim recovery authority")
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn claim_test_runtime_database_url() -> String {
+    std::env::var("HUBUUM_CLAIM_TEST_DATABASE_URL")
+        .expect("The test runner must provide isolated archive claim storage")
+}
+
+/// Runtime and offline operator logins for the isolated physical erasure fixture.
+#[cfg(all(test, unix, feature = "integration-test-support"))]
+pub(crate) fn erasure_test_database_urls() -> (String, String) {
+    (
+        std::env::var("HUBUUM_ERASURE_TEST_DATABASE_URL")
+            .expect("The test runner must provide isolated erasure fixture storage"),
+        std::env::var("HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL")
+            .expect("The test runner must provide isolated erasure fixture authority"),
+    )
+}

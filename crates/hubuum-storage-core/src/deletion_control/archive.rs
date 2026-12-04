@@ -1,0 +1,494 @@
+//! Exact archive versions and their managed physical copies retained by an erasure decision.
+use super::*;
+mod retirement;
+use crate::artifacts::{ArtifactIdentity, ArtifactReference};
+use crate::{
+    ArchiveRewriteFingerprint, HistoryArchiveCatalog, HistoryArchiveCatalogUpdate,
+    HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets, HistoryExpiryManifest,
+    StorageRecordIdentity,
+};
+pub(super) use retirement::validate_archive_retirements;
+pub use retirement::*;
+use std::{collections::btree_map::Entry, num::NonZeroUsize};
+
+/// Once recorded, the scope survives a primary restore. The keys in `copies` are
+/// receipt identities, independent of provider object names and subject versions.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(try_from = "ArchiveDecisionInput")]
+pub struct ArchiveErasureDecision {
+    review: ArchiveRewriteFingerprint,
+    targets: Vec<StorageRecordIdentity>,
+    copies: BTreeMap<Uuid, ArchiveSegmentObligation>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveSegmentObligation {
+    location: ArtifactReference,
+    versions: BTreeSet<VersionIdentity>,
+    physical_frames: NonZeroUsize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    creation_intent_digest: Option<[u8; 32]>,
+}
+
+/// Frame counts obtained by reading every immutable source in one reviewed selection.
+pub struct ArchiveErasureInspection {
+    review: ArchiveRewriteFingerprint,
+    frames: BTreeMap<ArtifactReference, NonZeroUsize>,
+}
+
+impl ArchiveErasureInspection {
+    pub fn new(
+        review: ArchiveRewriteFingerprint,
+        frames: BTreeMap<ArtifactReference, NonZeroUsize>,
+    ) -> Result<Self, StorageError> {
+        if frames.len() > HistoryExpiryManifest::MAX_MEMBERS
+            || frames
+                .values()
+                .any(|size| size.get() > crate::HISTORY_ARCHIVE_MAX_SEGMENT_RECORDS)
+        {
+            return Err(StorageError::input_too_large(
+                "Inspected archive segments exceed the source or frame limit",
+            ));
+        }
+        Ok(Self { review, frames })
+    }
+
+    pub fn fingerprint(&self) -> &ArchiveRewriteFingerprint {
+        &self.review
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchiveDecisionInput {
+    review: ArchiveRewriteFingerprint,
+    targets: Vec<StorageRecordIdentity>,
+    copies: BTreeMap<Uuid, ArchiveSegmentObligation>,
+}
+
+impl TryFrom<ArchiveDecisionInput> for ArchiveErasureDecision {
+    type Error = StorageValidationError;
+
+    fn try_from(input: ArchiveDecisionInput) -> Result<Self, Self::Error> {
+        let targets = HistoryArchiveRewriteTargets::try_new(input.targets.iter().copied())
+            .map_err(|e| invalid(e.message()))?;
+        if !input.targets.windows(2).all(|pair| {
+            (pair[0].resource(), pair[0].version()) < (pair[1].resource(), pair[1].version())
+        }) {
+            return Err(invalid(
+                "Protected archive targets must be in canonical order",
+            ));
+        }
+        let mut physical = BTreeSet::new();
+        let mut frames = 0;
+        for (id, copy) in &input.copies {
+            if id.is_nil()
+                || !physical.insert(copy.location.identity())
+                || copy.versions.is_empty()
+                || copy.versions.len() > copy.physical_frames.get()
+                || copy.physical_frames.get() > crate::HISTORY_ARCHIVE_MAX_SEGMENT_RECORDS
+                || copy.creation_intent_digest == Some([0; 32])
+                || copy
+                    .versions
+                    .iter()
+                    .any(|v| !targets.versions().contains_key(v))
+            {
+                return Err(invalid("Invalid protected archive copy membership"));
+            }
+            if !copy
+                .versions
+                .iter()
+                .map(|version| targets.versions()[version])
+                .all(|resource| {
+                    resource == targets.versions()[copy.versions.first().expect("nonempty copy")]
+                })
+            {
+                return Err(invalid("A protected archive segment cannot span resources"));
+            }
+            frames += copy.versions.len();
+            if frames > HistoryExpiryManifest::MAX_MEMBERS {
+                return Err(invalid(
+                    "Protected archive selection exceeds its frame budget",
+                ));
+            }
+        }
+        if input.copies.is_empty() {
+            return Err(invalid(
+                "The selection has no recorded physical archive copies",
+            ));
+        }
+        Ok(Self {
+            review: input.review,
+            targets: input.targets,
+            copies: input.copies,
+        })
+    }
+}
+
+impl ArchiveErasureDecision {
+    /// The adapter holds the authority and inventory locks until admission commits.
+    pub fn from_inventory(
+        targets: &HistoryArchiveRewriteTargets,
+        fence: ApplicationFence,
+        mut inspected: ArchiveErasureInspection,
+        inventory: HistoryArchiveRewriteInventory,
+    ) -> Result<Self, StorageError> {
+        inventory
+            .fingerprint()
+            .require_match(inspected.fingerprint())?;
+        let observations = inventory.into_settled_observations(targets, fence)?;
+        let mut selected = Vec::with_capacity(observations.len());
+        let mut physical = BTreeMap::<ArtifactIdentity, ArchiveSegmentObligation>::new();
+        for observation in observations {
+            let target = observation.target();
+            selected.push(target);
+            for location in observation.locations() {
+                let owner_digest = observation.retirement_intent_digest(location);
+                let source = match physical.entry(location.identity().clone()) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(ArchiveSegmentObligation {
+                        location: location.clone(),
+                        versions: BTreeSet::new(),
+                        creation_intent_digest: None,
+                        physical_frames: inspected.frames.remove(location).ok_or_else(|| {
+                            StorageError::conflict(
+                                "A protected archive source lacks a physical frame inspection",
+                            )
+                        })?,
+                    }),
+                };
+                if &source.location != location {
+                    return Err(StorageError::conflict(
+                        "Archive observations disagree on the immutable manifest",
+                    ));
+                }
+                if let Some(digest) = owner_digest
+                    && source
+                        .creation_intent_digest
+                        .replace(digest)
+                        .is_some_and(|old| old != digest)
+                {
+                    return Err(StorageError::conflict(
+                        "Settled publications disagree on the archive creation intent",
+                    ));
+                }
+                source.versions.insert(target.version());
+            }
+        }
+        if !inspected.frames.is_empty() {
+            return Err(StorageError::conflict(
+                "Inspected archive source is outside the protected selection",
+            ));
+        }
+        ArchiveDecisionInput {
+            review: inspected.review,
+            targets: selected,
+            copies: physical
+                .into_values()
+                .map(|source| (Uuid::new_v4(), source))
+                .collect(),
+        }
+        .try_into()
+        .map_err(|e: StorageValidationError| StorageError::invalid_input(e.to_string()))
+    }
+
+    pub fn review(&self) -> &ArchiveRewriteFingerprint {
+        &self.review
+    }
+
+    pub fn targets(&self) -> &[StorageRecordIdentity] {
+        &self.targets
+    }
+
+    pub fn copies(&self) -> &BTreeMap<Uuid, ArchiveSegmentObligation> {
+        &self.copies
+    }
+
+    /// Preparation advances the application fence. On retry or restore, a fresh
+    /// snapshot must still account for every location before catalog withdrawal.
+    pub fn confirm_locations(
+        &self,
+        inventory: HistoryArchiveRewriteInventory,
+        fence: ApplicationFence,
+    ) -> Result<(), StorageError> {
+        self.confirmed_observations(inventory, fence).map(drop)
+    }
+
+    fn confirmed_observations(
+        &self,
+        inventory: HistoryArchiveRewriteInventory,
+        fence: ApplicationFence,
+    ) -> Result<Vec<crate::HistoryArchiveCopyHistory>, StorageError> {
+        let targets = HistoryArchiveRewriteTargets::try_new(self.targets.iter().copied())?;
+        let mut originals = BTreeMap::<VersionIdentity, BTreeSet<&ArtifactReference>>::new();
+        for copy in self.copies.values() {
+            for version in &copy.versions {
+                originals
+                    .entry(*version)
+                    .or_default()
+                    .insert(&copy.location);
+            }
+        }
+        let observations = inventory.into_settled_observations(&targets, fence)?;
+        for member in &observations {
+            let expected = originals
+                .remove(&member.target().version())
+                .unwrap_or_default();
+            if member
+                .locations()
+                .iter()
+                .any(|location| !expected.contains(location))
+            {
+                return Err(StorageError::conflict(
+                    "An archive location is outside the protected erasure decision",
+                ));
+            }
+        }
+        Ok(observations)
+    }
+
+    /// Compute the generation change under the adapter's catalog lock. The old
+    /// locations remain obligations even after their selected descriptors disappear.
+    pub fn withdraw_from(
+        &self,
+        catalog: &HistoryArchiveCatalog,
+    ) -> Result<Option<HistoryArchiveCatalogUpdate>, StorageError> {
+        let versions: BTreeSet<_> = self
+            .targets
+            .iter()
+            .filter(|target| target.resource() == catalog.resource())
+            .map(|t| t.version())
+            .collect();
+        if versions.is_empty() {
+            return Err(StorageError::conflict(
+                "Archive catalog is outside this deletion decision",
+            ));
+        }
+        let all_selected: BTreeSet<_> =
+            self.targets.iter().map(|target| target.version()).collect();
+        for descriptor in catalog.versions() {
+            let version = descriptor.identity().version();
+            if versions.contains(&version) {
+                if !self.copies.values().any(|copy| {
+                    copy.location == *descriptor.location() && copy.versions.contains(&version)
+                }) {
+                    return Err(StorageError::conflict(
+                        "Current archive descriptor is outside the protected scope",
+                    ));
+                }
+            } else if descriptor
+                .dependencies()
+                .iter()
+                .any(|version| all_selected.contains(version))
+            {
+                return Err(StorageError::conflict(
+                    "A surviving archive descriptor depends on a selected version",
+                ));
+            }
+        }
+        catalog.withdraw_reviewed(&versions)
+    }
+}
+
+impl ArchiveSegmentObligation {
+    pub fn location(&self) -> &ArtifactReference {
+        &self.location
+    }
+
+    pub fn versions(&self) -> &BTreeSet<VersionIdentity> {
+        &self.versions
+    }
+
+    pub fn creation_intent_digest(&self) -> Option<[u8; 32]> {
+        self.creation_intent_digest
+    }
+
+    pub fn surviving_frames(&self) -> usize {
+        self.physical_frames.get() - self.versions.len()
+    }
+}
+
+impl DeletionSubject {
+    pub(super) fn accepts_copies(&self, copies: impl Iterator<Item = Uuid>) -> bool {
+        match self {
+            Self::ArchiveCatalog { decision } => {
+                let copies: BTreeSet<_> = copies.collect();
+                decision.copies.keys().copied().eq(copies)
+            }
+            _ => copies.count() <= DELETION_CONTROL_MAX_COPIES,
+        }
+    }
+}
+
+impl DeletionControlState {
+    pub fn record_archive_erasure(
+        &self,
+        id: Uuid,
+        decision: ArchiveErasureDecision,
+    ) -> Result<DeletionControlChange, StorageValidationError> {
+        let copies = decision.copies.keys().copied().collect();
+        self.record_intent(id, DeletionSubject::ArchiveCatalog { decision }, copies)
+    }
+
+    pub fn archive_erasure(&self, id: Uuid) -> Result<&ArchiveErasureDecision, StorageError> {
+        match self.intents().get(&id).map(DeletionIntent::subject) {
+            Some(DeletionSubject::ArchiveCatalog { decision }) => Ok(decision),
+            _ => Err(StorageError::conflict(
+                "The intent does not authorize withdrawal of archive versions",
+            )),
+        }
+    }
+}
+
+/// The trusted service holds the independent checkpoint session through the adapter commit.
+pub struct ArchiveCatalogWithdrawal {
+    expected: DeletionControlState,
+    intent: Uuid,
+    checkpoint: DeletionCheckpointIdentity,
+    fence: ApplicationFence,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveCatalogWithdrawalReceipt {
+    revision: i64,
+    recorded_at: chrono::DateTime<chrono::Utc>,
+    intent_checkpoint: DeletionCheckpointIdentity,
+    withdrawn_descriptors: usize,
+}
+
+impl ArchiveCatalogWithdrawalReceipt {
+    pub const fn revision(&self) -> i64 {
+        self.revision
+    }
+    pub const fn withdrawn_descriptors(&self) -> usize {
+        self.withdrawn_descriptors
+    }
+}
+
+pub struct ArchiveCatalogWithdrawalOutcome {
+    state: DeletionControlState,
+    withdrawn_this_attempt: usize,
+}
+
+impl ArchiveCatalogWithdrawalOutcome {
+    pub fn state(&self) -> &DeletionControlState {
+        &self.state
+    }
+    pub const fn withdrawn_this_attempt(&self) -> usize {
+        self.withdrawn_this_attempt
+    }
+}
+
+impl ArchiveCatalogWithdrawal {
+    pub fn new(
+        expected: DeletionControlState,
+        intent: Uuid,
+        checkpoint: DeletionCheckpointIdentity,
+        fence: ApplicationFence,
+    ) -> Result<Self, StorageError> {
+        expected.archive_erasure(intent)?;
+        if fence.revision() != expected.revision() {
+            return Err(StorageError::conflict(
+                "Application fence differs from the protected archive decision",
+            ));
+        }
+        Ok(Self {
+            expected,
+            intent,
+            checkpoint,
+            fence,
+        })
+    }
+    pub const fn fence(&self) -> ApplicationFence {
+        self.fence
+    }
+    pub fn expected(&self) -> &DeletionControlState {
+        &self.expected
+    }
+    pub fn decision(&self) -> &ArchiveErasureDecision {
+        self.expected
+            .archive_erasure(self.intent)
+            .expect("validated archive intent")
+    }
+    /// Commit this transition in the same transaction as all removed descriptors.
+    /// A restored catalog can require another withdrawal under the original receipt.
+    pub fn record_outcome(
+        self,
+        withdrawn: usize,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageValidationError> {
+        if withdrawn > self.decision().targets().len() {
+            return Err(invalid("Withdrawal exceeds its exact protected scope"));
+        }
+        let mut next = self.expected;
+        if next.intents[&self.intent].catalog_withdrawal.is_none() {
+            next = next.successor()?;
+            next.intents
+                .get_mut(&self.intent)
+                .expect("validated archive intent")
+                .catalog_withdrawal = Some(ArchiveCatalogWithdrawalReceipt {
+                revision: next.revision,
+                recorded_at: now,
+                intent_checkpoint: self.checkpoint,
+                withdrawn_descriptors: withdrawn,
+            });
+        }
+        Ok(ArchiveCatalogWithdrawalOutcome {
+            state: next,
+            withdrawn_this_attempt: withdrawn,
+        })
+    }
+}
+
+impl ArchiveErasureDecision {
+    pub fn matches_request(
+        &self,
+        targets: &HistoryArchiveRewriteTargets,
+        expected: &ArchiveRewriteFingerprint,
+    ) -> Result<(), StorageError> {
+        self.review.require_match(expected)?;
+        if targets.versions().len() != self.targets.len()
+            || self
+                .targets
+                .iter()
+                .any(|target| targets.versions().get(&target.version()) != Some(&target.resource()))
+        {
+            return Err(StorageError::conflict(
+                "Archive intent already has a different selection",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl crate::HistoryLifecycleAuthority {
+    pub fn check_archive_erasure_holds(
+        &self,
+        targets: &HistoryArchiveRewriteTargets,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), StorageError> {
+        use crate::{HistoryPolicyScope, StorageIdentityHistoryKind};
+        let resources: BTreeSet<_> = targets.versions().values().copied().collect();
+        if self
+            .current_holds()
+            .filter(|h| {
+                h.is_active(now) && h.key().family() == StorageIdentityHistoryKind::Collection
+            })
+            .any(|hold| match hold.key().scope() {
+                HistoryPolicyScope::Deployment => true,
+                HistoryPolicyScope::Collection { identity } => resources.contains(&identity),
+                HistoryPolicyScope::Class { .. } => false,
+            })
+        {
+            return Err(StorageError::conflict(
+                "An active history retention hold protects a selected collection version",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

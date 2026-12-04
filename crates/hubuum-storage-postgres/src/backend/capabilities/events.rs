@@ -17,6 +17,14 @@ impl EventHealthStorage for PostgresStorage {
 
 #[async_trait]
 impl AuditEventStorage for PostgresStorage {
+    async fn read_protected_erasure_membership(
+        &self,
+        event: uuid::Uuid,
+    ) -> Result<Option<ProtectedErasureMembership>, StorageError> {
+        crate::operations::event_audit::read_protected_erasure_membership(self.runtime(), event)
+            .await
+            .map_err(StorageError::from)
+    }
     async fn list_audit_events(
         &self,
         query: StorageAuditEventListQuery,

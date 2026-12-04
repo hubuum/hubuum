@@ -12,6 +12,7 @@ use crate::runtime_settings_secrets::{
     self, ALIAS_KEY_VERSION, EncryptedSecret, RuntimeEncryptionKey,
 };
 use crate::secrets::resolve_runtime_settings_key;
+#[cfg(test)]
 use crate::tasks::request_hash;
 
 const ENVELOPE_FIELD: &str = "encrypted_import";
@@ -19,11 +20,11 @@ const ENVELOPE_FIELD: &str = "encrypted_import";
 pub(crate) async fn prepare(
     request: &ImportRequest,
     actor: PrincipalID,
+    payload: Value,
+    digest: &str,
 ) -> Result<(Value, String), ApiError> {
-    let payload = serde_json::to_value(request)?;
-    let digest = request_hash(&payload)?;
     if !request.contains_credentials() {
-        return Ok((payload, digest));
+        return Ok((payload, digest.to_owned()));
     }
     let key_ref = get_config()?
         .runtime_settings_encryption_key_ref
@@ -36,7 +37,7 @@ pub(crate) async fn prepare(
     let key = resolve_runtime_settings_key(&key_ref, None)
         .await
         .map_err(|_| key_unavailable())?;
-    seal(request, actor, digest, key_ref, &key)
+    seal(request, actor, digest.to_owned(), key_ref, &key)
 }
 
 fn key_unavailable() -> ApiError {

@@ -491,6 +491,23 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(changes)
         self.assertTrue(all(change["classification"] == "additive" for change in changes))
 
+    def test_cli_action_alternatives_preserve_or_narrow_existing_invocations(self) -> None:
+        for before, after, status in (
+            ({"requires": ["review"]}, {"requires_one_of": [["review", "withdraw"]]}, 0),
+            ({"requires_one_of": [["review", "withdraw"]]}, {"requires": ["withdraw"]}, 1),
+            ({}, {"requires_one_of": [["review", "withdraw"]]}, 1),
+            ({"requires": ["key"], "requires_one_of": [["review", "withdraw"]]},
+             {"requires_one_of": [["review", "withdraw", "recover"], ["key", "token"]]}, 0),
+        ):
+            with self.subTest(before=before, after=after):
+                baseline, candidate = contract(), contract()
+                baseline["cli"][0]["options"][0].update(before)
+                candidate["cli"][0]["options"][0].update(after)
+                self.write_case(baseline, candidate)
+                self.assertEqual(self.run_checker().returncode, status)
+                change, = self.report_json()["changes"]
+                self.assertEqual(change["classification"], "breaking" if status else "additive")
+
     def test_stronger_cli_constraints_are_breaking(self) -> None:
         candidate = contract()
         option = candidate["cli"][0]["options"][0]
