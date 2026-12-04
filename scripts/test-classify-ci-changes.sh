@@ -53,7 +53,7 @@ for auth_contract_input in docs/authentication/openapi.proposed.json docs/authen
   assert_flag "$auth_contract_output" openapi false
 done
 
-for oidc_input in tests/python/integration/keycloak.py tests/python/unit/tooling/test_keycloak_fixture.py \
+for oidc_input in tests/python/integration/auth_transport.py tests/python/integration/keycloak.py tests/python/unit/tooling/test_keycloak_fixture.py \
   tests/python/integration/oauth.py tests/python/unit/tooling/test_oauth_fixture.py \
   crates/hubuum-auth-oauth/src/lib.rs crates/hubuum-auth-core/src/protocol/transport.rs \
   crates/hubuum-auth-oidc/tests/fixtures/signing.pem; do

@@ -170,26 +170,10 @@ fn refresh_policy() -> RefreshPolicy {
     RefreshPolicy::new(300, 3600).unwrap()
 }
 
-#[test]
-fn refresh_lock_registry_reuses_live_principal_locks() {
-    let registry = RefreshLockRegistry::default();
-    let first = registry.lock_for(42);
-    let second = registry.lock_for(42);
-
-    assert!(Arc::ptr_eq(&first, &second));
-    assert_eq!(registry.len(), 1);
-}
-
-#[test]
-fn refresh_lock_registry_reclaims_dropped_principal_locks() {
-    let registry = RefreshLockRegistry::default();
-    let dropped = registry.lock_for(42);
-    drop(dropped);
-
-    let live = registry.lock_for(7);
-
-    assert_eq!(registry.len(), 1);
-    assert!(Arc::ptr_eq(&live, &registry.lock_for(7)));
+#[tokio::test]
+async fn stalled_ldap_lookup_is_a_temporary_outage() {
+    let result = ldap_lookup_before(Instant::now(), Box::pin(std::future::pending())).await;
+    assert!(matches!(result, Err(AuthProviderError::Unavailable(_))));
 }
 
 #[test]
@@ -307,7 +291,9 @@ fn retry_backoff_rejects_cache_beyond_max_stale() {
 
     assert!(matches!(
         cached_external_state_result_at(current, &state),
-        Err(ApiError::ServiceUnavailable(_))
+        Err(ApiError::DirectoryRefreshUnavailable {
+            retry_after_seconds: 299
+        })
     ));
 }
 

@@ -170,6 +170,7 @@ fn preflight_failure_kind(error: &ApiError) -> FailureKind {
         | ApiError::NotImplemented(_)
         | ApiError::PermissionBackendUnavailable(_)
         | ApiError::TooManyRequests(_)
+        | ApiError::DirectoryRefreshUnavailable { .. }
         | ApiError::ServiceUnavailable(_)
         | ApiError::DbConnectionError(_)
         | ApiError::HashError(_) => FailureKind::Runtime,

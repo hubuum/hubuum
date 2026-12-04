@@ -177,6 +177,19 @@ representable, and `max_stale_seconds` must be greater than or equal to
 timestamp ahead of the server clock is never treated as fresh or as an active
 retry backoff.
 
+A due LDAP lookup has one owner across API and worker replicas. A concurrent
+request can receive HTTP 503 with `Retry-After: 1` while that lookup runs.
+The total refresh lookup budget is 55 seconds, including claim acquisition.
+A timeout follows the same backoff and maximum-stale policy as an outage.
+Once an outage exceeds the allowed age, the 503 carries the seconds remaining
+in the shared retry cooldown. Install migration `2026-12-03-000001` and
+upgrade all replicas to use cross-replica coordination.
+
+With the LDAP example above, a membership verified at 12:00 is due at 12:05.
+An outage can preserve its write or administrator permissions only until 13:00.
+An unsuccessful lookup or local token rotation cannot extend that deadline.
+A definitive denial revokes the cached authority immediately.
+
 ## Users And Groups
 
 Provider-managed users and groups are materialized locally so permissions can be

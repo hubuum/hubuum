@@ -9,6 +9,29 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Keycloak webapps can send user access tokens to supported catalog operations.
+  Configure the provider's optional `delegated_bearer` audience and calling
+  clients, then sign the user into the same Hubuum provider. Hubuum applies
+  local authorization and records the human actor in history.
+
+- OIDC providers can opt in to ML-DSA-44, ML-DSA-65 and ML-DSA-87 ID-token
+  signatures for login and refresh. Upgrade all replicas and administrator
+  clients before selecting a new algorithm. The qualified stock Keycloak
+  26.8.2 profile continues to use RS256. **Breaking for Rust consumers of the
+  unreleased 0.11 domain SDK:** update exhaustive matches on
+  `OidcSigningAlgorithm` to handle all three new variants.
+  **Breaking for issuers with incomplete signing metadata.** Login and refresh
+  now require the ID-token algorithm to appear in both issuer discovery and
+  the provider allowlist. Publish every active signing algorithm in discovery
+  and publish a corresponding public verification key before upgrading or
+  rotating keys. When no eligible key is available, Hubuum stops before
+  submitting the authorization code or retained refresh token. Give each
+  overlapping signing key for the same algorithm a distinct key ID.
+  **Breaking for issuers using RSA keys shorter than 2048 bits.** Publish
+  and activate an RS256 signing key of at least 2048 bits before upgrading.
+  Upstream logout can still revoke retained credentials during a signing-key
+  outage.
+
 - `hubuum-server --validate` checks the selected role, required secrets,
   listener configuration and storage readiness, then exits before starting
   workers or serving traffic.
@@ -115,6 +138,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
 
 ### Fixed
+
+- Replicas coordinate due LDAP checks and discard superseded results. Directory
+  outage responses include the remaining retry delay. Apply migration
+  `2026-12-03-000001` and upgrade all replicas. **Breaking for implementers
+  of the unreleased storage SDK.** Implement `claim_ldap_refresh` and
+  `finish_ldap_refresh` on `ExternalIdentityStorage`.
 
 - A browser can recover its pending OIDC or OAuth provider link after a lost
   response. Concurrent requests skip a redundant credential refresh, and an

@@ -20,6 +20,7 @@ import secrets
 import shutil
 import ssl
 import struct
+import sys
 import subprocess
 import tempfile
 import time
@@ -27,6 +28,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from integration.auth_transport import verify_peer
 
 KEYCLOAK = "quay.io/keycloak/keycloak:26.8.2@sha256:c68e286cacd87b942ac1939a0a1481461109d6acd3a57dc496969a319a76bbf0"
 POSTGRES = "postgres:18.6@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722"
@@ -158,7 +162,7 @@ class Fixture:
         self.last_begin = 0.0
         self.stage = "initialization"
         self.evidence.mkdir(parents=True, exist_ok=True)
-        for name in ("failure.json", "results.json", "images.json"):
+        for name in ("failure.json", "results.json", "images.json", "cryptography.json"):
             (self.evidence / name).unlink(missing_ok=True)
 
     def env(self, name, values):
@@ -214,6 +218,15 @@ class Fixture:
                 "groups": ["/engineering", "/authenticated"], "credentials": [{"type": "password", "value": self.password,
                                                                "temporary": False}]}],
         }
+        realm["clients"].append({
+            "clientId": "catalog-webapp", "protocol": "openid-connect", "enabled": True,
+            "publicClient": True, "standardFlowEnabled": True, "serviceAccountsEnabled": False,
+            "directAccessGrantsEnabled": False, "implicitFlowEnabled": False,
+            "redirectUris": [self.origin + "/fixture-webapp"], "attributes": {"pkce.code.challenge.method": "S256"},
+            "protocolMappers": [{"name": "Hubuum API audience", "protocol": "openid-connect",
+                "protocolMapper": "oidc-audience-mapper", "config": {"included.custom.audience": "catalog-api",
+                    "id.token.claim": "false", "access.token.claim": "true"}}],
+        })
         realm["users"].append({"username": "logout", "enabled": True, "emailVerified": True,
             "email": "logout@example.invalid", "firstName": "Logout", "lastName": "Fixture", "groups": ["/engineering"],
             "credentials": [{"type": "password", "value": self.password, "temporary": False}]})
@@ -264,6 +277,20 @@ class Fixture:
         self.server = self.run("server", "--network", "container:" + self.keycloak,
             "--env-file", server_env, "--mount", f"type=bind,src={mount},dst=/fixture,readonly", self.image)
         self.wait(self.origin + "/healthz")
+        status, _, discovery = self.browser.request(self.issuer + "/.well-known/openid-configuration")
+        assert status == 200, "Provider discovery unavailable"
+        advertised = json.loads(discovery)["id_token_signing_alg_values_supported"]
+        status, _, keys = self.browser.request(self.issuer + "/protocol/openid-connect/certs")
+        assert status == 200, "Provider public keys unavailable"
+        evidence = {
+            "provider_image": KEYCLOAK,
+            "advertised_id_token_algorithms": advertised,
+            "realm_signing_key_algorithms": sorted({key["alg"] for key in json.loads(keys)["keys"]
+                                                   if key.get("use") == "sig" and key.get("alg")}),
+            "openssl_probe_to_server": verify_peer("localhost", self.server_port, cafile=mount / "ca.pem"),
+            "openssl_probe_to_keycloak": verify_peer("localhost", self.provider_port, cafile=mount / "ca.pem"),
+        }
+        (self.evidence / "cryptography.json").write_text(json.dumps(evidence, indent=2) + "\n")
         output = command("docker", "exec", self.server, "hubuum-admin", "--reset-password", "admin")
         self.local_password = output.rsplit("reset to: ", 1)[1].splitlines()[0]
         self.admin = self.api("/api/v1/auth/login", {"name": "admin", "password": self.local_password,
@@ -403,14 +430,65 @@ class Fixture:
         (self.evidence / "failure.json").write_text(json.dumps(report, indent=2) + "\n")
         print(f"FAIL {self.stage} ({type(error).__name__})", flush=True)
 
+    def delegated_catalog(self, browser):
+        """Use the user's existing Keycloak browser session from an independent PKCE client."""
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        state = secrets.token_urlsafe(24)
+        callback = self.origin + "/fixture-webapp"
+        query = urllib.parse.urlencode({"client_id": "catalog-webapp", "response_type": "code",
+            "redirect_uri": callback, "scope": "openid", "state": state, "code_challenge": challenge,
+            "code_challenge_method": "S256", "prompt": "none"})
+        redirect, _, _ = browser.follow(self.issuer + "/protocol/openid-connect/auth?" + query, stop_origin=self.origin)
+        response = urllib.parse.parse_qs(urllib.parse.urlsplit(redirect).query)
+        assert redirect.split("?")[0] == callback and response.get("state") == [state] and "code" in response
+        status, _, raw = browser.request(self.issuer + "/protocol/openid-connect/token",
+            {"grant_type": "authorization_code", "client_id": "catalog-webapp", "redirect_uri": callback,
+             "code_verifier": verifier, "code": response["code"][0]}, form=True)
+        assert status == 200, "Delegating webapp could not exchange its code"
+        tokens = json.loads(raw)
+        access = tokens["access_token"]
+        group = int(self.sql("SELECT id FROM groups WHERE external_key='/engineering' AND managed_by='oidc'"))
+        collection = self.api("/api/v1/collections", {"name": "delegated-catalog", "description": "original",
+                              "group_id": group}, token=self.admin)
+        path = "/api/v1/collections/" + str(collection["id"])
+        status, headers, _ = browser.request(self.origin + path, headers={"Authorization": "Bearer " + access})
+        assert status == 200, "Delegated webapp could not read its user's collection"
+        status, _, _ = browser.request(self.origin + path, {"description": "delegated edit"}, method="PATCH",
+            headers={"Authorization": "Bearer " + access, "If-Match": headers["ETag"]})
+        assert status == 202, "Delegated webapp could not update its user's collection"
+        actor = self.sql("SELECT actor_id FROM collections_history WHERE description='delegated edit' ORDER BY history_id DESC LIMIT 1")
+        assert actor and actor == self.sql("SELECT id FROM principals WHERE name='alice' AND provider_managed")
+        other_group = self.api("/api/v1/iam/groups", {"groupname": "restricted-catalog"}, token=self.admin)
+        restricted = self.api("/api/v1/collections", {"name": "restricted-catalog", "description": "",
+                              "group_id": other_group["id"]}, token=self.admin)
+        self.api("/api/v1/collections/" + str(restricted["id"]), token=access, expected=(403,))
+        self.api(path, token=tokens["id_token"], expected=(401,))
+        self.api("/api/v1/iam/me", token=access, expected=(403,))
+        self.passed("dedicated webapp access token uses local permissions and records Alice as the catalog actor")
+
     def qualify(self):
         definition = {"issuer": self.issuer, "client_id": "hubuum", "client_authentication": "client_secret_basic",
-            "scopes": ["openid", "profile", "email"], "signing_algorithms": ["RS256"], "retain_refresh_tokens": True,
+            "scopes": ["openid", "profile", "email"], "signing_algorithms": ["RS256", "ML-DSA-65"], "retain_refresh_tokens": True,
             "membership": {"mode": "provider_groups", "refresh_interval_seconds": 5, "max_stale_seconds": 15,
                 "claim_source": self.group_source, "claim_pointer": "/groups", "key_mode": "full_path"},
             "admission": {"mode": "provision_without_grants"},
             "credential": {"action": "replace", "value": self.client_secret}}
         self.provider_definition = {"name": "company", "enabled": True, "source": "runtime", "kind": "oidc", "configuration": definition}
+        pq_only = {**self.provider_definition, "configuration": {**definition, "signing_algorithms": ["ML-DSA-65"]}}
+        refusal = self.api("/api/v1/admin/runtime-settings/security-candidates",
+            {"group": "authentication", "expected_revision": 1, "providers": [pq_only]},
+            token=self.admin, expected=(422,))
+        assert refusal["reason"] == "capability_unsupported", "Unexpected PQ-only candidate result"
+        self.passed("stock realm rejects a PQ-only candidate before activation")
+        # Stock discovery advertises ES256, but this realm only publishes an RSA signing key.
+        ec_only = {**self.provider_definition, "configuration": {**definition, "signing_algorithms": ["ES256"]}}
+        refusal = self.api("/api/v1/admin/runtime-settings/security-candidates",
+            {"group": "authentication", "expected_revision": 1, "providers": [ec_only]},
+            token=self.admin, expected=(503,))
+        assert refusal["reason"] == "provider_unavailable", "Expected discovery to require a usable realm key"
+        self.passed("candidate discovery rejects advertised signing algorithms without a verification key")
+        definition["delegated_bearer"] = {"audience": "catalog-api", "allowed_client_ids": ["catalog-webapp"]}
         candidate = self.api("/api/v1/admin/runtime-settings/security-candidates",
             {"group": "authentication", "expected_revision": 1, "providers": [self.provider_definition]}, token=self.admin)
         self.provider_id = candidate["providers"][0]["provider_id"]
@@ -435,6 +513,7 @@ class Fixture:
         self.session = self.complete(interaction)
         assert self.session["access_token"] and prompted
         self.passed("local CLI polling and one-use callback")
+        self.delegated_catalog(browser)
         interaction = self.begin()
         self.authorize(interaction)
         assert self.complete(interaction)["access_token"]

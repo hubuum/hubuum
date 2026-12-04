@@ -910,7 +910,9 @@
                 "profile"
               ],
               "signing_algorithms": [
-                "RS256"
+                "RS256",
+                "ES256",
+                "ML-DSA-65"
               ],
               "membership": {
                 "mode": "provider_groups",

@@ -145,6 +145,60 @@ impl ProviderMembership {
 pub enum OidcSigningAlgorithm {
     RS256,
     ES256,
+    #[serde(rename = "ML-DSA-44")]
+    MlDsa44,
+    #[serde(rename = "ML-DSA-65")]
+    MlDsa65,
+    #[serde(rename = "ML-DSA-87")]
+    MlDsa87,
+}
+
+impl OidcSigningAlgorithm {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::RS256 => "RS256",
+            Self::ES256 => "ES256",
+            Self::MlDsa44 => "ML-DSA-44",
+            Self::MlDsa65 => "ML-DSA-65",
+            Self::MlDsa87 => "ML-DSA-87",
+        }
+    }
+}
+
+/// Opt-in Keycloak resource-server policy for existing OIDC humans.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct DelegatedBearerPolicy {
+    audience: String,
+    allowed_client_ids: Vec<String>,
+}
+
+impl DelegatedBearerPolicy {
+    fn validate(&self, login_client: &str) -> Result<(), AuthenticationConfigurationError> {
+        validate_text(&self.audience, 255)?;
+        validate_strings(&self.allowed_client_ids, 32, 255)?;
+        if self.audience.trim().is_empty()
+            || self.audience == login_client
+            || self.allowed_client_ids.is_empty()
+            || self
+                .allowed_client_ids
+                .iter()
+                .any(|v| v.trim().is_empty() || v == login_client || v == &self.audience)
+        {
+            return Err(AuthenticationConfigurationError(
+                "Delegated access requires a dedicated API audience and distinct calling clients",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn audience(&self) -> &str {
+        &self.audience
+    }
+    pub fn allows_client(&self, client: &str) -> bool {
+        self.allowed_client_ids.iter().any(|id| id == client)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,11 +209,14 @@ pub struct OidcProviderDefinition {
     client_id: String,
     client_authentication: ProviderClientAuthentication,
     scopes: Vec<String>,
+    #[cfg_attr(feature = "openapi", schema(min_items = 1, max_items = 5))]
     signing_algorithms: Vec<OidcSigningAlgorithm>,
     membership: ProviderMembership,
     admission: ProviderAdmission,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     retain_refresh_tokens: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delegated_bearer: Option<DelegatedBearerPolicy>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,6 +230,8 @@ struct OidcDefinitionInput {
     admission: ProviderAdmission,
     #[serde(default)]
     retain_refresh_tokens: bool,
+    #[serde(default)]
+    delegated_bearer: Option<DelegatedBearerPolicy>,
 }
 impl TryFrom<OidcDefinitionInput> for OidcProviderDefinition {
     type Error = AuthenticationConfigurationError;
@@ -182,7 +241,7 @@ impl TryFrom<OidcDefinitionInput> for OidcProviderDefinition {
         if value.client_authentication != ProviderClientAuthentication::ClientSecretBasic
             || !value.scopes.iter().any(|scope| scope == "openid")
             || value.signing_algorithms.is_empty()
-            || value.signing_algorithms.len() > 2
+            || value.signing_algorithms.len() > 5
             || value
                 .signing_algorithms
                 .iter()
@@ -192,6 +251,17 @@ impl TryFrom<OidcDefinitionInput> for OidcProviderDefinition {
             return Err(AuthenticationConfigurationError(
                 "OIDC requires openid, client_secret_basic and unique supported signing algorithms",
             ));
+        }
+        if let Some(policy) = &value.delegated_bearer {
+            policy.validate(&value.client_id)?;
+            if !value
+                .signing_algorithms
+                .contains(&OidcSigningAlgorithm::RS256)
+            {
+                return Err(AuthenticationConfigurationError(
+                    "Delegated Keycloak access requires RS256",
+                ));
+            }
         }
         value.membership.validate(true)?;
         value.admission.validate()?;
@@ -204,10 +274,14 @@ impl TryFrom<OidcDefinitionInput> for OidcProviderDefinition {
             membership: value.membership,
             admission: value.admission,
             retain_refresh_tokens: value.retain_refresh_tokens,
+            delegated_bearer: value.delegated_bearer,
         })
     }
 }
 impl OidcProviderDefinition {
+    pub fn delegated_bearer(&self) -> Option<&DelegatedBearerPolicy> {
+        self.delegated_bearer.as_ref()
+    }
     pub fn retain_refresh_tokens(&self) -> bool {
         self.retain_refresh_tokens
     }

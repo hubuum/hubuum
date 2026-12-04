@@ -17,7 +17,7 @@ use hubuum_storage_core::{
     StorageUpstreamRenewal, StorageUpstreamSession,
 };
 
-use hubuum_storage_core::StorageExternalSyncFailure;
+use hubuum_storage_core::{LdapRefreshClaim, StorageExternalSyncFailure};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -618,6 +618,22 @@ impl ExternalIdentityStorage for CompleteExternalAdapter {
         &self,
         principal_id: PrincipalId,
     ) -> Result<Option<StorageExternalPrincipalState>, StorageError> {
+        fixture_result()
+    }
+
+    async fn claim_ldap_refresh(
+        &self,
+        revision: ResourceRevision,
+        principal: PrincipalId,
+        observed: StorageExternalPrincipalState,
+    ) -> Result<Option<LdapRefreshClaim>, StorageError> {
+        fixture_result()
+    }
+    async fn finish_ldap_refresh(
+        &self,
+        claim: LdapRefreshClaim,
+        result: Result<StorageExternalUserSync, StorageExternalSyncFailure>,
+    ) -> Result<bool, StorageError> {
         fixture_result()
     }
 

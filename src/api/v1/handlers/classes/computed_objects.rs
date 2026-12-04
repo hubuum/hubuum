@@ -3,7 +3,7 @@ use crate::api::v1::handlers::classes::{
     computed_personal_owner, object_read_page, scope_object_query_to_class,
 };
 use crate::errors::ApiError;
-use crate::extractors::Authenticated;
+use crate::extractors::CatalogAccess;
 use crate::models::search::QueryOptions;
 use crate::models::{
     HubuumClass, HubuumClassID, HubuumObject, HubuumObjectComputedResponse,
@@ -29,7 +29,7 @@ use crate::traits::scope_allows;
 
 struct ResolvedComputedObjectQuery<'a> {
     context: &'a AppContext,
-    requestor: &'a Authenticated,
+    requestor: &'a CatalogAccess,
     params: &'a QueryOptions,
     class_id: i32,
     personal_owner: Option<i32>,
@@ -123,7 +123,7 @@ impl ResolvedComputedObjectQuery<'_> {
 
 async fn can_list_objects_in_class(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     class: &HubuumClass,
 ) -> Result<bool, ApiError> {
     let required = [Permissions::ReadObject, Permissions::ReadCollection];
@@ -164,7 +164,7 @@ async fn can_list_objects_in_class(
 
 async fn external_computed_page(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     class: &HubuumClass,
     params: &QueryOptions,
     personal_owner: Option<i32>,
@@ -277,7 +277,7 @@ async fn external_computed_page(
 
 async fn has_external_object_visibility(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     class: &HubuumClass,
     principal: &PrincipalRef,
     related_ids: Option<&AuthorizedObjectIds>,
@@ -332,7 +332,7 @@ fn empty_computed_page(
 
 pub(super) async fn list_objects(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     class: &HubuumClass,
     params: QueryOptions,
     include_computed: bool,

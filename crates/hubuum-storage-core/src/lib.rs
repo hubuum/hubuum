@@ -193,15 +193,16 @@ pub use identity::{
     StorageAuthenticationTokenScopeQuery, StorageTokenMigrationOutcome,
 };
 pub use identity_operations::{
-    StorageDefaultAdminBootstrap, StorageExternalGroup, StorageExternalPrincipalState,
-    StorageExternalSyncFailure, StorageExternalUserSync, StorageExternalUserSyncBuilder,
-    StorageGroupListQuery, StorageIdentityGroup, StorageIdentityGroupBuilder, StorageIdentityScope,
-    StorageIdentityScopeEnsure, StorageLocalPasswordReset, StoragePrincipalGroup,
-    StoragePrincipalGroupListQuery, StorageServiceAccount, StorageServiceAccountCreate,
-    StorageServiceAccountDetails, StorageServiceAccountDisableOutcome,
-    StorageServiceAccountListItem, StorageServiceAccountListQuery, StorageServiceAccountMutation,
-    StorageServiceAccountUpdate, StorageSyncedHuman, StorageTokenListQuery, StorageTokenListState,
-    StorageTokenMetadata, StorageTokenMetadataBuilder, StorageTokenObservation,
+    LdapRefreshClaim, StorageDefaultAdminBootstrap, StorageExternalGroup,
+    StorageExternalPrincipalState, StorageExternalSyncFailure, StorageExternalUserSync,
+    StorageExternalUserSyncBuilder, StorageGroupListQuery, StorageIdentityGroup,
+    StorageIdentityGroupBuilder, StorageIdentityScope, StorageIdentityScopeEnsure,
+    StorageLocalPasswordReset, StoragePrincipalGroup, StoragePrincipalGroupListQuery,
+    StorageServiceAccount, StorageServiceAccountCreate, StorageServiceAccountDetails,
+    StorageServiceAccountDisableOutcome, StorageServiceAccountListItem,
+    StorageServiceAccountListQuery, StorageServiceAccountMutation, StorageServiceAccountUpdate,
+    StorageSyncedHuman, StorageTokenListQuery, StorageTokenListState, StorageTokenMetadata,
+    StorageTokenMetadataBuilder, StorageTokenObservation,
 };
 pub use identity_resources::{
     StorageGroupCreate, StorageGroupMember, StorageGroupUpdate, StoragePrincipal,

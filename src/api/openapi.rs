@@ -689,6 +689,10 @@ impl Modify for SecurityAddon {
             "bearer_auth",
             SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
         );
+        let mut delegated = Http::new(HttpAuthScheme::Bearer);
+        delegated.bearer_format = Some("JWT".into());
+        delegated.description = Some("Keycloak user access token for this API and an allowed calling client. Requires an enabled delegated bearer policy.".into());
+        components.add_security_scheme("delegated_keycloak", SecurityScheme::Http(delegated));
         components.add_security_scheme(
             "interaction_secret",
             SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(

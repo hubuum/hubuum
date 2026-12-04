@@ -159,6 +159,26 @@ pub struct ExternalIdentity {
 }
 
 impl ExternalIdentity {
+    /// Resolve a verified OIDC subject in a specific configured provider namespace.
+    pub fn oidc(
+        provider: uuid::Uuid,
+        scope: IdentityScopeName,
+        definition: &OidcProviderDefinition,
+        subject: ExternalSubject,
+    ) -> Result<Self, ExternalAuthenticationError> {
+        let provider = InteractionProviderId::external(provider)
+            .map_err(|_| ExternalAuthenticationError::InvalidProvider)?;
+        if scope.as_str() == "local" || !subject.as_str().is_ascii() {
+            return Err(ExternalAuthenticationError::InvalidSubject);
+        }
+        Ok(Self {
+            provider,
+            scope,
+            namespace: Namespace::Oidc(definition.issuer().as_str().to_owned()),
+            subject,
+        })
+    }
+
     pub(crate) fn browser_namespace(&self) -> &Namespace {
         &self.namespace
     }
