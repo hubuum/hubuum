@@ -28,6 +28,7 @@ use url::Url;
 pub use hubuum_auth_core::protocol::ProtocolError as OidcError;
 use hubuum_auth_core::protocol::{CodeState, Transport, profile};
 
+pub mod delegated;
 mod signing;
 use signing::{Client, Metadata, ProviderTokenResponse, SigningAlgorithm};
 

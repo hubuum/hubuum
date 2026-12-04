@@ -294,7 +294,11 @@ the configured authenticated-user endpoint using the server-exchanged token.
 GitHub numeric IDs are parsed losslessly and normalized as decimal strings, never
 through a floating-point value. Profile name/email may change or be absent.
 Reject an absent, empty, malformed, ambiguous or changed subject. No automatic
-linking by username/email and no client-supplied profile/token authentication.
+linking by username or email. Interactive login accepts provider credentials
+only through the server-owned exchange. An independently enabled
+[Keycloak delegated bearer policy](keycloak.md#delegated-access-for-a-webapp)
+can authenticate an existing OIDC human for catalog operations. It cannot
+create an interaction, principal, membership or Hubuum session.
 Database unique constraints serialize first provisioning; name collisions fail
 without overwriting another principal. A scope cannot silently change identity
 provider/kind/issuer. Client-ID change requires new login, not subject reassignment.

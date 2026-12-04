@@ -237,6 +237,44 @@ impl Authenticated {
     }
 }
 
+/// Authenticated authority for catalog operations with user-attributed audit history.
+pub struct CatalogAccess {
+    pub principal: StorageAuthenticationPrincipal,
+    scope: Option<TokenScope>,
+}
+impl CatalogAccess {
+    pub fn scopes(&self) -> Option<&TokenScope> {
+        self.scope.as_ref()
+    }
+}
+impl AccessEventContext for CatalogAccess {
+    fn event_context(&self, req: &HttpRequest) -> EventContext {
+        user_event_context(req, self.principal.id().id())
+    }
+}
+impl FromRequest for CatalogAccess {
+    type Error = ApiError;
+    type Future = Pin<Box<dyn future::Future<Output = Result<Self, Self::Error>>>>;
+    fn from_request(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
+        if let Some(ResolvedAuth::Delegated(principal)) = req.extensions().get::<ResolvedAuth>() {
+            return future::ready(Ok(Self {
+                principal: principal.clone(),
+                scope: None,
+            }))
+            .boxed_local();
+        }
+        let local = Authenticated::from_request(req, payload);
+        async move {
+            let local = local.await?;
+            Ok(Self {
+                principal: local.principal,
+                scope: local.scope,
+            })
+        }
+        .boxed_local()
+    }
+}
+
 /// A human or service account authenticated with an unscoped token and authorized
 /// as a runtime administrator by the configured permission backend.
 pub struct UnscopedRuntimeAdmin {
@@ -392,6 +430,9 @@ fn resolved_auth(
     token: &Token,
 ) -> Option<Result<StorageAuthenticatedToken, ApiError>> {
     match req.extensions().get::<ResolvedAuth>() {
+        Some(ResolvedAuth::Delegated(_)) => Some(Err(ApiError::Forbidden(
+            "This operation requires a Hubuum credential".into(),
+        ))),
         Some(ResolvedAuth::Authenticated {
             token: resolved_token,
             token_meta,

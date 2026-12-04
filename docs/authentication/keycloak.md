@@ -151,6 +151,47 @@ checks both access-group removal while the baseline remains and rejection after
 the final group disappears. See Keycloak's
 [claim mapping implementation](https://github.com/keycloak/keycloak/blob/26.8.2/services/src/main/java/org/keycloak/protocol/oidc/mappers/OIDCAttributeMapperHelper.java).
 
+## Delegated access for a webapp
+
+An independent webapp can call catalog routes as its signed-in user. Enable
+`delegated_bearer` in an existing Keycloak provider's runtime configuration.
+Use a dedicated API audience and explicitly list the webapp clients authorized
+to call it. The following fragment enables the qualification fixture client.
+
+```json
+{
+  "delegated_bearer": {
+    "audience": "catalog-api",
+    "allowed_client_ids": ["catalog-webapp"]
+  }
+}
+```
+
+Register each calling client for user sign-in, require authorization code with
+S256 PKCE, disable service accounts and register its exact callback. Add a
+Keycloak audience mapper that includes the API audience in its access tokens.
+The client sends its access token in the HTTP `Authorization: Bearer` header.
+The API verifies an RS256 signature with a public key from the configured
+realm's `protocol/openid-connect/certs` endpoint on each request. It checks
+issuer, subject, access-token type, audience, calling client and token times.
+Use ordinary bearer tokens. The endpoint rejects tokens bound to a client
+certificate or proof-of-possession key.
+The API returns 503 if the keys are unavailable. A short access-token lifetime
+bounds the time before upstream logout is reflected in offline token checks.
+
+The user must have signed into Hubuum through that same provider. Hubuum
+resolves the immutable realm subject, rechecks its configured admission and
+membership freshness, evaluates local grants, and attributes changes to the
+human principal. Keep a renewal mechanism available for active users, or have
+them sign into Hubuum again when their memberships come due. Delegated access
+does not issue a Hubuum session or import groups from the presented token.
+
+The `delegated_keycloak` security scheme in OpenAPI identifies supported
+collection, class, object and relation operations. Credential lifecycle,
+administrator operations and token-bound history cursors require a Hubuum
+credential. Removing the policy or disabling the provider stops new delegated
+requests. The webapp owns upstream logout and token renewal.
+
 ## Configure, test and activate
 
 Use the [security candidate workflow](../security_candidates.md). Candidate
