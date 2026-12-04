@@ -129,6 +129,7 @@ impl MemoryState {
                 (admin_principal_id.id(), admin_group_id.id()),
                 admin_membership,
             )]),
+            ldap_claims: BTreeMap::new(),
             external_memberships: BTreeSet::new(),
             membership_sources: Vec::new(),
             authorization_revisions: BTreeMap::new(),

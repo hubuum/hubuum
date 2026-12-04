@@ -68,24 +68,8 @@ impl AuthProviderBackend for DirectoryProvider {
         })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        storage: &'a crate::storage::StorageHandle,
-        revision: ResourceRevision,
-        state: &'a ExternalUserState,
-    ) -> AuthProviderRefreshFuture<'a> {
-        Box::pin(async move {
-            sync_external_user_from_backend(
-                storage,
-                revision,
-                &self.scope,
-                LDAP_PROVIDER_KIND,
-                self.identity(state.refresh_request.username(), false),
-            )
-            .await
-            .map(|_| ())
-            .map_err(AuthProviderRefreshError::Internal)
-        })
+    fn refresh<'a>(&'a self, state: &'a ExternalUserState) -> AuthProviderRefreshFuture<'a> {
+        Box::pin(async move { Ok(self.identity(state.refresh_request.username(), false)) })
     }
 }
 
@@ -226,19 +210,35 @@ async fn configured_external_login_snapshots_synced_identity_and_policy(#[case] 
 
     // A provider refresh removes membership after login. It must neither emit
     // another login event nor alter the original subject snapshot.
-    let state = get_external_principal_state(&storage, user.id)
+    let principal = PrincipalId::new(user.id).unwrap();
+    let observed = storage
+        .get_external_principal_state(principal)
         .await
         .unwrap()
         .unwrap();
-    let state = ExternalUserState::new(state, RefreshPolicy::new(300, 3600).unwrap()).unwrap();
+    let state =
+        ExternalUserState::from_registry(external_state_from_storage(observed.clone()), &registry)
+            .unwrap();
+    let claim = storage
+        .claim_ldap_refresh(authentication_revision, principal, observed)
+        .await
+        .unwrap()
+        .unwrap();
+    let refreshed = registry
+        .provider(&scope)
+        .unwrap()
+        .backend
+        .refresh(&state)
+        .await
+        .unwrap();
     assert!(
-        registry
-            .provider(&scope)
-            .unwrap()
-            .backend
-            .refresh(&storage, authentication_revision, &state)
+        storage
+            .finish_ldap_refresh(
+                claim,
+                Ok(external_sync_request(&scope, LDAP_PROVIDER_KIND, refreshed))
+            )
             .await
-            .is_ok()
+            .unwrap()
     );
     let events = storage
         .list_audit_events(StorageAuditEventListQuery::new(

@@ -1600,6 +1600,51 @@ impl StorageSyncedHuman {
     }
 }
 
+/// A single directory lookup owned by this replica, bound to the principal state it observed.
+#[derive(Debug, Clone)]
+pub struct LdapRefreshClaim {
+    principal: PrincipalId,
+    revision: ResourceRevision,
+    observed: StorageExternalPrincipalState,
+    owner: uuid::Uuid,
+}
+
+impl LdapRefreshClaim {
+    pub const LEASE: chrono::Duration = chrono::Duration::seconds(60);
+
+    pub fn new(
+        principal: PrincipalId,
+        revision: ResourceRevision,
+        observed: StorageExternalPrincipalState,
+        owner: uuid::Uuid,
+    ) -> Self {
+        Self {
+            principal,
+            revision,
+            observed,
+            owner,
+        }
+    }
+    pub fn principal(&self) -> PrincipalId {
+        self.principal
+    }
+    pub fn revision(&self) -> ResourceRevision {
+        self.revision
+    }
+    pub fn observed(&self) -> &StorageExternalPrincipalState {
+        &self.observed
+    }
+    pub fn owner(&self) -> uuid::Uuid {
+        self.owner
+    }
+
+    pub fn matches_identity(&self, sync: &StorageExternalUserSync) -> bool {
+        sync.provider_kind() == "ldap"
+            && sync.identity_scope() == self.observed.identity_scope()
+            && sync.subject() == self.observed.external_subject()
+    }
+}
+
 /// Whether a refresh failed temporarily or authoritatively rejected an identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StorageExternalSyncFailure {

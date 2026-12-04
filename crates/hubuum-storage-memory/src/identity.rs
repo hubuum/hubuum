@@ -1,11 +1,11 @@
 use super::*;
 use hubuum_domain::ExternalIdentity;
 use hubuum_storage_core::StorageExternalInteractionAuthentication;
-use hubuum_storage_core::StorageExternalSyncFailure;
 use hubuum_storage_core::StorageTokenRevocations;
 use hubuum_storage_core::StorageUpstreamClaim;
 use hubuum_storage_core::StorageUpstreamClaimOutcome;
 use hubuum_storage_core::StorageUpstreamRenewal;
+use hubuum_storage_core::{LdapRefreshClaim, StorageExternalSyncFailure};
 use hubuum_storage_core::{
     StorageInteractionAccess, StorageInteractionAction, StorageInteractionCommand,
     StorageInteractionComplete, StorageInteractionCompletion, StorageInteractionCreate,
@@ -823,6 +823,70 @@ impl ExternalIdentityStorage for MemoryStorage {
         .map_err(invalid_contract_value)
     }
 
+    async fn claim_ldap_refresh(
+        &self,
+        revision: ResourceRevision,
+        principal: PrincipalId,
+        observed: StorageExternalPrincipalState,
+    ) -> Result<Option<LdapRefreshClaim>, StorageError> {
+        let mut state = self.state.write().await;
+        state
+            .runtime_settings
+            .fence_authentication_revision(revision)?;
+        let now = Utc::now();
+        if !state.matches_ldap_observation(principal, &observed)
+            || state
+                .ldap_claims
+                .get(&principal.id())
+                .is_some_and(|(_, until)| *until > now)
+        {
+            return Ok(None);
+        }
+        let owner = Uuid::new_v4();
+        state
+            .ldap_claims
+            .insert(principal.id(), (owner, now + LdapRefreshClaim::LEASE));
+        Ok(Some(LdapRefreshClaim::new(
+            principal, revision, observed, owner,
+        )))
+    }
+
+    async fn finish_ldap_refresh(
+        &self,
+        claim: LdapRefreshClaim,
+        result: Result<StorageExternalUserSync, StorageExternalSyncFailure>,
+    ) -> Result<bool, StorageError> {
+        let mut live = self.state.write().await;
+        live.runtime_settings
+            .fence_authentication_revision(claim.revision())?;
+        if !live
+            .ldap_claims
+            .get(&claim.principal().id())
+            .is_some_and(|(owner, until)| *owner == claim.owner() && *until > Utc::now())
+        {
+            return Ok(false);
+        }
+        if !live.matches_ldap_observation(claim.principal(), claim.observed()) {
+            live.ldap_claims.remove(&claim.principal().id());
+            return Ok(false);
+        }
+        let mut staged = live.clone();
+        match result {
+            Ok(sync) if claim.matches_identity(&sync) => {
+                let _committed = staged.sync_external_user(sync, false, None)?;
+            }
+            Ok(_) => {
+                return Err(StorageError::invalid_input(
+                    "LDAP refresh identity mismatch",
+                ));
+            }
+            Err(failure) => staged.external_sync_failure(claim.principal(), failure)?,
+        }
+        staged.ldap_claims.remove(&claim.principal().id());
+        *live = staged;
+        Ok(true)
+    }
+
     async fn record_external_sync_failure(
         &self,
         revision: ResourceRevision,
@@ -859,6 +923,26 @@ fn source_membership(source: &StorageBackupRow) -> Option<(i32, i32)> {
 }
 
 impl MemoryState {
+    fn matches_ldap_observation(
+        &self,
+        principal: PrincipalId,
+        observed: &StorageExternalPrincipalState,
+    ) -> bool {
+        self.users.get(&principal.id()).is_some_and(|record| {
+            record.provider_managed
+                && record.name == observed.username()
+                && record.external_subject.as_deref() == Some(observed.external_subject())
+                && record.last_sync_attempted_at == observed.last_sync_attempted_at()
+                && record.last_sync_success_at == observed.last_sync_success_at()
+                && self
+                    .identity_scopes
+                    .get(&record.identity_scope_id.id())
+                    .is_some_and(|scope| {
+                        scope.name() == observed.identity_scope() && scope.provider_kind() == "ldap"
+                    })
+        })
+    }
+
     pub(super) fn logout_grants(
         &self,
         target: StorageUpstreamRevocation,

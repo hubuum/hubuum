@@ -2,7 +2,6 @@ use super::*;
 use hubuum_domain::ExternalIdentity;
 use hubuum_domain::ResourceRevision;
 use hubuum_domain::{InteractionBrowserBinding, InteractionDigest};
-use hubuum_storage_core::StorageExternalSyncFailure;
 use hubuum_storage_core::StorageTokenRevocations;
 use hubuum_storage_core::StorageUpstreamClaim;
 use hubuum_storage_core::StorageUpstreamClaimOutcome;
@@ -11,6 +10,7 @@ use hubuum_storage_core::{
     CredentialActivityPolicy, ObservedSource, StorageActivityQuery, StorageCredentialActivity,
     StorageCredentialCreation,
 };
+use hubuum_storage_core::{LdapRefreshClaim, StorageExternalSyncFailure};
 use hubuum_storage_core::{
     RefreshCredential, SessionRevocation, StorageSessionCreate, StorageSessionIssued,
     StorageSessionRotate, StorageSessionRotation,
@@ -799,6 +799,45 @@ impl ExternalIdentityStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| {
                     backend.get_external_principal_state(principal_id).await
+                })
+            },
+        )
+        .await
+    }
+
+    async fn claim_ldap_refresh(
+        &self,
+        revision: ResourceRevision,
+        principal: PrincipalId,
+        observed: StorageExternalPrincipalState,
+    ) -> Result<Option<LdapRefreshClaim>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::ExternalIdentity,
+            "claim_ldap_refresh",
+            async {
+                dispatch_backend!(self, |backend| {
+                    backend
+                        .claim_ldap_refresh(revision, principal, observed)
+                        .await
+                })
+            },
+        )
+        .await
+    }
+
+    async fn finish_ldap_refresh(
+        &self,
+        claim: LdapRefreshClaim,
+        result: Result<StorageExternalUserSync, StorageExternalSyncFailure>,
+    ) -> Result<bool, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::ExternalIdentity,
+            "finish_ldap_refresh",
+            async {
+                dispatch_backend!(self, |backend| {
+                    backend.finish_ldap_refresh(claim, result).await
                 })
             },
         )

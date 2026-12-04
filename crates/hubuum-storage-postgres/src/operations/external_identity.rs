@@ -1,8 +1,10 @@
 //! PostgreSQL implementation of external-identity synchronization contracts.
 
+use crate::schema::ldap_refresh_claims;
 use hubuum_domain::ResourceRevision;
-use hubuum_storage_core::StorageExternalSyncFailure;
+use hubuum_storage_core::{LdapRefreshClaim, StorageExternalSyncFailure};
 use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use diesel::dsl::not;
@@ -219,6 +221,127 @@ pub async fn get_external_principal_state(
         ),
     )
     .map(Some)
+}
+
+// Reconciliation locks scope before principal. Fence every completion under the same
+// order, including browser/password logins that may supersede the directory result.
+async fn lock_ldap_observation(
+    connection: &mut PostgresConnection,
+    principal: PrincipalId,
+    observed: &StorageExternalPrincipalState,
+) -> Result<bool, PostgresStorageError> {
+    let scope = identity_scopes::table
+        .filter(identity_scopes::name.eq(observed.identity_scope()))
+        .filter(identity_scopes::provider_kind.eq("ldap"))
+        .select(identity_scopes::id)
+        .for_update()
+        .first::<i32>(connection)
+        .await
+        .optional()?;
+    let Some(scope) = scope else {
+        return Ok(false);
+    };
+    let row = principals::table
+        .find(principal.id())
+        .filter(principals::identity_scope_id.eq(scope))
+        .filter(principals::kind.eq(HUMAN_PRINCIPAL_KIND))
+        .filter(principals::name.eq(observed.username()))
+        .filter(principals::external_subject.eq(observed.external_subject()))
+        .filter(principals::provider_managed.eq(true))
+        .select((
+            principals::last_sync_attempted_at,
+            principals::last_sync_success_at,
+        ))
+        .for_update()
+        .first::<(Option<NaiveDateTime>, Option<NaiveDateTime>)>(connection)
+        .await
+        .optional()?;
+    Ok(row.is_some_and(|(attempt, success)| {
+        attempt.map(|t| t.and_utc()) == observed.last_sync_attempted_at()
+            && success.map(|t| t.and_utc()) == observed.last_sync_success_at()
+    }))
+}
+
+pub async fn claim_ldap_refresh(
+    runtime: &PostgresRuntime,
+    revision: ResourceRevision,
+    principal: PrincipalId,
+    observed: StorageExternalPrincipalState,
+) -> Result<Option<LdapRefreshClaim>, PostgresStorageError> {
+    runtime
+        .with_transaction(async move |connection| {
+            super::security_candidates::fence_authentication_revision(connection, revision).await?;
+            if !lock_ldap_observation(connection, principal, &observed).await? {
+                return Ok::<_, PostgresStorageError>(None);
+            }
+            let now = database_now(connection).await?.and_utc();
+            let existing = ldap_refresh_claims::table
+                .find(principal.id())
+                .select(ldap_refresh_claims::expires_at)
+                .first::<DateTime<Utc>>(connection)
+                .await
+                .optional()?;
+            if existing.is_some_and(|until| until > now) {
+                return Ok(None);
+            }
+            let owner = Uuid::new_v4();
+            let values = (
+                ldap_refresh_claims::owner.eq(owner),
+                ldap_refresh_claims::expires_at.eq(now + LdapRefreshClaim::LEASE),
+            );
+            diesel::insert_into(ldap_refresh_claims::table)
+                .values((ldap_refresh_claims::principal_id.eq(principal.id()), values))
+                .on_conflict(ldap_refresh_claims::principal_id)
+                .do_update()
+                .set(values)
+                .execute(connection)
+                .await?;
+            Ok(Some(LdapRefreshClaim::new(
+                principal, revision, observed, owner,
+            )))
+        })
+        .await
+}
+
+pub async fn finish_ldap_refresh(
+    runtime: &PostgresRuntime,
+    claim: LdapRefreshClaim,
+    result: Result<StorageExternalUserSync, StorageExternalSyncFailure>,
+) -> Result<bool, PostgresStorageError> {
+    runtime
+        .with_transaction(async move |connection| {
+            super::security_candidates::fence_authentication_revision(connection, claim.revision())
+                .await?;
+            let current =
+                lock_ldap_observation(connection, claim.principal(), claim.observed()).await?;
+            let now = database_now(connection).await?.and_utc();
+            let owned = diesel::delete(
+                ldap_refresh_claims::table
+                    .find(claim.principal().id())
+                    .filter(ldap_refresh_claims::owner.eq(claim.owner()))
+                    .filter(ldap_refresh_claims::expires_at.gt(now)),
+            )
+            .execute(connection)
+            .await?;
+            if owned == 0 || !current {
+                return Ok(false);
+            }
+            match result {
+                Ok(sync) if claim.matches_identity(&sync) => {
+                    let _committed = sync_on_connection(connection, sync, false, None).await?;
+                }
+                Ok(_) => {
+                    return Err(PostgresStorageError::invalid_input(
+                        "LDAP refresh identity mismatch",
+                    ));
+                }
+                Err(failure) => {
+                    failure_on_connection(connection, claim.principal().id(), failure).await?
+                }
+            }
+            Ok(true)
+        })
+        .await
 }
 
 pub async fn record_external_sync_failure(

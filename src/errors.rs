@@ -87,6 +87,7 @@ pub enum ApiError {
     RevisionConflict(String, ResourceRevision),
     TooManyRequests(String),
     ServiceUnavailable(String),
+    DirectoryRefreshUnavailable { retry_after_seconds: u64 },
     NotFound(String),
     Gone(String),
     DbConnectionError(String),
@@ -114,7 +115,9 @@ impl ApiError {
             ApiError::PreconditionFailed(_, _) => "precondition_failed",
             ApiError::RevisionConflict(_, _) => "revision_conflict",
             ApiError::TooManyRequests(_) => "too_many_requests",
-            ApiError::ServiceUnavailable(_) => "service_unavailable",
+            ApiError::DirectoryRefreshUnavailable { .. } | ApiError::ServiceUnavailable(_) => {
+                "service_unavailable"
+            }
             ApiError::NotImplemented(_) => "not_implemented",
             ApiError::PermissionBackendUnavailable(_) => "permission_backend_unavailable",
             ApiError::NotFound(_) => "not_found",
@@ -162,7 +165,9 @@ impl ApiError {
             | ApiError::DatabaseError(_)
             | ApiError::DbConnectionError(_)
             | ApiError::HashError(_) => PUBLIC_INTERNAL_ERROR,
-            ApiError::ServiceUnavailable(_) => PUBLIC_SERVICE_UNAVAILABLE,
+            ApiError::DirectoryRefreshUnavailable { .. } | ApiError::ServiceUnavailable(_) => {
+                PUBLIC_SERVICE_UNAVAILABLE
+            }
             ApiError::PermissionBackendUnavailable(_) => PUBLIC_PERMISSION_BACKEND_UNAVAILABLE,
             ApiError::Unauthorized(message)
             | ApiError::Forbidden(message)
@@ -280,6 +285,7 @@ impl fmt::Display for ApiError {
             ApiError::PreconditionFailed(message, _) => write!(f, "{message}"),
             ApiError::RevisionConflict(message, _) => write!(f, "{message}"),
             ApiError::TooManyRequests(message) => write!(f, "{message}"),
+            ApiError::DirectoryRefreshUnavailable { .. } => f.write_str(PUBLIC_SERVICE_UNAVAILABLE),
             ApiError::ServiceUnavailable(message) => write!(f, "{message}"),
             ApiError::NotImplemented(message) => write!(f, "{message}"),
             ApiError::PermissionBackendUnavailable(message) => write!(f, "{message}"),
@@ -345,6 +351,9 @@ impl ResponseError for ApiError {
             }
             ApiError::TooManyRequests(message) => HttpResponse::TooManyRequests()
                 .json(json!({ "error": "Too Many Requests", "message": message })),
+            ApiError::DirectoryRefreshUnavailable { retry_after_seconds } => HttpResponse::ServiceUnavailable()
+                .insert_header(("Retry-After", retry_after_seconds.to_string()))
+                .json(json!({ "error": "Service Unavailable", "message": PUBLIC_SERVICE_UNAVAILABLE })),
             ApiError::ServiceUnavailable(_) => HttpResponse::ServiceUnavailable().json(
                 json!({ "error": "Service Unavailable", "message": PUBLIC_SERVICE_UNAVAILABLE }),
             ),
@@ -398,7 +407,9 @@ impl ResponseError for ApiError {
             ApiError::PreconditionFailed(_, _) => StatusCode::PRECONDITION_FAILED,
             ApiError::RevisionConflict(_, _) => StatusCode::PRECONDITION_FAILED,
             ApiError::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
-            ApiError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            ApiError::DirectoryRefreshUnavailable { .. } | ApiError::ServiceUnavailable(_) => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             ApiError::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
             ApiError::PermissionBackendUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::Forbidden(_) | ApiError::ReauthenticationRequired => StatusCode::FORBIDDEN,

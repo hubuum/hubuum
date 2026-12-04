@@ -134,6 +134,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Replicas coordinate due LDAP checks and discard superseded results. Directory
+  outage responses include the remaining retry delay. Apply migration
+  `2026-12-03-000001` and upgrade all replicas. **Breaking for implementers
+  of the unreleased storage SDK.** Implement `claim_ldap_refresh` and
+  `finish_ldap_refresh` on `ExternalIdentityStorage`.
+
 - A browser can recover its pending OIDC or OAuth provider link after a lost
   response. Concurrent requests skip a redundant credential refresh, and an
   interrupted OIDC refresh preserves its unsubmitted token across a newer login.

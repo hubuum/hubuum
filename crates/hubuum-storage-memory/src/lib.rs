@@ -374,6 +374,7 @@ struct MemoryState {
     users: BTreeMap<i32, MemoryUserRecord>,
     groups: BTreeMap<i32, StorageIdentityGroup>,
     memberships: BTreeMap<(i32, i32), StoragePrincipalGroup>,
+    ldap_claims: BTreeMap<i32, (Uuid, DateTime<Utc>)>,
     external_memberships: BTreeSet<(i32, i32)>,
     membership_sources: Vec<StorageBackupRow>,
     authorization_revisions: BTreeMap<i32, ResourceRevision>,
