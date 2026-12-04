@@ -1,0 +1,300 @@
+//! Protected issuer challenge, permission and receipt for one immutable copy.
+use super::*;
+use chrono::{DateTime, Utc};
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveSegmentRetirement {
+    commitment: [u8; 32],
+    authorized_revision: i64,
+    withdrawal_checkpoint: DeletionCheckpointIdentity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completion: Option<ArchiveSegmentRemovalReceipt>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveSegmentRemovalReceipt {
+    revision: i64,
+    recorded_at: DateTime<Utc>,
+    authorization_checkpoint: DeletionCheckpointIdentity,
+    issuer_response: [u8; 32],
+}
+
+impl ArchiveSegmentRetirement {
+    pub fn commitment(&self) -> &[u8; 32] {
+        &self.commitment
+    }
+
+    pub(in crate::deletion_control) fn latest_revision(&self) -> i64 {
+        self.completion
+            .as_ref()
+            .map_or(self.authorized_revision, |r| r.revision)
+    }
+
+    pub(in crate::deletion_control) fn covers(&self, old: &Self) -> bool {
+        self.commitment == old.commitment
+            && self.authorized_revision == old.authorized_revision
+            && self.withdrawal_checkpoint == old.withdrawal_checkpoint
+            && old
+                .completion
+                .as_ref()
+                .is_none_or(|r| self.completion.as_ref() == Some(r))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveSegmentRetirementBlocker {
+    SurvivorHandoffRequired,
+    PublicationOwnerUnverified,
+}
+
+impl From<ArchiveSegmentRetirementBlocker> for StorageError {
+    fn from(reason: ArchiveSegmentRetirementBlocker) -> Self {
+        StorageError::conflict(match reason {
+            ArchiveSegmentRetirementBlocker::SurvivorHandoffRequired => {
+                "The selected segment needs a verified survivor handoff before physical retirement"
+            }
+            ArchiveSegmentRetirementBlocker::PublicationOwnerUnverified => {
+                "The segment has no authenticated publication owner"
+            }
+        })
+    }
+}
+
+impl ArchiveSegmentObligation {
+    pub fn whole_segment_owner(&self) -> Result<[u8; 32], ArchiveSegmentRetirementBlocker> {
+        if self.surviving_frames() != 0 {
+            return Err(ArchiveSegmentRetirementBlocker::SurvivorHandoffRequired);
+        }
+        self.creation_intent_digest()
+            .ok_or(ArchiveSegmentRetirementBlocker::PublicationOwnerUnverified)
+    }
+
+    /// Describe what can proceed under the protected review, including older
+    /// snapshots which recorded every outstanding obligation as pending.
+    pub fn retirement_state(&self, recorded: DeletionCopyState) -> DeletionCopyState {
+        if recorded == DeletionCopyState::Pending && self.whole_segment_owner().is_err() {
+            DeletionCopyState::Blocked
+        } else {
+            recorded
+        }
+    }
+}
+
+pub(in crate::deletion_control) fn validate_archive_retirements(
+    value: &IntentInput,
+) -> Result<(), StorageValidationError> {
+    let DeletionSubject::ArchiveCatalog { decision } = &value.subject else {
+        return if value.archive_retirements.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(
+                "Only archive decisions may retain physical segment receipts",
+            ))
+        };
+    };
+    for (id, retirement) in &value.archive_retirements {
+        let original = value
+            .catalog_withdrawal
+            .as_ref()
+            .ok_or_else(|| invalid("Segment retirement requires a catalog withdrawal"))?;
+        if decision
+            .copies
+            .get(id)
+            .and_then(|copy| copy.whole_segment_owner().ok())
+            .is_none()
+            || retirement.commitment == [0; 32]
+            || retirement.authorized_revision <= original.revision()
+            || retirement.completion.as_ref().is_some_and(|receipt| {
+                receipt.revision <= retirement.authorized_revision
+                    || retirement.commitment
+                        != <[u8; 32]>::from(Sha256::digest(receipt.issuer_response))
+            })
+        {
+            return Err(invalid(
+                "Invalid protected archive retirement authority or issuer receipt",
+            ));
+        }
+    }
+    if value.copies.iter().any(|(id, state)| {
+        (*state == DeletionCopyState::Removed)
+            != value
+                .archive_retirements
+                .get(id)
+                .is_some_and(|r| r.completion.is_some())
+    }) {
+        return Err(invalid(
+            "A physically removed archive copy requires its original issuer receipt",
+        ));
+    }
+    Ok(())
+}
+
+/// A request for the adapter to check holds, drain and catalog membership in
+/// the same transaction that records or revalidates the issuer challenge.
+pub struct ArchiveSegmentRetirementRequest {
+    withdrawal: ArchiveCatalogWithdrawal,
+    copy: Uuid,
+    commitment: [u8; 32],
+}
+
+/// An adapter holding the inventory and authority locks must finish this step
+/// before permitting any filesystem mutation.
+pub enum ArchiveSegmentRetirementPlan {
+    ReclaimExpiredInputs(BTreeSet<Uuid>),
+    Authorize(DeletionControlState),
+}
+
+pub enum ArchiveSegmentRetirementOutcome {
+    InputsReclaimed(NonZeroUsize),
+    Authorized(DeletionControlState),
+}
+
+impl ArchiveSegmentRetirementOutcome {
+    pub fn after_input_reclamation(count: usize) -> Result<Self, StorageError> {
+        NonZeroUsize::new(count).map(Self::InputsReclaimed).ok_or_else(|| {
+            StorageError::conflict("A retained source input still protects this segment. Retry after its availability window and outstanding publication end")
+        })
+    }
+}
+
+impl ArchiveSegmentRetirementRequest {
+    pub fn new(
+        withdrawal: ArchiveCatalogWithdrawal,
+        copy: Uuid,
+        commitment: [u8; 32],
+    ) -> Result<Self, StorageError> {
+        let intent = &withdrawal.expected.intents[&withdrawal.intent];
+        if intent.catalog_withdrawal.is_none() || commitment == [0; 32] {
+            return Err(StorageError::conflict(
+                "A protected withdrawal and issuer challenge are required",
+            ));
+        }
+        withdrawal
+            .decision()
+            .copies()
+            .get(&copy)
+            .ok_or_else(|| StorageError::conflict("Unknown physical archive copy"))?
+            .whole_segment_owner()?;
+        if intent
+            .archive_retirement(copy)
+            .is_some_and(|entry| entry.commitment != commitment)
+        {
+            return Err(StorageError::conflict(
+                "The retirement issuer challenge changed",
+            ));
+        }
+        Ok(Self {
+            withdrawal,
+            copy,
+            commitment,
+        })
+    }
+
+    pub fn withdrawal(&self) -> &ArchiveCatalogWithdrawal {
+        &self.withdrawal
+    }
+
+    pub fn plan(
+        self,
+        inventory: HistoryArchiveRewriteInventory,
+    ) -> Result<ArchiveSegmentRetirementPlan, StorageError> {
+        let decision = self.withdrawal.decision();
+        let copy = &decision.copies()[&self.copy];
+        let observed = decision.confirmed_observations(inventory, self.withdrawal.fence())?;
+        let selected = || {
+            observed
+                .iter()
+                .filter(|member| copy.versions().contains(&member.target().version()))
+        };
+        let captures: BTreeSet<_> = selected()
+            .flat_map(|member| member.source_capture_ids().iter().copied())
+            .collect();
+        if !captures.is_empty() {
+            return Ok(ArchiveSegmentRetirementPlan::ReclaimExpiredInputs(captures));
+        }
+        for member in selected() {
+            member.require_unused_segment(copy.location())?;
+        }
+        let id = self.withdrawal.intent;
+        let original = self.withdrawal.expected;
+        if original.intents[&id]
+            .archive_retirements
+            .contains_key(&self.copy)
+        {
+            return Ok(ArchiveSegmentRetirementPlan::Authorize(original));
+        }
+        let mut next = original
+            .successor()
+            .map_err(|error| StorageError::conflict(error.to_string()))?;
+        let revision = next.revision;
+        next.intents
+            .get_mut(&id)
+            .expect("validated archive intent")
+            .archive_retirements
+            .insert(
+                self.copy,
+                ArchiveSegmentRetirement {
+                    authorized_revision: revision,
+                    commitment: self.commitment,
+                    withdrawal_checkpoint: self.withdrawal.checkpoint,
+                    completion: None,
+                },
+            );
+        Ok(ArchiveSegmentRetirementPlan::Authorize(next))
+    }
+}
+
+impl DeletionControlState {
+    /// Accept only the response to the original, independently protected issuer
+    /// challenge. A replay after restore still requires fresh provider evidence.
+    pub fn record_archive_segment_removal(
+        &self,
+        id: Uuid,
+        copy: Uuid,
+        response: [u8; 32],
+        checkpoint: DeletionCheckpointIdentity,
+        now: DateTime<Utc>,
+    ) -> Result<DeletionControlChange, StorageError> {
+        let auth = self
+            .intents
+            .get(&id)
+            .and_then(|intent| intent.archive_retirement(copy))
+            .ok_or_else(|| {
+                StorageError::conflict(
+                    "The archive segment has no protected retirement authorization",
+                )
+            })?;
+        if auth.commitment != <[u8; 32]>::from(Sha256::digest(response)) {
+            return Err(StorageError::conflict(
+                "The filesystem returned a different retirement receipt",
+            ));
+        }
+        let mut next = self.clone();
+        if auth.completion.is_none() {
+            next = self
+                .successor()
+                .map_err(|error| StorageError::conflict(error.to_string()))?;
+            let entry = next.intents.get_mut(&id).expect("validated archive intent");
+            entry
+                .archive_retirements
+                .get_mut(&copy)
+                .expect("validated archive copy")
+                .completion = Some(ArchiveSegmentRemovalReceipt {
+                revision: next.revision,
+                recorded_at: now,
+                authorization_checkpoint: checkpoint,
+                issuer_response: response,
+            });
+            *entry.copies.get_mut(&copy).expect("validated archive copy") =
+                DeletionCopyState::Removed;
+        }
+        Ok(DeletionControlChange {
+            previous: self.clone(),
+            next,
+        })
+    }
+}

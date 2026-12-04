@@ -44,6 +44,11 @@ authorization names that resource and version to `with_source_captures`.
 Include inputs with a full primary row, a verified projection, or authorization
 facts alone, even after the read deadline. A reviewed hot-copy deletion must
 account for these inputs before it can proceed.
+Include retained query pins on every recorded immutable segment with
+`with_segment_readers`, even when the query selected a different logical
+version or its deadline has passed. Match artifact, attempt, destination and
+object version. Keep these observations in the same snapshot as catalog and
+displacements. Batch reviews admit up to 1,024 physical reader memberships.
 Use `HistoryArchiveRewriteTargets::begin_inventory`, record the observation for
 each requested target and finish the scan before returning. A target without a
 recorded location still needs a fenced observation. Retain unsettled publication

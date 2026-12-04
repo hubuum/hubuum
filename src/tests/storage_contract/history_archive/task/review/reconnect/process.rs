@@ -2,10 +2,9 @@
 //! The only provider state carried between processes is the set of dispatched blocks.
 use super::*;
 use crate::middlewares::{actor_context, history_publication, reject_during_maintenance};
+use crate::permissions::LocalPermissionBackend;
 use crate::test_support::{archive_test_runtime_database_url, postgres_test_pool};
-use crate::tests::storage_contract::history_archive::{
-    filesystem::ArchiveRoot, retrieval::archive_reader_context,
-};
+use crate::tests::storage_contract::history_archive::filesystem::ArchiveRoot;
 use actix_web::{App, HttpServer, middleware::from_fn, web};
 use serde::Serialize;
 use std::{fs, io::Read, path::Path, process::Stdio};
@@ -23,13 +22,13 @@ pub(super) enum RuntimePhase {
     Submit,
     Park(TaskId),
     Deliver(TaskId),
+    DeliverQueued(TaskId),
+    FailWaiting(TaskId),
     Read,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Settings {
-    group: i32,
-    collection: i32,
     destination: DestinationId,
     ready_at: chrono::DateTime<Utc>,
 }
@@ -39,16 +38,10 @@ pub(super) struct ArchiveProcesses {
 }
 
 impl ArchiveProcesses {
-    pub(super) fn new(
-        ctx: &TestContext,
-        destination: DestinationId,
-        ready_at: chrono::DateTime<Utc>,
-    ) -> Self {
+    pub(super) fn new(destination: DestinationId, ready_at: chrono::DateTime<Utc>) -> Self {
         let root = ArchiveRoot::create();
         fs::create_dir(root.0.join("provider-grants")).unwrap();
         let settings = Settings {
-            group: ctx.fixture.owned_group.as_ref().unwrap().id().id(),
-            collection: ctx.fixture.collection.id().id(),
             destination,
             ready_at,
         };
@@ -172,13 +165,19 @@ async fn archive_runtime() {
         StorageHandle::postgres(postgres_test_pool(&archive_test_runtime_database_url(), 8));
     let runtime = storage.register_runtime().await.unwrap();
     let bound = storage.clone().with_runtime_owner(runtime.owner());
-    let mut context = archive_reader_context(bound.clone(), settings.group, settings.collection);
+    let permissions = Arc::new(LocalPermissionBackend::new(bound.clone(), "admin".into()));
+    let mut context = AppContext::new(bound.clone(), permissions);
     if !matches!(phase, RuntimePhase::Read) {
         let requests = Arc::new(DelayedRetrievals {
             ready_at: settings.ready_at,
             issued: IssuedBlocks::Directory(root.join("provider-grants")),
         });
-        let observed = if matches!(phase, RuntimePhase::Deliver(_)) {
+        let observed = if matches!(
+            phase,
+            RuntimePhase::Deliver(_)
+                | RuntimePhase::DeliverQueued(_)
+                | RuntimePhase::FailWaiting(_)
+        ) {
             settings.ready_at
         } else {
             settings.ready_at - TimeDelta::minutes(1)
@@ -192,19 +191,33 @@ async fn archive_runtime() {
             }),
         );
     }
-    match phase {
-        RuntimePhase::Submit | RuntimePhase::Read => serve(context, &root).await,
-        RuntimePhase::Park(task) | RuntimePhase::Deliver(task) => {
-            let (before, _) = storage.get_task_access(task).await.unwrap().into_parts();
-            let (initial, expected) = if matches!(phase, RuntimePhase::Park(_)) {
-                (StorageTaskStatus::Queued, StorageTaskStatus::Waiting)
-            } else {
-                (StorageTaskStatus::Waiting, StorageTaskStatus::Succeeded)
-            };
-            assert_eq!(before.status(), initial);
-            let after = process_archive_request(&storage, &context, &before).await;
-            assert_eq!(after.status(), expected, "{:?}", after.summary());
+    let work = match phase {
+        RuntimePhase::Submit | RuntimePhase::Read => {
+            serve(context.clone(), &root).await;
+            None
         }
+        RuntimePhase::Park(task) => {
+            Some((task, StorageTaskStatus::Queued, StorageTaskStatus::Waiting))
+        }
+        RuntimePhase::Deliver(task) => Some((
+            task,
+            StorageTaskStatus::Waiting,
+            StorageTaskStatus::Succeeded,
+        )),
+        RuntimePhase::DeliverQueued(task) => Some((
+            task,
+            StorageTaskStatus::Queued,
+            StorageTaskStatus::Succeeded,
+        )),
+        RuntimePhase::FailWaiting(task) => {
+            Some((task, StorageTaskStatus::Waiting, StorageTaskStatus::Failed))
+        }
+    };
+    if let Some((task, initial, expected)) = work {
+        let (before, _) = storage.get_task_access(task).await.unwrap().into_parts();
+        assert_eq!(before.status(), initial);
+        let after = process_archive_request(&storage, &context, &before).await;
+        assert_eq!(after.status(), expected, "{:?}", after.summary());
     }
     storage.unregister_runtime(runtime).await.unwrap();
 }

@@ -406,8 +406,16 @@ When every frame in a segment is selected, the worker verifies the complete
 resource and version UUID in each authenticated frame and returns the original
 artifact reference and selection commitment. This produces no replacement.
 The same 16 MiB selected-frame limit applies before reading the frames.
-The owning operation must account for every source and fence the catalog
-generation before publishing the handoff and retiring the old copy. See the
+For collection history with retained primary rows, the rewrite coordinator
+can switch surviving catalog members to the published replacement at the same
+destination. It checks the observed generation, the execution fence, the
+original selection and the replacement frames. One transaction records the
+new references and the displaced locations. A concurrent catalog change
+requires a fresh observation. A retry after a successful switch preserves the
+catalog generation and skips members already moved elsewhere. Existing queries
+can finish against their pinned segment. The erasure operation still has to
+withdraw the selected members and account for every copy and reader before
+retiring the original segment. See the
 [local subset-rewrite measurements](performance/history_segment_prototype.md#local-mixed-segment-rewrite).
 
 Capture staging exhaustion preserves at most 4 KiB of encoded historical

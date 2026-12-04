@@ -16,18 +16,20 @@ use hubuum_artifacts::{
 };
 use hubuum_budget::{BudgetExceeded, ByteBudget, ByteLimit, LimitedWriter};
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
-use hubuum_storage_core::StorageBackupHistorySection;
-#[cfg(unix)]
-use hubuum_storage_core::{HistoryArchiveFrame, StorageRecordIdentity};
+use hubuum_storage_core::{
+    HistoryArchiveFrame, StorageBackupHistorySection, StorageRecordIdentity,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, from_slice, to_writer};
 
 mod index;
 mod rewrite;
 use index::{IndexedEntry, KeyWidth, SegmentFormat, VersionKey};
+pub(crate) use rewrite::VerifiedArchiveSegments;
 pub use rewrite::{
     AdmittedRewriteSources, FullySelectedHistorySegment, ObservedArchiveRewrite,
-    RewriteSourceAdmission, SegmentRewriteSelection, VerifiedSegmentRewrite,
+    RewriteSourceAdmission, SegmentRewriteSelection, SurvivorHandoffProgress,
+    VerifiedSegmentRewrite,
 };
 
 const MARKER_BYTES: usize = 5 + size_of::<u32>();
@@ -38,7 +40,7 @@ pub(super) const BLOCK_BYTES: u32 = 64 * 1024;
 pub const SEGMENT_BYTES: usize = 64 * 1024 * 1024;
 pub const ROW_BYTES: usize = 4 * 1024 * 1024;
 pub const INDEX_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_RECORDS: usize = 10_000;
+pub use hubuum_storage_core::HISTORY_ARCHIVE_MAX_SEGMENT_RECORDS as MAX_RECORDS;
 const MAX_DEPENDENCIES: usize = 128;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -168,7 +170,6 @@ impl SegmentRecord {
     pub fn payload(&self) -> &Value {
         &self.payload
     }
-    #[cfg(unix)]
     pub(crate) fn archive_frame(&self) -> HistoryArchiveFrame<'_> {
         HistoryArchiveFrame::new(
             StorageRecordIdentity::new(self.interval.resource(), self.interval.version()),

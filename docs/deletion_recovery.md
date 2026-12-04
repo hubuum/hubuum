@@ -526,6 +526,26 @@ blocks while the count is positive.
 `pending_publications` counts producer claims for that same resource and
 version awaiting settlement. It includes attempts whose bytes have yet to
 reach a catalog and can overlap a recorded location after handoff.
+
+`other_catalogued_versions` counts other current versions of the same resource
+that still use any segment recorded for the target. A displaced target can
+therefore have a positive count. After a survivor handoff, this count falls as
+the other versions move to the replacement. The review fingerprint binds their
+exact identities. Query captures can still retain the original segment.
+
+A mixed filesystem segment can contain more survivors than fit one catalog
+publication. Each handoff commits up to 1,000 survivors. Both the archive frames
+it examines and the primary rows plus catalog descriptors it submits have a
+16 MiB limit per step.
+After interruption, a fresh review selects the survivors still pointing to
+the original segment. Each committed batch preserves the selected versions,
+prior reader pins, and the history of displaced locations.
+
+`retained_segment_readers` counts stored queries pinned to any current or
+displaced segment containing the selected version. A query for another
+version in the same segment can still need the original bytes. A read
+deadline passing does not release the pin. Physical reclamation releases it.
+The review fingerprint includes which reader pins which physical segment.
 `retained_result_copies` counts archive task results derived from this version.
 The count begins when a worker reserves storage, before it writes any bytes.
 Cancelled and abandoned results stay in the count until physical cleanup
@@ -574,6 +594,81 @@ recorded locations. An unfinished producer appears in the affected entry's
 `pending_publications` count and blocks rewrite planning. Duplicate version
 UUIDs are invalid. A batch exceeding 1,000 versions or 1,000 physical frames
 fails as a whole. Reviewing the batch grants no deletion authority.
+
+Every review with exact targets also returns `archive_rewrite_fingerprint`.
+It covers the complete selection, including versions with no recorded archive
+location. Repeat the status command with the same targets and
+`--expect-archive-rewrite FINGERPRINT` to confirm the review. Target order
+does not affect the result. A changed target, application fence or observed
+copy invalidates it. Rewrite planning checks this fingerprint before opening
+any segment. The single-version `inventory_fingerprint` remains the value
+for reviewed hot-copy cleanup.
+
+To check the archive data itself, add `--verify-archive-segments MAX_READ_BYTES`
+to the command that confirms the fingerprint. The byte budget covers opening
+indexes and reading every frame across all recorded sources. For a registered
+Unix destination, supply `--history-archive-filesystem UUID=ABSOLUTE_DIRECTORY`
+or set `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM`. The command checks surviving
+records for dependencies on selected versions, then rechecks the catalog and
+pins. On success, `verified_archive_segments` reports whole and mixed segment
+counts, selected and surviving frame counts, and the bytes read. An exhausted
+budget or a changed observation requires a new verification. Physical removal
+and its receipt are separate operations.
+
+To withdraw the reviewed descriptors, stop the deployment, use the privileged
+database credential and repeat the selection with an explicit intent UUID.
+Use the same UUID, targets and original fingerprint for retries.
+
+```sh
+hubuum-admin --withdraw-archive-catalog "$intent" \
+  --control-repository "$repository" --control-checkpoint-key "$key" \
+  --archive-copy-target "$resource/$version" \
+  --expect-archive-rewrite "$fingerprint" --verify-archive-segments 67108864
+```
+
+The first attempt verifies the source frames and current holds, then records the
+decision and signs an independent checkpoint before changing any catalog.
+Each withdrawn descriptor retains its former physical location in inventory.
+The report identifies each pending physical copy by an opaque UUID. It records
+how many inspected frames were selected, how many survived and whether a
+settled publication authenticated the original creation intent. These facts
+remain available after restore without exposing a private storage location.
+The independently checkpointed receipt retains the first withdrawal time,
+revision, descriptor count and original intent checkpoint. Repeating the command
+on the same catalog reports zero additional withdrawals. If a restore brings
+back a selected descriptor, the command withdraws it again under the original
+receipt. Records sharing the segment keep their own
+descriptors. The deployment remains quarantined while the underlying managed
+copies are pending. The protected decision uses control format 4. Downgrade is
+blocked once a format 4 decision exists.
+
+To retire a whole segment at its original registered Unix filesystem, repeat
+the withdrawal command with `--retire-archive-segment "$copy"` and
+`--history-archive-filesystem "$destination=$directory"`. Use the copy UUID
+from `archive_segments` and the original intent, selection and fingerprint.
+The server checks current holds, catalog references and reader pins before it
+protects the filesystem issuer's challenge in the independent checkpoint.
+Each invocation removes up to 16 blocks. Repeat it until
+`retirement_step.physical_absence_verified` is true. The original issuer must
+verify its durable tombstone and physical absence on every retry, including
+after restoring an older filesystem image.
+
+A publication can leave a stored query input for the selected version. The
+retirement command reclaims up to 16 expired, unclaimed inputs for that copy
+per invocation and reports `expired_source_inputs_reclaimed` before attempting
+filesystem removal on a later invocation. Live inputs retain their availability
+window. Existing reader pins and publication claims continue to fence removal.
+
+The report counts pending and blocked segments separately. A mixed segment
+reports `survivor_handoff_required`. A whole segment without an authenticated
+creation intent reports `publication_owner_unverified`. The authorized
+erasure receipt carries the original `archive_rewrite_fingerprint` and,
+after withdrawal, `archive_descriptors_withdrawn`. These fields let an
+operator match the review and catalog result after a restart. The receipt
+reports physical removal separately in `recorded_removed_copies`. See the
+[shared archive erasure receipt](https://github.com/hubuum/hubuum/blob/project/workload-lifecycle/tests/fixtures/lifecycle/archive_erasure_receipt.json).
+This command accounts for the selected filesystem copy. The deployment stays
+quarantined while the remaining lifecycle obligations await reapplication.
 
 The format-1 response contains these fields:
 

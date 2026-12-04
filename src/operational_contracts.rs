@@ -119,6 +119,8 @@ struct CliOptionContract {
     required: bool,
     conflicts_with: Vec<String>,
     requires: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    requires_one_of: Vec<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -1008,7 +1010,16 @@ fn cli_contract(command_name: &'static str, mut command: Command) -> CliContract
                 conflicts_with,
                 requires: cli_requirements(command_name, argument.get_id().as_str())
                     .iter()
+                    .filter(|id| !command.get_groups().any(|group| group.get_id() == **id))
                     .map(|requirement| (*requirement).to_string())
+                    .collect(),
+                requires_one_of: command
+                    .get_groups()
+                    .filter(|group| {
+                        cli_requirements(command_name, argument.get_id().as_str())
+                            .contains(&group.get_id().as_str())
+                    })
+                    .map(|group| group.get_args().map(ToString::to_string).collect())
                     .collect(),
             }
         })
@@ -1046,7 +1057,7 @@ fn validate_cli_requirements(command_name: &str, command: &Command) {
         .filter(|argument| argument.is_required_set())
         .flat_map(|argument| {
             let id = argument.get_id().as_str();
-            std::iter::once(id).chain(cli_requirement_closure(command_name, id))
+            std::iter::once(id).chain(cli_requirement_closure(command_name, &command, id))
         })
         .collect::<BTreeSet<_>>();
     // Disable command-wide requirements only when checking option-specific
@@ -1060,7 +1071,7 @@ fn validate_cli_requirements(command_name: &str, command: &Command) {
         .filter(|argument| argument.get_long().is_some() || argument.get_short().is_some())
     {
         let argument_id = argument.get_id().as_str();
-        let requirements = cli_requirement_closure(command_name, argument_id);
+        let requirements = cli_requirement_closure(command_name, &command, argument_id);
         let without_requirements = cli_invocation(command_name, &command, [argument_id]);
         let without_requirements_parses = dependency_command
             .clone()
@@ -1102,18 +1113,46 @@ fn validate_cli_requirements(command_name: &str, command: &Command) {
     }
 }
 
-fn cli_requirement_closure<'a>(command_name: &str, argument: &'a str) -> Vec<&'a str> {
-    let mut requirements = Vec::new();
-    let mut pending = cli_requirements(command_name, argument).to_vec();
-    while let Some(requirement) = pending.pop() {
-        if requirements.contains(&requirement) {
-            continue;
+fn cli_requirement_closure<'a>(
+    command_name: &str,
+    command: &'a Command,
+    argument: &'a str,
+) -> BTreeSet<&'a str> {
+    let mut selected = BTreeSet::from([argument]);
+    let mut pending = vec![argument];
+    let mut groups = Vec::new();
+    loop {
+        while let Some(id) = pending.pop() {
+            for &required in cli_requirements(command_name, id) {
+                if let Some(group) = command
+                    .get_groups()
+                    .find(|group| group.get_id() == required)
+                {
+                    groups.push(group);
+                } else if selected.insert(required) {
+                    pending.push(required);
+                }
+            }
         }
-        requirements.push(requirement);
-        pending.extend(cli_requirements(command_name, requirement));
+        // Resolve alternatives after explicit requirements so a modifying command
+        // can itself satisfy the same group as its read-only counterpart.
+        let Some(group) = groups.iter().find(|group| {
+            !group
+                .get_args()
+                .any(|member| selected.contains(member.as_str()))
+        }) else {
+            break;
+        };
+        let member = group
+            .get_args()
+            .next()
+            .expect("nonempty CLI requirement group")
+            .as_str();
+        selected.insert(member);
+        pending.push(member);
     }
-    requirements.sort_unstable();
-    requirements
+    selected.remove(argument);
+    selected
 }
 
 fn cli_invocation<'a>(
@@ -1285,7 +1324,18 @@ fn cli_requirements(command: &str, argument: &str) -> &'static [&'static str] {
             | "recover_control"
             | "reapply_control",
         ) => &["control_checkpoint_key"],
-        ("hubuum-admin", "archive_copy_target") => &["control_status"],
+        ("hubuum-admin", "archive_copy_target") => &["archive_selection_action"],
+        ("hubuum-admin", "retire_archive_segment") => {
+            &["withdraw_archive_catalog", "history_archive_filesystem"]
+        }
+        ("hubuum-admin", "expect_archive_rewrite") => &["archive_copy_target"],
+        ("hubuum-admin", "verify_archive_segments") => &["expect_archive_rewrite"],
+        ("hubuum-admin", "withdraw_archive_catalog") => &[
+            "control_repository",
+            "control_checkpoint_key",
+            "archive_copy_target",
+            "verify_archive_segments",
+        ],
         ("hubuum-admin", "archive_cleanup_publication") => {
             &["recover_control", "archive_cleanup_root"]
         }
@@ -1299,13 +1349,10 @@ fn cli_requirements(command: &str, argument: &str) -> &'static [&'static str] {
             "control_repository",
             "control_checkpoint_key",
         ],
-        (
-            "hubuum-admin",
-            "history_resource"
-            | "deletion_intent"
-            | "control_repository"
-            | "reviewed_archive_inventory",
-        ) => &["delete_object_history_version"],
+        ("hubuum-admin", "history_resource" | "deletion_intent" | "reviewed_archive_inventory") => {
+            &["delete_object_history_version"]
+        }
+        ("hubuum-admin", "control_repository") => &["offline_cleanup_action"],
         ("hubuum-server" | "hubuum-admin", "control_recovery_directory") => {
             &["control_recovery_key"]
         }

@@ -1,9 +1,13 @@
 use super::*;
 use hubuum_storage_core::{
-    ApplicationReapplication, ApplicationWorkAdmission, DeletionAuditObservation,
-    DeletionCheckpointIdentity, DeletionIntent, HotObjectHistoryCleanup, HotObjectHistoryDeletion,
-    RuntimeRegistration, StorageExecutionPermit, StorageIdentityResourceKind,
-    StorageIdentitySubject, StorageIdentityTarget, StorageRecordIdentity,
+    ApplicationReapplication, ApplicationWorkAdmission, ArchiveCatalogWithdrawal,
+    ArchiveCatalogWithdrawalOutcome, ArchiveErasureDecision, ArchiveErasureInspection,
+    ArchiveSegmentRetirementOutcome, ArchiveSegmentRetirementPlan, ArchiveSegmentRetirementRequest,
+    DeletionAuditObservation, DeletionCheckpointIdentity, DeletionIntent,
+    HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets, HotObjectHistoryCleanup,
+    HotObjectHistoryDeletion, RuntimeRegistration, StorageExecutionPermit,
+    StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
+    StorageRecordIdentity,
 };
 
 #[async_trait]
@@ -328,6 +332,81 @@ impl DeletionControlStorage for MemoryStorage {
         Ok(())
     }
 
+    async fn prepare_archive_erasure(
+        &self,
+        expected: DeletionControlState,
+        intent: Uuid,
+        targets: HistoryArchiveRewriteTargets,
+        review: ArchiveErasureInspection,
+    ) -> Result<DeletionControlState, StorageError> {
+        let mut state = self.state.write_control().await;
+        if state.deletion_control != expected {
+            return Err(StorageError::conflict(
+                "Deletion authority changed before archive erasure",
+            ));
+        }
+        state.require_runtime_drain()?;
+        state
+            .history_lifecycle
+            .authority()
+            .check_archive_erasure_holds(&targets, Utc::now())?;
+        if expected.intents().contains_key(&intent) {
+            expected
+                .archive_erasure(intent)?
+                .matches_request(&targets, review.fingerprint())?;
+            return Ok(expected);
+        }
+        let fence = state.application_control.fence();
+        let inventory = super::history_archive::rewrite_inventory(&state, &targets, fence)?;
+        let decision = ArchiveErasureDecision::from_inventory(&targets, fence, review, inventory)?;
+        let change = expected
+            .record_archive_erasure(intent, decision)
+            .map_err(invalid_contract_value)?;
+        state.apply_deletion_authority(change.next().clone())?;
+        Ok(state.deletion_control.clone())
+    }
+
+    async fn authorize_archive_segment_retirement(
+        &self,
+        request: ArchiveSegmentRetirementRequest,
+    ) -> Result<ArchiveSegmentRetirementOutcome, StorageError> {
+        let mut state = self.state.write_control().await;
+        let inventory = state.archive_withdrawal_inventory(request.withdrawal())?;
+        match request.plan(inventory)? {
+            ArchiveSegmentRetirementPlan::ReclaimExpiredInputs(ids) => {
+                let count = state
+                    .history_archive
+                    .reclaim_expired_inputs(Utc::now(), |id| ids.contains(id));
+                ArchiveSegmentRetirementOutcome::after_input_reclamation(count)
+            }
+            ArchiveSegmentRetirementPlan::Authorize(approved) => {
+                state.apply_deletion_authority(approved.clone())?;
+                Ok(ArchiveSegmentRetirementOutcome::Authorized(approved))
+            }
+        }
+    }
+
+    async fn withdraw_archive_catalogs(
+        &self,
+        request: ArchiveCatalogWithdrawal,
+    ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageError> {
+        let mut state = self.state.write_control().await;
+        let inventory = state.archive_withdrawal_inventory(&request)?;
+        let decision = request.decision();
+        let fence = request.fence();
+        decision.confirm_locations(inventory, fence)?;
+        let updates = state.history_archive.plan_archive_withdrawal(decision)?;
+        let removed = updates.iter().map(|update| update.displaced().len()).sum();
+        let outcome = request
+            .record_outcome(removed, Utc::now())
+            .map_err(invalid_contract_value)?;
+        state.apply_deletion_authority(outcome.state().clone())?;
+        for update in updates {
+            state.history_archive.commit_catalog_update(update);
+        }
+        Ok(outcome)
+    }
+
     async fn prepare_hot_object_history_deletion(
         &self,
         expected: DeletionControlState,
@@ -456,6 +535,30 @@ impl DeletionControlStorage for MemoryStorage {
 }
 
 impl MemoryState {
+    fn archive_withdrawal_inventory(
+        &self,
+        request: &ArchiveCatalogWithdrawal,
+    ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
+        if &self.deletion_control != request.expected() {
+            return Err(StorageError::conflict(
+                "Deletion authority changed before archive withdrawal",
+            ));
+        }
+        self.require_runtime_drain()?;
+        let decision = request.decision();
+        let targets = HistoryArchiveRewriteTargets::try_new(decision.targets().iter().copied())?;
+        self.history_lifecycle
+            .authority()
+            .check_archive_erasure_holds(&targets, Utc::now())?;
+        let fence = self.application_control.fence();
+        if fence != request.fence() {
+            return Err(StorageError::conflict(
+                "Application image changed before archive catalog withdrawal",
+            ));
+        }
+        super::history_archive::rewrite_inventory(self, &targets, fence)
+    }
+
     pub(super) fn acknowledge_coordinator_drain(
         &mut self,
         owner: &RuntimeOwner,

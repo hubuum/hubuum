@@ -1,18 +1,21 @@
 mod task_retention;
 
+use crate::config::artifacts::HistoryArchiveFilesystem;
 use crate::config::{ControlRecoveryOptions, SchemaValidationOptions};
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use hubuum_domain::ClassId;
 use hubuum_domain::{JsonSchemaLimits, ResourceIdentity, VersionIdentity};
 use hubuum_storage_core::{
-    ArchiveInventoryFingerprint, DeletionControlStorage, ExecutionStorage, StorageBackupBudget,
-    StorageRecordIdentity, StorageRestoreArtifact, StorageRestoreIdentityContext,
+    ArchiveInventoryFingerprint, ArchiveRewriteFingerprint, DeletionControlStorage,
+    ExecutionStorage, HistoryArchiveRewriteTargets, StorageBackupBudget, StorageRecordIdentity,
+    StorageRestoreArtifact, StorageRestoreIdentityContext,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -91,7 +94,9 @@ fn parse_archive_copy_target(value: &str) -> Result<StorageRecordIdentity, Strin
     author = "Terje Kvernes <terje@kvernes.no>",
     version = env!("CARGO_PKG_VERSION"),
     about = "Admin CLI for Hubuum",
-    long_about = None
+    long_about = None,
+    group(clap::ArgGroup::new("archive_selection_action").args(["control_status", "withdraw_archive_catalog"])),
+    group(clap::ArgGroup::new("offline_cleanup_action").args(["delete_object_history_version", "withdraw_archive_catalog"]))
 )]
 struct AdminCli {
     #[command(flatten)]
@@ -120,9 +125,42 @@ struct AdminCli {
     #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
     control_status: Option<PathBuf>,
 
+    /// Withdraw exact reviewed archive descriptors while all runtimes are stopped
+    #[arg(long, value_name = "INTENT_UUID", value_parser = parse_non_nil_uuid,
+        requires_all = ["control_repository", "control_checkpoint_key", "archive_copy_target", "verify_archive_segments"],
+        conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "recover_control", "reapply_control", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
+    #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
+    withdraw_archive_catalog: Option<Uuid>,
+
+    /// Retire one reviewed filesystem copy by its reported UUID, up to 16 blocks per invocation
+    #[arg(long, value_name = "COPY_UUID", value_parser = parse_non_nil_uuid,
+        requires_all = ["withdraw_archive_catalog", "history_archive_filesystem"])]
+    retire_archive_segment: Option<Uuid>,
+
     /// Review recorded archive copies in control status. Repeat for a batch of up to 1,000 exact versions
-    #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "control_status", value_parser = parse_archive_copy_target)]
+    #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "archive_selection_action", value_parser = parse_archive_copy_target)]
     archive_copy_target: Vec<StorageRecordIdentity>,
+
+    /// Require the complete exact-version selection to match its earlier archive rewrite review
+    #[arg(long, value_name = "FINGERPRINT", requires = "archive_copy_target")]
+    expect_archive_rewrite: Option<ArchiveRewriteFingerprint>,
+
+    /// Verify every frame in the reviewed segments within a cumulative byte budget
+    #[arg(
+        long,
+        value_name = "MAX_READ_BYTES",
+        requires = "expect_archive_rewrite"
+    )]
+    verify_archive_segments: Option<NonZeroUsize>,
+
+    /// Registered Unix archive destination used for physical segment verification
+    #[arg(
+        long,
+        env = "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM",
+        value_name = "UUID=ABSOLUTE_DIRECTORY",
+        hide_env_values = true
+    )]
+    history_archive_filesystem: Option<HistoryArchiveFilesystem>,
 
     /// Recover the latest authenticated control checkpoint; all runtime replicas must be stopped
     #[arg(long, value_name = "DIRECTORY", requires = "control_checkpoint_key", conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
@@ -168,11 +206,7 @@ struct AdminCli {
     deletion_intent: Option<Uuid>,
 
     /// Initialized independent recovery repository for the managed-copy operation
-    #[arg(
-        long,
-        value_name = "DIRECTORY",
-        requires = "delete_object_history_version"
-    )]
+    #[arg(long, value_name = "DIRECTORY", requires = "offline_cleanup_action")]
     control_repository: Option<PathBuf>,
 
     /// Owner-only file containing exactly 32 random signing-key bytes
@@ -423,6 +457,7 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
         &admin_cli.log_level,
         admin_cli.task_retention.selected()
             || admin_cli.reconcile_query_usage
+            || admin_cli.withdraw_archive_catalog.is_some()
             || admin_cli.delete_object_history_version.is_some()
             || admin_cli.control_checkpoint.is_some()
             || admin_cli.reapply_control.is_some()
@@ -488,6 +523,7 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
     }
     let privileged_database_operation = admin_cli.task_retention.selected()
         || migration_requested
+        || admin_cli.withdraw_archive_catalog.is_some()
         || admin_cli.delete_object_history_version.is_some()
         || admin_cli.control_checkpoint.is_some()
         || admin_cli.reapply_control.is_some()
@@ -731,6 +767,41 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
         return Ok(());
     }
 
+    if let Some(intent) = admin_cli.withdraw_archive_catalog {
+        let options = crate::services::deletion_recovery::ArchiveWithdrawalOptions {
+            intent,
+            retire_copy: admin_cli.retire_archive_segment,
+            targets: HistoryArchiveRewriteTargets::try_new(admin_cli.archive_copy_target)?,
+            review: admin_cli
+                .expect_archive_rewrite
+                .expect("Clap requires the reviewed fingerprint"),
+            max_read_bytes: admin_cli
+                .verify_archive_segments
+                .expect("Clap requires the read budget"),
+            filesystem: admin_cli.history_archive_filesystem,
+        };
+        let report = crate::services::deletion_recovery::withdraw_archive_catalogs(
+            &storage,
+            admin_cli
+                .control_repository
+                .as_deref()
+                .expect("Clap requires the control repository"),
+            admin_cli
+                .control_checkpoint_key
+                .as_deref()
+                .expect("Clap requires the checkpoint key"),
+            options,
+        )
+        .await?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|_| ApiError::InternalServerError(
+                "Cannot encode archive withdrawal report".into()
+            ))?
+        );
+        return Ok(());
+    }
+
     if let Some(version) = admin_cli.delete_object_history_version {
         let report = crate::services::deletion_recovery::cleanup_object_history(
             &storage,
@@ -764,13 +835,24 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
             .control_checkpoint_key
             .as_deref()
             .expect("Clap requires the status authentication key");
-        let report = crate::services::deletion_recovery::status(
-            &storage,
-            directory,
-            key,
-            ArchiveCopyReview::from_targets(admin_cli.archive_copy_target)?,
-        )
-        .await?;
+        let review = if let Some(max_read_bytes) = admin_cli.verify_archive_segments {
+            Some(ArchiveCopyReview::VerifySegments {
+                targets: HistoryArchiveRewriteTargets::try_new(admin_cli.archive_copy_target)?,
+                expected: admin_cli
+                    .expect_archive_rewrite
+                    .clone()
+                    .expect("Clap requires a reviewed selection"),
+                max_read_bytes,
+                filesystem: admin_cli.history_archive_filesystem,
+            })
+        } else {
+            ArchiveCopyReview::from_targets(admin_cli.archive_copy_target)?
+        };
+        let report =
+            crate::services::deletion_recovery::status(&storage, directory, key, review).await?;
+        if let Some(expected) = &admin_cli.expect_archive_rewrite {
+            report.confirm_archive_rewrite(expected)?;
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&report).map_err(|_| {
@@ -1974,6 +2056,115 @@ mod tests {
             ),
             valid
         );
+    }
+
+    #[rstest]
+    #[case::canonical_with_target(true, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", true)]
+    #[case::requires_target(false, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", false)]
+    #[case::malformed(true, "short", false)]
+    fn archive_rewrite_confirmation_requires_a_canonical_fingerprint_and_selection(
+        #[case] with_target: bool,
+        #[case] fingerprint: &str,
+        #[case] valid: bool,
+    ) {
+        let mut args = vec![
+            "hubuum-admin",
+            "--control-status",
+            "/control",
+            "--control-checkpoint-key",
+            "/key",
+            "--expect-archive-rewrite",
+            fingerprint,
+        ];
+        if with_target {
+            args.extend([
+                "--archive-copy-target",
+                "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            ]);
+        }
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case::positive_budget("1", true, true)]
+    #[case::empty_budget("0", true, false)]
+    #[case::missing_review("1", false, false)]
+    fn segment_verification_requires_a_budget_and_review(
+        #[case] bytes: &str,
+        #[case] with_review: bool,
+        #[case] valid: bool,
+    ) {
+        let mut args = vec![
+            "hubuum-admin",
+            "--control-status",
+            "/control",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-copy-target",
+            "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            "--verify-archive-segments",
+            bytes,
+        ];
+        if with_review {
+            args.extend([
+                "--expect-archive-rewrite",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            ]);
+        }
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case::complete(true, false, None, false, true)]
+    #[case::requires_bytes(false, false, None, false, false)]
+    #[case::conflicting_status(true, true, None, false, false)]
+    #[case::retire_without_store(
+        true,
+        false,
+        Some("2d2dccad-68bd-4ba1-b2cd-910d6cfed180"),
+        false,
+        false
+    )]
+    #[case::retire_copy(true, false, Some("2d2dccad-68bd-4ba1-b2cd-910d6cfed180"), true, true)]
+    #[case::nil_copy(true, false, Some("00000000-0000-0000-0000-000000000000"), true, false)]
+    fn archive_catalog_withdrawal_requires_explicit_offline_scope(
+        #[case] include_budget: bool,
+        #[case] status: bool,
+        #[case] copy: Option<&str>,
+        #[case] include_store: bool,
+        #[case] valid: bool,
+    ) {
+        let mut args = vec![
+            "hubuum-admin",
+            "--withdraw-archive-catalog",
+            "f92b92b2-db30-4501-9678-a14b9780a12f",
+            "--control-repository",
+            "/repo",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-copy-target",
+            "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            "--expect-archive-rewrite",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        ];
+        if include_budget {
+            args.extend(["--verify-archive-segments", "1"]);
+        }
+        if status {
+            args.extend(["--control-status", "/repo"]);
+        }
+        if let Some(copy) = copy {
+            args.extend(["--retire-archive-segment", copy]);
+        }
+        let filesystem = format!(
+            "f92b92b2-db30-4501-9678-a14b9780a12f={}",
+            std::env::temp_dir().join("provider").display()
+        );
+        if include_store {
+            args.extend(["--history-archive-filesystem", &filesystem]);
+        }
+        let parsed = AdminCli::try_parse_from(args);
+        assert_eq!(parsed.is_ok(), valid, "{:?}", parsed.err());
     }
 
     fn history_cleanup_arguments() -> Vec<String> {

@@ -1,6 +1,7 @@
 //! Collection-only archive query snapshots. These catalog values are not lifecycle
 //! authorization proofs. Source retirement requires independent evidence.
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
 use std::ops::Range;
 
 use async_trait::async_trait;
@@ -29,6 +30,7 @@ pub const HISTORY_ARCHIVE_REQUIRES_LEGACY_RUNTIME: bool = false;
 pub const HISTORY_ARCHIVE_ROW_BYTES: usize = 4 * 1024 * 1024;
 pub const HISTORY_ARCHIVE_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 pub const HISTORY_ARCHIVE_MAX_VERSIONS: usize = 10_000;
+pub const HISTORY_ARCHIVE_MAX_SEGMENT_RECORDS: usize = 10_000;
 pub const HISTORY_ARCHIVE_BATCH_ROWS: usize = 1_000;
 pub const HISTORY_ARCHIVE_BATCH_BYTES: usize = 16 * 1024 * 1024;
 pub const HISTORY_ARCHIVE_CAPTURE_BYTES: usize = 5 * 1024 * 1024;
@@ -44,7 +46,23 @@ pub fn history_archive_encoded_bytes(
     value: &impl Serialize,
     limit: usize,
 ) -> Result<Vec<u8>, StorageError> {
-    let mut writer = LimitedWriter::new(Vec::new(), ByteLimit::new(limit));
+    Ok(encode_archive(value, limit, Vec::new())?.into_inner())
+}
+
+/// Count the canonical publication input without allocating a copy of the JSON.
+pub fn history_archive_encoded_size(
+    value: &impl Serialize,
+    limit: usize,
+) -> Result<usize, StorageError> {
+    Ok(encode_archive(value, limit, io::sink())?.budget().used())
+}
+
+fn encode_archive<W: Write>(
+    value: &impl Serialize,
+    limit: usize,
+    destination: W,
+) -> Result<LimitedWriter<W>, StorageError> {
+    let mut writer = LimitedWriter::new(destination, ByteLimit::new(limit));
     let encoded = serde_json::to_writer(&mut writer, value);
     if writer.budget().exceeded() {
         return Err(StorageError::input_too_large(
@@ -52,7 +70,7 @@ pub fn history_archive_encoded_bytes(
         ));
     }
     encoded.map_err(|_| invalid("History archive encoding failed"))?;
-    Ok(writer.into_inner())
+    Ok(writer)
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -73,6 +91,13 @@ impl From<HistoryArchiveCatalogGeneration> for i64 {
     }
 }
 impl HistoryArchiveCatalogGeneration {
+    fn successor(self) -> Result<Self, StorageError> {
+        self.0
+            .checked_add(1)
+            .map(Self)
+            .ok_or_else(|| invalid("Catalog generation exhausted"))
+    }
+
     pub const fn value(self) -> i64 {
         self.0
     }
@@ -123,7 +148,8 @@ impl HistoryArchiveSelection {
         self.matches_interval(row.identity, row.valid_from, row.valid_to)
     }
 
-    fn matches_interval(
+    /// Match an adapter candidate before materializing the stored payload.
+    pub fn matches_interval(
         &self,
         identity: StorageRecordIdentity,
         from: DateTime<Utc>,
@@ -374,6 +400,25 @@ impl HistoryArchiveDescriptor {
             && self.matches_payload(frame.payload)?)
     }
 
+    /// Preserve the logical commitments when switching a member to a verified frame.
+    pub fn relocate_to_frame(
+        &self,
+        frame: &HistoryArchiveFrame<'_>,
+        format_version: u16,
+        location: &ArtifactReference,
+    ) -> Result<Self, StorageError> {
+        if !self.matches_frame(frame)? {
+            return Err(StorageError::conflict(
+                "Replacement frame differs from the catalogued version",
+            ));
+        }
+        let mut replacement = self.clone();
+        replacement.location = location.clone();
+        replacement.format_version = format_version;
+        replacement.validate()?;
+        Ok(replacement)
+    }
+
     fn matches_payload(&self, payload: &Value) -> Result<bool, StorageError> {
         Ok(self.matches_primary_commitment(payload)?
             && self.payload_digest
@@ -505,9 +550,36 @@ impl HistoryArchiveCatalog {
                 return Err(invalid("Catalog identities are ambiguous"));
             }
         }
-        history_archive_encoded_bytes(self, HISTORY_ARCHIVE_CATALOG_BYTES)?;
+        history_archive_encoded_size(self, HISTORY_ARCHIVE_CATALOG_BYTES)?;
         Ok(())
     }
+    pub(crate) fn withdraw_reviewed(
+        &self,
+        versions: &BTreeSet<VersionIdentity>,
+    ) -> Result<Option<HistoryArchiveCatalogUpdate>, StorageError> {
+        let mut next = self.clone();
+        let mut displaced = Vec::new();
+        next.versions.retain(|descriptor| {
+            let selected = versions.contains(&descriptor.identity().version());
+            if selected {
+                displaced.push((
+                    descriptor.identity().version(),
+                    descriptor.location().clone(),
+                ));
+            }
+            !selected
+        });
+        if displaced.is_empty() {
+            return Ok(None);
+        }
+        next.generation = self.generation.successor()?;
+        next.validate()?;
+        Ok(Some(HistoryArchiveCatalogUpdate {
+            catalog: next,
+            displaced,
+        }))
+    }
+
     pub fn publish(
         &self,
         expected: HistoryArchiveCatalogGeneration,
@@ -531,7 +603,7 @@ impl HistoryArchiveCatalog {
         if additions.is_empty() || additions.len() > HISTORY_ARCHIVE_BATCH_ROWS {
             return Err(invalid("Archive publication requires 1..1000 versions"));
         }
-        history_archive_encoded_bytes(&additions, HISTORY_ARCHIVE_BATCH_BYTES)?;
+        history_archive_encoded_size(&additions, HISTORY_ARCHIVE_BATCH_BYTES)?;
         let mut submitted = BTreeMap::new();
         for descriptor in &additions {
             if let Some(previous) = submitted.insert(descriptor.identity.version(), descriptor)
@@ -564,12 +636,7 @@ impl HistoryArchiveCatalog {
                 next.versions.push(addition);
             }
         }
-        next.generation = HistoryArchiveCatalogGeneration(
-            self.generation
-                .0
-                .checked_add(1)
-                .ok_or_else(|| invalid("Catalog generation exhausted"))?,
-        );
+        next.generation = self.generation.successor()?;
         next.validate()?;
         // Replacements keep their original slot and new versions append. Compare
         // the committed endpoints, including when a batch revisits a slot.
@@ -584,6 +651,40 @@ impl HistoryArchiveCatalog {
             catalog: next,
             displaced,
         })
+    }
+}
+
+/// Accumulates the wire size of primary rows and the descriptor array for a catalog write.
+pub struct HistoryArchivePublicationBudget {
+    rows: usize,
+    bytes: usize,
+}
+
+impl Default for HistoryArchivePublicationBudget {
+    fn default() -> Self {
+        Self { rows: 0, bytes: 2 } // JSON array brackets
+    }
+}
+
+impl HistoryArchivePublicationBudget {
+    /// A candidate that would exceed either ceiling is left for a fresh batch.
+    pub fn try_include(
+        &mut self,
+        descriptor: &HistoryArchiveDescriptor,
+        primary: &HistoryArchiveRow,
+    ) -> Result<bool, StorageError> {
+        if self.rows == HISTORY_ARCHIVE_BATCH_ROWS {
+            return Ok(false);
+        }
+        let bytes = history_archive_encoded_size(primary, HISTORY_ARCHIVE_ROW_BYTES)?
+            + history_archive_encoded_size(descriptor, HISTORY_ARCHIVE_BATCH_BYTES)?
+            + usize::from(self.rows != 0);
+        if self.bytes + bytes > HISTORY_ARCHIVE_BATCH_BYTES {
+            return Ok(false);
+        }
+        self.rows += 1;
+        self.bytes += bytes;
+        Ok(true)
     }
 }
 
@@ -1449,8 +1550,8 @@ impl HistoryArchiveCapture {
 
 mod pins;
 pub use pins::{
-    ArchiveInventoryFingerprint, HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory,
-    HistoryArchiveSourceRetirement,
+    ArchiveInventoryFingerprint, ArchiveRewriteFingerprint, HistoryArchiveCopyCatalog,
+    HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory, HistoryArchiveSourceRetirement,
 };
 mod rewrite_inventory;
 pub use rewrite_inventory::{
@@ -1556,7 +1657,8 @@ pub trait HistoryArchiveStorage: Send + Sync {
     ) -> Result<HistoryArchiveRetrievalAdmission, StorageError>;
 
     /// Observe one exact version in a single operator snapshot under the application fence.
-    /// Include its catalog, pins, displacements, pending claims, retained provider attempts, derived result copies,
+    /// Include its catalog, pins (also readers of other versions sharing a location),
+    /// displacements, pending claims, retained provider attempts, derived result copies,
     /// source retirement and erasable authorization, and the settled handoff with the
     /// greatest (committed catalog generation, publication UUID).
     async fn history_archive_copy_history(

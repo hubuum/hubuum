@@ -22,6 +22,10 @@ use crate::{
     OwnedArtifactStore, VerifiedArtifact,
 };
 
+mod retirement;
+pub use retirement::FilesystemRetirementReceipt;
+use retirement::RetirementKey;
+
 type Result<T> = std::result::Result<T, FilesystemError>;
 const STATE_LIMIT: usize = 4096;
 const DESTINATION_LIMIT: usize = 1024;
@@ -126,6 +130,14 @@ enum Phase {
     Published,
     Deleting,
     Discarded,
+    Retiring(RetirementKey),
+    Retired(RetirementKey),
+}
+
+impl Phase {
+    fn has_been_published(self) -> bool {
+        matches!(self, Self::Published | Self::Retiring(_) | Self::Retired(_))
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,10 +185,24 @@ impl State {
     fn decode(bytes: &[u8]) -> Result<Self> {
         let state: Self = decode(bytes)?;
         state.limits.validated()?;
-        if !matches!(
-            (state.format, state.owner.is_some()),
-            (1, false) | (2, true)
-        ) || (state.phase == Phase::Preparing && (state.owner.is_none() || state.blocks != 0))
+        let valid_format = match state.phase {
+            Phase::Retiring(key) | Phase::Retired(key) => {
+                state.format == 3
+                    && key.operation != [0; 16]
+                    && state
+                        .owner
+                        .as_ref()
+                        .is_some_and(|intent| intent.filesystem().is_some())
+                    && (!matches!(state.phase, Phase::Retired(_))
+                        || state.cleanup_next == state.blocks)
+            }
+            _ => matches!(
+                (state.format, state.owner.is_some()),
+                (1, false) | (2, true)
+            ),
+        };
+        if !valid_format
+            || (state.phase == Phase::Preparing && (state.owner.is_none() || state.blocks != 0))
             || state.owner.as_ref().is_some_and(|intent| {
                 intent.identity() != &state.identity
                     || intent.limits() != state.limits.validated().expect("validated above")
@@ -755,7 +781,7 @@ impl ArtifactStore for FilesystemArtifactStore {
                 if key(state.identity.artifact().as_bytes()).as_bytes() != name {
                     return Err(invalid());
                 }
-                if state.phase == Phase::Discarded || state.phase == Phase::Published {
+                if state.phase == Phase::Discarded || state.phase.has_been_published() {
                     continue;
                 }
                 if state.phase != Phase::Deleting
@@ -1061,7 +1087,7 @@ impl FilesystemArtifactStore {
                 }
                 Err(error) => return Err(error),
             };
-            if state.owner.as_ref() != Some(&intent) || state.phase == Phase::Published {
+            if state.owner.as_ref() != Some(&intent) || state.phase.has_been_published() {
                 return Err(conflict());
             }
             if state.phase == Phase::Preparing {
@@ -1306,7 +1332,7 @@ impl FilesystemArtifactStore {
         self.run(move |store| {
             let (directory, mut state) = store.state(&identity)?;
             store.authorize(&state, artifact.as_ref())?;
-            if state.phase == Phase::Published {
+            if state.phase.has_been_published() {
                 return Err(conflict());
             }
             if state.phase != Phase::Discarded {
@@ -1354,7 +1380,9 @@ impl FilesystemArtifactStore {
                     manifest.manifest_digest(),
                 ))
             }
-            Phase::Deleting | Phase::Discarded => OwnedArtifactPhase::Fenced,
+            Phase::Deleting | Phase::Discarded | Phase::Retiring(_) | Phase::Retired(_) => {
+                OwnedArtifactPhase::Fenced
+            }
         };
         Ok(OwnedArtifactResolution::Established {
             artifact: OwnedArtifact::checked(intent.clone(), self.scope()?),

@@ -40,6 +40,50 @@ async fn configure(
     store
 }
 
+#[cfg(feature = "integration-test-support")]
+#[actix_web::test]
+async fn operator_verifies_recorded_archive_segments_on_registered_filesystem() {
+    use crate::services::deletion_recovery::{ArchiveCopyReview, status, tests::Fixture};
+
+    with_overflow_backend(async |ctx| {
+        let rows = [ctx.closed().await, ctx.closed().await];
+        let root = ArchiveRoot::create();
+        let destination =
+            Destination::new(DestinationId::generate(), prefix("physical-review")).unwrap();
+        let store = configure(ctx, &root, &destination).await;
+        publish_shared_segment_to(ctx, &rows, &store, &destination).await;
+        let repository = Fixture::with_storage(pin_operator(ctx)).await;
+        let review = async |selection| {
+            status(
+                &repository.storage,
+                &repository.directory,
+                &repository.key,
+                Some(selection),
+            )
+            .await
+        };
+        let prior = review(ArchiveCopyReview::Single(rows[0].identity()))
+            .await
+            .unwrap();
+        let expected = serde_json::to_value(prior).unwrap()["archive_rewrite_fingerprint"].clone();
+        let config = format!("{}={}", String::from(destination.id()), root.0.display())
+            .parse()
+            .unwrap();
+        let report = review(ArchiveCopyReview::VerifySegments {
+            targets: HistoryArchiveRewriteTargets::try_new([rows[0].identity()]).unwrap(),
+            expected: serde_json::from_value(expected).unwrap(),
+            max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
+            filesystem: Some(config),
+        })
+        .await
+        .unwrap();
+        let value = serde_json::to_value(report).unwrap();
+        assert_eq!(value["verified_archive_segments"]["mixed_segments"], 1);
+        assert_eq!(value["verified_archive_segments"]["surviving_frames"], 1);
+    })
+    .await;
+}
+
 async fn stage(
     store: &dyn ArtifactStore,
     identity: ArtifactIdentity,
@@ -315,6 +359,7 @@ async fn erasure_checks_displaced_and_current_copies_on_their_own_stores(#[case]
                 &pin_operator(ctx),
                 readers,
                 ctx.permit.fence(),
+                &rewrite_review(&pin_operator(ctx), ctx.permit.fence(), [row.identity()]).await,
                 &mut budget,
             )
             .await
@@ -362,10 +407,273 @@ async fn erasure_checks_displaced_sealed_copy_even_when_primary_has_identical_pu
                 &pin_operator(ctx),
                 ctx.context.history_archive_readers(),
                 ctx.permit.fence(),
+                &rewrite_review(&pin_operator(ctx), ctx.permit.fence(), [row.identity()]).await,
                 &mut budget,
             )
             .await;
         assert!(matches!(plan, Err(crate::errors::ApiError::Conflict(_))));
+    })
+    .await;
+}
+
+#[cfg(feature = "integration-test-support")]
+#[derive(Clone, Copy, PartialEq)]
+enum SurvivorHandoffCase {
+    Published,
+    Sealed,
+    CatalogChanged,
+    DifferentSelection,
+    PreviouslyDisplaced,
+    Interrupted,
+    BatchBytes,
+}
+
+#[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::published(SurvivorHandoffCase::Published)]
+#[case::sealed(SurvivorHandoffCase::Sealed)]
+#[case::catalog_changed(SurvivorHandoffCase::CatalogChanged)]
+#[case::different_selection(SurvivorHandoffCase::DifferentSelection)]
+#[case::previously_displaced(SurvivorHandoffCase::PreviouslyDisplaced)]
+#[case::interrupted(SurvivorHandoffCase::Interrupted)]
+#[case::batch_bytes(SurvivorHandoffCase::BatchBytes)]
+#[actix_web::test]
+async fn mixed_segment_survivor_handoff(#[case] scenario: SurvivorHandoffCase) {
+    use hubuum_artifacts::{ArtifactCreationIntent, OwnedArtifactAdmission, OwnedArtifactStore};
+    use std::num::NonZeroUsize;
+    use uuid::Uuid;
+    with_overflow_backend(async |ctx| {
+        let mut rows = vec![ctx.closed().await];
+        if scenario == SurvivorHandoffCase::BatchBytes {
+            for _ in 0..5 {
+                ctx.storage
+                    .collection_store()
+                    .update_collection(
+                        ctx.fixture.collection.id(),
+                        StorageCollectionUpdate::new(None, Some("a".repeat(3_500_000))),
+                        &EventContext::system(),
+                    )
+                    .await
+                    .unwrap()
+                    .into_value();
+                rows.push(ctx.closed().await);
+            }
+        } else {
+            rows.push(ctx.closed().await);
+            rows.push(ctx.closed().await);
+        }
+        let root = ArchiveRoot::create();
+        let destination = Destination::new(DestinationId::generate(), prefix("rewrite")).unwrap();
+        let store = configure(ctx, &root, &destination).await;
+        let (original, _) = publish_shared_segment_to(ctx, &rows, &store, &destination).await;
+        if scenario == SurvivorHandoffCase::PreviouslyDisplaced {
+            ctx.publish(ctx.descriptor(&rows[2], false, vec![]).await)
+                .await;
+        }
+        let pinned = ctx
+            .capture(HistoryArchivePoint::Exact {
+                version: rows[1].identity().version(),
+            })
+            .await;
+        let mut budget = ByteLimit::new(SEGMENT_BYTES * 8).start();
+        let selection = SegmentRewriteSelection::new([rows[0].identity()]).unwrap();
+        let operator = pin_operator(ctx);
+        let review = operator
+            .history_archive_copy_history(rows[0].identity(), ctx.permit.fence())
+            .await
+            .unwrap();
+        assert_eq!(
+            review.other_catalogued_versions(),
+            rows.len() - 1 - usize::from(scenario == SurvivorHandoffCase::PreviouslyDisplaced)
+        );
+        let plan = selection
+            .admit_observed_archive_copies(
+                &operator,
+                ctx.context.history_archive_readers(),
+                ctx.permit.fence(),
+                &rewrite_review(&operator, ctx.permit.fence(), [rows[0].identity()]).await,
+                &mut budget,
+            )
+            .await
+            .unwrap();
+        let source = RetainedHistorySegment::open(&store, &original, &mut budget)
+            .await
+            .unwrap();
+        let other = SegmentRewriteSelection::new([rows[2].identity()]).unwrap();
+        let subset = if scenario == SurvivorHandoffCase::DifferentSelection {
+            &other
+        } else {
+            plan.for_source(&source).unwrap()
+        };
+        let intent = ArtifactCreationIntent::new(
+            ArtifactIdentity::new(destination.id()),
+            HistorySegment::write_limits().unwrap(),
+            *Uuid::new_v4().as_bytes(),
+            *Uuid::new_v4().as_bytes(),
+            source.rewrite_commitment(subset),
+        )
+        .unwrap();
+        let intent = store.bind_intent(intent).await.unwrap();
+        let OwnedArtifactAdmission::Created(owner) = store.create_owned(&intent).await.unwrap()
+        else {
+            panic!("new rewrite must have a fresh owner");
+        };
+        let sealed = source
+            .prepare_owned_subset_rewrite(&store, &store, &owner, subset, &mut budget)
+            .await
+            .unwrap();
+        let proof = if scenario == SurvivorHandoffCase::Sealed {
+            sealed
+        } else {
+            store
+                .publish_owned(&owner, sealed.segment().proof())
+                .await
+                .unwrap();
+            source
+                .prepare_owned_subset_rewrite(&store, &store, &owner, subset, &mut budget)
+                .await
+                .unwrap()
+        };
+        if scenario == SurvivorHandoffCase::CatalogChanged {
+            ctx.publish(ctx.descriptor(&rows[2], false, vec![]).await)
+                .await;
+        }
+        let current = || {
+            ctx.with_archive(
+                ctx.storage
+                    .history_archive_catalog(ctx.resource, &ctx.archive_permit),
+            )
+        };
+        let before = current().await.unwrap();
+        let limit = NonZeroUsize::new(if scenario == SurvivorHandoffCase::Interrupted {
+            1
+        } else {
+            1000
+        })
+        .unwrap();
+        let result = ctx
+            .with_archive(plan.handoff_published_survivors_step(
+                &ctx.context,
+                &ctx.archive_permit,
+                &source,
+                &proof,
+                limit,
+                &mut budget,
+            ))
+            .await;
+        if matches!(
+            scenario,
+            SurvivorHandoffCase::Sealed
+                | SurvivorHandoffCase::CatalogChanged
+                | SurvivorHandoffCase::DifferentSelection
+        ) {
+            assert!(matches!(result, Err(crate::errors::ApiError::Conflict(_))));
+            assert_eq!(current().await.unwrap(), before);
+            return;
+        }
+        let mut progress = result.unwrap();
+        let moved = proof.published_reference().unwrap();
+        let interrupted = matches!(
+            scenario,
+            SurvivorHandoffCase::Interrupted | SurvivorHandoffCase::BatchBytes
+        );
+        if interrupted {
+            assert_eq!(progress.remaining_survivors(), 1);
+            assert_eq!(
+                progress
+                    .catalog()
+                    .versions()
+                    .iter()
+                    .filter(|d| d.location() == moved)
+                    .count(),
+                rows.len() - 2
+            );
+            let stale = ctx
+                .with_archive(plan.handoff_published_survivors_step(
+                    &ctx.context,
+                    &ctx.archive_permit,
+                    &source,
+                    &proof,
+                    limit,
+                    &mut budget,
+                ))
+                .await;
+            assert!(matches!(stale, Err(crate::errors::ApiError::Conflict(_))));
+            let resumed = selection
+                .admit_observed_archive_copies(
+                    &operator,
+                    ctx.context.history_archive_readers(),
+                    ctx.permit.fence(),
+                    &rewrite_review(&operator, ctx.permit.fence(), [rows[0].identity()]).await,
+                    &mut budget,
+                )
+                .await
+                .unwrap();
+            progress = ctx
+                .with_archive(resumed.handoff_published_survivors_step(
+                    &ctx.context,
+                    &ctx.archive_permit,
+                    &source,
+                    &proof,
+                    limit,
+                    &mut budget,
+                ))
+                .await
+                .unwrap();
+        }
+        assert_eq!(progress.remaining_survivors(), 0);
+        let catalog = progress.catalog();
+        assert_eq!(catalog.versions().len(), before.versions().len());
+        assert_eq!(
+            catalog.generation().value(),
+            before.generation().value() + if interrupted { 2 } else { 1 }
+        );
+        for (old, new) in before.versions().iter().zip(catalog.versions()) {
+            let expected = if old.location() == &original && old.identity() != rows[0].identity() {
+                moved
+            } else {
+                old.location()
+            };
+            assert_eq!(new.location(), expected);
+        }
+        assert_eq!(pinned.archive().unwrap().location(), &original);
+        let current_reader = ctx
+            .capture(HistoryArchivePoint::Exact {
+                version: rows[1].identity().version(),
+            })
+            .await;
+        assert_eq!(current_reader.archive().unwrap().location(), moved);
+        let review = operator
+            .history_archive_copy_history(rows[0].identity(), ctx.permit.fence())
+            .await
+            .unwrap();
+        assert_eq!(review.other_catalogued_versions(), 0);
+        assert_eq!(review.retained_segment_readers(), 1);
+        // A resumed caller re-observes after a lost response. No surviving
+        // descriptor still points to the source, so its generation stays put.
+        let retry = selection
+            .admit_observed_archive_copies(
+                &operator,
+                ctx.context.history_archive_readers(),
+                ctx.permit.fence(),
+                &rewrite_review(&operator, ctx.permit.fence(), [rows[0].identity()]).await,
+                &mut budget,
+            )
+            .await
+            .unwrap();
+        let replay = ctx
+            .with_archive(retry.handoff_published_survivors_step(
+                &ctx.context,
+                &ctx.archive_permit,
+                &source,
+                &proof,
+                limit,
+                &mut budget,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(replay.remaining_survivors(), 0);
+        assert_eq!(replay.catalog(), catalog);
     })
     .await;
 }

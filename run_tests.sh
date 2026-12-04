@@ -55,13 +55,14 @@ RESTORE_TEST_DB_NAME="${TEST_DB_NAME}_restore"
 ARCHIVE_TEST_DB_NAME="${TEST_DB_NAME}_archive"
 CRASH_TEST_DB_NAME="${TEST_DB_NAME}_crash"
 CLAIM_TEST_DB_NAME="${TEST_DB_NAME}_claim"
+ERASURE_TEST_DB_NAME="${TEST_DB_NAME}_erasure"
 OWNER_ROLE="hubuum_test_owner_${UNIQUE_SUFFIX}"
 MIGRATOR_ROLE="hubuum_test_migrator_${UNIQUE_SUFFIX}"
 RUNTIME_ROLE="hubuum_test_runtime_${UNIQUE_SUFFIX}"
 
 cleanup() {
     local database
-    for database in "$CLAIM_TEST_DB_NAME" "$CRASH_TEST_DB_NAME" "$ARCHIVE_TEST_DB_NAME" "$RESTORE_TEST_DB_NAME"; do
+    for database in "$ERASURE_TEST_DB_NAME" "$CLAIM_TEST_DB_NAME" "$CRASH_TEST_DB_NAME" "$ARCHIVE_TEST_DB_NAME" "$RESTORE_TEST_DB_NAME"; do
         PGPASSWORD=$DB_PASSWORD psql "$ROOT_URL" \
             -v ON_ERROR_STOP=1 \
             -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$database' AND pid <> pg_backend_pid();" \
@@ -230,6 +231,19 @@ HUBUUM_DATABASE_URL="$HUBUUM_CLAIM_TEST_DATABASE_URL" \
     HUBUUM_MIGRATION_DATABASE_URL="$HUBUUM_CLAIM_TEST_MIGRATION_DATABASE_URL" \
     cargo run --quiet --features embedded-migrations --bin hubuum-admin -- \
         --migrate > /dev/null
+
+# This test retains protected physical-copy obligations and leaves its own image quarantined.
+if [ "$HUBUUM_DATABASE_ROLE_TESTS" = true ]; then
+    PGPASSWORD=$DB_PASSWORD psql "$ROOT_URL" -v ON_ERROR_STOP=1 \
+        -c "CREATE DATABASE $ERASURE_TEST_DB_NAME TEMPLATE $CLAIM_TEST_DB_NAME OWNER $OWNER_ROLE;" > /dev/null
+    export HUBUUM_ERASURE_TEST_DATABASE_URL="postgres://$RUNTIME_ROLE:$DB_PASSWORD@$DB_HOST:$DB_PORT/$ERASURE_TEST_DB_NAME$SSL_MODE"
+    export HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL="postgres://$MIGRATOR_ROLE:$DB_PASSWORD@$DB_HOST:$DB_PORT/$ERASURE_TEST_DB_NAME$SSL_MODE"
+else
+    PGPASSWORD=$DB_PASSWORD psql "$ROOT_URL" -v ON_ERROR_STOP=1 \
+        -c "CREATE DATABASE $ERASURE_TEST_DB_NAME TEMPLATE $CLAIM_TEST_DB_NAME;" > /dev/null
+    export HUBUUM_ERASURE_TEST_DATABASE_URL="postgres://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/$ERASURE_TEST_DB_NAME$SSL_MODE"
+    export HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL="$HUBUUM_ERASURE_TEST_DATABASE_URL"
+fi
 
 # Run adapter-native tests before the application suite while the isolated,
 # migrated database is available.

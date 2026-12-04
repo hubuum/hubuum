@@ -15,6 +15,7 @@ use diesel::{OptionalExtension, QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId, TaskIdentity};
 use hubuum_storage_core::artifacts::DestinationId;
+use hubuum_storage_core::history_archive_encoded_size;
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveRetiredPrimary,
     HistoryArchiveRetiredSource, HistoryArchiveSettledPublication, HistoryArchiveSubmissionKey,
@@ -85,6 +86,7 @@ mod pins;
 mod result;
 mod retrieval;
 pub(super) mod scheduled;
+pub(super) use catalog::withdraw_protected_catalogs;
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot, HistoryArchiveTaskReview,
 };
@@ -92,7 +94,7 @@ use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalObservation,
     HistoryArchiveRetrievalPoll, HistoryArchiveRetrievalRequest,
 };
-pub(super) use pins::read_on as read_copy_history_on;
+pub(super) use pins::{read_on as read_copy_history_on, read_rewrite_inventory};
 pub(crate) use retrieval::resume_on;
 
 fn decode<T: DeserializeOwned>(encoded: &str) -> Result<T, PostgresStorageError> {
@@ -1163,7 +1165,7 @@ impl HistoryArchiveStorage for PostgresStorage {
                     catalog::load(connection, resource, true, permit.application()).await?;
                 let publication = current.publication(expected, descriptors.clone())?;
                 let mut scanned =
-                    history_archive_encoded_bytes(&descriptors, HISTORY_ARCHIVE_BATCH_BYTES)?.len();
+                    history_archive_encoded_size(&descriptors, HISTORY_ARCHIVE_BATCH_BYTES)?;
                 for descriptor in &descriptors {
                     let selection = HistoryArchiveSelection::new(
                         StorageBackupHistorySection::CollectionHistory,
@@ -1178,8 +1180,7 @@ impl HistoryArchiveStorage for PostgresStorage {
                             "Publication requires the exact retained primary version",
                         ));
                     };
-                    scanned +=
-                        history_archive_encoded_bytes(&hot, HISTORY_ARCHIVE_ROW_BYTES)?.len();
+                    scanned += history_archive_encoded_size(&hot, HISTORY_ARCHIVE_ROW_BYTES)?;
                     if scanned > HISTORY_ARCHIVE_BATCH_BYTES {
                         return Err(StorageError::input_too_large(
                             "Publication input exceeds batch budget",

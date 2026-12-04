@@ -200,7 +200,8 @@ async fn assert_worker_publishes(
             .finish(),
     );
     let root = fixture.root.canonicalize().unwrap();
-    let mut source = archive_source_for_policy(runtime.clone(), &root, Some(fixture)).await;
+    let mut source =
+        archive_source_for_policy(runtime.clone(), &root, Some(fixture), TimeDelta::hours(1)).await;
     let target = source.capture.hot().unwrap().identity();
     let key = HistoryPolicyKey::new(
         StorageIdentityHistoryKind::Collection,

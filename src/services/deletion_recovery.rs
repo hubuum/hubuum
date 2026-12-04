@@ -4,6 +4,8 @@
 //! impose deployment-wide restrictions until lifecycle consumers can reapply
 //! narrower restrictions; importing authority never releases those restrictions.
 
+mod archive_erasure;
+pub(crate) use archive_erasure::{ArchiveWithdrawalOptions, withdraw_archive_catalogs};
 mod cleanup;
 pub(crate) mod history_expiry;
 pub(crate) mod history_policy;

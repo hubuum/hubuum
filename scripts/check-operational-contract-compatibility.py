@@ -47,6 +47,13 @@ def stable(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
+def cli_requirement_groups(option: dict[str, Any]) -> list[list[str]]:
+    groups = {frozenset([name]) for name in option.get("requires", [])}
+    groups.update(frozenset(names) for names in option.get("requires_one_of", []))
+    # Satisfying a smaller group already satisfies any group containing it.
+    return sorted(sorted(group) for group in groups if not any(other < group for other in groups))
+
+
 def event_schema_versions(events: dict[str, Any]) -> dict[str, int]:
     if "revision_aware_schema_version" in events:
         return {name: events[name] for name in ("schema_version", "revision_aware_schema_version")}
@@ -378,6 +385,22 @@ class Comparator:
                         "CLI option became required" if new_required else "CLI option became optional",
                     )
                 for field in ("conflicts_with", "requires"):
+                    if field == "requires" and (
+                        old_option.get("requires_one_of") or new_option.get("requires_one_of")
+                    ):
+                        before = cli_requirement_groups(old_option)
+                        after = cli_requirement_groups(new_option)
+                        if before != after:
+                            compatible = all(
+                                any(set(old) <= set(new) for old in before) for new in after
+                            )
+                            self.add(
+                                "additive" if compatible else "breaking",
+                                "cli-option-requirement-alternatives-changed",
+                                f"{path}.requires_one_of", before, after,
+                                "CLI option dependency alternatives changed",
+                            )
+                        continue
                     self.compare_set(
                         f"{path}.{field}",
                         old_option.get(field, []),

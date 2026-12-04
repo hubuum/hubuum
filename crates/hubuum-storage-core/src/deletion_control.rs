@@ -12,6 +12,8 @@ use crate::{
     ArchiveInventoryFingerprint, StorageError, StorageIdentityResourceKind, StorageValidationError,
 };
 
+mod archive;
+pub use archive::*;
 mod application;
 pub use application::*;
 mod cleanup;
@@ -33,6 +35,9 @@ pub const DELETION_CONTROL_MAX_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeletionSubject {
+    ArchiveCatalog {
+        decision: ArchiveErasureDecision,
+    },
     Resource {
         family: StorageIdentityResourceKind,
         identity: ResourceIdentity,
@@ -65,6 +70,10 @@ pub struct DeletionIntent {
     reviewed_inventory: Option<ArchiveInventoryFingerprint>,
     #[serde(skip_serializing_if = "Option::is_none")]
     audit: Option<DeletionAudit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catalog_withdrawal: Option<ArchiveCatalogWithdrawalReceipt>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    archive_retirements: BTreeMap<Uuid, ArchiveSegmentRetirement>,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +90,10 @@ struct IntentInput {
     reviewed_inventory: Option<ArchiveInventoryFingerprint>,
     #[serde(default)]
     audit: Option<DeletionAudit>,
+    #[serde(default)]
+    catalog_withdrawal: Option<ArchiveCatalogWithdrawalReceipt>,
+    #[serde(default)]
+    archive_retirements: BTreeMap<Uuid, ArchiveSegmentRetirement>,
 }
 
 impl TryFrom<IntentInput> for DeletionIntent {
@@ -89,13 +102,33 @@ impl TryFrom<IntentInput> for DeletionIntent {
     fn try_from(value: IntentInput) -> Result<Self, Self::Error> {
         if value.generation <= 0
             || value.copies.is_empty()
-            || value.copies.len() > DELETION_CONTROL_MAX_COPIES
+            || !value.subject.accepts_copies(value.copies.keys().copied())
             || value.copies.keys().any(Uuid::is_nil)
         {
             return Err(invalid(
                 "Invalid deletion intent generation or copy obligations",
             ));
         }
+        if matches!(value.subject, DeletionSubject::ArchiveCatalog { .. })
+            && (!value.bindings.is_empty()
+                || !value.receipts.is_empty()
+                || value.reviewed_inventory.is_some()
+                || value.audit.is_some())
+        {
+            return Err(invalid(
+                "Invalid archive erasure obligations or premature completion",
+            ));
+        }
+        if let Some(receipt) = &value.catalog_withdrawal
+            && (!matches!(value.subject, DeletionSubject::ArchiveCatalog { .. })
+                || receipt.revision() <= value.generation
+                || receipt.withdrawn_descriptors() > crate::HistoryExpiryManifest::MAX_MEMBERS)
+        {
+            return Err(invalid(
+                "Invalid protected archive catalog withdrawal receipt",
+            ));
+        }
+        validate_archive_retirements(&value)?;
         for (copy, binding) in &value.bindings {
             if !value.copies.contains_key(copy)
                 || value.subject
@@ -153,6 +186,8 @@ impl TryFrom<IntentInput> for DeletionIntent {
             receipts: value.receipts,
             reviewed_inventory: value.reviewed_inventory,
             audit: value.audit,
+            catalog_withdrawal: value.catalog_withdrawal,
+            archive_retirements: value.archive_retirements,
         })
     }
 }
@@ -166,6 +201,13 @@ impl DeletionIntent {
     }
     pub fn copies(&self) -> &BTreeMap<Uuid, DeletionCopyState> {
         &self.copies
+    }
+    pub fn catalog_withdrawal(&self) -> Option<&ArchiveCatalogWithdrawalReceipt> {
+        self.catalog_withdrawal.as_ref()
+    }
+
+    pub fn archive_retirement(&self, copy: Uuid) -> Option<&ArchiveSegmentRetirement> {
+        self.archive_retirements.get(&copy)
     }
     pub fn reviewed_inventory(&self) -> Option<&ArchiveInventoryFingerprint> {
         self.reviewed_inventory.as_ref()
@@ -213,7 +255,12 @@ impl TryFrom<ControlInput> for DeletionControlState {
     type Error = StorageValidationError;
 
     fn try_from(value: ControlInput) -> Result<Self, Self::Error> {
-        if !matches!(value.format, 1..=3)
+        if !matches!(value.format, 1..=4)
+            || (value.format == 4
+                && !value
+                    .intents
+                    .values()
+                    .any(|intent| matches!(intent.subject, DeletionSubject::ArchiveCatalog { .. })))
             || value.lineage.is_nil()
             || value.epoch.is_nil()
             || value.revision < 0
@@ -225,9 +272,19 @@ impl TryFrom<ControlInput> for DeletionControlState {
         for (id, intent) in &value.intents {
             if id.is_nil()
                 || intent.generation > value.revision
+                || intent
+                    .archive_retirements
+                    .values()
+                    .any(|r| r.latest_revision() > value.revision)
+                || intent
+                    .catalog_withdrawal
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.revision() > value.revision)
                 || (value.format == 1
                     && (!intent.bindings.is_empty() || !intent.receipts.is_empty()))
                 || (value.format < 3 && intent.audit.is_some())
+                || (value.format < 4
+                    && matches!(intent.subject, DeletionSubject::ArchiveCatalog { .. }))
             {
                 return Err(invalid(
                     "Invalid deletion intent generation or copy obligations",
@@ -348,7 +405,7 @@ impl DeletionControlState {
     ) -> Result<DeletionControlChange, StorageValidationError> {
         if id.is_nil()
             || copies.is_empty()
-            || copies.len() > DELETION_CONTROL_MAX_COPIES
+            || !subject.accepts_copies(copies.iter().copied())
             || copies.iter().any(Uuid::is_nil)
         {
             return Err(invalid(
@@ -380,6 +437,9 @@ impl DeletionControlState {
             ));
         }
         let mut next = self.successor()?;
+        if matches!(subject, DeletionSubject::ArchiveCatalog { .. }) {
+            next.format = next.format.max(4);
+        }
         next.intents.insert(
             id,
             DeletionIntent {
@@ -390,6 +450,8 @@ impl DeletionControlState {
                 receipts: BTreeMap::new(),
                 reviewed_inventory: None,
                 audit: None,
+                catalog_withdrawal: None,
+                archive_retirements: BTreeMap::new(),
             },
         );
         Ok(DeletionControlChange {
@@ -406,11 +468,10 @@ impl DeletionControlState {
         copy: Uuid,
         outcome: DeletionCopyState,
     ) -> Result<DeletionControlChange, StorageValidationError> {
-        if self
-            .intents
-            .get(&intent)
-            .is_some_and(|intent| intent.bindings.contains_key(&copy))
-        {
+        if self.intents.get(&intent).is_some_and(|intent| {
+            intent.bindings.contains_key(&copy)
+                || matches!(intent.subject, DeletionSubject::ArchiveCatalog { .. })
+        }) {
             return Err(invalid(
                 "Managed copy outcomes require verified adapter cleanup",
             ));
@@ -483,7 +544,16 @@ impl DeletionControlState {
                         && current.generation == old.generation
                         && current.copies.keys().eq(old.copies.keys())
                         && current.bindings == old.bindings
+                        && old.archive_retirements.iter().all(|(id, required)| {
+                            current
+                                .archive_retirements
+                                .get(id)
+                                .is_some_and(|record| record.covers(required))
+                        })
                         && current.reviewed_inventory == old.reviewed_inventory
+                        && old.catalog_withdrawal.as_ref().is_none_or(|receipt| {
+                            current.catalog_withdrawal.as_ref() == Some(receipt)
+                        })
                         && old.audit.as_ref().is_none_or(|required| {
                             current
                                 .audit
@@ -705,6 +775,26 @@ pub trait DeletionControlStorage: Send + Sync {
         &self,
         registration: RuntimeRegistration,
     ) -> Result<(), StorageError>;
+    /// Serialize the entire reviewed inventory with its durable offline erasure decision.
+    async fn prepare_archive_erasure(
+        &self,
+        expected: DeletionControlState,
+        intent: Uuid,
+        targets: crate::HistoryArchiveRewriteTargets,
+        review: crate::ArchiveErasureInspection,
+    ) -> Result<DeletionControlState, StorageError>;
+    /// Withdraw protected descriptors and retain every displaced physical obligation atomically.
+    /// The caller keeps the independent signed session locked throughout the transaction.
+    async fn withdraw_archive_catalogs(
+        &self,
+        request: ArchiveCatalogWithdrawal,
+    ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageError>;
+    /// Recheck the current catalog, readers, holds and application image under the
+    /// control lock before authorizing one issuer-bound physical retirement.
+    async fn authorize_archive_segment_retirement(
+        &self,
+        request: ArchiveSegmentRetirementRequest,
+    ) -> Result<ArchiveSegmentRetirementOutcome, StorageError>;
     /// Privileged offline admission. Lock authority and validate the closed copy.
     /// For a new reviewed intent, serialize an inventory read with publication
     /// and settlement through commit and provide it to the decision transition.
@@ -822,7 +912,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case("format", serde_json::json!(4))]
+    #[case::format_four_requires_archive_authority("format", serde_json::json!(4))]
+    #[case::unknown_format("format", serde_json::json!(5))]
     #[case("lineage", serde_json::json!(Uuid::nil()))]
     #[case("epoch", serde_json::json!(Uuid::nil()))]
     #[case("revision", serde_json::json!(-1))]

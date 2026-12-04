@@ -1,0 +1,336 @@
+use super::*;
+use crate::services::deletion_recovery::tests::{Fixture, erasure_receipt_http_context};
+use crate::services::deletion_recovery::{
+    ArchiveCopyReview, ArchiveWithdrawalOptions, status, withdraw_archive_catalogs,
+};
+
+#[actix_web::test]
+async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry() {
+    // The runner drops this dedicated database after the test. An unresolved
+    // erasure decision deliberately keeps this deployment quarantined.
+    let (runtime_url, owner_url) = crate::test_support::erasure_test_database_urls();
+    for kind in [StorageBackendKind::Memory, StorageBackendKind::Postgres] {
+        let operator = match kind {
+            StorageBackendKind::Memory => StorageHandle::memory(),
+            StorageBackendKind::Postgres => {
+                StorageHandle::postgres(crate::test_support::postgres_test_pool(&owner_url, 4))
+            }
+        };
+        let runtime = match kind {
+            StorageBackendKind::Memory => operator.clone(),
+            StorageBackendKind::Postgres => {
+                StorageHandle::postgres(crate::test_support::postgres_test_pool(&runtime_url, 4))
+            }
+        };
+        // The migrated PostgreSQL fixture starts before application bootstrap.
+        runtime
+            .bootstrap_default_admin(StorageDefaultAdminBootstrap::new("admin", "test-only-hash"))
+            .await
+            .unwrap();
+        let mut ctx = TestContext::start(runtime.clone()).await;
+        let rows = [ctx.closed().await, ctx.closed().await];
+        let (original, initial_generation) = publish_shared_segment(&ctx, &rows).await;
+        ctx.settle_direct_work().await;
+        ctx.storage
+            .unregister_runtime(ctx.registration.take().unwrap())
+            .await
+            .unwrap();
+
+        let repository = Fixture::with_storage(operator.clone()).await;
+        let (http_context, token) =
+            erasure_receipt_http_context(&runtime, &repository.directory, &repository.key, false)
+                .await;
+        let (owned, filesystem, provider, unrelated) =
+            super::claim_crash::publish_owned_erasure_source(&repository, runtime).await;
+        let selected = rows[0].identity();
+        let before = status(
+            &operator,
+            &repository.directory,
+            &repository.key,
+            Some(ArchiveCopyReview::Single(selected)),
+        )
+        .await
+        .unwrap();
+        let value = serde_json::to_value(before).unwrap();
+        let review: ArchiveRewriteFingerprint =
+            serde_json::from_value(value["archive_rewrite_fingerprint"].clone()).unwrap();
+        let intent = uuid::Uuid::new_v4();
+        let apply = async |retire_copy| {
+            let options = ArchiveWithdrawalOptions {
+                intent,
+                retire_copy,
+                targets: HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
+                review: review.clone(),
+                max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
+                filesystem: retire_copy.map(|_| filesystem.clone()),
+            };
+            withdraw_archive_catalogs(&operator, &repository.directory, &repository.key, options)
+                .await
+        };
+        if kind == StorageBackendKind::Postgres {
+            use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+            let fault = PostgresFaultController::failing(
+                PostgresFaultPoint::ArchiveWithdrawalBeforeReceipt,
+            );
+            assert!(fault.run(apply(None)).await.is_err());
+            let prepared = operator.read_deletion_control().await.unwrap();
+            assert_eq!(prepared.archive_erasure(intent).unwrap().copies().len(), 1);
+            assert!(prepared.intents()[&intent].catalog_withdrawal().is_none());
+            let fence = operator.read_application_control().await.unwrap().fence();
+            let rolled_back = operator
+                .history_archive_copy_history(selected, fence)
+                .await
+                .unwrap();
+            assert_eq!(rolled_back.catalog_generation(), initial_generation);
+            assert_eq!(rolled_back.current_location(), Some(&original));
+        }
+        let first = serde_json::to_value(apply(None).await.unwrap()).unwrap();
+        assert_eq!(first["withdrawn_descriptors_this_attempt"], 1);
+        assert_eq!(first["blocked_archive_segments"], 1);
+        let source = &first["archive_segments"][0];
+        assert_eq!(source["block_reason"], "survivor_handoff_required");
+        assert_eq!(source["selected_frames"], 1);
+        assert_eq!(source["surviving_frames_at_review"], 1);
+        assert_eq!(source["creation_intent_verified_at_handoff"], false);
+        let copy = uuid::Uuid::parse_str(source["copy"].as_str().unwrap()).unwrap();
+        assert!(!copy.is_nil());
+        assert!(matches!(
+            apply(Some(copy)).await,
+            Err(crate::errors::ApiError::Conflict(message)) if message.contains("survivor handoff")
+        ));
+        let fence = operator.read_application_control().await.unwrap().fence();
+        let inventory = operator
+            .history_archive_copy_history(selected, fence)
+            .await
+            .unwrap();
+        assert!(inventory.current_location().is_none());
+        assert_eq!(inventory.locations(), std::slice::from_ref(&original));
+        assert_ne!(inventory.catalog_generation(), initial_generation);
+        let survivor = operator
+            .history_archive_copy_history(rows[1].identity(), fence)
+            .await
+            .unwrap();
+        assert_eq!(survivor.current_location(), Some(&original));
+        let recovered = serde_json::to_value(apply(None).await.unwrap()).unwrap();
+        assert_eq!(recovered["withdrawn_descriptors_this_attempt"], 0);
+        assert_eq!(recovered["pending_archive_segments"], 0);
+        assert_eq!(recovered["blocked_archive_segments"], 1);
+        assert_eq!(first["archive_segments"], recovered["archive_segments"]);
+        assert_eq!(
+            recovered["original_withdrawal"],
+            first["original_withdrawal"]
+        );
+        assert_eq!(first["original_withdrawal"]["withdrawn_descriptors"], 1);
+        assert_eq!(
+            operator
+                .history_archive_copy_history(selected, fence)
+                .await
+                .unwrap()
+                .catalog_generation(),
+            inventory.catalog_generation()
+        );
+        let report = serde_json::to_value(
+            status(&operator, &repository.directory, &repository.key, None)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let recorded = report["intents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["intent"] == intent.to_string())
+            .unwrap();
+        assert_eq!(recorded["blocked_copies"], 1);
+        assert_eq!(recorded["pending_copies"], 0);
+        assert_eq!(recorded["unbound_copies"], 0);
+        assert_eq!(recorded["confirmed_managed_scope_completion"], false);
+        assert_eq!(report["access_restricted"], true);
+        use actix_web::{App, test, web};
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(http_context))
+                .configure(crate::api::config),
+        )
+        .await;
+        let response = test::call_service(
+            &app,
+            test::TestRequest::get()
+                .uri(&format!("/api/v1/lifecycle-receipts/{intent}"))
+                .insert_header(("Authorization", format!("Bearer {token}")))
+                .to_request(),
+        )
+        .await;
+        assert_eq!(response.status().as_u16(), 200, "{kind:?} admin receipt");
+        assert_eq!(response.headers().get("Cache-Control").unwrap(), "no-store");
+        let receipt: serde_json::Value = test::read_body_json(response).await;
+        let mut expected: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/lifecycle/archive_erasure_receipt.json"
+        ))
+        .unwrap();
+        expected["receipt_uuid"] = intent.to_string().into();
+        expected["generation"] = recorded["generation"].as_i64().unwrap().to_string().into();
+        expected["archive_rewrite_fingerprint"] = value["archive_rewrite_fingerprint"].clone();
+        assert_eq!(receipt, expected);
+        assert_whole_source_retirement(&operator, &repository, owned, filesystem, provider).await;
+        let fence = operator.read_application_control().await.unwrap().fence();
+        assert_eq!(
+            operator
+                .history_archive_copy_history(unrelated, fence)
+                .await
+                .unwrap()
+                .retained_source_captures(),
+            1
+        );
+    }
+}
+
+async fn assert_whole_source_retirement(
+    operator: &StorageHandle,
+    repository: &Fixture,
+    descriptor: HistoryArchiveDescriptor,
+    filesystem: crate::config::artifacts::HistoryArchiveFilesystem,
+    provider: hubuum_artifacts::FilesystemArtifactStore,
+) {
+    use hubuum_artifacts::{ArtifactReader, ArtifactStore};
+
+    let selected = descriptor.identity();
+    let review = status(
+        operator,
+        &repository.directory,
+        &repository.key,
+        Some(ArchiveCopyReview::Single(selected)),
+    )
+    .await
+    .unwrap();
+    let review: ArchiveRewriteFingerprint = serde_json::from_value(
+        serde_json::to_value(review).unwrap()["archive_rewrite_fingerprint"].clone(),
+    )
+    .unwrap();
+    let intent = uuid::Uuid::new_v4();
+    let apply = async |retire_copy| {
+        let options = ArchiveWithdrawalOptions {
+            intent,
+            retire_copy,
+            targets: HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
+            review: review.clone(),
+            max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
+            filesystem: Some(filesystem.clone()),
+        };
+        let result =
+            withdraw_archive_catalogs(operator, &repository.directory, &repository.key, options)
+                .await
+                .unwrap();
+        serde_json::to_value(result).unwrap()
+    };
+    let inventory = async || {
+        let fence = operator.read_application_control().await.unwrap().fence();
+        operator
+            .history_archive_copy_history(selected, fence)
+            .await
+            .unwrap()
+    };
+    let before_withdrawal = inventory().await.catalog_generation().value();
+    let withdrawn = apply(None).await;
+    let empty_catalog = inventory().await;
+    assert!(empty_catalog.current_location().is_none());
+    assert_eq!(
+        empty_catalog.catalog_generation().value(),
+        before_withdrawal + 1
+    );
+    assert_eq!(
+        empty_catalog.locations(),
+        std::slice::from_ref(descriptor.location())
+    );
+    let obligation = &withdrawn["archive_segments"][0];
+    assert_eq!(obligation["surviving_frames_at_review"], 0);
+    assert_eq!(obligation["creation_intent_verified_at_handoff"], true);
+    let copy = serde_json::from_value(obligation["copy"].clone()).unwrap();
+    let reference = descriptor.location();
+    let first_block = async || {
+        ArtifactReader::open(&provider, reference)
+            .await
+            .unwrap()
+            .next_block()
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let before = first_block().await;
+    let objects = repository.root.join("provider/artifacts");
+    let backup = repository.root.join("archived-objects-backup");
+    copy_fixture_directory(&objects, &backup);
+    let reclaimed = apply(Some(copy)).await;
+    assert_eq!(
+        reclaimed["retirement_step"]["expired_source_inputs_reclaimed"],
+        1
+    );
+    assert_eq!(
+        reclaimed["retirement_step"]["physical_absence_verified"],
+        false
+    );
+    assert_eq!(reclaimed["pending_archive_segments"], 1);
+    assert_eq!(first_block().await, before);
+    let queued_state = operator.read_deletion_control().await.unwrap();
+    let checkpoint = repository.checkpoint_identity().await;
+    let fence = operator.read_application_control().await.unwrap().fence();
+    let queued_withdrawal = || {
+        ArchiveCatalogWithdrawal::new(queued_state.clone(), intent, checkpoint.clone(), fence)
+            .unwrap()
+    };
+    let result = apply(Some(copy)).await;
+    assert_eq!(result["retirement_step"]["physical_absence_verified"], true);
+    assert_eq!(result["pending_archive_segments"], 0);
+    assert!(provider.published_manifest(reference).await.is_err());
+    let original = operator.read_deletion_control().await.unwrap();
+    // A command queued before physical removal must not replace its protected receipt.
+    let inspection = ArchiveErasureInspection::new(
+        review.clone(),
+        [(reference.clone(), std::num::NonZeroUsize::MIN)].into(),
+    )
+    .unwrap();
+    let stale = operator
+        .prepare_archive_erasure(
+            queued_state.clone(),
+            intent,
+            HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
+            inspection,
+        )
+        .await;
+    assert!(matches!(stale, Err(e) if e.kind() == StorageErrorKind::Conflict));
+    let stale = operator
+        .withdraw_archive_catalogs(queued_withdrawal())
+        .await;
+    assert!(matches!(stale, Err(e) if e.kind() == StorageErrorKind::Conflict));
+    let commitment = original.intents()[&intent]
+        .archive_retirement(copy)
+        .unwrap()
+        .commitment();
+    let stale = operator
+        .authorize_archive_segment_retirement(
+            ArchiveSegmentRetirementRequest::new(queued_withdrawal(), copy, *commitment).unwrap(),
+        )
+        .await;
+    assert!(matches!(stale, Err(e) if e.kind() == StorageErrorKind::Conflict));
+    assert_eq!(operator.read_deletion_control().await.unwrap(), original);
+    copy_fixture_directory(&backup, &objects);
+    assert_eq!(first_block().await, before);
+    let retry = apply(Some(copy)).await;
+    assert_eq!(retry["retirement_step"], result["retirement_step"]);
+    assert!(provider.published_manifest(reference).await.is_err());
+    assert_eq!(operator.read_deletion_control().await.unwrap(), original);
+}
+
+fn copy_fixture_directory(source: &std::path::Path, destination: &std::path::Path) {
+    // Restore the published objects in place, preserving the original filesystem issuer.
+    std::fs::create_dir_all(destination).unwrap();
+    assert!(
+        std::process::Command::new("cp")
+            .arg("-pR")
+            .arg(source.join("."))
+            .arg(destination)
+            .status()
+            .unwrap()
+            .success()
+    );
+}

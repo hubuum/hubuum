@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
+use hubuum_domain::{ResourceIdentity, VersionIdentity};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::str::FromStr;
@@ -41,6 +42,56 @@ impl TryFrom<String> for ArchiveInventoryFingerprint {
 impl ArchiveInventoryFingerprint {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// Domain-separated commitment to the complete, ordered exact-version rewrite review.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct ArchiveRewriteFingerprint(ArchiveInventoryFingerprint);
+
+impl FromStr for ArchiveRewriteFingerprint {
+    type Err = StorageValidationError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map(Self)
+    }
+}
+
+impl ArchiveRewriteFingerprint {
+    pub(super) fn from_observations(observations: &[HistoryArchiveCopyHistory]) -> Self {
+        let mut digest = Sha256::new();
+        digest.update(b"hubuum/archive-rewrite-review/v1\0");
+        digest.update((observations.len() as u64).to_be_bytes());
+        // The scan enforces resource/version order. Each fixed-width commitment
+        // covers its own target, incarnation, revision and observed copies.
+        for observation in observations {
+            digest.update(observation.inventory_fingerprint().as_str().as_bytes());
+            if let Some((source, owner)) = &observation.settled_artifact
+                && observation.locations().contains(source)
+            {
+                digest.update(b"archive-settled-owner\0");
+                let id = source.identity();
+                digest.update(id.destination().as_bytes());
+                digest.update(id.artifact().as_bytes());
+                digest.update(id.attempt().as_bytes());
+                digest.update(id.version().as_bytes());
+                digest.update(source.manifest_digest());
+                digest.update(owner);
+            }
+        }
+        Self(ArchiveInventoryFingerprint(
+            URL_SAFE_NO_PAD.encode(digest.finalize()),
+        ))
+    }
+
+    pub fn require_match(&self, expected: &Self) -> Result<(), StorageError> {
+        if self != expected {
+            return Err(StorageError::conflict(
+                "The selected archive inventory changed; review every target again",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -120,6 +171,60 @@ impl HistoryArchiveRetrievalInventory {
     }
 }
 
+/// One resource's current catalog membership, reused across an exact batch review.
+pub struct HistoryArchiveCopyCatalog {
+    resource: ResourceIdentity,
+    generation: HistoryArchiveCatalogGeneration,
+    versions: BTreeMap<VersionIdentity, ArtifactReference>,
+    members: BTreeMap<ArtifactIdentity, CatalogSegmentMembers>,
+}
+
+struct CatalogSegmentMembers {
+    // Conflicting persisted references block review of this physical segment.
+    manifest: Option<[u8; 32]>,
+    count: usize,
+    versions: Sha256,
+}
+
+impl HistoryArchiveCopyCatalog {
+    pub fn new(catalog: &HistoryArchiveCatalog) -> Self {
+        let versions: BTreeMap<_, _> = catalog
+            .versions()
+            .iter()
+            .map(|entry| (entry.identity().version(), entry.location().clone()))
+            .collect();
+        let mut members = BTreeMap::new();
+        // Ordered UUIDs make membership independent of the order of catalog publication.
+        for (version, reference) in &versions {
+            let segment = members
+                .entry(reference.identity().clone())
+                .or_insert_with(|| CatalogSegmentMembers {
+                    manifest: Some(*reference.manifest_digest()),
+                    count: 0,
+                    versions: Sha256::new(),
+                });
+            if segment.manifest.as_ref() != Some(reference.manifest_digest()) {
+                segment.manifest = None;
+            }
+            segment.count += 1;
+            segment.versions.update(version.as_bytes());
+        }
+        Self {
+            resource: catalog.resource(),
+            generation: catalog.generation(),
+            versions,
+            members,
+        }
+    }
+
+    pub const fn resource(&self) -> ResourceIdentity {
+        self.resource
+    }
+    pub const fn generation(&self) -> HistoryArchiveCatalogGeneration {
+        self.generation
+    }
+}
+
 /// Current and historical immutable locations observed in one catalog and application snapshot.
 /// A pin may outlive its query or original image. The observation grants no retirement authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -131,9 +236,14 @@ pub struct HistoryArchiveCopyHistory {
     locations: Vec<ArtifactReference>,
     pending_publications: Vec<[u8; 32]>,
     source_captures: Vec<Uuid>,
+    segment_readers: BTreeMap<Uuid, u32>,
+    catalogued_locations: BTreeSet<u32>,
+    other_catalogued_versions: usize,
+    catalog_membership: Option<[u8; 32]>,
     result_copies: Vec<ArtifactId>,
     retrieval_attempts: Vec<Uuid>,
     settled_handoff: Option<HistoryArchiveHandoffAudit>,
+    settled_artifact: Option<(ArtifactReference, [u8; 32])>,
     source_retirement: Option<HistoryArchiveSourceRetirement>,
 }
 
@@ -155,16 +265,30 @@ impl HistoryArchiveCopyHistory {
         historical: impl IntoIterator<Item = ArtifactReference>,
         pending: impl IntoIterator<Item = [u8; 32]>,
     ) -> Result<Self, StorageError> {
+        Self::from_copy_catalog(
+            target,
+            fence,
+            &HistoryArchiveCopyCatalog::new(catalog),
+            live,
+            historical,
+            pending,
+        )
+    }
+
+    pub fn from_copy_catalog(
+        target: StorageRecordIdentity,
+        fence: ApplicationFence,
+        catalog: &HistoryArchiveCopyCatalog,
+        live: impl IntoIterator<Item = ArtifactReference>,
+        historical: impl IntoIterator<Item = ArtifactReference>,
+        pending: impl IntoIterator<Item = [u8; 32]>,
+    ) -> Result<Self, StorageError> {
         if catalog.resource() != target.resource() {
             return Err(StorageError::invalid_input(
                 "Archive copy history catalog resource mismatch",
             ));
         }
-        let current = catalog
-            .versions()
-            .iter()
-            .find(|descriptor| descriptor.identity() == target)
-            .map(|descriptor| descriptor.location());
+        let current = catalog.versions.get(&target.version());
         let mut distinct = BTreeMap::new();
         // Bound each source before deduplication, and the physical union after it.
         for (index, reference) in live
@@ -197,6 +321,27 @@ impl HistoryArchiveCopyHistory {
                 Entry::Occupied(_) => {}
             }
         }
+        let mut other_catalogued_versions = 0;
+        let mut catalogued_locations = BTreeSet::new();
+        let mut membership = Sha256::new();
+        for (position, reference) in distinct.values().enumerate() {
+            let Some(segment) = catalog.members.get(reference.identity()) else {
+                continue;
+            };
+            if segment.manifest.as_ref() != Some(reference.manifest_digest()) {
+                return Err(StorageError::conflict(
+                    "Recorded archive copy disagrees with the current catalog manifest",
+                ));
+            }
+            let others = segment.count - usize::from(current == Some(reference));
+            catalogued_locations.insert(position as u32);
+            if others > 0 {
+                other_catalogued_versions += others;
+                membership.update((position as u64).to_be_bytes());
+                membership.update((others as u64).to_be_bytes());
+                membership.update(segment.versions.clone().finalize());
+            }
+        }
         // Each registered owner can retain one unsettled publication. Read one extra
         // element so even a malformed adapter input stays bounded.
         let limit = HistoryPublicationRegistry::MAX_OWNERS;
@@ -223,9 +368,15 @@ impl HistoryArchiveCopyHistory {
             locations: distinct.into_values().collect(),
             pending_publications,
             source_captures: Vec::new(),
+            segment_readers: BTreeMap::new(),
+            catalogued_locations,
+            other_catalogued_versions,
+            catalog_membership: (other_catalogued_versions > 0)
+                .then(|| membership.finalize().into()),
             result_copies: Vec::new(),
             retrieval_attempts: Vec::new(),
             settled_handoff: None,
+            settled_artifact: None,
             source_retirement: None,
         })
     }
@@ -257,6 +408,79 @@ impl HistoryArchiveCopyHistory {
 
     pub fn retained_source_captures(&self) -> usize {
         self.source_captures.len()
+    }
+
+    pub(crate) fn source_capture_ids(&self) -> &[Uuid] {
+        &self.source_captures
+    }
+
+    /// Account for retained query pins by physical segment, including queries for a
+    /// different logical version. Locations already have a canonical, bounded order.
+    pub fn with_segment_readers(
+        mut self,
+        captures: impl IntoIterator<Item = (Uuid, ArtifactIdentity)>,
+    ) -> Result<Self, StorageError> {
+        let locations: BTreeMap<_, _> = self
+            .locations
+            .iter()
+            .enumerate()
+            .map(|(position, reference)| (reference.identity(), position as u32))
+            .collect();
+        let mut readers = BTreeMap::new();
+        for (index, (capture, source)) in captures.into_iter().enumerate() {
+            if index >= HISTORY_ARCHIVE_MAX_CAPTURES {
+                return Err(StorageError::input_too_large(
+                    "Too many archive segment readers",
+                ));
+            }
+            if let Some(&position) = locations.get(&source)
+                && (capture.is_nil() || readers.insert(capture, position).is_some())
+            {
+                return Err(StorageError::conflict(
+                    "Invalid archive segment reader identity",
+                ));
+            }
+        }
+        self.segment_readers = readers;
+        Ok(self)
+    }
+
+    pub fn retained_segment_readers(&self) -> usize {
+        self.segment_readers.len()
+    }
+
+    /// A restore can reintroduce a descriptor or a capture for a different
+    /// member of this exact segment. Require a fresh observation of the source.
+    pub(crate) fn require_unused_segment(
+        &self,
+        source: &ArtifactReference,
+    ) -> Result<(), StorageError> {
+        let position = self
+            .locations
+            .iter()
+            .position(|item| item == source)
+            .ok_or_else(|| {
+                StorageError::conflict(
+                    "The protected segment is missing from the current copy inventory",
+                )
+            })? as u32;
+        if self.catalogued_locations.contains(&position)
+            || self
+                .segment_readers
+                .values()
+                .any(|&reader| reader == position)
+            || !self.source_captures.is_empty()
+        {
+            return Err(StorageError::conflict(
+                "A current descriptor or retained capture still uses the protected archive segment",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Other current versions in this resource using any of the target's observed segments.
+    pub const fn other_catalogued_versions(&self) -> usize {
+        self.other_catalogued_versions
     }
 
     /// Reviewed hot-copy removal covers a single closed primary. Recheck this
@@ -307,7 +531,21 @@ impl HistoryArchiveCopyHistory {
         self.settled_handoff = record
             .map(|record| record.audit(self.target, self.current_location()))
             .transpose()?;
+        self.settled_artifact = record
+            .map(HistoryArchiveHandoffRecord::retained_artifact)
+            .transpose()?;
         Ok(self)
+    }
+
+    /// Only the immutable destination authenticated by this publication may use its owner digest.
+    pub(crate) fn retirement_intent_digest(
+        &self,
+        location: &ArtifactReference,
+    ) -> Option<[u8; 32]> {
+        self.settled_artifact
+            .as_ref()
+            .filter(|(source, _)| source == location)
+            .map(|(_, digest)| *digest)
     }
 
     pub fn with_source_retirement(mut self, retirement: HistoryArchiveSourceRetirement) -> Self {
@@ -346,6 +584,11 @@ impl HistoryArchiveCopyHistory {
 
     pub fn retrieval_attempts(&self) -> &[Uuid] {
         &self.retrieval_attempts
+    }
+
+    /// Commit a one-version operator review using the same encoding as the batch scan.
+    pub fn rewrite_fingerprint(&self) -> ArchiveRewriteFingerprint {
+        ArchiveRewriteFingerprint::from_observations(std::slice::from_ref(self))
     }
 
     pub fn inventory_fingerprint(&self) -> ArchiveInventoryFingerprint {
@@ -423,6 +666,24 @@ impl HistoryArchiveCopyHistory {
             }
             fingerprint = bound.finalize();
         }
+        if !self.segment_readers.is_empty() {
+            let mut bound = Sha256::new();
+            bound.update(b"hubuum/archive-copy-inventory/v7\0");
+            bound.update(fingerprint);
+            bound.update((self.segment_readers.len() as u64).to_be_bytes());
+            for (capture, position) in &self.segment_readers {
+                bound.update(capture.as_bytes());
+                bound.update(position.to_be_bytes());
+            }
+            fingerprint = bound.finalize();
+        }
+        if let Some(members) = self.catalog_membership {
+            let mut bound = Sha256::new();
+            bound.update(b"hubuum/archive-copy-inventory/v8\0");
+            bound.update(fingerprint);
+            bound.update(members);
+            fingerprint = bound.finalize();
+        }
         ArchiveInventoryFingerprint(URL_SAFE_NO_PAD.encode(fingerprint))
     }
 
@@ -467,6 +728,47 @@ mod tests {
             &HistoryArchiveCatalog::empty(target.resource()),
             locations,
         )
+    }
+
+    #[test]
+    fn rewrite_review_binds_only_the_handoff_for_the_exact_physical_copy() {
+        let location = ArtifactReference::from_catalog(
+            ArtifactIdentity::new(DestinationId::generate()),
+            [1; 32],
+        );
+        let unrelated = ArtifactReference::from_catalog(location.identity().clone(), [2; 32]);
+        let mut observed = observe([location.clone()]).unwrap();
+        let original = observed.rewrite_fingerprint();
+        observed.settled_artifact = Some((unrelated, [9; 32]));
+        assert_eq!(observed.rewrite_fingerprint(), original);
+        assert_eq!(observed.retirement_intent_digest(&location), None);
+        observed.settled_artifact = Some((location.clone(), [9; 32]));
+        let reviewed = observed.rewrite_fingerprint();
+        assert_ne!(reviewed, original);
+        assert_eq!(observed.retirement_intent_digest(&location), Some([9; 32]));
+        observed.settled_artifact = Some((location, [8; 32]));
+        assert_ne!(observed.rewrite_fingerprint(), reviewed);
+    }
+
+    #[test]
+    fn moving_a_reader_to_another_observed_segment_invalidates_the_review() {
+        let destination = DestinationId::generate();
+        let first = ArtifactIdentity::new(destination);
+        let second = ArtifactIdentity::new(destination);
+        let observation = observe(
+            [first.clone(), second.clone()]
+                .map(|source| ArtifactReference::from_catalog(source, [1; 32])),
+        )
+        .unwrap();
+        let reader = Uuid::new_v4();
+        let fingerprint = |source| {
+            observation
+                .clone()
+                .with_segment_readers([(reader, source)])
+                .unwrap()
+                .inventory_fingerprint()
+        };
+        assert_ne!(fingerprint(first), fingerprint(second));
     }
 
     #[test]

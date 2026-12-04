@@ -50,6 +50,12 @@ impl Fixture {
             .unwrap()
     }
 
+    #[cfg(all(unix, feature = "integration-test-support"))]
+    pub(crate) async fn checkpoint_identity(&self) -> DeletionCheckpointIdentity {
+        let signed = evidence(&self.directory, &self.key).await.unwrap();
+        DeletionCheckpointIdentity::new(signed.checkpoint().identity().to_owned()).unwrap()
+    }
+
     pub(crate) fn options(&self) -> ControlRecoveryOptions {
         serde_json::from_value(serde_json::json!({
             "directory": self.directory,
@@ -84,6 +90,56 @@ impl Fixture {
             .unwrap();
         recovered
     }
+}
+
+pub(crate) async fn erasure_receipt_http_context(
+    storage: &StorageHandle,
+    directory: &std::path::Path,
+    key: &std::path::Path,
+    scoped: bool,
+) -> (crate::permissions::AppContext, String) {
+    use crate::models::identity::LOCAL_IDENTITY_SCOPE;
+    use crate::permissions::{AppContext, LocalPermissionBackend};
+    use hubuum_events_core::EventContext;
+    use hubuum_storage_core::{
+        StorageAuthenticationTokenScope, StorageTokenCreate, StorageTokenDigest,
+        StorageTokenIssuancePolicy, TokenStorage, UserStorage,
+    };
+    use std::sync::Arc;
+
+    let context = AppContext::new(
+        storage.clone(),
+        Arc::new(LocalPermissionBackend::new(storage.clone(), "admin".into())),
+    );
+    let options = serde_json::from_value(serde_json::json!({
+        "directory": directory, "key": key
+    }))
+    .unwrap();
+    let context = context.with_history_retention(options);
+    let raw = Uuid::new_v4().to_string();
+    let digest = crate::models::Token::storage_hash_from_raw(&raw);
+    let administrator = storage
+        .get_user_by_name(LOCAL_IDENTITY_SCOPE.into(), "admin".into())
+        .await
+        .unwrap()
+        .into_parts()
+        .id()
+        .into();
+    let token = storage
+        .create_token(
+            StorageTokenCreate::new(
+                administrator,
+                StorageTokenDigest::legacy_unidentified(&digest),
+                StorageTokenIssuancePolicy::try_new(24, 24).unwrap(),
+                EventContext::system(),
+            )
+            .scope(scoped.then(|| StorageAuthenticationTokenScope::new(Some(Vec::new()), None))),
+        )
+        .await
+        .unwrap()
+        .into_value();
+    assert_eq!(token.principal_id(), administrator);
+    (context, raw)
 }
 
 impl Drop for Fixture {

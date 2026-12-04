@@ -108,16 +108,18 @@ struct ArchiveSource {
     capture: HistoryArchiveCapture,
     store: FilesystemArtifactStore,
     location: ArtifactIdentity,
+    registration: RuntimeRegistration,
 }
 
 async fn archive_source(storage: StorageHandle, root: &Path) -> ArchiveSource {
-    archive_source_for_policy(storage, root, None).await
+    archive_source_for_policy(storage, root, None, TimeDelta::hours(1)).await
 }
 
 async fn archive_source_for_policy(
     storage: StorageHandle,
     root: &Path,
     retirement: Option<&Fixture>,
+    capture_lifetime: TimeDelta,
 ) -> ArchiveSource {
     let options = serde_json::from_value(json!({
         "directory": root.join("repository"),
@@ -184,7 +186,7 @@ async fn archive_source_for_policy(
                         },
                     ),
                     HistoryArchiveCatalogGeneration::default(),
-                    Utc::now() + TimeDelta::hours(1),
+                    Utc::now() + capture_lifetime,
                 ),
                 permit,
             ),
@@ -205,7 +207,83 @@ async fn archive_source_for_policy(
         capture,
         store,
         location: ArtifactIdentity::new(destination.id()),
+        registration,
     }
+}
+
+pub(super) async fn publish_owned_erasure_source(
+    fixture: &Fixture,
+    runtime: StorageHandle,
+) -> (
+    HistoryArchiveDescriptor,
+    crate::config::artifacts::HistoryArchiveFilesystem,
+    FilesystemArtifactStore,
+    StorageRecordIdentity,
+) {
+    let root = fixture.root.canonicalize().unwrap();
+    let directory = root.join("provider");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let mut source = archive_source_for_policy(runtime, &root, None, TimeDelta::seconds(10)).await;
+    // Both inputs expire together. Offline cleanup may touch only the reviewed version.
+    let unrelated = source
+        .storage
+        .run_in_scope(
+            source.permit.execution_scope().clone(),
+            source.storage.capture_history_archive(
+                HistoryArchiveCaptureRequest::new(
+                    PrincipalIdentity::generate(),
+                    HistoryArchiveSelection::new(
+                        StorageBackupHistorySection::CollectionHistory,
+                        source.capture.selection().resource(),
+                        HistoryArchivePoint::AsOf { at: Utc::now() },
+                    ),
+                    HistoryArchiveCatalogGeneration::default(),
+                    source.capture.available_until(),
+                ),
+                &source.permit,
+            ),
+        )
+        .await
+        .unwrap();
+    let unrelated = unrelated.authorization().unwrap().identity();
+    assert_ne!(
+        unrelated,
+        source.capture.authorization().unwrap().identity()
+    );
+    let config = format!(
+        "{}={}",
+        String::from(source.location.destination()),
+        directory.display()
+    )
+    .parse()
+    .unwrap();
+    let catalog = ClaimedFilesystemHistory::transfer(
+        &source.storage,
+        &source.store,
+        source.owner.take().unwrap(),
+        source.capture.clone(),
+        source.location.clone(),
+    )
+    .await
+    .unwrap();
+    source
+        .storage
+        .unregister_runtime(source.registration)
+        .await
+        .unwrap();
+    source.lifetime.release();
+    if let Ok(remaining) = (source.capture.available_until() - Utc::now()).to_std() {
+        sleep(remaining).await;
+    }
+    (
+        catalog.versions()[0].clone(),
+        config,
+        source.store,
+        unrelated,
+    )
 }
 
 async fn stage_archive(
@@ -439,7 +517,9 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
         reconcile_committed_native_handoff(&fixture, &admin, &provider, legacy).await;
     }
     let root = fixture.root.canonicalize().unwrap();
-    let live = archive_source_for_policy(runtime.clone(), &root, Some(&fixture)).await;
+    let live =
+        archive_source_for_policy(runtime.clone(), &root, Some(&fixture), TimeDelta::hours(1))
+            .await;
     assert_live_completion_rolls_back_and_replays(live, &admin, &fixture).await;
     // This final scenario deliberately leaves a displaced producer outstanding.
     // Its durable ownership must survive the catalog conflict.
@@ -1150,7 +1230,13 @@ async fn assert_rewrite_admission(fixture: &Fixture, target: StorageRecordIdenti
     let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
     let plan = SegmentRewriteSelection::new([target])
         .unwrap()
-        .admit_observed_archive_copies(&fixture.storage, &readers, fence, &mut budget)
+        .admit_observed_archive_copies(
+            &fixture.storage,
+            &readers,
+            fence,
+            &rewrite_review(&fixture.storage, fence, [target]).await,
+            &mut budget,
+        )
         .await;
     if blocked {
         assert!(

@@ -1,9 +1,14 @@
 use super::*;
 use hubuum_storage_core::artifacts::{ArtifactReference, DestinationId};
+use hubuum_storage_core::history_archive_encoded_size;
 use hubuum_storage_core::{
     HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess,
     HistoryArchiveRetrievalInventory, HistoryArchiveRetrievalSnapshot,
     HistoryArchiveRetrievalState, HistoryArchiveTaskReview, TaskExplicitTarget,
+};
+use hubuum_storage_core::{
+    HistoryArchiveCopyCatalog, HistoryArchiveRetiredSource, HistoryArchiveSourceRetirement,
+    HistoryWarmArchiveReadback,
 };
 use hubuum_storage_core::{
     HistoryArchiveHandoffRecord, HistoryArchiveHandoffSettlement, HistoryArchiveHandoffStatus,
@@ -13,9 +18,6 @@ use hubuum_storage_core::{
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveSettledPublication,
     HistoryArchiveSubmissionKey, HistoryReaderCutoff, HistoryWarmArchiveTask,
-};
-use hubuum_storage_core::{
-    HistoryArchiveRetiredSource, HistoryArchiveSourceRetirement, HistoryWarmArchiveReadback,
 };
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
@@ -318,6 +320,47 @@ pub(crate) fn require_publishable_warm_source(
     }
 }
 
+impl MemoryHistoryArchive {
+    pub(super) fn reclaim_expired_inputs(
+        &mut self,
+        now: DateTime<Utc>,
+        selected: impl Fn(&Uuid) -> bool,
+    ) -> usize {
+        let expired: Vec<_> = self
+            .captures
+            .iter()
+            .filter(|(id, c)| {
+                c.available_until() <= now
+                    && selected(id)
+                    && !self
+                        .claims
+                        .values()
+                        .any(|claim| claim.manifest().capture() == **id)
+            })
+            .take(16)
+            .map(|(id, _)| *id)
+            .collect();
+        let count = expired.len();
+        for id in expired {
+            if let Some(old) = self.captures.remove(&id) {
+                self.retrievals.reclaim(id);
+                if let Some(descriptor) = old.archive() {
+                    let identity = descriptor.identity();
+                    self.historical
+                        .entry((identity.resource(), identity.version()))
+                        .or_default()
+                        .insert(descriptor.location().clone());
+                }
+                self.staging_bytes -= self
+                    .capture_reservations
+                    .remove(&old.id())
+                    .expect("capture reservation");
+            }
+        }
+        count
+    }
+}
+
 pub(super) fn capture_on_admission(
     state: &mut MemoryState,
     mut request: HistoryArchiveCaptureRequest,
@@ -366,40 +409,7 @@ pub(super) fn capture_on_admission(
     let capture_bytes =
         history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
     state.require_archive_task_lease(permit.execution_scope().task_lease())?;
-    let expired: Vec<_> = state
-        .history_archive
-        .captures
-        .iter()
-        .filter(|(id, c)| {
-            c.available_until() <= now
-                && !state
-                    .history_archive
-                    .claims
-                    .values()
-                    .any(|claim| claim.manifest().capture() == **id)
-        })
-        .take(16)
-        .map(|(id, _)| *id)
-        .collect();
-    for id in expired {
-        if let Some(old) = state.history_archive.captures.remove(&id) {
-            state.history_archive.retrievals.reclaim(id);
-            if let Some(descriptor) = old.archive() {
-                let identity = descriptor.identity();
-                state
-                    .history_archive
-                    .historical
-                    .entry((identity.resource(), identity.version()))
-                    .or_default()
-                    .insert(descriptor.location().clone());
-            }
-            state.history_archive.staging_bytes -= state
-                .history_archive
-                .capture_reservations
-                .remove(&old.id())
-                .expect("capture reservation");
-        }
-    }
+    state.history_archive.reclaim_expired_inputs(now, |_| true);
     let bytes = state.history_archive.staging_bytes;
     if state.history_archive.captures.len() >= HISTORY_ARCHIVE_MAX_CAPTURES
         || bytes + capture_bytes > HISTORY_ARCHIVE_STAGING_BYTES
@@ -534,16 +544,19 @@ enum SelectedPrimary<'a> {
     Inaccessible,
 }
 
-fn select_primary<'a>(
+/// Share the bounded resource scan between point reads and an entire publication batch.
+fn scan_collection_history<'a>(
     state: &'a MemoryState,
-    selection: &HistoryArchiveSelection,
+    resource: ResourceIdentity,
     examined: &mut usize,
-) -> Result<SelectedPrimary<'a>, StorageError> {
-    if expiry_pending(state, selection.resource()) {
-        return Ok(SelectedPrimary::Inaccessible);
-    }
-    if selection.family() != StorageBackupHistorySection::CollectionHistory {
-        return Ok(SelectedPrimary::Inaccessible);
+    mut visit: impl FnMut(
+        StorageRecordIdentity,
+        &'a MemoryHistoryEntry,
+        &'a StorageCollection,
+    ) -> Result<(), StorageError>,
+) -> Result<Option<DateTime<Utc>>, StorageError> {
+    if expiry_pending(state, resource) {
+        return Ok(None);
     }
     let mut created_at = None;
     for collection in state.collections.values() {
@@ -562,16 +575,15 @@ fn select_primary<'a>(
         if evidence
             .subject()
             .and_then(StorageIdentitySubject::record_identity)
-            .is_some_and(|id| id.resource() == selection.resource())
+            .is_some_and(|id| id.resource() == resource)
         {
             created_at = Some(collection.created_at());
             break;
         }
     }
-    let Some(created_at) = created_at else {
-        return Ok(SelectedPrimary::Inaccessible);
-    };
-    let mut selected = None;
+    if created_at.is_none() {
+        return Ok(None);
+    }
     for entry in &state.history {
         if *examined == HISTORY_ARCHIVE_MAX_VERSIONS {
             return Err(StorageError::input_too_large(
@@ -583,36 +595,53 @@ fn select_primary<'a>(
             .logical_identity
             .subject()
             .and_then(StorageIdentitySubject::record_identity)
-            .filter(|id| id.resource() == selection.resource())
+            .filter(|id| id.resource() == resource)
         else {
             continue;
         };
-        let matches = match selection.point() {
-            HistoryArchivePoint::Exact { version } => identity.version() == *version,
-            HistoryArchivePoint::AsOf { at } => {
-                entry.valid_from <= *at && entry.valid_to.is_none_or(|end| *at < end)
-            }
-        };
-        if !matches {
-            continue;
-        }
-        let MemoryHistoryValue::Collection(collection) = &entry.value else {
-            continue;
-        };
-        let facts = HistoryArchiveAuthorization::new(collection.id(), identity, collection.name())?;
-        if selected
-            .replace(SelectedPrimary::Row {
-                entry,
-                collection,
-                facts,
-            })
-            .is_some()
-        {
-            return Err(StorageError::backend_failure(
-                "Ambiguous collection history intervals",
-            ));
+        if let MemoryHistoryValue::Collection(collection) = &entry.value {
+            visit(identity, entry, collection)?;
         }
     }
+    Ok(created_at)
+}
+
+fn select_primary<'a>(
+    state: &'a MemoryState,
+    selection: &HistoryArchiveSelection,
+    examined: &mut usize,
+) -> Result<SelectedPrimary<'a>, StorageError> {
+    if selection.family() != StorageBackupHistorySection::CollectionHistory {
+        return Ok(SelectedPrimary::Inaccessible);
+    }
+    let mut selected = None;
+    let created_at = scan_collection_history(
+        state,
+        selection.resource(),
+        examined,
+        |identity, entry, collection| {
+            if selection.matches_interval(identity, entry.valid_from, entry.valid_to) {
+                if selected.is_some() {
+                    return Err(StorageError::backend_failure(
+                        "Ambiguous collection history intervals",
+                    ));
+                }
+                selected = Some(SelectedPrimary::Row {
+                    entry,
+                    collection,
+                    facts: HistoryArchiveAuthorization::new(
+                        collection.id(),
+                        identity,
+                        collection.name(),
+                    )?,
+                });
+            }
+            Ok(())
+        },
+    )?;
+    let Some(created_at) = created_at else {
+        return Ok(SelectedPrimary::Inaccessible);
+    };
     Ok(selected.unwrap_or_else(|| {
         if matches!(selection.point(),HistoryArchivePoint::AsOf{at} if *at<created_at) {
             SelectedPrimary::CompleteEmpty
@@ -702,19 +731,80 @@ fn movement_checkpoint(
     Ok(None)
 }
 
+pub(super) fn rewrite_inventory(
+    state: &MemoryState,
+    targets: &HistoryArchiveRewriteTargets,
+    fence: ApplicationFence,
+) -> Result<HistoryArchiveRewriteInventory, StorageError> {
+    let mut scan = targets.begin_inventory(fence);
+    let mut snapshot = CopyInventorySnapshot::default();
+    while let Some(target) = scan.next_target() {
+        scan.record(copy_history_in_snapshot(
+            state,
+            target,
+            fence,
+            &mut snapshot,
+        )?)?;
+    }
+    scan.finish()
+}
+
+impl MemoryHistoryArchive {
+    pub(super) fn plan_archive_withdrawal(
+        &self,
+        decision: &hubuum_storage_core::ArchiveErasureDecision,
+    ) -> Result<Vec<hubuum_storage_core::HistoryArchiveCatalogUpdate>, StorageError> {
+        // Validate every affected catalog before mutating this in-memory transaction.
+        let resources: BTreeSet<_> = decision
+            .targets()
+            .iter()
+            .map(|target| target.resource())
+            .collect();
+        let mut updates = Vec::new();
+        for resource in resources {
+            if let Some(catalog) = self.catalogs.get(&resource)
+                && let Some(update) = decision.withdraw_from(catalog)?
+            {
+                updates.push(update);
+            }
+        }
+        Ok(updates)
+    }
+
+    pub(super) fn commit_catalog_update(
+        &mut self,
+        update: hubuum_storage_core::HistoryArchiveCatalogUpdate,
+    ) {
+        let resource = update.catalog().resource();
+        for (version, location) in update.displaced() {
+            self.historical
+                .entry((resource, *version))
+                .or_default()
+                .insert(location.clone());
+        }
+        self.catalogs.insert(resource, update.into_catalog());
+    }
+}
+
 pub(super) fn copy_history(
     state: &MemoryState,
     target: StorageRecordIdentity,
     fence: ApplicationFence,
 ) -> Result<HistoryArchiveCopyHistory, StorageError> {
-    copy_history_in_snapshot(state, target, fence, &mut None)
+    copy_history_in_snapshot(state, target, fence, &mut CopyInventorySnapshot::default())
+}
+
+#[derive(Default)]
+struct CopyInventorySnapshot {
+    catalog: Option<HistoryArchiveCopyCatalog>,
+    retrievals: Option<HistoryArchiveRetrievalInventory>,
 }
 
 fn copy_history_in_snapshot(
     state: &MemoryState,
     target: StorageRecordIdentity,
     fence: ApplicationFence,
-    retrievals: &mut Option<HistoryArchiveRetrievalInventory>,
+    snapshot: &mut CopyInventorySnapshot,
 ) -> Result<HistoryArchiveCopyHistory, StorageError> {
     if state.application_control.fence() != fence {
         return Err(StorageError::conflict(
@@ -735,12 +825,23 @@ fn copy_history_in_snapshot(
         .into_iter()
         .flatten()
         .cloned();
-    let empty = HistoryArchiveCatalog::empty(target.resource());
-    let catalog = state
-        .history_archive
-        .catalogs
-        .get(&target.resource())
-        .unwrap_or(&empty);
+    if snapshot
+        .catalog
+        .as_ref()
+        .is_none_or(|index| index.resource() != target.resource())
+    {
+        let empty = HistoryArchiveCatalog::empty(target.resource());
+        let catalog = state
+            .history_archive
+            .catalogs
+            .get(&target.resource())
+            .unwrap_or(&empty);
+        snapshot.catalog = Some(HistoryArchiveCopyCatalog::new(catalog));
+    }
+    let catalog = snapshot
+        .catalog
+        .as_ref()
+        .expect("catalog loaded for this resource");
     let pending = state
         .history_archive
         .claims
@@ -752,30 +853,41 @@ fn copy_history_in_snapshot(
         .latest_handoff
         .get(&(target.resource(), target.version()))
         .map(|(_, id)| &state.history_archive.handoff_records[id].record);
-    let copies =
-        HistoryArchiveCopyHistory::from_sources(target, fence, catalog, pins, reclaimed, pending)?
-            .with_source_captures(
-                state
-                    .history_archive
-                    .captures
-                    .values()
-                    .filter(|capture| {
-                        capture
-                            .authorization()
-                            .is_some_and(|facts| facts.identity() == target)
-                    })
-                    .map(HistoryArchiveCapture::id),
-            )?
-            .with_result_copies(state.artifacts.result_copies_for(target))?
-            .with_settled_handoff(settled)?;
+    let copies = HistoryArchiveCopyHistory::from_copy_catalog(
+        target, fence, catalog, pins, reclaimed, pending,
+    )?
+    .with_source_captures(
+        state
+            .history_archive
+            .captures
+            .values()
+            .filter(|capture| {
+                capture
+                    .authorization()
+                    .is_some_and(|facts| facts.identity() == target)
+            })
+            .map(HistoryArchiveCapture::id),
+    )?
+    .with_result_copies(state.artifacts.result_copies_for(target))?
+    .with_settled_handoff(settled)?;
     let copies = if copies.locations().is_empty() {
         copies
     } else {
-        let index = match retrievals {
+        let index = match &mut snapshot.retrievals {
             Some(existing) => existing,
             slot @ None => slot.insert(state.history_archive.retrievals.inventory()?),
         };
-        copies.with_retrieval_inventory(index)
+        let readers = state
+            .history_archive
+            .captures
+            .values()
+            .filter_map(|capture| {
+                let source = capture.archive()?.location().identity();
+                Some((capture.id(), source.clone()))
+            });
+        copies
+            .with_retrieval_inventory(index)
+            .with_segment_readers(readers)?
     };
     Ok(
         match state
@@ -1301,17 +1413,7 @@ impl HistoryArchiveStorage for MemoryStorage {
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveRewriteInventory, StorageError> {
         let state = self.state.read_control().await;
-        let mut scan = targets.begin_inventory(fence);
-        let mut retrievals = None;
-        while let Some(target) = scan.next_target() {
-            scan.record(copy_history_in_snapshot(
-                &state,
-                target,
-                fence,
-                &mut retrievals,
-            )?)?;
-        }
-        scan.finish()
+        rewrite_inventory(&state, targets, fence)
     }
 
     async fn history_archive_task_result(
@@ -1759,18 +1861,37 @@ impl HistoryArchiveStorage for MemoryStorage {
             .cloned()
             .unwrap_or_else(|| HistoryArchiveCatalog::empty(resource));
         let publication = current.publication(expected, descriptors.clone())?;
-        let mut examined = 0;
-        let mut bytes =
-            history_archive_encoded_bytes(&descriptors, HISTORY_ARCHIVE_BATCH_BYTES)?.len();
+        // Many members of the same segment share a resource. Scan its primary
+        // history once and keep references only for requested versions.
+        let mut rows: BTreeMap<_, _> = descriptors
+            .iter()
+            .map(|descriptor| (descriptor.identity().version(), None))
+            .collect();
+        scan_collection_history(&state, resource, &mut 0, |identity, entry, collection| {
+            if let Some(slot) = rows.get_mut(&identity.version())
+                && slot.replace((entry, collection)).is_some()
+            {
+                return Err(StorageError::backend_failure(
+                    "Ambiguous collection history intervals",
+                ));
+            }
+            Ok(())
+        })?;
+        let mut bytes = history_archive_encoded_size(&descriptors, HISTORY_ARCHIVE_BATCH_BYTES)?;
         for descriptor in &descriptors {
-            let selection = HistoryArchiveSelection::new(
-                StorageBackupHistorySection::CollectionHistory,
-                resource,
-                HistoryArchivePoint::Exact {
-                    version: descriptor.identity().version(),
-                },
-            );
-            let hot = match select(&state, &selection, &mut examined)? {
+            let (entry, collection) = rows[&descriptor.identity().version()].ok_or_else(|| {
+                StorageError::conflict("Publication requires retained primary version")
+            })?;
+            let primary = SelectedPrimary::Row {
+                entry,
+                collection,
+                facts: HistoryArchiveAuthorization::new(
+                    collection.id(),
+                    descriptor.identity(),
+                    collection.name(),
+                )?,
+            };
+            let hot = match materialize_primary(primary)? {
                 HistoryArchiveInput::Available(row) => row,
                 HistoryArchiveInput::BudgetLimited(_) => {
                     return Err(StorageError::input_too_large(
@@ -1783,7 +1904,7 @@ impl HistoryArchiveStorage for MemoryStorage {
                     ));
                 }
             };
-            bytes += history_archive_encoded_bytes(&hot, HISTORY_ARCHIVE_ROW_BYTES)?.len();
+            bytes += history_archive_encoded_size(&hot, HISTORY_ARCHIVE_ROW_BYTES)?;
             if bytes > HISTORY_ARCHIVE_BATCH_BYTES {
                 return Err(StorageError::input_too_large(
                     "Publication input exceeds batch budget",
@@ -1796,19 +1917,8 @@ impl HistoryArchiveStorage for MemoryStorage {
             }
         }
         state.require_archive_task_lease(permit.execution_scope().task_lease())?;
-        for (version, location) in publication.displaced() {
-            state
-                .history_archive
-                .historical
-                .entry((resource, *version))
-                .or_default()
-                .insert(location.clone());
-        }
-        let next = publication.into_catalog();
-        state
-            .history_archive
-            .catalogs
-            .insert(resource, next.clone());
+        let next = publication.catalog().clone();
+        state.history_archive.commit_catalog_update(publication);
         Ok(next)
     }
     async fn capture_history_archive(

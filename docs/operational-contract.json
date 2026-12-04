@@ -2064,6 +2064,7 @@
             "apply_local_collection_grant",
             "apply_restore_replay",
             "authenticate_bearer_token",
+            "authorize_archive_segment_retirement",
             "authorize_local_collection",
             "authorize_local_collection_batch",
             "authorize_local_collections",
@@ -2318,6 +2319,7 @@
             "patch_object_data",
             "poll_task_execution",
             "preflight_import",
+            "prepare_archive_erasure",
             "prepare_class_relation",
             "prepare_expired_task_outputs",
             "prepare_hot_object_history_deletion",
@@ -2448,6 +2450,7 @@
             "validate_object_update",
             "wait_task",
             "with_transaction",
+            "withdraw_archive_catalogs",
             "withdraw_history_archive_retrieval"
           ]
         },
@@ -2600,6 +2603,7 @@
             "apply_local_collection_grant",
             "apply_restore_replay",
             "authenticate_bearer_token",
+            "authorize_archive_segment_retirement",
             "authorize_local_collection",
             "authorize_local_collection_batch",
             "authorize_local_collections",
@@ -2854,6 +2858,7 @@
             "patch_object_data",
             "poll_task_execution",
             "preflight_import",
+            "prepare_archive_erasure",
             "prepare_class_relation",
             "prepare_expired_task_outputs",
             "prepare_hot_object_history_deletion",
@@ -2984,6 +2989,7 @@
             "validate_object_update",
             "wait_task",
             "with_transaction",
+            "withdraw_archive_catalogs",
             "withdraw_history_archive_retrieval"
           ]
         },
@@ -4859,6 +4865,42 @@
       "dynamic_prefix": false
     },
     {
+      "name": "HUBUUM_ERASURE_TEST_DATABASE_URL",
+      "owner": "operations",
+      "exposure": "secret",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "test"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "process",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL",
+      "owner": "operations",
+      "exposure": "secret",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "test"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "process",
+      "dynamic_prefix": false
+    },
+    {
       "name": "HUBUUM_EVENT_DELIVERY_BATCH_SIZE",
       "owner": "events",
       "exposure": "public",
@@ -5505,7 +5547,8 @@
       "runtime_roles": [
         "all",
         "api",
-        "worker"
+        "worker",
+        "admin"
       ],
       "appears_in_running_configuration": true,
       "source": "server",
@@ -12069,7 +12112,8 @@
             "restore_executor",
             "token_key_status",
             "verify_backup",
-            "verify_control_recovery"
+            "verify_control_recovery",
+            "withdraw_archive_catalog"
           ],
           "requires": [
             "control_recovery_directory",
@@ -12364,6 +12408,68 @@
           ]
         },
         {
+          "id": "withdraw_archive_catalog",
+          "long": "withdraw-archive-catalog",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [
+            "audit_templates",
+            "backup",
+            "check_database_privileges",
+            "control_checkpoint",
+            "database_ready",
+            "database_role_grants_sql",
+            "database_role_setup_sql",
+            "export_template_health",
+            "migrate",
+            "migration_mode",
+            "reapply_control",
+            "reconcile_query_usage",
+            "recover_control",
+            "reset_password",
+            "restore",
+            "restore_executor",
+            "token_key_status",
+            "verify_backup",
+            "verify_control_recovery"
+          ],
+          "requires": [
+            "control_repository",
+            "control_checkpoint_key",
+            "archive_copy_target",
+            "verify_archive_segments"
+          ]
+        },
+        {
+          "id": "retire_archive_segment",
+          "long": "retire-archive-segment",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "withdraw_archive_catalog",
+            "history_archive_filesystem"
+          ]
+        },
+        {
           "id": "archive_copy_target",
           "long": "archive-copy-target",
           "short": null,
@@ -12378,9 +12484,68 @@
           "allowed_values": [],
           "required": false,
           "conflicts_with": [],
-          "requires": [
-            "control_status"
+          "requires": [],
+          "requires_one_of": [
+            [
+              "control_status",
+              "withdraw_archive_catalog"
+            ]
           ]
+        },
+        {
+          "id": "expect_archive_rewrite",
+          "long": "expect-archive-rewrite",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "archive_copy_target"
+          ]
+        },
+        {
+          "id": "verify_archive_segments",
+          "long": "verify-archive-segments",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "expect_archive_rewrite"
+          ]
+        },
+        {
+          "id": "history_archive_filesystem",
+          "long": "history-archive-filesystem",
+          "short": null,
+          "environment": "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM",
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": []
         },
         {
           "id": "recover_control",
@@ -12611,8 +12776,12 @@
           "allowed_values": [],
           "required": false,
           "conflicts_with": [],
-          "requires": [
-            "delete_object_history_version"
+          "requires": [],
+          "requires_one_of": [
+            [
+              "delete_object_history_version",
+              "withdraw_archive_catalog"
+            ]
           ]
         },
         {

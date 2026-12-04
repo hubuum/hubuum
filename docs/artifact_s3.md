@@ -258,7 +258,17 @@ The API process exits. One worker parks the task and exits while the provider is
 restoring the source. A second worker reconnects to PostgreSQL and completes
 the task. Each provider request is recorded by physical block in the fixture.
 A new API process serves the verified result to a fresh login using the stored
-task and result. The ordinary suite runs the immediate reconnect case.
+task and result. The ordinary suite also revokes collection membership while
+the task waits and after publication. On restart the submitter can still read
+their task. Revocation before the worker resumes must leave the task failed
+with no downloadable result. Revocation after publication must deny download
+within the original availability window. The fixture checks that the original
+physical retrievals remain accounted for in both cases.
+
+Two tasks can request the same physical blocks. The cancellation test submits
+both over HTTP and cancels the waiting task twice from a fresh login.
+A replacement worker must still deliver the other task's original version.
+The cancelled task has no output, and the physical retrieval count stays fixed.
 
 Run the elapsed-time case on a dedicated split-role PostgreSQL fixture:
 
@@ -277,6 +287,17 @@ time before each fresh login. At expiry the output URL must return HTTP 404.
 The test checks that the cached result still has physical blocks and appears in
 the erasure inventory, runs bounded cleanup, then verifies that the blocks and
 inventory entry are gone and the source archive still matches its digest.
+
+To exercise expiry before delivery, run the following case on a fresh fixture
+with the same clock setup. It waits until the original request's 48-hour source
+window closes while the task is still parked. A replacement worker must fail
+the task, and a fresh login must see no downloadable result.
+
+```bash
+source .env
+case_name=tests::storage_contract::history_archive::task::review::reconnect::a_restarted_worker_cannot_deliver_after_the_original_archive_request_expires
+./run_tests.sh "$case_name" -- --exact --ignored --nocapture
+```
 
 ### Live AWS evidence
 

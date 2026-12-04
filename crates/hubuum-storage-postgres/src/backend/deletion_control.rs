@@ -1,6 +1,8 @@
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDateTime, Utc};
-use diesel::sql_types::{BigInt, Bool, Jsonb, Nullable, Text, Timestamp, Uuid as SqlUuid};
+use diesel::sql_types::{
+    Array, BigInt, Bool, Integer, Jsonb, Nullable, Text, Timestamp, Uuid as SqlUuid,
+};
 use diesel::{QueryableByName, sql_query};
 use diesel_async::RunQueryDsl;
 use futures_util::TryStreamExt;
@@ -17,6 +19,12 @@ use crate::{PostgresConnection, PostgresStorageError};
 struct AuditClock {
     #[diesel(sql_type = Timestamp)]
     recorded_at: NaiveDateTime,
+}
+
+#[derive(QueryableByName)]
+struct ReclaimedInputs {
+    #[diesel(sql_type = Integer)]
+    count: i32,
 }
 
 async fn audit_time(
@@ -349,6 +357,30 @@ async fn store_control(
     Ok(())
 }
 
+async fn archive_withdrawal_inventory(
+    connection: &mut PostgresConnection,
+    request: &ArchiveCatalogWithdrawal,
+) -> Result<HistoryArchiveRewriteInventory, PostgresStorageError> {
+    lock_authority(connection, request.expected()).await?;
+    let history = lock_history_control_on(connection).await?;
+    let fence = read_application_on(connection).await?.fence();
+    if fence != request.fence() {
+        return Err(PostgresStorageError::conflict(
+            "Application image changed before archive catalog withdrawal",
+        ));
+    }
+    require_drained(connection, fence).await?;
+    let decision = request.decision();
+    let targets = HistoryArchiveRewriteTargets::try_new(decision.targets().iter().copied())?;
+    history
+        .authority()
+        .check_archive_erasure_holds(&targets, audit_time(connection).await?)?;
+    lock_archive_copy_inventory(connection).await?;
+    let inventory =
+        super::history_archive::read_rewrite_inventory(connection, &targets, fence).await?;
+    Ok(inventory)
+}
+
 #[async_trait]
 impl DeletionControlStorage for PostgresStorage {
     async fn observe_deletion_checkpoint(
@@ -671,6 +703,110 @@ impl DeletionControlStorage for PostgresStorage {
                     ));
                 }
                 Ok::<_, PostgresStorageError>(())
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn prepare_archive_erasure(
+        &self,
+        expected: DeletionControlState,
+        intent: Uuid,
+        targets: HistoryArchiveRewriteTargets,
+        review: ArchiveErasureInspection,
+    ) -> Result<DeletionControlState, StorageError> {
+        self.runtime()
+            .with_control_transaction(async move |connection| {
+                lock_authority(connection, &expected).await?;
+                let history = lock_history_control_on(connection).await?;
+                let fence = read_application_on(connection).await?.fence();
+                require_drained(connection, fence).await?;
+                history
+                    .authority()
+                    .check_archive_erasure_holds(&targets, audit_time(connection).await?)?;
+                if expected.intents().contains_key(&intent) {
+                    expected
+                        .archive_erasure(intent)?
+                        .matches_request(&targets, review.fingerprint())?;
+                    return Ok(expected);
+                }
+                lock_archive_copy_inventory(connection).await?;
+                let inventory =
+                    super::history_archive::read_rewrite_inventory(connection, &targets, fence)
+                        .await?;
+                let decision =
+                    ArchiveErasureDecision::from_inventory(&targets, fence, review, inventory)?;
+                let change = expected.record_archive_erasure(intent, decision)?;
+                store_control(connection, change.next()).await?;
+                Ok::<_, PostgresStorageError>(change.next().clone())
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn authorize_archive_segment_retirement(
+        &self,
+        request: ArchiveSegmentRetirementRequest,
+    ) -> Result<ArchiveSegmentRetirementOutcome, StorageError> {
+        self.runtime()
+            .with_control_transaction(async move |connection| {
+                let inventory =
+                    archive_withdrawal_inventory(connection, request.withdrawal()).await?;
+                match request.plan(inventory)? {
+                    ArchiveSegmentRetirementPlan::ReclaimExpiredInputs(ids) => {
+                        // Use normal capture expiry, including its pin-history and
+                        // retrieval triggers, under the protected inventory lock.
+                        sql_query("SELECT id FROM hubuum_control.history_archive_capture_capacity WHERE id=1 FOR UPDATE")
+                            .execute(connection).await?;
+                        let reclaimed = sql_query(
+                            "WITH expired AS (
+                                SELECT id FROM hubuum_control.history_archive_captures
+                                WHERE id=ANY($1) AND expires_at<=clock_timestamp() AND NOT publication_claimed
+                                ORDER BY expires_at,id LIMIT 16 FOR UPDATE
+                             ), removed AS (
+                                DELETE FROM hubuum_control.history_archive_captures c USING expired
+                                WHERE c.id=expired.id RETURNING c.bytes
+                             )
+                             UPDATE hubuum_control.history_archive_capture_capacity
+                             SET captures=captures-(SELECT count(*)::integer FROM removed),
+                                 bytes=bytes-(SELECT COALESCE(sum(bytes),0) FROM removed)
+                             WHERE id=1 RETURNING (SELECT count(*)::integer FROM removed) AS count"
+                        ).bind::<Array<SqlUuid>,_>(ids.into_iter().collect::<Vec<_>>())
+                         .get_result::<ReclaimedInputs>(connection).await?;
+                        Ok::<_, PostgresStorageError>(ArchiveSegmentRetirementOutcome::after_input_reclamation(reclaimed.count as usize)?)
+                    }
+                    ArchiveSegmentRetirementPlan::Authorize(approved) => {
+                        store_control(connection, &approved).await?;
+                        Ok(ArchiveSegmentRetirementOutcome::Authorized(approved))
+                    }
+                }
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn withdraw_archive_catalogs(
+        &self,
+        request: ArchiveCatalogWithdrawal,
+    ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageError> {
+        self.runtime()
+            .with_control_transaction(async move |connection| {
+                let inventory = archive_withdrawal_inventory(connection, &request).await?;
+                let decision = request.decision();
+                let fence = request.fence();
+                decision.confirm_locations(inventory, fence)?;
+                let removed =
+                    super::history_archive::withdraw_protected_catalogs(connection, decision)
+                        .await?;
+                #[cfg(feature = "integration-test-support")]
+                crate::reach_fault_point(
+                    crate::PostgresFaultPoint::ArchiveWithdrawalBeforeReceipt,
+                    Some(connection),
+                )
+                .await?;
+                let outcome = request.record_outcome(removed, audit_time(connection).await?)?;
+                store_control(connection, outcome.state()).await?;
+                Ok::<_, PostgresStorageError>(outcome)
             })
             .await
             .map_err(StorageError::from)

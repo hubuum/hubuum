@@ -757,3 +757,14 @@ pub(crate) fn claim_test_runtime_database_url() -> String {
     std::env::var("HUBUUM_CLAIM_TEST_DATABASE_URL")
         .expect("The test runner must provide isolated archive claim storage")
 }
+
+/// Runtime and offline operator logins for the isolated physical erasure fixture.
+#[cfg(all(test, unix, feature = "integration-test-support"))]
+pub(crate) fn erasure_test_database_urls() -> (String, String) {
+    (
+        std::env::var("HUBUUM_ERASURE_TEST_DATABASE_URL")
+            .expect("The test runner must provide isolated erasure fixture storage"),
+        std::env::var("HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL")
+            .expect("The test runner must provide isolated erasure fixture authority"),
+    )
+}

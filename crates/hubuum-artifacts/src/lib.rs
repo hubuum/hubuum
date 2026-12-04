@@ -14,7 +14,7 @@ pub use owned::{
 #[cfg(feature = "s3")]
 pub mod s3;
 #[cfg(unix)]
-pub use filesystem::{FilesystemArtifactStore, FilesystemError};
+pub use filesystem::{FilesystemArtifactStore, FilesystemError, FilesystemRetirementReceipt};
 pub use hubuum_storage_core::artifacts::*;
 pub use producer::stage_producer;
 

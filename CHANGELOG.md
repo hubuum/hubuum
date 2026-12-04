@@ -9,6 +9,38 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Archive erasure review reports how many other catalogued versions still use
+  the selected version's current or displaced segments. Changing those versions
+  invalidates the review even when the count stays the same. Mixed-segment
+  handoff can resume across multiple bounded catalog publications. Operators
+  can confirm the complete version selection with `--expect-archive-rewrite`.
+  A stale review stops rewrite planning before it reads archive data.
+  Operators can verify the selected and surviving frames in every recorded
+  segment within a read budget using `--verify-archive-segments`.
+  An offline administrator can use `--withdraw-archive-catalog` to remove the
+  reviewed descriptors after the independent checkpoint covers the exact
+  archive decision. For a whole segment on its original registered filesystem,
+  `--retire-archive-segment` removes up to 16 blocks per invocation and records
+  the original issuer's verified removal receipt. The authorized erasure
+  receipt retains the archive review fingerprint and original descriptor count.
+  Segments awaiting a survivor handoff or publication-owner evidence report
+  as blocked. Offline retries reclaim expired source inputs for the selected
+  copy in bounded batches before retiring its bytes. Other managed copies
+  retain their own outstanding obligations.
+  **Breaking for storage adapters and downgrade:** implement
+  `DeletionControlStorage::prepare_archive_erasure`,
+  `DeletionControlStorage::withdraw_archive_catalogs` and
+  `DeletionControlStorage::authorize_archive_segment_retirement`. Upgrade the server
+  and migrator before the first archive withdrawal. The migrator reports an
+  offline upgrade while the archive-reader migration is pending. Stop API
+  servers, workers and recovery tools before applying it. Retained format 4
+  decisions require the upgraded reader and prevent downgrade.
+
+- The filesystem artifact adapter supports resumable retirement of an exact
+  published object. **Breaking for mixed-version filesystem roots.** Upgrade
+  every process sharing the root before enabling retirement. Its format-3
+  tombstones preserve the original publication identity across restarts.
+
 - Administrators can review collection movement to a registered filesystem
   archive separately from final expiry. Inspection and policy previews report
   the exact matching versions, their closure times and policy revisions, and
@@ -774,6 +806,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [0.7 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-06-to-07).
 
 ### Fixed
+
+- Archive erasure review reports readers of other versions that still need a
+  shared segment, including after relocation. The review fingerprint changes
+  when one of those readers releases or moves its pin. **Breaking for storage
+  SDK adapters.** Include physical reader pins with `with_segment_readers`
+  when building erasure inventories. Apply the archive segment reader index
+  migration when upgrading PostgreSQL.
 
 - Archive erasure reviews now count query inputs that retain the selected
   version's data or authorization, including hot-only and expired inputs.

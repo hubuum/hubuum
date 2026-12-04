@@ -1,4 +1,4 @@
-use hubuum_storage_core::StorageRecordIdentity;
+use hubuum_storage_core::{ArchiveRewriteFingerprint, StorageRecordIdentity};
 use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -45,6 +45,13 @@ pub(crate) struct ErasureReceipt {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(pattern = "^[A-Za-z0-9_-]{43}$", min_length = 43, max_length = 43)]
     pub(crate) reviewed_archive_inventory: Option<String>,
+    /// Original review of all exact versions in an archive withdrawal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, pattern = "^[A-Za-z0-9_-]{43}$", min_length = 43, max_length = 43)]
+    pub(crate) archive_rewrite_fingerprint: Option<ArchiveRewriteFingerprint>,
+    /// Number of descriptors withdrawn by the original catalog transaction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) archive_descriptors_withdrawn: Option<usize>,
     /// Whole-application quarantine as observed at lookup time.
     pub(crate) application_access_restricted: bool,
     pub(crate) recovery_protection: RecoveryProtection,

@@ -4,8 +4,9 @@ use std::sync::Arc;
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
 
 use crate::{
-    ApplicationFence, HISTORY_ARCHIVE_MAX_CAPTURES, HistoryArchiveCopyHistory,
-    HistoryArchiveRetrievalInventory, HistoryExpiryManifest, StorageError, StorageRecordIdentity,
+    ApplicationFence, ArchiveRewriteFingerprint, HISTORY_ARCHIVE_MAX_CAPTURES,
+    HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory, HistoryExpiryManifest,
+    StorageError, StorageRecordIdentity,
 };
 
 /// Immutable exact versions shared by the storage observation and every segment in a rewrite.
@@ -56,6 +57,7 @@ impl HistoryArchiveRewriteTargets {
             pending: targets.into_iter(),
             frames_left: HistoryExpiryManifest::MAX_MEMBERS,
             captures_left: HISTORY_ARCHIVE_MAX_CAPTURES,
+            readers_left: HISTORY_ARCHIVE_MAX_CAPTURES,
             retrievals_left: HistoryArchiveRetrievalInventory::MAX_ATTEMPTS,
             inventory: HistoryArchiveRewriteInventory {
                 targets: self.clone(),
@@ -71,6 +73,7 @@ pub struct HistoryArchiveInventoryScan {
     pending: std::vec::IntoIter<StorageRecordIdentity>,
     frames_left: usize,
     captures_left: usize,
+    readers_left: usize,
     retrievals_left: usize,
     inventory: HistoryArchiveRewriteInventory,
 }
@@ -102,6 +105,14 @@ impl HistoryArchiveInventoryScan {
                     "Too many retained source captures across selected history versions",
                 )
             })?;
+        let readers_left = self
+            .readers_left
+            .checked_sub(observation.retained_segment_readers())
+            .ok_or_else(|| {
+                StorageError::input_too_large(
+                    "Too many reader pins across selected archive segments",
+                )
+            })?;
         self.retrievals_left = self
             .retrievals_left
             .checked_sub(observation.retrieval_attempts().len())
@@ -110,6 +121,7 @@ impl HistoryArchiveInventoryScan {
                     "Too many provider retrievals across selected history versions",
                 )
             })?;
+        self.readers_left = readers_left;
         self.frames_left = frames_left;
         self.captures_left = captures_left;
         self.pending.next();
@@ -135,6 +147,10 @@ pub struct HistoryArchiveRewriteInventory {
 }
 
 impl HistoryArchiveRewriteInventory {
+    pub fn fingerprint(&self) -> ArchiveRewriteFingerprint {
+        ArchiveRewriteFingerprint::from_observations(&self.observations)
+    }
+
     /// Return the complete review, including the claims blocking a rewrite.
     pub fn into_review(
         self,
@@ -282,6 +298,50 @@ mod tests {
             assert_eq!(
                 entries[0].retrieval_attempts(),
                 entries[1].retrieval_attempts()
+            );
+        } else {
+            assert_eq!(second.unwrap_err().kind(), StorageErrorKind::InputTooLarge);
+            assert!(scan.finish().is_err());
+        }
+    }
+
+    #[rstest::rstest]
+    #[case::at_limit(512, true)]
+    #[case::over_limit(513, false)]
+    fn batch_charges_each_versions_readers_of_the_shared_segment(
+        #[case] readers: usize,
+        #[case] fits: bool,
+    ) {
+        let targets = HistoryArchiveRewriteTargets::try_new([target(), target()]).unwrap();
+        let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+        let source = ArtifactReference::from_catalog(
+            ArtifactIdentity::new(DestinationId::generate()),
+            [9; 32],
+        );
+        let ids: Vec<_> = (0..readers).map(|_| Uuid::new_v4()).collect();
+        let observe = |member: StorageRecordIdentity| {
+            HistoryArchiveCopyHistory::from_locations(
+                member,
+                fence,
+                &HistoryArchiveCatalog::empty(member.resource()),
+                [source.clone()],
+            )
+            .unwrap()
+            .with_segment_readers(ids.iter().map(|id| (*id, source.identity().clone())))
+            .unwrap()
+        };
+        let mut scan = targets.begin_inventory(fence);
+        scan.record(observe(scan.next_target().unwrap())).unwrap();
+        let second = scan.record(observe(scan.next_target().unwrap()));
+        if fits {
+            second.unwrap();
+            assert_eq!(
+                scan.finish()
+                    .unwrap()
+                    .into_review(&targets, fence)
+                    .unwrap()
+                    .len(),
+                2
             );
         } else {
             assert_eq!(second.unwrap_err().kind(), StorageErrorKind::InputTooLarge);
