@@ -28,6 +28,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `--retire-archive-segment` removes up to 16 blocks per invocation and records
   the original issuer's verified removal receipt. The authorized erasure
   receipt retains the archive review fingerprint and original descriptor count.
+  It also lists the exact resource and version pairs reviewed and the
+  outstanding retirement prerequisites for individual copy obligations.
+  Operators can preview closed versions in one collection archive catalog
+  with `--archive-catalog-window RESOURCE_UUID/FROM/UNTIL` and confirm the
+  returned exact selection for withdrawal.
+  Unscoped administrators can preview the same window over HTTP and bind the
+  operator review to its original selection fingerprint.
   New mixed-segment decisions on a registered filesystem reserve one owned
   replacement in the independent checkpoint. Retries publish and verify the
   same surviving frames, move bounded batches of current catalog descriptors,
@@ -44,6 +51,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   copy in bounded batches before retiring its bytes. Other managed copies
   retain their own outstanding obligations.
   **Breaking for storage adapters and downgrade:** implement
+  `HistoryArchiveStorage::review_history_archive_catalog_window`,
   `DeletionControlStorage::prepare_archive_erasure`,
   `DeletionControlStorage::withdraw_archive_catalogs`,
   `DeletionControlStorage::observe_archive_survivors`,

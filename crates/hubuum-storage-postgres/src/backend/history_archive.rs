@@ -16,6 +16,7 @@ use diesel_async::RunQueryDsl;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskId, TaskIdentity};
 use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::history_archive_encoded_size;
+use hubuum_storage_core::{HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview};
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveRetiredPrimary,
     HistoryArchiveRetiredSource, HistoryArchiveSettledPublication, HistoryArchiveSubmissionKey,
@@ -871,6 +872,30 @@ impl HistoryArchiveStorage for PostgresStorage {
         }
         outcome
     }
+    async fn review_history_archive_catalog_window(
+        &self,
+        window: HistoryArchiveCatalogWindow,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveCatalogWindowReview, StorageError> {
+        self.runtime()
+            .with_control_snapshot(async |connection| {
+                if super::deletion_control::read_application_on(connection)
+                    .await?
+                    .fence()
+                    != fence
+                {
+                    return Err(PostgresStorageError::conflict(
+                        "Application changed during archive catalog review",
+                    ));
+                }
+                let catalog =
+                    catalog::read_protected_catalog(connection, window.resource(), false).await?;
+                Ok(window.review(&catalog, fence)?)
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn history_archive_rewrite_inventory(
         &self,
         targets: &HistoryArchiveRewriteTargets,

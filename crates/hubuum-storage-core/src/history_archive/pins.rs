@@ -40,6 +40,10 @@ impl TryFrom<String> for ArchiveInventoryFingerprint {
 }
 
 impl ArchiveInventoryFingerprint {
+    pub(super) fn from_digest(bytes: [u8; 32]) -> Self {
+        Self(URL_SAFE_NO_PAD.encode(bytes))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

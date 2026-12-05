@@ -34,6 +34,12 @@ API request rejection reasons keep their existing priority.
 **Breaking archive rewrite inventory change in SDK 0.20.** Implement
 `HistoryArchiveStorage::history_archive_rewrite_inventory` for operator reads.
 Hold one native snapshot from the first target through the last.
+Implement `review_history_archive_catalog_window` under the supplied application
+fence. Read the current catalog for one logical resource and call
+`HistoryArchiveCatalogWindow::review` with the same fence. That operation
+checks the half-open validity intervals and rejects more than 1,000 matches.
+A missing catalog has generation zero and an empty membership. Return the
+original catalog generation when its last descriptor has been withdrawn.
 Read retained provider retrievals in the same snapshot for single-version and
 batch reviews. Build `HistoryArchiveRetrievalInventory` from the immutable
 source identities and attempt UUIDs, and apply it to each version's recorded

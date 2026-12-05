@@ -1563,7 +1563,11 @@ pub use pins::{
     ArchiveInventoryFingerprint, ArchiveRewriteFingerprint, HistoryArchiveCopyCatalog,
     HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory, HistoryArchiveSourceRetirement,
 };
+mod catalog_window;
 mod rewrite_inventory;
+pub use catalog_window::{
+    ArchiveCatalogWindowFingerprint, HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview,
+};
 pub use rewrite_inventory::{
     HistoryArchiveInventoryScan, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
 };
@@ -1676,6 +1680,14 @@ pub trait HistoryArchiveStorage: Send + Sync {
         target: StorageRecordIdentity,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveCopyHistory, StorageError>;
+
+    /// Enumerate exact closed versions intersecting a half-open interval in one
+    /// resource's current archive catalog, in a fenced operator snapshot.
+    async fn review_history_archive_catalog_window(
+        &self,
+        window: HistoryArchiveCatalogWindow,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveCatalogWindowReview, StorageError>;
     /// Observe every requested version and its pending claims in one operator snapshot.
     /// Release the snapshot before artifact I/O. Rewrite admission requires settled observations.
     async fn history_archive_rewrite_inventory(

@@ -90,6 +90,7 @@ async fn unscoped_service_administrator_can_discover_only_receipt_access() {
         .unwrap();
     let body = lookup(&backend, &raw).await;
     assert_eq!(body["erasure_receipt"], "unconfigured");
+    assert_eq!(body["archive_catalog_preview"], "unsupported");
     assert!(body.get("history_management").is_none());
 }
 

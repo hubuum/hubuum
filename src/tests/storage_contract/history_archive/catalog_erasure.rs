@@ -31,6 +31,19 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
         let mut ctx = TestContext::start(runtime.clone()).await;
         let rows = [ctx.closed().await, ctx.closed().await];
         let (original, initial_generation) = publish_shared_segment(&ctx, &rows).await;
+        let selected = rows[0].identity();
+        let window = HistoryArchiveCatalogWindow::new(
+            selected.resource(),
+            rows[0].valid_from(),
+            rows[0].valid_to().unwrap(),
+        )
+        .unwrap();
+        let public_preview = preview_catalog_over_http(&ctx, window).await;
+        let expected = public_preview["selection_fingerprint"]
+            .as_str()
+            .unwrap()
+            .parse::<ArchiveCatalogWindowFingerprint>()
+            .unwrap();
         ctx.settle_direct_work().await;
         ctx.storage
             .unregister_runtime(ctx.registration.take().unwrap())
@@ -44,16 +57,27 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
                 .await;
         let (owned, filesystem, provider, unrelated) =
             super::claim_crash::publish_owned_erasure_source(&repository, runtime).await;
-        let selected = rows[0].identity();
         let before = status(
             &operator,
             &repository.directory,
             &repository.key,
-            Some(ArchiveCopyReview::Single(selected)),
+            Some(ArchiveCopyReview::CatalogWindow {
+                window,
+                expected: Some(expected.clone()),
+            }),
         )
         .await
         .unwrap();
         let value = serde_json::to_value(before).unwrap();
+        assert_eq!(value["archive_catalog_window"], public_preview);
+        assert_eq!(
+            value["archive_catalog_window"]["targets"],
+            serde_json::json!([selected])
+        );
+        assert_eq!(
+            value["archive_catalog_window"]["catalog_generation"],
+            initial_generation.value()
+        );
         let review: ArchiveRewriteFingerprint =
             serde_json::from_value(value["archive_rewrite_fingerprint"].clone()).unwrap();
         let intent = uuid::Uuid::new_v4();
@@ -108,6 +132,36 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
         assert!(inventory.current_location().is_none());
         assert_eq!(inventory.locations(), std::slice::from_ref(&original));
         assert_ne!(inventory.catalog_generation(), initial_generation);
+        assert!(matches!(
+            status(
+                &operator,
+                &repository.directory,
+                &repository.key,
+                Some(ArchiveCopyReview::CatalogWindow {
+                    window,
+                    expected: Some(expected)
+                })
+            )
+            .await,
+            Err(crate::errors::ApiError::Conflict(_))
+        ));
+        let now_empty = status(
+            &operator,
+            &repository.directory,
+            &repository.key,
+            Some(ArchiveCopyReview::CatalogWindow {
+                window,
+                expected: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let now_empty = serde_json::to_value(now_empty).unwrap();
+        assert_eq!(
+            now_empty["archive_catalog_window"]["targets"],
+            serde_json::json!([])
+        );
+        assert!(now_empty.get("archive_rewrite_fingerprint").is_none());
         let survivor = operator
             .history_archive_copy_history(rows[1].identity(), fence)
             .await
@@ -173,6 +227,8 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
         expected["receipt_uuid"] = intent.to_string().into();
         expected["generation"] = recorded["generation"].as_i64().unwrap().to_string().into();
         expected["archive_rewrite_fingerprint"] = value["archive_rewrite_fingerprint"].clone();
+        expected["archive_selection"]["targets"][0] = serde_json::to_value(selected).unwrap();
+        expected["archive_selection"]["retirement_blockers"][0]["copy"] = copy.to_string().into();
         assert_eq!(receipt, expected);
         assert_whole_source_retirement(&operator, &repository, owned, filesystem, provider).await;
         mixed.verify_after_restart(&operator, &repository).await;
@@ -186,6 +242,34 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
             1
         );
     }
+}
+
+async fn preview_catalog_over_http(
+    ctx: &TestContext,
+    window: HistoryArchiveCatalogWindow,
+) -> serde_json::Value {
+    let policy = Arc::new(MockTreetopBackend::new());
+    let admin_context = AppContext::new(storage_handle(&ctx.context), policy.clone());
+    let (origin, server) = super::http::listen(admin_context);
+    let handle = server.handle();
+    let server = actix_web::rt::spawn(server);
+    let api = super::http::Api::new(origin);
+    let preview = || api.preview_archive_catalog(&ctx.user.raw_token, &window);
+    let denied = preview().await;
+    assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
+    let _ = denied.bytes().await.unwrap();
+    policy.add_admin_rule(ctx.fixture.owned_group.as_ref().unwrap().id().id());
+    let response = preview().await.error_for_status().unwrap();
+    assert!(
+        response.headers()["Cache-Control"]
+            .to_str()
+            .unwrap()
+            .contains("no-store")
+    );
+    let value = response.json().await.unwrap();
+    handle.stop(true).await;
+    server.await.unwrap().unwrap();
+    value
 }
 
 async fn assert_whole_source_retirement(

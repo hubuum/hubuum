@@ -506,6 +506,40 @@ Receipt lookups use the shared audit-read admission limits while verifying
 control evidence. A saturated limit returns 429. Use the offline command
 while the application is quarantined.
 
+An unscoped runtime administrator can preview a collection archive catalog
+over HTTP when `GET /api/v1/config/lifecycle` reports
+`archive_catalog_preview` as available. Post a resource UUID and two
+timestamps to `/api/v1/admin/history-lifecycle/archive-catalog-preview`:
+
+```json
+{"resource":"59a119c2-9090-492f-9631-39ee26c8047f","from":"2026-12-01T00:00:00Z","until":"2026-12-02T00:00:00Z"}
+```
+
+The response contains the exact logical targets and a `selection_fingerprint`
+for this application image, deletion revision, catalog generation and window.
+Pass it to `--expect-archive-catalog-window` on the operator review below.
+A stale preview fails before physical inventory review. The HTTP preview reads
+catalog metadata and creates no deletion intent.
+The fingerprint remains valid while the application image, deletion revision,
+catalog generation and exact selection match. Before withdrawal, the operator
+must obtain the physical rewrite fingerprint and the server rechecks the
+current inventory and retention protections.
+
+To select closed versions from one current collection archive catalog, run
+`--control-status` with `--archive-catalog-window RESOURCE_UUID/FROM/UNTIL`.
+Both timestamps use RFC 3339. A version qualifies when its validity interval
+overlaps the requested half-open window. The report returns the catalog
+generation, exact resource/version pairs, and their copy inventories. An
+empty window has no rewrite fingerprint. Narrow a window containing more
+than 1,000 versions. A concurrent catalog change during inventory review
+requires a fresh preview.
+
+To act on a preview, pass each returned pair as an `--archive-copy-target`
+and confirm the returned `archive_rewrite_fingerprint` using the withdrawal
+command below. Apply uses the exact reviewed membership. Versions present
+only in displaced copies, primary history or backups fall outside this
+catalog selector. Review known displaced versions by exact identity.
+
 To review the recorded archive copies of one version, add
 `--archive-copy-target RESOURCE_UUID/VERSION_UUID` to the same command. This
 requires authenticated recovery evidence and the privileged database role. The
@@ -708,8 +742,13 @@ until the catalog and reader checks authorize its retirement.
 A protected replacement with an unverified original source owner, or a whole
 segment without an authenticated creation intent, reports `publication_owner_unverified`. The authorized
 erasure receipt carries the original `archive_rewrite_fingerprint` and,
-after withdrawal, `archive_descriptors_withdrawn`. These fields let an
-operator match the review and catalog result after a restart. The receipt
+after withdrawal, `archive_descriptors_withdrawn`. Its `archive_selection.targets`
+lists the exact resource and version pairs confirmed in that review, in canonical
+order, including versions whose descriptors have since disappeared.
+`archive_selection.retirement_blockers` pairs each outstanding retirement
+prerequisite with the stable copy UUID used by `--retire-archive-segment`.
+An empty list allows pending cleanup, so use `confirmed_managed_scope_completion`
+to check completion. The receipt
 reports physical removal separately in `recorded_removed_copies`. See the
 [shared archive erasure receipt](https://github.com/hubuum/hubuum/blob/project/workload-lifecycle/tests/fixtures/lifecycle/archive_erasure_receipt.json).
 This command accounts for the selected filesystem copy. The deployment stays

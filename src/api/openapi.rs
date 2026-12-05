@@ -123,6 +123,7 @@ use utoipa::{Modify, OpenApi};
         history_lifecycle::release_hold,
         history_lifecycle::operation,
         lifecycle_receipts::get_receipt,
+        history_lifecycle::archive_catalog_preview,
         runtime_config::get_running_config,
         runtime_config::get_task_capacity,
         runtime_config::set_task_capacity,

@@ -353,10 +353,12 @@ mod tests {
         assert_eq!(operation(&Method::GET, path), Some(class));
     }
 
-    #[test]
-    fn archive_submission_uses_the_history_budget() {
+    #[rstest]
+    #[case("/api/v1/archive-queries")]
+    #[case("/api/v1/admin/history-lifecycle/archive-catalog-preview")]
+    fn archive_request_uses_the_history_budget(#[case] path: &str) {
         assert_eq!(
-            operation(&Method::POST, "/api/v1/archive-queries"),
+            operation(&Method::POST, path),
             Some(ApiRequestClass::History)
         );
     }

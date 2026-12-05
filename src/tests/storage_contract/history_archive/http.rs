@@ -60,6 +60,23 @@ pub(super) struct Api {
 }
 
 impl Api {
+    pub(super) async fn preview_archive_catalog(
+        &self,
+        bearer: &str,
+        window: &hubuum_storage_core::HistoryArchiveCatalogWindow,
+    ) -> reqwest::Response {
+        self.client
+            .post(format!(
+                "{}/api/v1/admin/history-lifecycle/archive-catalog-preview",
+                self.origin
+            ))
+            .bearer_auth(bearer)
+            .json(window)
+            .send()
+            .await
+            .unwrap()
+    }
+
     pub(super) fn new(origin: String) -> Self {
         Self {
             client: Client::builder()
