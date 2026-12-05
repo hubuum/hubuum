@@ -216,9 +216,14 @@ reference. A sealed copy returns unavailable coverage even if another store
 holds the same bytes. References to other destination IDs continue to use the
 primary artifact store. An erasure plan reads each current and displaced copy
 from the store selected by that exact reference. A failure to verify any
-observed copy prevents admission of the rewrite batch. The current service
-still requires the captured primary
-history row for verification.
+observed copy prevents admission of the rewrite batch.
+
+After the lifecycle worker retires a closed collection version, submit the
+same exact-version or as-of query to read it from the warm segment. The
+retirement record supplies the original authorization facts and content
+commitment. The worker checks the archived row against that commitment.
+The caller needs permission for both the current collection and the historical
+version. See [warm source retirement](history_retention.md) for the handoff.
 
 ## Catalog and captured inputs
 
@@ -248,8 +253,9 @@ collection ID and name under `hot.verified_primary_v1`. Subsequent permission,
 owner, expiry and read-budget checks reload that small pin. Execution hashes the
 payload from the selected segment before normalizing it, checks the frame's
 identity, interval and dependencies, and reconstructs the original collection.
-An absent or changed primary cannot produce a verified pin. A hot-only query
-retains its original full-row snapshot.
+If the hot row has been retired, admission checks the protected retirement
+record against the published descriptor. Complete coverage requires matching
+evidence. A hot-only query retains its original full-row snapshot.
 
 When a new collection descriptor covers a description of at least 1 MiB, it
 also records `primary_commitment_v1`. This commits to the SHA-256 digest of
@@ -309,8 +315,9 @@ empty result, and an older archived version is never a fallback.
 
 ## Coverage and lifetime
 
-Execution consumes its query handle; access consumes the opaque result. Neither
-handle is cloneable or deserializable, and durable task resumption is not active.
+In-process execution consumes its query handle, and access consumes the opaque
+result. A replacement task worker resumes through the durable capture and its
+original source pin.
 The result is opaque until fresh principal, original-fence and configured
 permission checks succeed. Its authorized projection includes the immutable capture
 ID and captured selection,
@@ -332,8 +339,8 @@ intervals are unavailable. Deleted collections are outside this first service.
 The caller supplies a positive deadline at most 48 hours after capture. Reads and
 catalog changes never renew it. PostgreSQL observes expiry using its own clock.
 Expired capture staging is reaped in bounded admission work; a reaped or unknown
-handle fails access with the existing gone/unavailable operation error. This is
-not the later durable task-discovery or post-ready availability-window contract.
+handle fails access with the existing gone/unavailable operation error.
+Published task output has its own availability window starting at readiness.
 A rejected task submission releases up to 16 expired, unclaimed captures and
 leaves its idempotency key available. A retry can reclaim the next batch. Each
 removed capture releases its own staging and consumer slots. Shared physical

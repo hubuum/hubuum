@@ -5,6 +5,7 @@ use hubuum_storage_core::{StorageTaskWaitRequest, TaskExecutionStorage};
 
 use super::*;
 use crate::models::{PrincipalID, TaskStatus};
+use crate::services::authentication::ExecutionPrincipal;
 use crate::services::tasks::ClaimedTask;
 use crate::storage::SpawnObservationContext;
 
@@ -42,9 +43,9 @@ pub(crate) async fn poll_provider(context: &AppContext) -> Result<bool, ApiError
     .map_err(|_| ApiError::ServiceUnavailable("Archive provider observation did not join".into()))?
 }
 
-pub(crate) async fn execute_task<S: AuthzSubject + ?Sized>(
+pub(crate) async fn execute_task(
     context: &AppContext,
-    subject: &S,
+    submitted_by: PrincipalID,
     scopes: Option<&TokenScope>,
     task: &ClaimedTask,
 ) -> Result<TaskStatus, ApiError> {
@@ -54,7 +55,6 @@ pub(crate) async fn execute_task<S: AuthzSubject + ?Sized>(
             .validate_archive_retrieval(stable)
             .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     }
-    let subject = subject.validated_principal_id()?;
     let storage = storage_handle(context);
     let retention = crate::config::get_config()?
         .artifacts
@@ -66,24 +66,24 @@ pub(crate) async fn execute_task<S: AuthzSubject + ?Sized>(
         let permit = owner.permit().clone();
         let observed = observe(
             context.clone(),
-            subject,
+            submitted_by,
             scopes.cloned(),
             stable,
             permit.clone(),
         )
         .await?;
-        if let Ok(snapshot) = &observed
+        if let Ok((subject, snapshot)) = &observed
             && let Some(until) = snapshot.preparation_until()
         {
             let read = HistoryArchiveQuery::prepare_retrieved(
-                context, &subject, scopes, owner, snapshot, until,
+                context, subject, scopes, owner, snapshot, until,
             )
             .await?;
             let staged = read
-                .stage_task_result(context, &subject, scopes, task)
+                .stage_task_result(context, subject, scopes, task)
                 .await?;
             return staged
-                .publish(context, &subject, scopes, task, retention)
+                .publish(context, subject, scopes, task, retention)
                 .await;
         }
 
@@ -92,7 +92,7 @@ pub(crate) async fn execute_task<S: AuthzSubject + ?Sized>(
         let joined = ArchiveReadTaskJoined(permit.producer().clone()).confirm(&owner);
         let driver = async {
             let outcome = match observed {
-                Ok(snapshot) if snapshot.state() == HistoryArchiveRetrievalState::Waiting => {
+                Ok((_, snapshot)) if snapshot.state() == HistoryArchiveRetrievalState::Waiting => {
                     let request = StorageTaskWaitRequest::archive_retrieval(
                         task.lease().clone(),
                         stable,
@@ -113,7 +113,7 @@ pub(crate) async fn execute_task<S: AuthzSubject + ?Sized>(
                         Err(error) => Err(error.into()),
                     }
                 }
-                Ok(snapshot) => Err(observation_error(snapshot.state())),
+                Ok((_, snapshot)) => Err(observation_error(snapshot.state())),
                 Err(error) => Err(error),
             };
             Ok(outcome)
@@ -141,21 +141,29 @@ pub(crate) async fn execute_task<S: AuthzSubject + ?Sized>(
 /// a permission backend or storage driver still has an outstanding operation.
 async fn observe(
     context: AppContext,
-    subject: PrincipalID,
+    submitted_by: PrincipalID,
     scopes: Option<TokenScope>,
     stable: TaskIdentity,
     permit: HistoryArchiveExecutionPermit,
-) -> Result<Result<HistoryArchiveRetrievalSnapshot, ApiError>, ApiError> {
+) -> Result<Result<(ExecutionPrincipal, HistoryArchiveRetrievalSnapshot), ApiError>, ApiError> {
     let work = async move {
-        HistoryArchiveQuery::authorized_retrieval(
-            &context,
-            &subject,
-            scopes.as_ref(),
-            Uuid::from_bytes(*stable.as_bytes()),
-            &permit,
-            HistoryArchiveRetrievalAccess::Inspect,
-        )
-        .await
+        let storage = storage_handle(&context);
+        let scope = permit.reenter_scope(&storage.current_execution_scope())?;
+        storage
+            .run_in_scope_send(scope, async {
+                let subject = ExecutionPrincipal::resolve(&context, submitted_by.id()).await?;
+                let snapshot = HistoryArchiveQuery::authorized_retrieval(
+                    &context,
+                    &subject,
+                    scopes.as_ref(),
+                    Uuid::from_bytes(*stable.as_bytes()),
+                    &permit,
+                    HistoryArchiveRetrievalAccess::Inspect,
+                )
+                .await?;
+                Ok((subject, snapshot))
+            })
+            .await
     }
     .in_current_span()
     .with_current_subscriber();

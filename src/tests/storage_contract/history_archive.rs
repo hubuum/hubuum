@@ -2469,6 +2469,9 @@ mod allocation;
 #[cfg(all(unix, feature = "integration-test-support"))]
 mod claim_crash;
 
+#[cfg(all(unix, feature = "integration-test-support"))]
+mod http;
+
 #[cfg(feature = "integration-test-support")]
 mod retrieval;
 #[cfg(feature = "integration-test-support")]

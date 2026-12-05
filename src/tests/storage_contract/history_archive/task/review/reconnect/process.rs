@@ -1,12 +1,10 @@
 //! Start each runtime against the same isolated PostgreSQL and simulated provider.
 //! The only provider state carried between processes is the set of dispatched blocks.
 use super::*;
-use crate::middlewares::{actor_context, history_publication, reject_during_maintenance};
 use crate::permissions::LocalPermissionBackend;
 use crate::test_support::{archive_test_runtime_database_url, postgres_test_pool};
 use crate::tests::storage_contract::history_archive::filesystem::ArchiveRoot;
-use actix_web::{App, HttpServer, middleware::from_fn, web};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{fs, io::Read, path::Path, process::Stdio};
 use tokio::{
     process::{Child, Command},
@@ -126,21 +124,7 @@ impl ArchiveProcesses {
 }
 
 async fn serve(context: AppContext, root: &Path) {
-    let server = HttpServer::new(move || {
-        App::new()
-            .app_data(web::Data::new(context.clone()))
-            .wrap(from_fn(actor_context))
-            .wrap(from_fn(history_publication::transmit))
-            .wrap(from_fn(reject_during_maintenance))
-            .configure(crate::api::config)
-    })
-    .on_connect(history_publication::on_connect)
-    .disable_signals()
-    .workers(1)
-    .bind(("127.0.0.1", 0))
-    .unwrap();
-    let origin = format!("http://{}", server.addrs()[0]);
-    let server = server.run();
+    let (origin, server) = http::listen(context);
     let handle = server.handle();
     let server = actix_web::rt::spawn(server);
     fs::write(root.join("listener.tmp"), origin).unwrap();
@@ -163,7 +147,9 @@ async fn archive_runtime() {
     LazyLock::force(&ARCHIVE_METRICS);
     let storage =
         StorageHandle::postgres(postgres_test_pool(&archive_test_runtime_database_url(), 8));
-    let runtime = storage.register_runtime().await.unwrap();
+    // Each process must acquire and settle its own publication owners, including
+    // the worker that resumes the original wait after the submitting API exits.
+    let runtime = storage.register_history_runtime(None).await.unwrap();
     let bound = storage.clone().with_runtime_owner(runtime.owner());
     let permissions = Arc::new(LocalPermissionBackend::new(bound.clone(), "admin".into()));
     let mut context = AppContext::new(bound.clone(), permissions);

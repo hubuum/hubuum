@@ -24,7 +24,7 @@ use crate::config::{
 };
 use crate::errors::ApiError;
 use crate::lifecycle::{ShutdownSignal, spawn_background_worker};
-use crate::models::{NewTaskEventRecord, TaskKind, TaskStatus};
+use crate::models::{NewTaskEventRecord, PrincipalID, TaskKind, TaskStatus};
 use crate::observability::{metrics, tracing as telemetry};
 use crate::permissions::AppContext;
 #[cfg(test)]
@@ -1038,8 +1038,6 @@ async fn dispatch_claimed_task(
             "Submitting principal is no longer available for this task".to_string(),
         )
     })?;
-    let principal = ExecutionPrincipal::resolve(context, submitted_by).await?;
-
     // Reconstruct the submitting token's scope boundary from the snapshot,
     // failing closed on any unknown permission or resource entry. Import,
     // export, and remote-call workers enforce the persisted boundary.
@@ -1057,17 +1055,22 @@ async fn dispatch_claimed_task(
         task_id = task.id,
         task_kind = task.kind.as_str(),
         status = task.status.as_str(),
-        submitted_by = principal.id(),
+        submitted_by,
         scoped = task.submitted_token_scoped
     );
 
+    if task_kind == TaskKind::ArchiveQuery {
+        return Box::pin(crate::services::archive::execute_task(
+            context,
+            PrincipalID::new(submitted_by)?,
+            scopes,
+            task,
+        ))
+        .await;
+    }
+
+    let principal = ExecutionPrincipal::resolve(context, submitted_by).await?;
     match task_kind {
-        TaskKind::ArchiveQuery => {
-            Box::pin(crate::services::archive::execute_task(
-                context, &principal, scopes, task,
-            ))
-            .await
-        }
         TaskKind::SchemaProfiling => {
             crate::services::schema_profiling::execute(context, task, &principal, scopes).await
         }
@@ -1079,8 +1082,11 @@ async fn dispatch_claimed_task(
             execute_backup_task(context, task, &principal, backup_settings, publication).await
         }
         TaskKind::RemoteCall => execute_remote_call_task(context, task, &principal, scopes).await,
-        TaskKind::Reindex | TaskKind::SchemaValidation | TaskKind::HistoryExpiry => {
-            unreachable!("reindex tasks are dispatched before principal loading")
+        TaskKind::Reindex
+        | TaskKind::SchemaValidation
+        | TaskKind::HistoryExpiry
+        | TaskKind::ArchiveQuery => {
+            unreachable!("task kind dispatched separately")
         }
     }
 }

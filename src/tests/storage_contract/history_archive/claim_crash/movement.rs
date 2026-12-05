@@ -1,4 +1,5 @@
 //! Exercise normal lifecycle claim and publication under a protected runtime.
+use super::super::{http, task::process_archive_request};
 use super::*;
 
 #[rstest::rstest]
@@ -123,26 +124,8 @@ async fn submit_over_http(
     expected_statuses: [u16; 2],
     observations: &Observations,
 ) -> crate::models::TaskResponse {
-    use crate::middlewares::{actor_context, history_publication, reject_during_maintenance};
-    use actix_web::{App, HttpServer, middleware::from_fn, web};
-    let server = HttpServer::new(move || {
-        App::new()
-            .app_data(web::Data::new(context.clone()))
-            .wrap(from_fn(actor_context))
-            .wrap(from_fn(history_publication::transmit))
-            .wrap(from_fn(reject_during_maintenance))
-            .configure(crate::api::config)
-    })
-    .on_connect(history_publication::on_connect)
-    .disable_signals()
-    .workers(1)
-    .bind(("127.0.0.1", 0))
-    .unwrap();
-    let url = format!(
-        "http://{}/api/v1/admin/history-lifecycle/archive-runs",
-        server.addrs()[0]
-    );
-    let server = server.run();
+    let (origin, server) = http::listen(context);
+    let url = format!("{origin}/api/v1/admin/history-lifecycle/archive-runs");
     let handle = server.handle();
     let server = actix_web::rt::spawn(server);
     let client = reqwest::Client::builder()
@@ -523,12 +506,111 @@ async fn assert_worker_publishes(
             );
             super::retired_source::assert_archived_row(&context, &user, request, row).await;
         }
+        source
+            .storage
+            .run_in_scope(
+                later.permit().execution_scope().clone(),
+                http::enable_password(&source.storage, user.name()),
+            )
+            .await;
         settle_reader(&source.storage, later).await;
+        let group = source.fixture.owned_group.as_ref().unwrap().id().id();
+        let reader = Arc::new(MockTreetopBackend::new());
+        reader.add_task_read_rule(group, None);
+        reader.add_rule(MockAllowRule {
+            group_id: group,
+            action: crate::models::Permissions::ReadCollection,
+            resource_kind: ResourceKind::Collection,
+            resource_id: None,
+            attrs: ResourceFields {
+                collection_id: Some(row.collection().id().id()),
+                name: Some(row.collection().name().to_owned()),
+                ..Default::default()
+            },
+        });
+        let reader_context = AppContext::new(source.storage.clone(), reader)
+            .with_history_archive_filesystem(Some(&config))
+            .await
+            .unwrap();
+        // The native crash fixture also owns the lifecycle worker future.
+        // Keep its subsequent HTTP and archive-worker round trip on the heap.
+        Box::pin(assert_retired_query_downloads(
+            &runtime,
+            &reader_context,
+            user.name(),
+            row,
+        ))
+        .await;
     }
     if !scheduled_first {
         assert_scheduled_backlog(&source, &context, policy_record, &runtime).await;
     }
     source.lifetime.release();
+}
+
+/// Submit after the lifecycle worker removed the primary row. The submitting
+/// session ends before the standard worker claims the query.
+async fn assert_retired_query_downloads(
+    observer: &StorageHandle,
+    context: &AppContext,
+    name: &str,
+    row: &HistoryArchiveRow,
+) {
+    let (origin, server) = http::listen(context.clone());
+    let api = http::Api::new(origin);
+    let handle = server.handle();
+    let server = actix_web::rt::spawn(server);
+    for point in [
+        HistoryArchivePoint::Exact {
+            version: row.identity().version(),
+        },
+        HistoryArchivePoint::AsOf {
+            at: row.valid_from(),
+        },
+    ] {
+        let query = HistoryArchiveTaskQuery::new(row.collection().id(), point.clone());
+        let (session, reference) = api.submit_and_logout(name, &query).await;
+        let before = observer
+            .get_task_access(reference.id)
+            .await
+            .unwrap()
+            .into_parts()
+            .0;
+        let after = process_archive_request(observer, context, &before).await;
+        assert_eq!(
+            after.status(),
+            StorageTaskStatus::Succeeded,
+            "{:?}",
+            after.summary()
+        );
+        let output = api
+            .discover(&session, name, &reference)
+            .await
+            .error_for_status()
+            .unwrap();
+        let document: serde_json::Value = output.json().await.unwrap();
+        assert_eq!(document["capture_id"], json!(reference.task_identity));
+        assert_eq!(
+            document["selection"]["resource"],
+            json!(row.identity().resource())
+        );
+        assert_eq!(document["selection"]["point"], json!(point));
+        assert_eq!(
+            document["coverage"],
+            json!(HistoryArchiveCoverageState::Complete)
+        );
+        assert_eq!(
+            document["row"],
+            json!({
+                "version": row.identity().version(),
+                "valid_from": row.valid_from(),
+                "valid_to": row.valid_to(),
+                "collection": crate::models::Collection::from(row.collection().clone()),
+            })
+        );
+    }
+    handle.stop(true).await;
+    server.await.unwrap().unwrap();
 }
 
 async fn assert_worker_retires_and_recovers(

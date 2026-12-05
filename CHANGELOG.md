@@ -849,6 +849,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - PostgreSQL archive capture admission reclaims at most 16 expired source pins
   per cleanup pass, including when the planner uses a nested loop.
 
+- Archive queries accepted on installations with protected history could fail
+  during worker validation with `Service unavailable`. The worker now checks
+  the submitting principal under the archive execution permit before reading
+  the selected source.
+
 - Archive query admission now measures its default 48-hour source window from
   the storage capture timestamp. A difference between the API and database
   clocks could previously reject a valid submission.
