@@ -4973,6 +4973,15 @@ work is selected. Per-target evidence also records skipped targets and effective
 arguments. The final publisher runs after the benchmark workflow completes and
 combines micro, PostgreSQL, runtime, and resource status, including failures,
 cancellations, and unavailable artifacts. Older runs cannot overwrite newer work.</p>
+<p>The PR comment summarizes the measured changes, accepted and unaccepted
+regressions, and any missing results. Expand <strong>Benchmark comparisons</strong> for
+base and head values. <strong>Performance · No benchmarks selected</strong> means the
+selection completed with zero targets. A selected target without a comparable
+result produces <strong>Performance · Results incomplete</strong>.</p>
+<p>The footer links to the workflow, its slowest job, and <strong>Complete evidence</strong>.
+Download and open <code>performance-report.md</code> for the selection reasons, scope
+outcomes, cache activity, compilation and execution times, and source artifacts.
+The archive includes the available per-metric benchmark reports alongside it.</p>
 <p>Runner time sums job durations. Elapsed span runs from the first job start to the
 last completion and includes gaps and dependency waits. Creation-to-completion
 latency is reported separately. Artifact transfers and compilation/execution phases
