@@ -389,6 +389,14 @@ impl MemoryState {
                 ready_at,
             },
         );
+        let ready = HistoryArchiveReadyResult::from_published(
+            lease.task_id(),
+            output.scope(),
+            reference,
+            ready_at,
+            expires,
+        )?;
+        self.append_retained_lifecycle_events(vec![ready.ready_audit_event(source.capture())?])?;
         Ok(expires)
     }
 

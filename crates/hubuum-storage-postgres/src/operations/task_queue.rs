@@ -1003,6 +1003,18 @@ pub(super) async fn emit_queued_on(
             .with_entity_id(hubuum_events_core::EventEntityId::new(task.id)?)
             .with_mutation_provenance(&provenance);
     append_event(connection, &event).await?;
+    if task.kind == StorageTaskKind::ArchiveQuery.as_str() {
+        let evidence =
+            super::task_retention::task_identity_evidence_on(connection, task.id).await?;
+        let at = super::task_execution::database_now(connection)
+            .await?
+            .and_utc();
+        super::event_record::append_retained_lifecycle_event(
+            connection,
+            &evidence.archive_request_accepted_event(at)?,
+        )
+        .await?;
+    }
     notify_task_queue(connection, task.id).await?;
     Ok(())
 }

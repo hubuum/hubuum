@@ -1,4 +1,4 @@
-use std::{path::PathBuf, str::FromStr, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, str::FromStr, sync::Arc};
 
 use clap::{Args, ValueEnum};
 use hubuum_artifacts::DestinationId;
@@ -21,6 +21,32 @@ pub enum ArchiveColdRetrieval {
 pub(crate) type RegisteredHistoryStore = hubuum_artifacts::FilesystemArtifactStore;
 #[cfg(not(unix))]
 pub(crate) type RegisteredHistoryStore = dyn hubuum_artifacts::ArtifactStore;
+
+/// A writable assignment and any draining destinations serving existing references.
+#[derive(Args, Clone, Default, Deserialize)]
+pub(crate) struct HistoryArchiveFilesystems {
+    /// Registered warm archive destination and private directory (UUID=ABSOLUTE_DIRECTORY).
+    #[arg(
+        id = "history_archive_filesystem",
+        long = "history-archive-filesystem",
+        env = "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM",
+        value_name = "UUID=ABSOLUTE_DIRECTORY",
+        hide_env_values = true
+    )]
+    #[serde(rename = "history_archive_filesystem")]
+    pub(crate) active: Option<HistoryArchiveFilesystem>,
+    /// Additional registered warm archives for reading existing references. Repeat for each destination.
+    #[arg(
+        id = "history_archive_filesystem_readers",
+        long = "history-archive-filesystem-reader",
+        env = "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM_READERS",
+        value_name = "UUID=ABSOLUTE_DIRECTORY",
+        value_delimiter = '\n',
+        hide_env_values = true
+    )]
+    #[serde(default, rename = "history_archive_filesystem_readers")]
+    pub(crate) readers: Vec<HistoryArchiveFilesystem>,
+}
 
 /// One immutable destination served from an existing private Unix artifact root.
 #[derive(Clone, Deserialize)]
@@ -59,6 +85,23 @@ impl TryFrom<String> for HistoryArchiveFilesystem {
 }
 
 impl HistoryArchiveFilesystem {
+    pub(crate) fn validate_bindings(
+        active: Option<&Self>,
+        readers: &[Self],
+    ) -> Result<(), ApiError> {
+        let mut destinations = BTreeSet::new();
+        if active
+            .into_iter()
+            .chain(readers)
+            .any(|config| !destinations.insert(config.destination))
+        {
+            return Err(ApiError::BadRequest(
+                "Each history archive filesystem destination must be configured once".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn open(
         &self,
     ) -> Result<(DestinationId, Arc<RegisteredHistoryStore>), ApiError> {
@@ -191,6 +234,21 @@ mod tests {
         assert!(input.parse::<HistoryArchiveFilesystem>().is_err());
     }
 
+    #[rstest]
+    #[case::active_and_reader(true)]
+    #[case::two_readers(false)]
+    fn archive_bindings_reject_duplicate_destination_uuids(#[case] active: bool) {
+        let id = String::from(DestinationId::generate());
+        let first: HistoryArchiveFilesystem = format!("{id}=/first").parse().unwrap();
+        let second = format!("{id}=/second").parse().unwrap();
+        let result = if active {
+            HistoryArchiveFilesystem::validate_bindings(Some(&first), &[second])
+        } else {
+            HistoryArchiveFilesystem::validate_bindings(None, &[first, second])
+        };
+        assert!(result.is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn filesystem_archive_config_preserves_equals_in_directory() {
@@ -200,14 +258,27 @@ mod tests {
         let directory = "/private/archive=warm";
         let id = DestinationId::generate();
         let option = format!("{}={directory}", String::from(id));
-        let config =
-            AppConfig::try_parse_from(["hubuum-server", "--history-archive-filesystem", &option])
-                .unwrap();
-        let selected = config.history_archive_filesystem.as_ref().unwrap();
+        let reader_id = DestinationId::generate();
+        let reader = format!("{}=/private/previous=warm", String::from(reader_id));
+        let second = format!("{}=/private/older", String::from(DestinationId::generate()));
+        let config = AppConfig::try_parse_from([
+            "hubuum-server",
+            "--history-archive-filesystem",
+            &option,
+            "--history-archive-filesystem-reader",
+            &reader,
+            "--history-archive-filesystem-reader",
+            &second,
+        ])
+        .unwrap();
+        let selected = config.archive_filesystems.active.as_ref().unwrap();
         assert_eq!(selected.destination, id);
         assert_eq!(selected.directory, PathBuf::from(directory));
         let running = serde_json::to_value(RunningConfig::from(&config)).unwrap();
         assert_eq!(running["history_archive_filesystem_configured"], true);
+        assert_eq!(running["history_archive_filesystem_readers"], 2);
+        assert!(!running.to_string().contains("/private/previous"));
+        assert!(!running.to_string().contains(&String::from(reader_id)));
         assert!(!running.to_string().contains(directory));
         assert!(!running.to_string().contains(&String::from(id)));
     }

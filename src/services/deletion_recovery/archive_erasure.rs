@@ -19,7 +19,7 @@ use super::{
     cleanup, covers_checkpoint, repository::CheckpointRepository, runtime_isolation, status,
     unavailable,
 };
-use crate::config::artifacts::HistoryArchiveFilesystem;
+use crate::config::artifacts::{HistoryArchiveFilesystem, HistoryArchiveFilesystems};
 use crate::errors::ApiError;
 use crate::storage::StorageHandle;
 use crate::storage::{StorageContext, storage_handle};
@@ -30,7 +30,7 @@ pub(crate) struct ArchiveWithdrawalOptions {
     pub(crate) targets: HistoryArchiveRewriteTargets,
     pub(crate) review: ArchiveRewriteFingerprint,
     pub(crate) max_read_bytes: NonZeroUsize,
-    pub(crate) filesystem: Option<HistoryArchiveFilesystem>,
+    pub(crate) filesystems: HistoryArchiveFilesystems,
 }
 
 #[derive(Serialize)]
@@ -112,7 +112,7 @@ pub(crate) async fn withdraw_archive_catalogs(
             fence,
             &options.review,
             options.max_read_bytes,
-            options.filesystem.as_ref(),
+            &options.filesystems,
             status::ArchiveReviewAuthority {
                 committed: before,
                 protected: session.checkpoint().state(),
@@ -159,7 +159,7 @@ pub(crate) async fn withdraw_archive_catalogs(
         ));
     }
     let (session, retirement_step) = if let Some(copy) = options.retire_copy {
-        let filesystem = options.filesystem.as_ref().ok_or_else(|| {
+        let filesystem = options.filesystems.active.as_ref().ok_or_else(|| {
             unavailable("Select the registered archive filesystem for physical retirement")
         })?;
         let (session, step) = retire_copy(

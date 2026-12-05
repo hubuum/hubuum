@@ -114,6 +114,7 @@ async fn administrator_discovery_reflects_effective_limits_and_configuration(
     }
     let mut config = RunningConfig::from(&integration_test_config().unwrap());
     config.history_archive_filesystem_configured = protected;
+    config.history_archive_filesystem_readers = 2;
     let app = test::init_service(
         App::new()
             .app_data(Data::new(app_context))
@@ -138,7 +139,7 @@ async fn administrator_discovery_reflects_effective_limits_and_configuration(
             "list_policies": "available", "inspect": "available", "preview_policy": "available",
             "apply_policy": expected, "manage_holds": expected, "size_accounting": expected,
             "run_hot_expiry": "disabled", "cold_retrieval": "disabled",
-            "warm_filesystem_configured": protected, "max_request_bytes": HISTORY_LIFECYCLE_MAX_REQUEST_BYTES,
+            "warm_filesystem_configured": protected, "warm_filesystem_readers": 2, "max_request_bytes": HISTORY_LIFECYCLE_MAX_REQUEST_BYTES,
             "max_preview_rows": HistoryPreviewImpact::MAX_SCANNED, "max_preview_samples": HistoryPreviewImpact::MAX_SAMPLES,
             "preview_lifetime_seconds": HistoryPolicyPreview::LIFETIME_SECONDS
         })

@@ -242,12 +242,12 @@ async fn assert_worker_publishes(
     .unwrap();
     let other_worker = context
         .clone()
-        .with_history_archive_filesystem(Some(&other_config))
+        .with_history_archive_filesystems(Some(&other_config), std::slice::from_ref(&config))
         .await
         .unwrap();
     let hot_only_worker = context.clone();
     let context = context
-        .with_history_archive_filesystem(Some(&config))
+        .with_history_archive_filesystems(Some(&config), &[])
         .await
         .unwrap();
     let application = source.storage.admit_application_work().await.unwrap();
@@ -537,7 +537,7 @@ async fn assert_worker_publishes(
             },
         });
         let reader_context = AppContext::new(source.storage.clone(), reader)
-            .with_history_archive_filesystem(Some(&config))
+            .with_history_archive_filesystems(Some(&config), &[])
             .await
             .unwrap();
         // Poll the returning client and archive worker independently of the lifecycle

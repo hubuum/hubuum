@@ -13,7 +13,7 @@ mod publication;
 pub use publication::{ClaimedFilesystemHistory, SealedFilesystemHistory};
 
 use chrono::{DateTime, Utc};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use hubuum_artifacts::ArtifactResult;
 use hubuum_artifacts::{ArtifactError, ArtifactReference, ArtifactStore, DestinationId};
@@ -151,6 +151,7 @@ async fn observe_due_retrieval(
 pub struct HistoryArchiveReaders {
     primary: Arc<dyn ArtifactStore>,
     filesystem: Option<(DestinationId, Arc<RegisteredHistoryStore>)>,
+    read_filesystems: Arc<BTreeMap<DestinationId, Arc<RegisteredHistoryStore>>>,
 }
 
 impl HistoryArchiveReaders {
@@ -158,17 +159,26 @@ impl HistoryArchiveReaders {
         Self {
             primary,
             filesystem: None,
+            read_filesystems: Arc::default(),
         }
     }
 
-    pub(crate) async fn configure_filesystem(
+    pub(crate) async fn configure_filesystems(
         &mut self,
-        config: Option<&HistoryArchiveFilesystem>,
+        active: Option<&HistoryArchiveFilesystem>,
+        readers: &[HistoryArchiveFilesystem],
     ) -> Result<(), ApiError> {
-        self.filesystem = match config {
+        HistoryArchiveFilesystem::validate_bindings(active, readers)?;
+        let mut read_filesystems = BTreeMap::new();
+        for reader in readers {
+            let (id, store) = reader.open().await?;
+            read_filesystems.insert(id, store);
+        }
+        self.filesystem = match active {
             Some(config) => Some(config.open().await?),
             None => None,
         };
+        self.read_filesystems = Arc::new(read_filesystems);
         Ok(())
     }
 
@@ -186,6 +196,10 @@ impl HistoryArchiveReaders {
             .as_ref()
             .filter(|(id, _)| *id == reference.identity().destination())
             .map(|(_, store)| store)
+            .or_else(|| {
+                self.read_filesystems
+                    .get(&reference.identity().destination())
+            })
     }
 
     pub fn for_reference(&self, reference: &ArtifactReference) -> Arc<dyn ArtifactStore> {

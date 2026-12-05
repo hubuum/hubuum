@@ -4,7 +4,9 @@ use crate::models::event_subscription::validate_webhook_templates;
 use hubuum_domain::{ClassId, CollectionId, ObjectId, PrincipalId};
 use hubuum_events_core::EventSubscriptionScope;
 use hubuum_storage_core::{EventSinkGrantAction, StorageAuditSubject, StorageEventSinkGrantChange};
-use hubuum_storage_core::{HistoryLifecycleStorage, LifecycleAuditFilter, LifecycleAuditMembership};
+use hubuum_storage_core::{
+    HistoryLifecycleStorage, LifecycleAuditFilter, LifecycleAuditMembership,
+};
 use std::collections::HashMap;
 use std::str::FromStr;
 use uuid::Uuid;

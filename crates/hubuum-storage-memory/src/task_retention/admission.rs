@@ -310,6 +310,18 @@ impl MemoryState {
         Ok(())
     }
     pub(crate) fn emit_task_admission(&mut self, id: TaskId) -> Result<(), StorageError> {
+        if self
+            .tasks
+            .get(&id.id())
+            .is_some_and(|task| task.kind == StorageTaskKind::ArchiveQuery)
+        {
+            let evidence = self
+                .logical_identities
+                .record(StorageIdentityTarget::Task(id))?;
+            self.append_retained_lifecycle_events(vec![
+                evidence.archive_request_accepted_event(Utc::now())?,
+            ])?;
+        }
         if let Some(invocation) = self
             .tasks
             .get(&id.id())

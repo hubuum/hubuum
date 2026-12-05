@@ -386,6 +386,27 @@ fn profile_class(object: usize) -> usize {
 #[tokio::test]
 #[ignore = "archive-exact-v1 local subset-rewrite traffic diagnostic"]
 async fn one_percent_subset_rewrite_traffic(#[case] versions: usize) {
+    measure_subset_rewrite(&MemoryStorage::new(), versions, "memory").await;
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::ten_thousand(10_000)]
+#[case::hundred_thousand(100_000)]
+#[tokio::test]
+#[ignore = "archive-exact-v1 durable filesystem subset-rewrite traffic diagnostic"]
+async fn filesystem_subset_rewrite_traffic(#[case] versions: usize) {
+    let root = owned::PrivateRoot::new();
+    let store = hubuum_artifacts::FilesystemArtifactStore::open(&root)
+        .await
+        .unwrap();
+    measure_subset_rewrite(&store, versions, "filesystem").await;
+}
+
+async fn measure_subset_rewrite(store: &dyn ArtifactStore, versions: usize, backend: &str) {
+    let destination =
+        Destination::new(DestinationId::generate(), "history-subset-rewrite").unwrap();
+    store.register_destination(&destination).await.unwrap();
     let objects: Vec<_> = (0..10_000).map(|_| ResourceIdentity::generate()).collect();
     // Rotate targets across classes and both payload sizes. All touched sources
     // see the same complete batch, including versions in other collections.
@@ -417,7 +438,6 @@ async fn one_percent_subset_rewrite_traffic(#[case] versions: usize) {
         ordinals: &'a [usize],
         rows: Vec<SegmentRecord>,
         targets: Vec<StorageRecordIdentity>,
-        store: MemoryStorage,
         retained: RetainedHistorySegment,
         source_read: ByteBudget,
     }
@@ -455,10 +475,17 @@ async fn one_percent_subset_rewrite_traffic(#[case] versions: usize) {
             }
             touched += 1;
             removed += targets.len();
-            let (store, source) = fixture(rows.clone(), scope.clone()).await.unwrap();
+            let source = HistorySegment::stage(
+                store,
+                ArtifactIdentity::new(destination.id()),
+                scope.clone(),
+                rows.clone(),
+            )
+            .await
+            .unwrap();
             let reference = store.publish(source.proof()).await.unwrap();
             let mut source_read = ByteLimit::new(2 * SEGMENT_BYTES).start();
-            let retained = RetainedHistorySegment::open(&store, &reference, &mut source_read)
+            let retained = RetainedHistorySegment::open(store, &reference, &mut source_read)
                 .await
                 .unwrap();
             admission = admission
@@ -470,7 +497,6 @@ async fn one_percent_subset_rewrite_traffic(#[case] versions: usize) {
                 ordinals,
                 rows,
                 targets,
-                store,
                 retained,
                 source_read,
             });
@@ -483,7 +509,6 @@ async fn one_percent_subset_rewrite_traffic(#[case] versions: usize) {
         ordinals,
         rows,
         targets,
-        store,
         retained,
         mut source_read,
     } in inputs
@@ -492,8 +517,8 @@ async fn one_percent_subset_rewrite_traffic(#[case] versions: usize) {
         let open_bytes = source_read.used();
         let output = retained
             .rewrite_into(
-                &store,
-                &store,
+                store,
+                store,
                 ArtifactIdentity::new(retained.manifest.identity().destination()),
                 selection,
                 &mut source_read,
@@ -501,26 +526,33 @@ async fn one_percent_subset_rewrite_traffic(#[case] versions: usize) {
             .await
             .unwrap();
         let replacement = output.segment();
-        let destination = replacement.proof().manifest();
-        let written = destination.byte_size() + destination.encoded_len() as u64;
+        let manifest = replacement.proof().manifest();
+        let written = manifest.byte_size() + manifest.encoded_len() as u64;
         assert!(source_read.used() as u64 + written <= 2 * SEGMENT_BYTES as u64);
         assert_eq!(replacement.record_count() + targets.len(), rows.len());
         println!(
             "SUBSET_REWRITE_SEGMENT {}",
             json!({
-                "versions": versions, "collection": collection, "part": part, "rows": rows.len(),
+                "backend": backend, "versions": versions, "collection": collection, "part": part, "rows": rows.len(),
                 "removed": targets.len(), "source_open_bytes": open_bytes,
                 "source_frame_scan_bytes": source_read.used() - open_bytes,
                 "destination_written_bytes": written, "destination_verification_bytes": output.verification_bytes(),
                 "source_plus_destination_bytes": source_read.used() as u64 + written,
             })
         );
-        // Independently compare every surviving row and every omitted UUID.
-        // These diagnostic assertions run after the counted rewrite.
+        // Verify the published replacement independently of the counted rewrite.
+        let published = store.publish(replacement.proof()).await.unwrap();
+        let verified = RetainedHistorySegment::open(
+            store,
+            &published,
+            &mut ByteLimit::new(SEGMENT_BYTES).start(),
+        )
+        .await
+        .unwrap();
         for (row, &ordinal) in rows.into_iter().zip(ordinals) {
-            let actual = replacement
+            let actual = verified
                 .exact(
-                    &store,
+                    store,
                     row.interval.resource,
                     row.interval.version,
                     &mut ByteLimit::new(SEGMENT_BYTES).start(),
@@ -536,6 +568,6 @@ async fn one_percent_subset_rewrite_traffic(#[case] versions: usize) {
     assert_eq!(removed, versions / 100);
     println!(
         "SUBSET_REWRITE_TOTAL {}",
-        json!({"versions":versions, "segments":total_segments, "touched":touched, "removed":removed})
+        json!({"backend":backend, "versions":versions, "segments":total_segments, "touched":touched, "removed":removed})
     );
 }

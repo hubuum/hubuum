@@ -396,6 +396,12 @@ async fn fresh_archive_submission_activates_its_protected_receipt_before_replay(
         ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
         let replay = after_repository_release(submit).await.unwrap();
         assert_eq!(replay.identity(), original.identity());
+        assert_eq!(
+            request_audit_facts(ctx, original.identity(), "lifecycle.data_request.requested")
+                .await
+                .len(),
+            1
+        );
         ctx.storage.unregister_runtime(runtime).await.unwrap();
     })
     .await;
@@ -543,6 +549,92 @@ async fn recognized_archive_retry_after_detail_purge_checks_the_original_version
             1
         );
         ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
+}
+
+async fn request_audit_facts(
+    ctx: &TestContext,
+    operation: TaskIdentity,
+    name: &str,
+) -> Vec<serde_json::Value> {
+    let filter = LifecycleAuditFilter::new(
+        Some(name),
+        Some(uuid::Uuid::from_bytes(*operation.as_bytes())),
+    )
+    .unwrap();
+    ctx.storage
+        .list_audit_events(StorageAuditEventListQuery::new(
+            Vec::new(),
+            true,
+            StorageAuditEventFilters::new().lifecycle(filter),
+            QueryOptions::empty(),
+        ))
+        .await
+        .unwrap()
+        .into_parts()
+        .0
+        .into_iter()
+        .map(|row| row.as_parts().0.metadata()["lifecycle"].clone())
+        .collect()
+}
+
+#[rstest]
+#[case::requested(false)]
+#[case::ready(true)]
+#[actix_web::test]
+async fn archive_audit_follows_one_request_across_replay_and_worker_publication(
+    #[case] publish: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        let reader = task_reader_context(ctx, storage_handle(&ctx.context));
+        let version = ctx.closed().await.identity().version();
+        let key = IdempotencyKey::new(prefix("archive_request_audit")).unwrap();
+        let task = submit_result_task(ctx, &reader, version, key.clone()).await;
+        let stable = task.identity().unwrap();
+        let again = submit_result_task(ctx, &reader, version, key).await;
+        assert_eq!(again.identity(), Some(stable));
+        let (phase, expected_window) = if publish {
+            let runtime = ctx.storage.register_runtime().await.unwrap();
+            let worker =
+                task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
+            let stored = process_archive_request(&ctx.storage, &worker, &task).await;
+            assert_eq!(
+                stored.status(),
+                StorageTaskStatus::Succeeded,
+                "{:?}",
+                stored.summary()
+            );
+            let result = ctx
+                .with_archive(ctx.storage.history_archive_task_result(
+                    stable,
+                    ctx.principal,
+                    &ctx.archive_permit,
+                ))
+                .await
+                .unwrap()
+                .unwrap();
+            ctx.storage.unregister_runtime(runtime).await.unwrap();
+            (
+                "lifecycle.data_request.ready",
+                json!({"ready_at":result.ready_at(),"available_until":result.expires_at()}),
+            )
+        } else {
+            ("lifecycle.data_request.requested", serde_json::Value::Null)
+        };
+        let facts = request_audit_facts(ctx, stable, phase).await;
+        let [fact] = facts.as_slice() else {
+            panic!(
+                "Expected one committed {phase} event, found {}",
+                facts.len()
+            )
+        };
+        assert_eq!(fact["scope"]["collection_uuid"], json!(ctx.resource));
+        assert_eq!(
+            fact["attribution"]["initiator_principal_uuid"],
+            json!(ctx.principal)
+        );
+        assert_eq!(fact["availability"], expected_window);
     })
     .await;
 }
@@ -1645,6 +1737,11 @@ async fn archive_finalization_rollback_keeps_its_unpublished_copy_in_erasure_inv
             ))
             .await
             .unwrap();
+        assert!(
+            request_audit_facts(ctx, stable, "lifecycle.data_request.ready")
+                .await
+                .is_empty()
+        );
         assert!(result.is_none());
         assert!(
             ctx.storage

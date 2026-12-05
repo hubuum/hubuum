@@ -49,6 +49,22 @@ after each archive response. On supported listeners, budget one additional
 socket descriptor per connection for this check. Windows listeners and multiplexed connections currently
 report these modes as unsupported.
 
+## Audit of request acceptance and result publication
+
+An unscoped administrator can filter `GET /api/v1/events` by the stable archive
+task UUID using `operation_id`. The `lifecycle.data_request.requested` event
+commits with the queued request. When protected task receipts are enabled, the
+event commits when the receipt activates. Replaying an accepted key preserves
+the first event. The `lifecycle.data_request.ready` event commits with the
+verified result and terminal task transition. Its `availability` records the
+actual publication time and result deadline. Rolled-back publication leaves
+the request without a ready event.
+
+Both events retain the original collection and submitting principal UUIDs.
+The ordinary audit retention policy applies. The ready event describes result
+availability. Download still requires current source and caller authorization.
+Lifecycle sink delivery is disabled for these events.
+
 ## Supported mode
 
 Catalog reads, initial captures and reads through the submitting handle require
@@ -217,6 +233,20 @@ needs access to the same root.
 Startup checks the directory layout and registration. The administrator
 configuration reports `history_archive_filesystem_configured` and keeps the
 directory and UUID private.
+
+When changing the active filesystem, keep each draining destination registered
+on every API and worker replica with
+`--history-archive-filesystem-reader UUID=ABSOLUTE_DIRECTORY`. Repeat the flag
+for multiple readers or set `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM_READERS` to
+one registration per line. The active destination and all reader UUIDs must
+be distinct. Startup verifies each registration. New warm movements still
+use the active destination selected by policy. Existing captures and catalog
+references select a reader by their original destination UUID. Configuring
+a reader does not transfer data or authorize deleting the source. Finish
+in-flight writes on the original destination before changing the active writer.
+The administrator configuration reports the additional reader count. Unscoped
+human administrators can also see it in `history_management.warm_filesystem_readers`
+at `GET /api/v1/config/lifecycle`.
 
 An exact-version or as-of query keeps its selected reader for the life of its
 capture. Reads verify the published manifest and segment against the captured
@@ -398,11 +428,13 @@ and remain unqualified. Successful manifest calls charge actual bytes after a
 preflight envelope check; failed calls charge the retained manifest ceiling.
 Fetched index/data blocks always charge their full physical size.
 
-The [#504 budgets](performance/lifecycle_budgets.md) remain unchanged. Functional
-bounds are distinct from H1 RSS and H2 deployment accounting qualification or
-P1/P2 performance acceptance. Full 10k/100k catalog allocation, worker RSS,
-constrained profiles, complete pipeline amplification and subset-rewrite costs
-remain unqualified. No cold-provider or source-retirement acceptance is claimed.
+The PostgreSQL collection fixtures met their catalog allocation allowance at
+10,000 and 100,000 versions and their read allowances for 40 exact and as-of
+lookups. Concurrent worker RSS, deployment resource accounting, and other
+history families still need qualification against the
+[lifecycle budgets](performance/lifecycle_budgets.md). The
+[measurement report](performance/history_segment_prototype.md#large-description-observations-in-postgresql)
+gives the denominators, data sizes, and remaining cases.
 
 A published mixed segment can stage a fresh replacement from exact resource and
 version UUIDs. Before staging, the batch admits up to 1,000 selected frames

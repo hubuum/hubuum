@@ -10,8 +10,33 @@ use uuid::Uuid;
 
 use super::*;
 
+pub(super) struct PrivateRoot(PathBuf);
+
+impl PrivateRoot {
+    pub(super) fn new() -> Self {
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("hubuum-owned-rewrite-{}", Uuid::new_v4()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl AsRef<std::path::Path> for PrivateRoot {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 struct Fixture {
-    root: PathBuf,
+    root: PrivateRoot,
     source: ArtifactReference,
     target: SegmentRecord,
     survivor: SegmentRecord,
@@ -19,11 +44,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("hubuum-owned-rewrite-{}", Uuid::new_v4()));
-        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let root = PrivateRoot::new();
         let store = FilesystemArtifactStore::open(&root).await.unwrap();
         let destination = Destination::new(DestinationId::generate(), "retained-rewrite").unwrap();
         store.register_destination(&destination).await.unwrap();
@@ -85,12 +106,6 @@ impl Fixture {
             panic!("fresh output must have a new owner");
         };
         (intent, receipt, selection)
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

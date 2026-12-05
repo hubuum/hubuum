@@ -1,3 +1,4 @@
+use crate::config::artifacts::HistoryArchiveFilesystems;
 mod survivors;
 use super::*;
 use crate::services::deletion_recovery::tests::{Fixture, erasure_receipt_http_context};
@@ -95,7 +96,10 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
                 targets: HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
                 review: review.clone(),
                 max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
-                filesystem: retire_copy.map(|_| filesystem.clone()),
+                filesystems: HistoryArchiveFilesystems {
+                    active: retire_copy.map(|_| filesystem.clone()),
+                    readers: vec![],
+                },
             };
             withdraw_archive_catalogs(&operator, &repository.directory, &repository.key, options)
                 .await
@@ -309,7 +313,10 @@ async fn assert_whole_source_retirement(
             targets: HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
             review: review.clone(),
             max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
-            filesystem: Some(filesystem.clone()),
+            filesystems: HistoryArchiveFilesystems {
+                active: Some(filesystem.clone()),
+                readers: vec![],
+            },
         };
         let result =
             withdraw_archive_catalogs(operator, &repository.directory, &repository.key, options)

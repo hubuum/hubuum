@@ -1,3 +1,4 @@
+use crate::config::artifacts::HistoryArchiveFilesystems;
 mod retirement;
 use super::*;
 use crate::config::artifacts::HistoryArchiveFilesystem;
@@ -87,7 +88,10 @@ impl SurvivorFixture {
                     targets: HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
                     review: review.clone(),
                     max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
-                    filesystem: Some(filesystem),
+                    filesystems: HistoryArchiveFilesystems {
+                        active: Some(filesystem),
+                        readers: vec![],
+                    },
                 },
             )
             .await

@@ -93,6 +93,7 @@ impl LifecycleCapabilities {
                 max_preview_samples: HistoryPreviewImpact::MAX_SAMPLES,
                 preview_lifetime_seconds: HistoryPolicyPreview::LIFETIME_SECONDS,
                 warm_filesystem_configured: config.history_archive_filesystem_configured,
+                warm_filesystem_readers: config.history_archive_filesystem_readers,
                 cold_retrieval: config.artifacts.cold_retrieval,
             });
         }
@@ -113,7 +114,9 @@ pub(crate) struct HistoryManagementCapabilities {
     max_preview_rows: u32,
     max_preview_samples: usize,
     preview_lifetime_seconds: i64,
-    /// Whether this replica has a registered warm filesystem reader.
+    /// Whether this replica has an active warm filesystem destination.
     warm_filesystem_configured: bool,
+    /// Additional registered destinations that can serve previously captured references.
+    warm_filesystem_readers: usize,
     cold_retrieval: ArchiveColdRetrieval,
 }

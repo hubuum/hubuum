@@ -642,7 +642,10 @@ To check the archive data itself, add `--verify-archive-segments MAX_READ_BYTES`
 to the command that confirms the fingerprint. The byte budget covers opening
 indexes and reading every frame across all recorded sources. For a registered
 Unix destination, supply `--history-archive-filesystem UUID=ABSOLUTE_DIRECTORY`
-or set `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM`. The command checks surviving
+or set `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM`. If the review spans draining
+destinations, repeat `--history-archive-filesystem-reader UUID=ABSOLUTE_DIRECTORY`
+for those readers. Retiring a physical segment still requires selecting its
+original issuer with `--history-archive-filesystem`. The command checks surviving
 records for dependencies on selected versions, then rechecks the catalog and
 pins. On success, `verified_archive_segments` reports whole and mixed segment
 counts, selected and surviving frame counts, and the bytes read. An exhausted

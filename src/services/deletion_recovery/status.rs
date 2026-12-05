@@ -16,7 +16,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{RecoveryEvidence, evidence};
-use crate::config::artifacts::HistoryArchiveFilesystem;
+use crate::config::artifacts::HistoryArchiveFilesystems;
 use crate::errors::ApiError;
 use crate::extractors::UnscopedRuntimeAdmin;
 use crate::models::lifecycle_receipt::{
@@ -124,7 +124,7 @@ pub(crate) enum ArchiveCopyReview {
         targets: HistoryArchiveRewriteTargets,
         expected: ArchiveRewriteFingerprint,
         max_read_bytes: NonZeroUsize,
-        filesystem: Option<HistoryArchiveFilesystem>,
+        filesystems: HistoryArchiveFilesystems,
     },
 }
 
@@ -279,7 +279,7 @@ pub(crate) async fn status(
                 targets,
                 expected,
                 max_read_bytes,
-                filesystem,
+                filesystems,
             } => {
                 let (latest, verified) = verify_segments(
                     &storage,
@@ -287,7 +287,7 @@ pub(crate) async fn status(
                     fence,
                     &expected,
                     max_read_bytes,
-                    filesystem.as_ref(),
+                    &filesystems,
                     ArchiveReviewAuthority {
                         committed: current.deletion().state(),
                         protected: required
@@ -322,7 +322,7 @@ pub(super) async fn verify_segments(
     fence: ApplicationFence,
     expected: &ArchiveRewriteFingerprint,
     max_read_bytes: NonZeroUsize,
-    filesystem: Option<&HistoryArchiveFilesystem>,
+    filesystems: &HistoryArchiveFilesystems,
     authority: ArchiveReviewAuthority<'_>,
 ) -> Result<(HistoryArchiveRewriteInventory, VerifiedArchiveSegments), ApiError> {
     let inventory = storage
@@ -331,7 +331,9 @@ pub(super) async fn verify_segments(
     inventory.fingerprint().require_match(expected)?;
     inventory.confirm_manifests(authority.committed)?;
     let mut readers = HistoryArchiveReaders::new(storage.artifact_store());
-    readers.configure_filesystem(filesystem).await?;
+    readers
+        .configure_filesystems(filesystems.active.as_ref(), &filesystems.readers)
+        .await?;
     let mut budget = ByteLimit::new(max_read_bytes.get()).start();
     let plan = SegmentRewriteSelection::from(targets.clone())
         .admit_reviewed_inventory(

@@ -1,6 +1,8 @@
 //! PostgreSQL-owned task worker state machine.
 use hubuum_storage_core::artifacts::VerifiedArtifact;
-use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveTaskResultPublication};
+use hubuum_storage_core::{
+    HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess, HistoryArchiveTaskResultPublication,
+};
 use hubuum_storage_core::{StorageBackupTaskContent, TaskOutputMetadata};
 
 use std::time::Duration;
@@ -799,6 +801,18 @@ async fn publish_archive_result_on(
             "Archive discovery metadata changed",
         ));
     }
+    let ready = HistoryArchiveReadyResult::from_published(
+        TaskId::new(claimed.id)?,
+        output.scope(),
+        proof.reference(),
+        ready_at,
+        expires,
+    )?;
+    super::event_record::append_retained_lifecycle_event(
+        connection,
+        &ready.ready_audit_event(snapshot.capture())?,
+    )
+    .await?;
     Ok(())
 }
 

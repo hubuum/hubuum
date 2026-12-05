@@ -15,6 +15,8 @@ pub struct RunningConfig {
     /// Runtime startup requires independently retained control evidence.
     pub control_recovery_required: bool,
     pub history_archive_filesystem_configured: bool,
+    /// Number of additional warm filesystem destinations configured for existing reads.
+    pub history_archive_filesystem_readers: usize,
     pub schema_validation: SchemaValidationConfig,
     pub query_observations: QueryObservationConfig,
     pub server: ServerConfig,
@@ -433,7 +435,8 @@ impl RunningConfig {
                 runtime_role: config.database_runtime_role.clone(),
             },
             control_recovery_required: config.control_recovery.configured(),
-            history_archive_filesystem_configured: config.history_archive_filesystem.is_some(),
+            history_archive_filesystem_configured: config.archive_filesystems.active.is_some(),
+            history_archive_filesystem_readers: config.archive_filesystems.readers.len(),
             task_capacity: None,
             tasks: TaskConfig {
                 workers: config.task_workers,

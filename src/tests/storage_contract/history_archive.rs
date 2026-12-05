@@ -970,7 +970,7 @@ async fn operator_verifies_recorded_archive_segments(
             expected: serde_json::from_value(previous["archive_rewrite_fingerprint"].clone())
                 .unwrap(),
             max_read_bytes: budget.try_into().unwrap(),
-            filesystem: None,
+            filesystems: Default::default(),
         }))
         .await;
         if !hot_only && budget == 1 {

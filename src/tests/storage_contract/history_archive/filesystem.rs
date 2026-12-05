@@ -34,15 +34,21 @@ async fn configure(
     ctx.context = ctx
         .context
         .clone()
-        .with_history_archive_filesystem(Some(&config))
+        .with_history_archive_filesystems(Some(&config), &[])
         .await
         .unwrap();
     store
 }
 
 #[cfg(feature = "integration-test-support")]
+#[rstest]
+#[case::active(false)]
+#[case::draining(true)]
 #[actix_web::test]
-async fn operator_verifies_recorded_archive_segments_on_registered_filesystem() {
+async fn operator_verifies_recorded_archive_segments_on_registered_filesystem(
+    #[case] draining: bool,
+) {
+    use crate::config::artifacts::HistoryArchiveFilesystems;
     use crate::services::deletion_recovery::{ArchiveCopyReview, status, tests::Fixture};
 
     with_overflow_backend(async |ctx| {
@@ -73,7 +79,17 @@ async fn operator_verifies_recorded_archive_segments_on_registered_filesystem() 
             targets: HistoryArchiveRewriteTargets::try_new([rows[0].identity()]).unwrap(),
             expected: serde_json::from_value(expected).unwrap(),
             max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
-            filesystem: Some(config),
+            filesystems: if draining {
+                HistoryArchiveFilesystems {
+                    active: None,
+                    readers: vec![config],
+                }
+            } else {
+                HistoryArchiveFilesystems {
+                    active: Some(config),
+                    readers: vec![],
+                }
+            },
         })
         .await
         .unwrap();
@@ -108,7 +124,10 @@ async fn stage(
 #[case::exact(false)]
 #[case::as_of(true)]
 #[actix_web::test]
-async fn filesystem_archive_reads_published_history(#[case] as_of: bool) {
+async fn filesystem_archive_reads_published_history(
+    #[case] as_of: bool,
+    #[values(false, true)] cutover: bool,
+) {
     let _permit = postgres_permit().await;
     for backend in available_backends() {
         TestContext::run(backend, async |ctx| {
@@ -138,9 +157,39 @@ async fn filesystem_archive_reads_published_history(#[case] as_of: bool) {
                     version: row.identity().version(),
                 }
             };
-            let result = ctx
-                .query(point)
-                .await
+            let captured = ctx.query(point).await;
+            let replacement_root = ArchiveRoot::create();
+            if cutover {
+                let replacement =
+                    Destination::new(DestinationId::generate(), prefix("replacement")).unwrap();
+                let store = FilesystemArtifactStore::open(&replacement_root.0)
+                    .await
+                    .unwrap();
+                store.register_destination(&replacement).await.unwrap();
+                let active = format!(
+                    "{}={}",
+                    String::from(replacement.id()),
+                    replacement_root.0.display()
+                )
+                .parse()
+                .unwrap();
+                let original = format!("{}={}", String::from(destination.id()), root.0.display())
+                    .parse()
+                    .unwrap();
+                ctx.context = ctx
+                    .context
+                    .clone()
+                    .with_history_archive_filesystems(Some(&active), &[original])
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    ctx.context
+                        .history_archive_readers()
+                        .filesystem_destination(),
+                    Some(replacement.id())
+                );
+            }
+            let result = captured
                 .execute(&ctx.context, &ctx.subject, None)
                 .await
                 .unwrap();

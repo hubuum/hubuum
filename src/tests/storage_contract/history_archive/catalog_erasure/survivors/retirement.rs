@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::artifacts::HistoryArchiveFilesystems;
 use crate::errors::ApiError;
 use serde_json::Value;
 use uuid::Uuid;
@@ -53,7 +54,10 @@ impl<'a> ReviewedErasure<'a> {
                 targets: HistoryArchiveRewriteTargets::try_new([self.target]).unwrap(),
                 review: self.review.clone(),
                 max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
-                filesystem: Some(self.filesystem.clone()),
+                filesystems: HistoryArchiveFilesystems {
+                    active: Some(self.filesystem.clone()),
+                    readers: vec![],
+                },
             },
         )
         .await?;
@@ -251,7 +255,10 @@ impl SurvivorFixture {
                 targets: HistoryArchiveRewriteTargets::try_new([retained]).unwrap(),
                 expected: third.review.clone(),
                 max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
-                filesystem: Some(filesystem.clone()),
+                filesystems: HistoryArchiveFilesystems {
+                    active: Some(filesystem.clone()),
+                    readers: vec![],
+                },
             }),
         )
         .await

@@ -8,7 +8,7 @@ use crate::lifecycle_membership::protected_evidence;
 use crate::{LifecycleAuditMembership, StorageRecordIdentity};
 use std::collections::BTreeMap;
 
-fn event_identity(operation: Uuid, name: &str) -> EventId {
+pub(crate) fn event_identity(operation: Uuid, name: &str) -> EventId {
     let mut digest = Sha256::new();
     digest.update(b"hubuum.history-policy.audit.v1\0");
     digest.update(operation.as_bytes());

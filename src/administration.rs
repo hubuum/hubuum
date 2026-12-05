@@ -1,6 +1,6 @@
 mod task_retention;
 
-use crate::config::artifacts::HistoryArchiveFilesystem;
+use crate::config::artifacts::HistoryArchiveFilesystems;
 use crate::config::{ControlRecoveryOptions, SchemaValidationOptions};
 use chrono::DateTime;
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
@@ -177,14 +177,8 @@ struct AdminCli {
     )]
     verify_archive_segments: Option<NonZeroUsize>,
 
-    /// Registered Unix archive destination used for physical segment verification
-    #[arg(
-        long,
-        env = "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM",
-        value_name = "UUID=ABSOLUTE_DIRECTORY",
-        hide_env_values = true
-    )]
-    history_archive_filesystem: Option<HistoryArchiveFilesystem>,
+    #[command(flatten)]
+    archive_filesystems: HistoryArchiveFilesystems,
 
     /// Recover the latest authenticated control checkpoint; all runtime replicas must be stopped
     #[arg(long, value_name = "DIRECTORY", requires = "control_checkpoint_key", conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
@@ -802,7 +796,7 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
             max_read_bytes: admin_cli
                 .verify_archive_segments
                 .expect("Clap requires the read budget"),
-            filesystem: admin_cli.history_archive_filesystem,
+            filesystems: admin_cli.archive_filesystems,
         };
         let report = crate::services::deletion_recovery::withdraw_archive_catalogs(
             &storage,
@@ -867,7 +861,7 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
                     .clone()
                     .expect("Clap requires a reviewed selection"),
                 max_read_bytes,
-                filesystem: admin_cli.history_archive_filesystem,
+                filesystems: admin_cli.archive_filesystems,
             })
         } else if let Some(window) = admin_cli.archive_catalog_window {
             Some(ArchiveCopyReview::CatalogWindow {

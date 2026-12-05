@@ -36390,6 +36390,7 @@
           "max_preview_samples",
           "preview_lifetime_seconds",
           "warm_filesystem_configured",
+          "warm_filesystem_readers",
           "cold_retrieval"
         ],
         "properties": {
@@ -36436,7 +36437,12 @@
           },
           "warm_filesystem_configured": {
             "type": "boolean",
-            "description": "Whether this replica has a registered warm filesystem reader."
+            "description": "Whether this replica has an active warm filesystem destination."
+          },
+          "warm_filesystem_readers": {
+            "type": "integer",
+            "description": "Additional registered destinations that can serve previously captured references.",
+            "minimum": 0
           }
         }
       },
@@ -45079,6 +45085,7 @@
           "artifacts",
           "control_recovery_required",
           "history_archive_filesystem_configured",
+          "history_archive_filesystem_readers",
           "schema_validation",
           "query_observations",
           "server",
@@ -45121,6 +45128,11 @@
           },
           "history_archive_filesystem_configured": {
             "type": "boolean"
+          },
+          "history_archive_filesystem_readers": {
+            "type": "integer",
+            "description": "Number of additional warm filesystem destinations configured for existing reads.",
+            "minimum": 0
           },
           "network": {
             "$ref": "#/components/schemas/NetworkConfig"

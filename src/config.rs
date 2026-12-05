@@ -203,14 +203,9 @@ pub struct AppConfig {
     #[command(flatten)]
     #[serde(default)]
     pub artifacts: artifacts::ArtifactOptions,
-    /// Registered warm archive destination and private directory (UUID=ABSOLUTE_DIRECTORY).
-    #[arg(
-        long,
-        env = "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM",
-        value_name = "UUID=ABSOLUTE_DIRECTORY",
-        hide_env_values = true
-    )]
-    pub(crate) history_archive_filesystem: Option<artifacts::HistoryArchiveFilesystem>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub(crate) archive_filesystems: artifacts::HistoryArchiveFilesystems,
     #[command(flatten)]
     #[serde(default)]
     pub control_recovery: ControlRecoveryOptions,
@@ -1438,6 +1433,10 @@ impl AppConfig {
         self.schema_limits = self.schema_validation.validate()?;
         self.artifacts
             .validate(self.export_max_output_bytes, self.backup_max_output_bytes)?;
+        artifacts::HistoryArchiveFilesystem::validate_bindings(
+            self.archive_filesystems.active.as_ref(),
+            &self.archive_filesystems.readers,
+        )?;
         self.control_recovery.paths()?;
         if self.actix_workers == 0 {
             return Err(ApiError::BadRequest(
