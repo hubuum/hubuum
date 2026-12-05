@@ -361,7 +361,8 @@ impl AuthenticationStorage for CompleteExternalAdapter {
     async fn refresh_principal(
         &self,
         credential: hubuum_storage_core::RefreshCredential,
-    ) -> Result<PrincipalId, StorageError> {
+        client: hubuum_storage_core::SessionClientId,
+    ) -> Result<hubuum_storage_core::RefreshPrincipal, StorageError> {
         fixture_result()
     }
     async fn rotate_auth_session(

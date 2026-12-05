@@ -186,6 +186,11 @@ pub struct FreshCredentialAuthentication {
     actor_id: i32,
     authenticated_at: chrono::DateTime<Utc>,
 }
+impl FreshCredentialAuthentication {
+    pub(crate) fn authenticates(&self, actor: &CredentialActor) -> bool {
+        self.actor_id == actor.id()
+    }
+}
 pub async fn verify_password(
     context: &AppContext,
     actor: &CredentialActor,

@@ -378,6 +378,7 @@ impl AppContext {
                 .is_some_and(|revision| revision >= authentication_revision)
         {
             match crate::auth::apply_runtime_authentication_settings(
+                &self.backend,
                 snapshot.authentication(),
                 authentication_revision,
             )

@@ -30,9 +30,10 @@ impl StorageProviderIdentityBinding {
             Some(StorageBrowserProviderDefinition::Oauth(definition)) => {
                 definition.identity_namespace()
             }
-            None if provider.kind() == StorageAuthenticationProviderKind::Ldap => {
-                provider.name().to_owned()
-            }
+            None if provider.kind() == StorageAuthenticationProviderKind::Ldap => provider
+                .ldap_namespace()
+                .unwrap_or(provider.name())
+                .to_owned(),
             None => {
                 return Err(StorageValidationError::invalid(
                     "Validated browser definition required",
@@ -42,6 +43,17 @@ impl StorageProviderIdentityBinding {
         Self::try_new(provider.name().to_owned(), id, provider.kind(), namespace)
     }
 
+    /// Older installations recorded only the LDAP scope. An approved candidate can
+    /// pin that legacy binding once, after checking the previously active directory.
+    pub fn accepts(&self, next: &Self) -> bool {
+        self == next
+            || (self.kind == StorageAuthenticationProviderKind::Ldap
+                && self.namespace == self.name()
+                && next.name == self.name
+                && next.id == self.id
+                && next.kind == self.kind
+                && next.namespace.starts_with("ldap:v1:"))
+    }
     pub fn matches_provider(&self, provider: &StorageAuthenticationProvider) -> bool {
         Self::from_provider(provider).is_ok_and(|expected| &expected == self)
     }

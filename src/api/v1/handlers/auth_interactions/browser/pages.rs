@@ -21,18 +21,15 @@ static TEMPLATES: LazyLock<Environment<'static>> = LazyLock::new(|| {
 #[derive(Serialize)]
 pub(super) struct RequestDisplay {
     id: String,
-    client: String,
     provider: String,
     purpose: &'static str,
     details: Option<String>,
-    #[serde(skip)]
     return_origin: Option<String>,
 }
 impl RequestDisplay {
     pub(super) fn new(view: &StorageInteractionView) -> Self {
         Self {
             id: view.binding().id().value().to_string(),
-            client: view.binding().client().as_str().to_owned(),
             provider: view
                 .binding()
                 .prompt()
@@ -157,7 +154,6 @@ mod tests {
             BrowserPage::Approval {
                 request: RequestDisplay {
                     id: "test".into(),
-                    client: "client".into(),
                     provider: "local".into(),
                     purpose: "Approve a credential operation",
                     details: Some("<script>alert(1)</script>".into()),

@@ -288,6 +288,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- Authentication candidates enforce deployment locks and bind saved provider
+  credentials to their destination before verification. **Breaking for candidate
+  clients** that assign deployment secret aliases or move saved credentials.
+  Supply the acting local administrator's current `admin_password` when assigning
+  an alias and explicitly replace credentials when changing client or bind account.
+  Activate existing LDAP selections to pin directory identity. Use a new scope
+  for a different directory. Recreate pending candidates after upgrading all replicas.
+- **Breaking for delegated Keycloak clients** with token lifespans over 15 minutes.
+  Shorten their configured access-token lifespan before deployment. Issuer keys
+  are cached, and delegated traffic has an independent outbound concurrency limit.
+- Hosted approval pages omit caller-selected application names and match literal
+  host-only cookie names. Restart older pending external sign-ins on upgrade.
+  Refresh rejects invalid client or session state before upstream renewal.
+  **Breaking for prerelease 0.11 storage adapters.** Implement the client-bound
+  `RefreshPrincipal` eligibility result before updating the server.
+- Runtime Treetop supports deployment-only CA trust, and default egress screening
+  blocks local-use NAT64 and IPv6 site-local destinations.
+  [Authentication security findings and upgrade steps](docs/authentication/security_review.md)
+
 - **Breaking for legacy TLS clients.** The OpenSSL HTTPS listener supports TLS 1.3 and hybrid key exchange
   with compatible peers and OpenSSL builds. Its minimum TLS version is 1.2.
   Before upgrading the server, update clients that require TLS 1.0 or 1.1.

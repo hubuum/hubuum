@@ -536,6 +536,14 @@ required. Rebuild complete adapters and applications together.
 
 ## Upgrading from 0.10 to 0.11
 
+**Breaking for external adapters on the unreleased 0.11 train.** Update
+`refresh_principal` to accept the bound client and return `RefreshPrincipal`.
+Permit upstream renewal only for `Active` after checking the client, session
+revocation and idle, absolute and credential expiry. Return `Replay` for a
+consumed credential presented by its bound client so atomic rotation performs
+family revocation. Preserve one-way pinning of legacy LDAP provider bindings
+and use the shared interaction document reader for pending login evidence.
+
 Update all ten SDK dependencies to exactly `0.11.0` together. This is a breaking
 adapter contract: `ExternalIdentityStorage` now owns lookup of immutable external
 identities and the complete retained upstream credential lifecycle. Implement

@@ -201,13 +201,16 @@ impl AuthenticationStorage for StorageHandle {
     async fn refresh_principal(
         &self,
         credential: RefreshCredential,
-    ) -> Result<PrincipalId, StorageError> {
+        client: hubuum_storage_core::SessionClientId,
+    ) -> Result<hubuum_storage_core::RefreshPrincipal, StorageError> {
         self.observe_storage_call(
             self.backend_name(),
             StorageCapability::Authentication,
             "refresh_principal",
             async {
-                dispatch_backend!(self, |backend| backend.refresh_principal(credential).await)
+                dispatch_backend!(self, |backend| backend
+                    .refresh_principal(credential, client)
+                    .await)
             },
         )
         .await

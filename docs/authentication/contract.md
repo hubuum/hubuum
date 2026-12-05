@@ -213,8 +213,9 @@ or arbitrary BFF URL. Verify both state and the same browser binding on return;
 unsolicited/wrong-browser callbacks cannot complete the interaction.
 Local development HTTP is explicitly deployment-scoped, not a production option.
 
-The browser confirms provider, client display name and authenticated identity
-before approving a CLI session, especially on another device. User-code entry
+The browser shows the provider and authenticated identity before approving a CLI
+session. It identifies public clients as unverified and shows the registered
+return origin for BFF delivery. Caller-supplied names stay out of the prompt. User-code entry
 alone does not approve. Warn against approving an unsolicited terminal request.
 For BFF mode, begin runs server-side and the BFF stores the redemption secret plus
 a per-login nonce in its server session. A registered BFF return URI receives only

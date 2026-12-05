@@ -727,6 +727,7 @@ mod tests {
                     )
                     .unwrap();
                 crate::auth::apply_runtime_authentication_settings(
+                    &crate::storage::StorageHandle::memory(),
                     Some(&providers),
                     ResourceRevision::INITIAL,
                 )
@@ -734,6 +735,7 @@ mod tests {
                 .unwrap();
                 assert!(
                     crate::auth::apply_runtime_authentication_settings(
+                        &crate::storage::StorageHandle::memory(),
                         None,
                         ResourceRevision::INITIAL.checked_advance().unwrap()
                     )

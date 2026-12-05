@@ -29,6 +29,7 @@ pub use hubuum_auth_core::protocol::ProtocolError as OidcError;
 use hubuum_auth_core::protocol::{CodeState, Transport, profile};
 
 pub mod delegated;
+mod documents;
 mod signing;
 use signing::{Client, Metadata, ProviderTokenResponse, SigningAlgorithm};
 
@@ -72,12 +73,14 @@ impl OidcAdapter {
             .map_err(discovery_error)
     }
 
-    async fn metadata_document(&self) -> Result<Value, OidcError> {
+    async fn metadata_document(&self) -> Result<Arc<Value>, OidcError> {
         let url = format!(
             "{}/.well-known/openid-configuration",
             self.definition.issuer().as_str().trim_end_matches('/')
         );
-        self.transport.json(&url).await.map_err(discovery_error)
+        documents::fetch(self.transport, &url, documents::Purpose::Interactive, None)
+            .await
+            .map_err(discovery_error)
     }
 
     fn client_secret(&self) -> Result<ClientSecret, OidcError> {
@@ -118,11 +121,17 @@ impl OidcAdapter {
                 })?;
             }
         }
-        let metadata: Metadata =
-            serde_json::from_value(document.clone()).map_err(|_| OidcError::InvalidResponse)?;
-        let keys = self.transport.json(metadata.jwks_uri().as_str()).await?;
+        let metadata: Metadata = serde_json::from_value(document.as_ref().clone())
+            .map_err(|_| OidcError::InvalidResponse)?;
+        let keys = documents::fetch(
+            self.transport,
+            metadata.jwks_uri().as_str(),
+            documents::Purpose::Interactive,
+            None,
+        )
+        .await?;
         let jwks = signing::verification_keys(
-            keys,
+            keys.as_ref().clone(),
             metadata.id_token_signing_alg_values_supported(),
             self.definition.signing_algorithms(),
         )?;

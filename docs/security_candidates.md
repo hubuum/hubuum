@@ -128,12 +128,19 @@ existing encrypted password or reference during metadata edits. To select a new
 reference, send `bind_password: null` and the new `bind_password_ref`; to replace
 it with an encrypted password, send its write-only `bind_password` and
 `bind_password_ref: null`. Set both fields to `null` to clear the bind credential.
-Stored aliases are never returned to clients.
+Stored aliases are never returned to clients. Implicit reuse requires the same
+LDAP URL and bind DN. Browser credential reuse requires the same profile or
+issuer, configured authorization and token endpoints, client ID and client
+authentication method. Assigning an alias explicitly requires a write-only
+`admin_password` at the top level of the authentication candidate request.
+Supply the acting local administrator's current password over TLS. Provider
+locks apply before credential preparation or connectivity checks. See the
+[directory binding and upgrade steps](authentication/security_review.md).
 
 Runtime Treetop configuration requires HTTPS, verified certificates, bounded
 connect/request timeouts, no proxies or redirects, and a registered trust profile.
-`system` uses system roots; `deployment` additionally uses the configured Treetop
-CA bundle. The deployment's Treetop timeouts remain ceilings. Readiness and local
+`system` uses default roots. With a configured Treetop CA bundle, `deployment`
+adds those roots and `deployment_only` trusts only that bundle. The deployment's Treetop timeouts remain ceilings. Readiness and local
 administrator access are checked before activation. Failure never selects local
 policy automatically. Deployment references retain their deployment connection
 configuration.

@@ -120,8 +120,9 @@ impl AuthenticationStorage for PostgresStorage {
     async fn refresh_principal(
         &self,
         credential: RefreshCredential,
-    ) -> Result<PrincipalId, StorageError> {
-        crate::operations::auth_sessions::refresh_principal(self.runtime(), credential)
+        client: hubuum_storage_core::SessionClientId,
+    ) -> Result<hubuum_storage_core::RefreshPrincipal, StorageError> {
+        crate::operations::auth_sessions::refresh_principal(self.runtime(), credential, client)
             .await
             .map_err(StorageError::from)
     }

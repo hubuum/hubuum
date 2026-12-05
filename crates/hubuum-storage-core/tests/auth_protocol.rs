@@ -3,8 +3,10 @@ use chrono::{Duration, Utc};
 use hubuum_domain::{
     InteractionAuthority, InteractionBinding, InteractionBrowserBinding, InteractionClientId,
     InteractionDigest, InteractionId, InteractionLifecycle, InteractionMode, InteractionProviderId,
-    ResourceRevision,
+    InteractionState, PrincipalId, PrincipalKind, ResourceRevision, UserId,
+    VerifiedInteractionSubject,
 };
+use hubuum_events_core::EventSubject;
 use hubuum_storage_core::*;
 use rstest::rstest;
 use uuid::Uuid;
@@ -229,4 +231,92 @@ fn failed_callback_is_terminal_after_restart() {
         record.apply(claim(authorization, digest('e')), Utc::now()),
         StorageInteractionOutcome::Rejected(_)
     ));
+}
+
+fn authenticated_directory_document() -> serde_json::Value {
+    let now = Utc::now();
+    let provider = StorageProviderIdentityBinding::try_new(
+        "directory".into(),
+        Uuid::new_v4(),
+        StorageAuthenticationProviderKind::Ldap,
+        "directory".into(),
+    )
+    .unwrap();
+    let binding = InteractionBinding::try_new(
+        InteractionId::new(Uuid::new_v4()).unwrap(),
+        InteractionProviderId::external(provider.id()).unwrap(),
+        InteractionClientId::new("fixture").unwrap(),
+        ResourceRevision::INITIAL,
+        InteractionAuthority::login(),
+    )
+    .unwrap();
+    let user =
+        StorageUser::try_new(UserId::new(1).unwrap(), None, None, None, now, now, None).unwrap();
+    let subject = EventSubject::try_new(
+        PrincipalId::new(1).unwrap(),
+        "test".into(),
+        PrincipalKind::Human,
+        "directory".into(),
+        "ldap".into(),
+        false,
+    )
+    .unwrap();
+    let login = StorageLogin::external(subject, user, binding.revision()).unwrap();
+    let proof = VerifiedInteractionSubject::new(binding.clone(), "directory-user").unwrap();
+    let authentication = StorageInteractionAuthentication::login(proof, &login, now).unwrap();
+    let lifecycle = InteractionLifecycle::try_new(
+        binding.clone(),
+        InteractionMode::Credentials,
+        now,
+        now + Duration::minutes(5),
+    )
+    .unwrap();
+    let mut record = StorageInteractionCreate::builder(lifecycle, digest('a'))
+        .provider(provider)
+        .try_build()
+        .unwrap()
+        .into_record();
+    let access = StorageInteractionAccess::new(binding.id(), binding.client().clone(), digest('a'));
+    let StorageInteractionOutcome::Claim(claim) = record.apply(
+        StorageInteractionCommand::new(
+            StorageInteractionAuthorization::Redemption(access),
+            StorageInteractionAction::Claim(Uuid::new_v4()),
+        ),
+        now,
+    ) else {
+        panic!("expected claim")
+    };
+    record.apply(
+        StorageInteractionCommand::new(
+            StorageInteractionAuthorization::Claim(claim),
+            StorageInteractionAction::Authenticate {
+                authentication: Box::new(authentication),
+                approval: None,
+            },
+        ),
+        now,
+    );
+    record.to_document().unwrap()
+}
+
+#[test]
+fn restored_directory_login_requires_matching_subject_evidence() {
+    let mut document = authenticated_directory_document();
+    assert!(StorageInteractionRecord::from_document(document.clone()).is_ok());
+    document["authenticated"]["login"]["external_subject"] = "different-user".into();
+    assert!(StorageInteractionRecord::from_document(document).is_err());
+}
+
+#[test]
+fn legacy_external_login_without_subject_evidence_ends_the_pending_attempt() {
+    let mut document = authenticated_directory_document();
+    document["authenticated"]["login"]
+        .as_object_mut()
+        .unwrap()
+        .remove("external_subject");
+    let restored = StorageInteractionRecord::from_document(document).unwrap();
+    assert_eq!(
+        restored.lifecycle().state(Utc::now()),
+        InteractionState::Failed
+    );
 }

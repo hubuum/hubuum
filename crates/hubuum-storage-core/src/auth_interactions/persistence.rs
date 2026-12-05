@@ -98,21 +98,26 @@ impl StorageInteractionRecord {
 
     pub fn from_document(value: Value) -> Result<Self, StorageValidationError> {
         check_document_size(&value)?;
-        let document: Document = serde_json::from_value(value).map_err(|_| invalid())?;
-        let lifecycle =
+        let mut document: Document = serde_json::from_value(value).map_err(|_| invalid())?;
+        let mut lifecycle =
             InteractionLifecycle::from_document(document.lifecycle).map_err(|_| invalid())?;
+        // Pre-upgrade external login snapshots lack independently persisted subject
+        // evidence. End only that in-flight attempt; previously issued sessions survive.
+        if lifecycle.binding().provider().external_id().is_some()
+            && matches!(&document.authenticated, Some(EvidenceDocument::Login { login }) if login.external_subject.is_none())
+        {
+            lifecycle.invalidate();
+            document.authenticated = None;
+            document.protocol = None;
+            document.retained = None;
+        }
         let authenticated = document
             .authenticated
             .map(|evidence| -> Result<_, StorageValidationError> {
                 let proof = lifecycle.authenticated_subject().ok_or_else(invalid)?;
                 match evidence {
                     EvidenceDocument::Login { login } => {
-                        login.validate(lifecycle.binding())?;
-                        if lifecycle.binding().provider().external_id().is_none()
-                            && proof.subject() != login.subject.principal_id().id().to_string()
-                        {
-                            return Err(invalid());
-                        }
+                        login.validate_subject(proof)?;
                         Ok(StorageInteractionEvidence::Login(login))
                     }
                     EvidenceDocument::VerificationResult { result } => {

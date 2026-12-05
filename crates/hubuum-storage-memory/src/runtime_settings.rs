@@ -330,7 +330,7 @@ impl RuntimeSettingsStorage for MemoryStorage {
                     .runtime_settings
                     .bindings
                     .get(binding.name())
-                    .is_some_and(|old| old != &binding)
+                    .is_some_and(|old| !old.accepts(&binding))
                     || staged
                         .runtime_settings
                         .bindings

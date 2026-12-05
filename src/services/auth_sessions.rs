@@ -61,18 +61,21 @@ pub async fn refresh(
     source: ObservedSource,
 ) -> Result<SessionResponse, ApiError> {
     let credential = presented.credential()?;
-    let principal = storage_handle(context)
-        .refresh_principal(credential.clone())
+    let eligibility = storage_handle(context)
+        .refresh_principal(credential.clone(), client.clone())
         .await
         .map_err(|_| authentication_failed())?;
-    crate::auth::refresh_principal_if_needed(context, principal.id())
-        .await
-        .map_err(|error| match error {
-            ApiError::Unauthorized(_) | ApiError::Forbidden(_) | ApiError::NotFound(_) => {
-                authentication_failed()
-            }
-            other => other,
-        })?;
+    let principal = eligibility.principal();
+    if let hubuum_storage_core::RefreshPrincipal::Active(_) = eligibility {
+        crate::auth::refresh_principal_if_needed(context, principal.id())
+            .await
+            .map_err(|error| match error {
+                ApiError::Unauthorized(_) | ApiError::Forbidden(_) | ApiError::NotFound(_) => {
+                    authentication_failed()
+                }
+                other => other,
+            })?;
+    }
     let event_context = provenance
         .map(|p| p.user_event_context(principal.id()))
         .unwrap_or_else(|| EventContext::user(principal, None, None));

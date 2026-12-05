@@ -1198,8 +1198,18 @@
               }
             }
           },
+          "401": {
+            "description": "Administrator authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
           "403": {
-            "description": "Local unscoped human administrator required",
+            "description": "A local unscoped administrator is required. Assigning a deployment secret alias also requires fresh authentication.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1210,6 +1220,16 @@
           },
           "412": {
             "description": "Settings revision changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Administrator password attempt limit reached",
             "content": {
               "application/json": {
                 "schema": {
@@ -42528,6 +42548,14 @@
               "group"
             ],
             "properties": {
+              "admin_password": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Fresh password of the acting local administrator when assigning a deployment secret alias.",
+                "writeOnly": true
+              },
               "expected_revision": {
                 "$ref": "#/components/schemas/ResourceRevision"
               },

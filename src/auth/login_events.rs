@@ -103,6 +103,7 @@ fn external_login_cannot_use_an_old_provider_with_a_new_settings_revision() {
             registry.revision = Some(ResourceRevision::INITIAL);
             registry
                 .register(RegisteredAuthProvider {
+                    ldap_namespace: None,
                     name: scope.into(),
                     kind: LDAP_PROVIDER_KIND.into(),
                     display_order: 100,
@@ -158,6 +159,7 @@ async fn configured_external_login_snapshots_synced_identity_and_policy(#[case] 
         AuthProviderRegistry::from_config(AuthProvidersConfig { ldap: vec![] }).unwrap();
     registry
         .register(RegisteredAuthProvider {
+            ldap_namespace: None,
             name: scope.clone(),
             kind: LDAP_PROVIDER_KIND.into(),
             display_order: 100,

@@ -141,6 +141,7 @@ fn directory_registry(
     registry.revision = Some(ResourceRevision::INITIAL);
     registry
         .register(RegisteredAuthProvider {
+            ldap_namespace: None,
             name: scope.to_owned(),
             kind: "ldap".into(),
             display_order: 100,

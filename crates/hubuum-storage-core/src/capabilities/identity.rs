@@ -79,7 +79,8 @@ pub trait AuthenticationStorage: Send + Sync {
     async fn refresh_principal(
         &self,
         credential: crate::RefreshCredential,
-    ) -> Result<PrincipalId, StorageError>;
+        client: crate::SessionClientId,
+    ) -> Result<crate::RefreshPrincipal, StorageError>;
     async fn rotate_auth_session(
         &self,
         request: crate::StorageSessionRotate,

@@ -397,7 +397,7 @@ impl SecurityConfigurationCapabilities {
         let config = crate::config::get_config()?;
         let mut trust_profiles = vec!["system"];
         if config.treetop_ca_cert.is_some() {
-            trust_profiles.push("deployment");
+            trust_profiles.extend(["deployment", "deployment_only"]);
         }
         Ok(Self {
             candidate_endpoint: "/api/v1/admin/runtime-settings/security-candidates",

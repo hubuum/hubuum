@@ -98,13 +98,16 @@ impl TreetopPermissionBackend {
             }));
         match connection.trust_profile_id() {
             "system" => {}
-            "deployment" => {
+            "deployment" | "deployment_only" => {
                 let path = cfg.treetop_ca_cert.as_deref().ok_or_else(|| {
                     ApiError::BadRequest("Deployment TLS trust profile is not registered".into())
                 })?;
-                for certificate in load_treetop_ca_certificates(Path::new(path))? {
-                    http = http.add_root_certificate(certificate);
-                }
+                let roots = load_treetop_ca_certificates(Path::new(path))?;
+                http = if connection.trust_profile_id() == "deployment_only" {
+                    http.tls_certs_only(roots)
+                } else {
+                    http.tls_certs_merge(roots)
+                };
             }
             _ => {
                 return Err(ApiError::BadRequest(

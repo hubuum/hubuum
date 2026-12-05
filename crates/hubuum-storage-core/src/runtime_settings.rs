@@ -233,6 +233,7 @@ impl StorageAuthenticationProviderKind {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct StorageAuthenticationProvider {
+    ldap_namespace: Option<String>,
     id: Option<Uuid>,
     name: IdentityScopeName,
     kind: StorageAuthenticationProviderKind,
@@ -299,6 +300,7 @@ impl StorageAuthenticationProvider {
         };
         Ok(Self {
             id: None,
+            ldap_namespace: None,
             name,
             kind,
             enabled: true,
@@ -313,6 +315,7 @@ impl StorageAuthenticationProvider {
     ) -> Result<Self, StorageValidationError> {
         Ok(Self {
             id: None,
+            ldap_namespace: None,
             name: Self::validate_name(name.into())?,
             kind,
             enabled,
@@ -329,6 +332,27 @@ impl StorageAuthenticationProvider {
             ));
         }
         Ok(name)
+    }
+
+    pub fn with_ldap_namespace(
+        mut self,
+        namespace: String,
+    ) -> Result<Self, StorageValidationError> {
+        if self.kind != StorageAuthenticationProviderKind::Ldap
+            || namespace.strip_prefix("ldap:v1:").is_none_or(|hash| {
+                hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        {
+            return Err(StorageValidationError::invalid(
+                "Invalid LDAP directory binding",
+            ));
+        }
+        self.ldap_namespace = Some(namespace);
+        Ok(self)
+    }
+
+    pub fn ldap_namespace(&self) -> Option<&str> {
+        self.ldap_namespace.as_deref()
     }
 
     pub fn with_id(mut self, id: Uuid) -> Result<Self, StorageValidationError> {
@@ -440,6 +464,8 @@ impl StorageAuthenticationProviders {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct AuthenticationProviderDocument {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ldap_namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider_id: Option<Uuid>,
     name: String,
@@ -583,6 +609,7 @@ impl StorageRuntimeSettingsValue {
                         .providers()
                         .iter()
                         .map(|provider| AuthenticationProviderDocument {
+                            ldap_namespace: provider.ldap_namespace.clone(),
                             provider_id: provider.id(),
                             name: provider.name().to_string(),
                             kind: provider.kind().as_str().to_string(),
@@ -692,6 +719,10 @@ impl StorageRuntimeSettingsValue {
                                 "Only runtime-owned providers may contain a configuration",
                             )),
                         }?;
+                        let stored = match provider.ldap_namespace {
+                            Some(namespace) => stored.with_ldap_namespace(namespace)?,
+                            None => stored,
+                        };
                         match provider.provider_id {
                             Some(id) => stored.with_id(id),
                             None => Ok(stored),
