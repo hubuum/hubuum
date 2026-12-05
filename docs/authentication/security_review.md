@@ -24,6 +24,9 @@ operation. The following changes address the review.
 ## Transport and trust
 
 OIDC discovery and interactive signing keys are cached for five seconds.
+When a token received from the configured token endpoint uses a new signing
+key, interactive verification refreshes the keys once and verifies the same
+response. Further misses share the five-second cooldown.
 Delegated verification reuses a matching signing key for up to 60 seconds.
 An unknown key can trigger one refresh after a five-second cooldown. Failed
 fetches share the cooldown. Each process bounds both stored documents and
@@ -36,6 +39,10 @@ default roots and `deployment_only` trusts only certificates chaining to that
 bundle. Use the latter when policy requires a private CA as the sole trust
 anchor. Default outbound address screening also covers local-use NAT64
 (`64:ff9b:1::/48`) and deprecated IPv6 site-local addresses (`fec0::/10`).
+
+If audit or provider records show unexpected candidate activity before the
+upgrade, rotate the affected bind password or client secret at its provider
+and update the credential in Hubuum.
 
 ## Upgrade an existing installation
 

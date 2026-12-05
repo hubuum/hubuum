@@ -19,7 +19,7 @@ use oauth2::{RevocationUrl, StandardRevocableToken, basic::BasicClient};
 use openidconnect::{
     AccessTokenHash, AuthorizationCode, ClientId, ClientSecret, CsrfToken, HttpRequest,
     HttpResponse, Nonce, NonceVerifier, OAuth2TokenResponse, PkceCodeVerifier, RedirectUrl,
-    RefreshToken, Scope, TokenResponse, core::CoreAuthenticationFlow,
+    RefreshToken, Scope, SignatureVerificationError, TokenResponse, core::CoreAuthenticationFlow,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -67,7 +67,15 @@ impl OidcAdapter {
     }
 
     async fn discover(&self) -> Result<Discovered, OidcError> {
-        tokio::time::timeout(Duration::from_secs(15), self.discover_inner())
+        self.discover_with_keys(documents::Purpose::Interactive)
+            .await
+    }
+
+    async fn discover_with_keys(
+        &self,
+        purpose: documents::Purpose,
+    ) -> Result<Discovered, OidcError> {
+        tokio::time::timeout(Duration::from_secs(15), self.discover_inner(purpose))
             .await
             .map_err(|_| OidcError::Unavailable)?
             .map_err(discovery_error)
@@ -91,7 +99,10 @@ impl OidcAdapter {
         Ok(ClientSecret::new(secret.to_owned()))
     }
 
-    async fn discover_inner(&self) -> Result<Discovered, OidcError> {
+    async fn discover_inner(
+        &self,
+        key_purpose: documents::Purpose,
+    ) -> Result<Discovered, OidcError> {
         let document = self.metadata_document().await?;
         validate_metadata(&document, &self.definition)?;
         for name in [
@@ -126,7 +137,7 @@ impl OidcAdapter {
         let keys = documents::fetch(
             self.transport,
             metadata.jwks_uri().as_str(),
-            documents::Purpose::Interactive,
+            key_purpose,
             None,
         )
         .await?;
@@ -230,8 +241,9 @@ impl OidcAdapter {
             .request_async(&|request| grant.clone().inspect(self.transport.send(request)))
             .await;
         let response = grant.decode(response)?;
+        let rotated = self.rotated_keys(&discovered, &response).await?;
         self.verify(
-            &discovered,
+            rotated.as_ref().unwrap_or(&discovered),
             response,
             &accepted.pending.nonce,
             context,
@@ -278,8 +290,44 @@ impl OidcAdapter {
             .map_err(|_| OidcError::Configuration)?
             .request_async(&|request| grant.clone().inspect(send(request)))
             .await;
-        self.verify_refresh(discovered, grant.decode(response)?, retained, context)
-            .await
+        let response = grant.decode(response)?;
+        let rotated = self.rotated_keys(discovered, &response).await?;
+        self.verify_refresh(
+            rotated.as_ref().unwrap_or(discovered),
+            response,
+            retained,
+            context,
+        )
+        .await
+    }
+
+    // Only a response from the configured token endpoint can request this refresh.
+    // Never replay the already submitted authorization code or refresh token.
+    async fn rotated_keys(
+        &self,
+        discovered: &Discovered,
+        response: &ProviderTokenResponse,
+    ) -> Result<Option<Discovered>, OidcError> {
+        let token = response.id_token().ok_or(OidcError::InvalidResponse)?;
+        let algorithm = token
+            .signing_alg()
+            .map_err(|_| OidcError::InvalidResponse)?;
+        if self
+            .definition
+            .signing_algorithms()
+            .iter()
+            .any(|a| &SigningAlgorithm::from(a) == algorithm)
+            && matches!(
+                token.signing_key(&discovered.client.id_token_verifier()),
+                Err(SignatureVerificationError::NoMatchingKey)
+            )
+        {
+            return self
+                .discover_with_keys(documents::Purpose::InteractiveKeyMiss)
+                .await
+                .map(Some);
+        }
+        Ok(None)
     }
 
     async fn verify_refresh(

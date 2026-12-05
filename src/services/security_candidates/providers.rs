@@ -438,6 +438,56 @@ mod tests {
         assert!(!same_browser_credential_destination(&old, &proposed));
     }
 
+    #[rstest]
+    #[case::unchanged("https://identity.example/token", true)]
+    #[case::new_token_endpoint("https://identity.example/v2/token", false)]
+    #[tokio::test]
+    async fn oauth_candidate_keeps_its_credential_only_for_the_original_client(
+        #[case] token_endpoint: &str,
+        #[case] expected: bool,
+    ) {
+        use crate::{permissions::LocalPermissionBackend, storage::StorageHandle};
+        use std::sync::Arc;
+
+        let id = Uuid::new_v4();
+        let mut definition = json!({
+            "profile":"json_user", "authorization_endpoint":"https://identity.example/authorize",
+            "token_endpoint":"https://identity.example/token", "profile_endpoint":"https://identity.example/user",
+            "client_id":"hubuum", "client_authentication":"client_secret_post", "scopes":[],
+            "subject_pointer":"/id", "subject_type":"string", "name_pointer":"/name",
+            "membership":{"mode":"local_only","refresh_interval_seconds":300,"max_stale_seconds":900},
+            "admission":{"mode":"existing_only"}
+        });
+        let mut stored = definition.clone();
+        stored["protected_credential"] = json!({"alias":"oauth-test"});
+        let active = StorageAuthenticationProvider::try_new("company", Kind::Oauth, stored)
+            .unwrap()
+            .with_id(id)
+            .unwrap();
+        let selection = StorageAuthenticationProviders::try_new(vec![active]).unwrap();
+        definition["credential"] = json!({"action":"keep"});
+        definition["token_endpoint"] = json!(token_endpoint);
+        let request = serde_json::from_value(json!({
+            "name":"company", "kind":"oauth", "enabled":true, "source":"runtime",
+            "provider_id":id, "configuration":definition
+        }))
+        .unwrap();
+        let storage = StorageHandle::memory();
+        let local = LocalPermissionBackend::new(storage.clone(), "admin".into());
+        let context = AppContext::new(storage, Arc::new(local));
+        match prepare_browser(&context, request, Some(&selection)).await {
+            Ok(provider) => assert!(
+                expected
+                    && provider.configuration().unwrap()["protected_credential"]
+                        == json!({"alias":"oauth-test"})
+            ),
+            Err(ApiError::BadRequest(reason)) => {
+                assert!(!expected && reason.contains("replacement credential"))
+            }
+            Err(error) => panic!("unexpected candidate result {error}"),
+        }
+    }
+
     #[test]
     fn removed_ldap_scope_keeps_its_directory_identity() {
         let file = crate::auth::AuthProvidersConfig { ldap: vec![] };

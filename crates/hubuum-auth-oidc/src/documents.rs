@@ -17,6 +17,7 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Purpose {
     Interactive,
+    InteractiveKeyMiss,
     Delegated,
 }
 
@@ -30,12 +31,16 @@ struct Entry {
 
 struct Response {
     fetched: Instant,
+    refreshed_on_miss: bool,
     value: Result<Arc<Value>, OidcError>,
 }
 
 impl Response {
     fn reusable(&self, purpose: Purpose, kid: Option<&str>) -> bool {
         let age = self.fetched.elapsed();
+        if purpose == Purpose::InteractiveKeyMiss {
+            return age < RETRY_INTERVAL && (self.refreshed_on_miss || self.value.is_err());
+        }
         if age < RETRY_INTERVAL {
             return true;
         }
@@ -58,7 +63,16 @@ pub(super) async fn fetch(
     purpose: Purpose,
     kid: Option<&str>,
 ) -> Result<Arc<Value>, OidcError> {
-    let key = (url.to_owned(), transport.allow_private_targets(), purpose);
+    // A rotation refresh replaces the keys used by ordinary interactive reads.
+    let cache_purpose = match purpose {
+        Purpose::InteractiveKeyMiss => Purpose::Interactive,
+        other => other,
+    };
+    let key = (
+        url.to_owned(),
+        transport.allow_private_targets(),
+        cache_purpose,
+    );
     let entry = {
         let mut entries = DOCUMENTS.lock().unwrap_or_else(|err| err.into_inner());
         if entries.len() >= MAX_DOCUMENTS && !entries.contains_key(&key) {
@@ -107,6 +121,7 @@ impl Entry {
         let value = load.await.map(Arc::new);
         *slot = Some(Response {
             fetched: Instant::now(),
+            refreshed_on_miss: purpose == Purpose::InteractiveKeyMiss,
             value: value.clone(),
         });
         value
@@ -137,6 +152,28 @@ mod tests {
         assert_eq!(calls.get(), 1);
     }
 
+    #[tokio::test]
+    async fn interactive_key_miss_replaces_cached_keys_once_during_cooldown() {
+        let entry = Entry {
+            response: AsyncMutex::new(None),
+            waiters: Semaphore::new(32),
+        };
+        let load = |kid| async move { Ok(serde_json::json!({"keys":[{"kid":kid}]})) };
+        entry
+            .get(Purpose::Interactive, None, load("old"))
+            .await
+            .unwrap();
+        let rotated = entry
+            .get(Purpose::InteractiveKeyMiss, None, load("new"))
+            .await
+            .unwrap();
+        assert_eq!(rotated["keys"][0]["kid"], "new");
+        for purpose in [Purpose::InteractiveKeyMiss, Purpose::Interactive] {
+            let cached = entry.get(purpose, None, load("unused")).await.unwrap();
+            assert!(Arc::ptr_eq(&rotated, &cached));
+        }
+    }
+
     #[rstest]
     #[case(1, "unknown", true)]
     #[case(6, "unknown", false)]
@@ -145,6 +182,7 @@ mod tests {
     fn delegated_refresh_window(#[case] seconds: u64, #[case] kid: &str, #[case] reuse: bool) {
         let response = Response {
             fetched: Instant::now() - Duration::from_secs(seconds),
+            refreshed_on_miss: false,
             value: Ok(Arc::new(serde_json::json!({"keys":[{"kid":"current"}]}))),
         };
         assert_eq!(response.reusable(Purpose::Delegated, Some(kid)), reuse);

@@ -40,7 +40,9 @@ proxy environment variables or automatic retries. Discovery validates every
 advertised destination. Each response is limited to 128 KiB, JWKS to 32 keys,
 requests to five seconds, discovery to fifteen seconds and an exchange to
 25 seconds. Interactive operations share 32 outbound permits per process.
-Discovery and interactive signing keys are cached for five seconds. Delegated
+Discovery and interactive signing keys are cached for five seconds. A new key
+on a token-endpoint response triggers one coalesced key refresh during that
+window. Hubuum verifies the original response after refreshing. Delegated
 key fetches have four separate permits. Publish new keys before issuing tokens
 with them.
 
