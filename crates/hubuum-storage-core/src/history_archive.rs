@@ -1791,6 +1791,7 @@ pub use publication::{
 mod artifact_intent;
 mod audit;
 pub use artifact_intent::{HistoryArchiveEncodedArtifactIntent, HistoryArchivePublicationRequest};
+pub use audit::HistoryArchiveRequestEvent;
 
 mod cleanup;
 pub use cleanup::*;

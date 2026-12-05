@@ -4,8 +4,8 @@ use hubuum_storage_core::{
     ArchiveCatalogWithdrawalOutcome, ArchiveErasureDecision, ArchiveErasureInspection,
     ArchiveSegmentRetirementOutcome, ArchiveSegmentRetirementPlan, ArchiveSegmentRetirementRequest,
     DeletionAuditObservation, DeletionCheckpointIdentity, DeletionIntent,
-    HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets, HotObjectHistoryCleanup,
-    HotObjectHistoryDeletion, RuntimeRegistration, StorageExecutionPermit,
+    HistoryArchiveRequestEvent, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
+    HotObjectHistoryCleanup, HotObjectHistoryDeletion, RuntimeRegistration, StorageExecutionPermit,
     StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
     StorageRecordIdentity,
 };
@@ -680,6 +680,29 @@ impl MemoryState {
         Ok(())
     }
 
+    pub(super) fn append_archive_request_event(
+        &mut self,
+        fact: HistoryArchiveRequestEvent,
+    ) -> Result<(), StorageError> {
+        let target = self
+            .logical_identities
+            .resource_target(StorageIdentityResourceKind::Collection, fact.collection())?;
+        let current = match target {
+            Some(target @ StorageIdentityTarget::Resource { id, .. }) => {
+                let evidence = self.logical_identities.record_ref(target)?;
+                self.collections
+                    .get(&id.id())
+                    .map(|collection| (collection.id(), evidence))
+            }
+            None => None,
+            _ => {
+                return Err(StorageError::backend_failure(
+                    "Invalid archive audit collection correspondence",
+                ));
+            }
+        };
+        self.append_retained_lifecycle_events(vec![fact.for_current_collection(current)?])
+    }
     pub(super) fn append_retained_lifecycle_events(
         &mut self,
         pending: Vec<NewEvent>,
@@ -692,6 +715,14 @@ impl MemoryState {
                 .iter()
                 .map(|record| record.as_parts().0)
                 .find(|record| record.event_id() == event.event_id().as_uuid());
+            if existing.is_some_and(|original| {
+                original.collection_id().is_some()
+                    && original.collection_id() != event.collection_id()
+            }) {
+                return Err(StorageError::backend_failure(
+                    "Retained lifecycle event scope changed",
+                ));
+            }
             let envelope = EventEnvelope::builder()
                 .id(EventSequence::new(match existing {
                     Some(record) => record.id().get(),
@@ -702,6 +733,11 @@ impl MemoryState {
                 .map_err(|error| StorageError::backend_failure(error.to_string()))?)
                 .event_id(event.event_id().as_uuid())
                 .occurred_at(event.occurred_at().expect("protected audit occurrence"))
+                // A retry keeps the scope under which the original fact was
+                // published, including older system-only records.
+                .collection_id(
+                    existing.map_or(event.collection_id(), |original| original.collection_id()),
+                )
                 .entity_type(event.entity_type())
                 .action(event.action())
                 .actor_kind(event.actor_kind())

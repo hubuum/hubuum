@@ -90,6 +90,14 @@ owner registry bounds this set to 256. A live claim can overlap a recorded
 location after catalog handoff. Recorded history
 begins when the relevant migration is installed.
 
+When appending an archive request acceptance or readiness event, resolve the
+original collection UUID in the publication transaction. Pass its current
+compatibility ID and retained identity evidence to
+`HistoryArchiveRequestEvent::for_current_collection`. If the collection has
+been removed, publish the protected event with no direct collection. Preserve
+the original scope on replay. The audit query must compare the captured and
+current collection UUIDs before calculating totals or returning rows.
+
 Clients matching `ApiRequestRejection` exhaustively must handle `Candidates`
 and `SourceBytes`. Both map to `StorageErrorKind::InputTooLarge` and terminal
 HTTP 413. Their wire reasons are `api_capacity_candidates` and

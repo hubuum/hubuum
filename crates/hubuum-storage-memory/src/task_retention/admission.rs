@@ -318,9 +318,9 @@ impl MemoryState {
             let evidence = self
                 .logical_identities
                 .record(StorageIdentityTarget::Task(id))?;
-            self.append_retained_lifecycle_events(vec![
+            self.append_archive_request_event(
                 evidence.archive_request_accepted_event(Utc::now())?,
-            ])?;
+            )?;
         }
         if let Some(invocation) = self
             .tasks

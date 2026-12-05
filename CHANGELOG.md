@@ -607,6 +607,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - The global audit event list can find retained lifecycle facts by their exact
   transition name and stable operation UUID, with permission-scoped totals.
+  Collection audit readers can look up new archive request acceptance and
+  readiness events for their original collection, including the result deadline.
 - Operators can retain read access to multiple registered warm archive
   filesystems while directing new movement to a replacement. Set
   `--history-archive-filesystem-reader` for each draining destination.

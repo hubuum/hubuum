@@ -808,9 +808,9 @@ async fn publish_archive_result_on(
         ready_at,
         expires,
     )?;
-    super::event_record::append_retained_lifecycle_event(
+    super::event_record::append_archive_request_event(
         connection,
-        &ready.ready_audit_event(snapshot.capture())?,
+        ready.ready_audit_event(snapshot.capture())?,
     )
     .await?;
     Ok(())

@@ -396,7 +396,7 @@ impl MemoryState {
             ready_at,
             expires,
         )?;
-        self.append_retained_lifecycle_events(vec![ready.ready_audit_event(source.capture())?])?;
+        self.append_archive_request_event(ready.ready_audit_event(source.capture())?)?;
         Ok(expires)
     }
 

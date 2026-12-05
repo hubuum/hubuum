@@ -397,9 +397,14 @@ async fn fresh_archive_submission_activates_its_protected_receipt_before_replay(
         let replay = after_repository_release(submit).await.unwrap();
         assert_eq!(replay.identity(), original.identity());
         assert_eq!(
-            request_audit_facts(ctx, original.identity(), "lifecycle.data_request.requested")
-                .await
-                .len(),
+            request_audit_facts(
+                ctx,
+                original.identity(),
+                "lifecycle.data_request.requested",
+                Some(ctx.fixture.collection.id())
+            )
+            .await
+            .len(),
             1
         );
         ctx.storage.unregister_runtime(runtime).await.unwrap();
@@ -557,6 +562,7 @@ async fn request_audit_facts(
     ctx: &TestContext,
     operation: TaskIdentity,
     name: &str,
+    visible: Option<CollectionId>,
 ) -> Vec<serde_json::Value> {
     let filter = LifecycleAuditFilter::new(
         Some(name),
@@ -565,8 +571,8 @@ async fn request_audit_facts(
     .unwrap();
     ctx.storage
         .list_audit_events(StorageAuditEventListQuery::new(
-            Vec::new(),
-            true,
+            visible.into_iter().collect(),
+            false,
             StorageAuditEventFilters::new().lifecycle(filter),
             QueryOptions::empty(),
         ))
@@ -580,11 +586,14 @@ async fn request_audit_facts(
 }
 
 #[rstest]
-#[case::requested(false)]
-#[case::ready(true)]
+#[case::requested(false, true)]
+#[case::ready(true, true)]
+#[case::requested_outside_collection(false, false)]
+#[case::ready_outside_collection(true, false)]
 #[actix_web::test]
 async fn archive_audit_follows_one_request_across_replay_and_worker_publication(
     #[case] publish: bool,
+    #[case] visible: bool,
 ) {
     with_overflow_backend(async |ctx| {
         let reader = task_reader_context(ctx, storage_handle(&ctx.context));
@@ -622,7 +631,17 @@ async fn archive_audit_follows_one_request_across_replay_and_worker_publication(
         } else {
             ("lifecycle.data_request.requested", serde_json::Value::Null)
         };
-        let facts = request_audit_facts(ctx, stable, phase).await;
+        let facts = request_audit_facts(
+            ctx,
+            stable,
+            phase,
+            visible.then_some(ctx.fixture.collection.id()),
+        )
+        .await;
+        if !visible {
+            assert!(facts.is_empty());
+            return;
+        }
         let [fact] = facts.as_slice() else {
             panic!(
                 "Expected one committed {phase} event, found {}",
@@ -1738,9 +1757,14 @@ async fn archive_finalization_rollback_keeps_its_unpublished_copy_in_erasure_inv
             .await
             .unwrap();
         assert!(
-            request_audit_facts(ctx, stable, "lifecycle.data_request.ready")
-                .await
-                .is_empty()
+            request_audit_facts(
+                ctx,
+                stable,
+                "lifecycle.data_request.ready",
+                Some(ctx.fixture.collection.id())
+            )
+            .await
+            .is_empty()
         );
         assert!(result.is_none());
         assert!(

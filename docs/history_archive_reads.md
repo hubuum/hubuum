@@ -51,8 +51,13 @@ report these modes as unsupported.
 
 ## Audit of request acceptance and result publication
 
-An unscoped administrator can filter `GET /api/v1/events` by the stable archive
-task UUID using `operation_id`. The `lifecycle.data_request.requested` event
+A caller with `ReadAudit` on the original collection can filter
+`GET /api/v1/events` by the stable archive task UUID using `operation_id`.
+The collection UUID captured with the event must still match the authorized
+collection. Older system-only records and records published after the
+collection was removed remain available to unscoped administrators.
+
+The `lifecycle.data_request.requested` event
 commits with the queued request. When protected task receipts are enabled, the
 event commits when the receipt activates. Replaying an accepted key preserves
 the first event. The `lifecycle.data_request.ready` event commits with the

@@ -1009,9 +1009,9 @@ pub(super) async fn emit_queued_on(
         let at = super::task_execution::database_now(connection)
             .await?
             .and_utc();
-        super::event_record::append_retained_lifecycle_event(
+        super::event_record::append_archive_request_event(
             connection,
-            &evidence.archive_request_accepted_event(at)?,
+            evidence.archive_request_accepted_event(at)?,
         )
         .await?;
     }

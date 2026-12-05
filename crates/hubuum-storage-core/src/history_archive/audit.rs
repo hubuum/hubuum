@@ -8,6 +8,40 @@ enum RequestTransition<'a> {
     Ready(&'a HistoryArchiveReadyResult),
 }
 
+/// One immutable audit fact for a principal-owned request against a single
+/// collection. The retained UUID is authoritative across compatibility ID reuse.
+pub struct HistoryArchiveRequestEvent {
+    event: NewEvent,
+    collection: ResourceIdentity,
+}
+
+impl HistoryArchiveRequestEvent {
+    pub const fn collection(&self) -> ResourceIdentity {
+        self.collection
+    }
+
+    /// Without a live collection correspondence the original fact remains
+    /// available through the protected system audit only.
+    pub fn for_current_collection(
+        self,
+        current: Option<(CollectionId, &StorageIdentityEvidence)>,
+    ) -> Result<NewEvent, StorageError> {
+        let Some((id, current)) = current else {
+            return Ok(self.event);
+        };
+        if current
+            .subject()
+            .and_then(|subject| subject.record_identity())
+            .is_none_or(|identity| identity.resource() != self.collection)
+        {
+            return Err(StorageError::conflict(
+                "Archive audit collection correspondence changed",
+            ));
+        }
+        Ok(self.event.with_collection_id(id))
+    }
+}
+
 struct ArchiveRequestAudit {
     operation: Uuid,
     principal: PrincipalIdentity,
@@ -19,7 +53,7 @@ impl StorageIdentityEvidence {
     pub fn archive_request_accepted_event(
         &self,
         at: DateTime<Utc>,
-    ) -> Result<NewEvent, StorageError> {
+    ) -> Result<HistoryArchiveRequestEvent, StorageError> {
         let principal = self.principal_reference("/submitted_by").ok_or_else(|| {
             StorageError::conflict("Archive request has no original submitting principal")
         })?;
@@ -40,7 +74,10 @@ impl StorageIdentityEvidence {
 }
 
 impl ArchiveRequestAudit {
-    fn event(&self, transition: RequestTransition<'_>) -> Result<NewEvent, StorageError> {
+    fn event(
+        &self,
+        transition: RequestTransition<'_>,
+    ) -> Result<HistoryArchiveRequestEvent, StorageError> {
         let (name, summary, action, actor, revision, at, availability) = match transition {
             RequestTransition::Requested(at) => (
                 "lifecycle.data_request.requested",
@@ -87,7 +124,10 @@ impl ArchiveRequestAudit {
             .try_build()
             .map_err(|error| invalid(&error.to_string()))?;
         NewEvent::from_document(EntityType::Lifecycle, action, actor, document)
-            .map(|event| event.with_recorded_identity(event_identity(*operation, name), at))
+            .map(|event| HistoryArchiveRequestEvent {
+                collection: *collection,
+                event: event.with_recorded_identity(event_identity(*operation, name), at),
+            })
             .map_err(|error| invalid(&error.to_string()))
     }
 }
@@ -97,7 +137,7 @@ impl HistoryArchiveReadyResult {
     pub fn ready_audit_event(
         &self,
         capture: &HistoryArchiveCapture,
-    ) -> Result<NewEvent, StorageError> {
+    ) -> Result<HistoryArchiveRequestEvent, StorageError> {
         if capture.task_id() != Some(self.task_id())
             || capture.receipt_scope() != Some(self.scope())
         {
