@@ -172,6 +172,9 @@ impl ApiError {
             ApiError::ApiRequestAdmission(ApiRequestRejection::Candidates) => {
                 "This operation accepts up to 10,000 source candidates. Reduce the import graph or the aggregate source scope."
             }
+            ApiError::ApiRequestAdmission(ApiRequestRejection::SourceBytes) => {
+                "Object aggregate candidate captures exceed 64 MiB. Narrow the source scope or use an export."
+            }
             ApiError::ApiRequestAdmission(_) => {
                 "The request exceeds its execution or size allowance; reduce the request before retrying"
             }
@@ -465,6 +468,7 @@ impl ResponseError for ApiError {
                 }
                 ApiRequestRejection::InputBytes
                 | ApiRequestRejection::Candidates
+                | ApiRequestRejection::SourceBytes
                 | ApiRequestRejection::OutputBytes => StatusCode::PAYLOAD_TOO_LARGE,
                 ApiRequestRejection::DeadlineExceeded => StatusCode::UNPROCESSABLE_ENTITY,
                 ApiRequestRejection::IdentityUnavailable
@@ -598,6 +602,7 @@ mod tests {
     #[case(ApiRequestRejection::Principal, StatusCode::TOO_MANY_REQUESTS)]
     #[case(ApiRequestRejection::InputBytes, StatusCode::PAYLOAD_TOO_LARGE)]
     #[case(ApiRequestRejection::Candidates, StatusCode::PAYLOAD_TOO_LARGE)]
+    #[case(ApiRequestRejection::SourceBytes, StatusCode::PAYLOAD_TOO_LARGE)]
     #[case(ApiRequestRejection::OutputBytes, StatusCode::PAYLOAD_TOO_LARGE)]
     #[case(
         ApiRequestRejection::DeadlineExceeded,

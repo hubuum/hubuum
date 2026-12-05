@@ -618,7 +618,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   scope. A larger population returns HTTP 413 with `api_capacity_candidates`
   even for a single result page or a filter that matches nothing. Clients
   querying a larger population must select a smaller authorized object scope
-  or move the analysis to an export. Protected import retries avoid encrypting
+  or move the analysis to an export. Computed and delegated aggregates share
+  a 64 MiB limit across candidate projections, including repeated reads. The
+  memory backend charges the scoped source objects. A larger capture returns
+  HTTP 413 with `api_capacity_source_bytes`. Custom storage clients matching
+  `ApiRequestRejection` must handle `SourceBytes`. Protected import retries avoid encrypting
   an already accepted request, and direct export submissions reuse the
   original request digest.
 - **Breaking for deployments with an expensive-request output allowance above
@@ -1193,6 +1197,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   subscription and its pending deliveries intact.
 
 ### Security
+
+- Lifecycle audit events require direct access to their collection. Only
+  unscoped administrators can read system lifecycle events. Related-collection
+  membership grants no access to those events or their totals.
 
 - **Breaking for legacy TLS clients.** The OpenSSL HTTPS listener supports TLS 1.3 and hybrid key exchange
   with compatible peers and OpenSSL builds. Its minimum TLS version is 1.2.

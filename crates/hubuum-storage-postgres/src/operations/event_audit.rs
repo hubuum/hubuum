@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
+use diesel::dsl::sql;
 use diesel::prelude::{
     BoolExpressionMethods, ExpressionMethods, PgJsonbExpressionMethods, QueryDsl,
 };
-use diesel::sql_types::Uuid as SqlUuid;
+use diesel::sql_types::{Bool, Uuid as SqlUuid};
 use diesel::{OptionalExtension, QueryableByName, SelectableHelper, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
@@ -190,15 +191,40 @@ fn build_audit_event_query(
             .filter(related::event_id.eq(event_row_id))
             .filter(related::collection_id.eq_any(accessible_collection_ids.iter().copied())),
     );
+    // A lifecycle event belongs to exactly one audit scope. Ordinary relation
+    // events may additionally be visible through their related collections.
+    let related = entity_type
+        .ne(EntityType::Lifecycle.as_str())
+        .and(related_is_visible);
+    let lifecycle_collection_matches = sql::<Bool>(
+        "EXISTS (SELECT 1 FROM collections c WHERE c.id = events.collection_id
+         AND events.logical_identity #>> '{references,/collection_id,family}' = 'collection'
+         AND c.logical_identity #>> '{subject,identity,identity}' =
+             events.logical_identity #>> '{references,/collection_id,reference,identity}')",
+    );
+    let direct = collection_id
+        .eq_any(accessible_collection_ids.iter().copied())
+        .and(
+            entity_type
+                .ne(EntityType::Lifecycle.as_str())
+                .or(lifecycle_collection_matches),
+        );
+    query = if include_collection_less {
+        let system =
+            collection_id
+                .is_null()
+                .and(
+                    entity_type
+                        .ne(EntityType::Lifecycle.as_str())
+                        .or(sql::<Bool>(
+                            "events.logical_identity #> '{references,/collection_id}' IS NULL",
+                        )),
+                );
+        query.filter(direct.or(system).or(related))
+    } else {
+        query.filter(direct.or(related))
+    };
     if let Some(lifecycle) = filters.lifecycle_value() {
-        // Related-only visibility redacts metadata. It must also exclude the
-        // row from any predicate over the protected lifecycle document.
-        let direct = collection_id.eq_any(accessible_collection_ids.iter().copied());
-        query = if include_collection_less {
-            query.filter(direct.or(collection_id.is_null()))
-        } else {
-            query.filter(direct)
-        };
         let mut document = json!({"projection": "audit"});
         if let Some(name) = lifecycle.name() {
             document["name"] = name.into();
@@ -209,21 +235,6 @@ fn build_audit_event_query(
         query = query
             .filter(entity_type.eq(EntityType::Lifecycle.as_str()))
             .filter(metadata.contains(json!({"lifecycle": document})));
-    } else if include_collection_less {
-        if !accessible_collection_ids.is_empty() {
-            query = query.filter(
-                collection_id
-                    .eq_any(accessible_collection_ids.iter().copied())
-                    .or(collection_id.is_null())
-                    .or(related_is_visible),
-            );
-        }
-    } else {
-        query = query.filter(
-            collection_id
-                .eq_any(accessible_collection_ids.iter().copied())
-                .or(related_is_visible),
-        );
     }
 
     if let Some(value) = filters.entity_type_value() {

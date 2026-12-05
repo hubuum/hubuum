@@ -44,7 +44,10 @@ authority. There is no second audit log or deletion ledger.
 | `src/tests/storage_contract/event_delivery.rs` | Fenced delivery admission and grant/configuration rechecks | Lifecycle projection before templates, preview, test and every transport |
 | `crates/hubuum-storage-postgres/src/operations/event_retention.rs` | Durable bounded retention claims, undispatched-event protection and idempotent completion | Protected evidence lifetimes; ordinary event retention is insufficient |
 
-Existing related-collection visibility preserves metadata while redacting
+Lifecycle audit queries require direct collection visibility, including for
+pagination and totals. The captured collection UUID must match the current
+collection. System lifecycle events require unscoped administrator
+access. Ordinary relation-event visibility preserves metadata while redacting
 snapshots. It is therefore insufficient for a mixed-collection lifecycle batch.
 Never put another collection's members, counts, operation identity, or provider
 references in a collection-visible event's metadata or summary.

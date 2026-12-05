@@ -11,7 +11,7 @@ use hubuum_query::QueryOptions;
 use hubuum_storage_core::{
     ObjectAggregateAuthorizer, StorageAuthorizationPermission, StorageObjectAggregateAuthorization,
     StorageObjectAggregateCursor, StorageObjectAggregatePage, StorageObjectAggregateQuery,
-    StorageObjectAggregateSpec, StorageVisibility,
+    StorageObjectAggregateSourceBudget, StorageObjectAggregateSpec, StorageVisibility,
 };
 
 use crate::operations::computed_objects::query::{
@@ -251,6 +251,7 @@ async fn aggregate_visible_filtered_objects_with_local_batches(
     let mut computed_definitions = None;
     let mut chunk_options = object_aggregate_chunk_options(&paging.query_options);
     let mut object_cursor = None;
+    let mut source_budget = StorageObjectAggregateSourceBudget::default();
 
     loop {
         chunk_options.set_validated_cursor(object_cursor.clone());
@@ -263,7 +264,8 @@ async fn aggregate_visible_filtered_objects_with_local_batches(
         } else {
             candidate_query
         };
-        let candidates = load_aggregate_candidate_batch(connection, candidate_query).await?;
+        let candidates =
+            load_aggregate_candidate_batch(connection, candidate_query, &mut source_budget).await?;
         let candidate_page = candidates.into_page(&chunk_options)?;
         validate_candidate_target(&candidate_page.items, &target)?;
         if !candidate_page.items.is_empty() && computed_definitions.is_none() {
@@ -342,6 +344,7 @@ async fn aggregate_visible_filtered_objects_with_external_batches(
             let mut chunk_options =
                 object_aggregate_authorization_chunk_options(&paging.query_options);
             let mut object_cursor = None;
+            let mut source_budget = StorageObjectAggregateSourceBudget::default();
             loop {
                 chunk_options.set_validated_cursor(object_cursor.clone());
                 let database_options = candidate_execution_options(&chunk_options)?;
@@ -354,7 +357,8 @@ async fn aggregate_visible_filtered_objects_with_external_batches(
                     candidate_query
                 };
                 let candidates =
-                    load_aggregate_candidate_batch(connection, candidate_query).await?;
+                    load_aggregate_candidate_batch(connection, candidate_query, &mut source_budget)
+                        .await?;
                 let candidate_page = candidates.into_page(&chunk_options)?;
                 validate_candidate_target(&candidate_page.items, &target)?;
                 let authorized = authorizer.authorize_objects(candidate_page.items).await?;

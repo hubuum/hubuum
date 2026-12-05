@@ -1,6 +1,6 @@
 use super::*;
 use crate::object_filters::ObjectFilters;
-use hubuum_storage_core::ApiRequestRejection;
+use hubuum_storage_core::{ApiRequestRejection, StorageObjectAggregateSourceBudget};
 
 #[async_trait]
 impl CatalogStorage for MemoryStorage {
@@ -770,10 +770,15 @@ impl ObjectAggregateStorage for MemoryStorage {
             {
                 return Err(StorageError::api_request(ApiRequestRejection::Candidates));
             }
-            sources
-                .filter(|object| filters.matches(object))
-                .cloned()
-                .collect::<Vec<_>>()
+            let mut budget = StorageObjectAggregateSourceBudget::default();
+            let mut objects = Vec::new();
+            for object in sources {
+                budget.charge_object(object)?;
+                if filters.matches(object) {
+                    objects.push(object.clone());
+                }
+            }
+            objects
         };
         if let StorageObjectAggregateAuthorization::Delegated(authorizer) = authorization {
             let decisions = authorizer

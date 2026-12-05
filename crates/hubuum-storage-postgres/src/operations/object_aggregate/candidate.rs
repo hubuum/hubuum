@@ -9,8 +9,8 @@ use super::{ObjectAggregateExecution, ObjectAggregateRouteTarget};
 use hubuum_domain::CollectionId;
 use hubuum_query::{CursorValue, FilterField, QueryOptions, SortParam, encode_cursor_values};
 use hubuum_storage_core::{
-    ApiRequestRejection, StorageError, StorageObjectAggregateQuery, StorageObjectAggregateSpec,
-    StorageResourceScope,
+    ApiRequestRejection, StorageError, StorageObjectAggregateQuery,
+    StorageObjectAggregateSourceBudget, StorageObjectAggregateSpec, StorageResourceScope,
 };
 
 use crate::cursor::{CursorSqlField, CursorSqlType};
@@ -176,6 +176,7 @@ pub(super) async fn local_computed_filter_has_visible_candidates(
 pub(super) async fn load_aggregate_candidate_batch(
     connection: &mut PostgresConnection,
     candidate_query: ObjectAggregateCandidateQuery<'_>,
+    source_budget: &mut StorageObjectAggregateSourceBudget,
 ) -> Result<ObjectAggregateCandidateBatch, PostgresStorageError> {
     use crate::schema::hubuumobject::dsl::{
         collection_id as object_collection_id, created_at as object_created_at,
@@ -255,6 +256,7 @@ pub(super) async fn load_aggregate_candidate_batch(
     let mut stopped_by_size = false;
     while let Some(candidate) = stream.try_next().await? {
         let candidate_bytes = bound.measure(&candidate)?;
+        source_budget.charge_encoded(candidate_bytes)?;
         let next_size = serialized_bytes
             .checked_add(candidate_bytes.saturating_add(1))
             .ok_or_else(|| bound.overflow_error())?;
@@ -279,4 +281,48 @@ pub(super) fn candidate_sorts() -> Vec<SortParam> {
         field: FilterField::Id,
         descending: false,
     }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operations::object_aggregate::candidate_execution_options;
+    use crate::test_support::integration_test_pool;
+    use crate::with_transaction;
+    use hubuum_storage_core::StorageObjectAggregateSort;
+
+    #[tokio::test]
+    async fn aggregate_source_budget_charges_lookahead_again_on_the_next_page() {
+        let pool = integration_test_pool(1);
+        with_transaction(&pool, async |connection| -> Result<(), PostgresStorageError> {
+            diesel::sql_query("CREATE TEMP TABLE hubuumobject (LIKE public.hubuumobject INCLUDING DEFAULTS) ON COMMIT DROP")
+                .execute(connection).await?;
+            diesel::sql_query("INSERT INTO pg_temp.hubuumobject (id, name, description, collection_id, hubuum_class_id, data)
+                VALUES (1, 'first', '', 1, 1, '{}'), (2, 'second', '', 1, 1, '{}')")
+                .execute(connection).await?;
+            let target = ObjectAggregateRouteTarget { class_id: 1, class_name: "test".into(), collection_id: 1 };
+            let spec = StorageObjectAggregateSpec::try_new(
+                ["name".parse().unwrap()], [], StorageObjectAggregateSort::DimensionsAscending,
+            ).unwrap();
+            let mut options = QueryOptions::new(vec![], candidate_sorts(), Some(1), None, false).unwrap();
+            let mut budget = StorageObjectAggregateSourceBudget::default();
+            let database_options = candidate_execution_options(&options)?;
+            let first = load_aggregate_candidate_batch(connection,
+                ObjectAggregateCandidateQuery::new(&database_options, &target, &spec), &mut budget).await?;
+            assert_eq!(first.items.len(), 2);
+            let batch_bytes = first.items.iter()
+                .map(|row| ObjectAggregateJsonBound::CandidateBatch.measure(row))
+                .sum::<Result<usize, _>>()?;
+            // Leave exactly enough capacity to read each distinct row once.
+            budget.charge_encoded(StorageObjectAggregateSourceBudget::MAX_BYTES - batch_bytes)?;
+            let cursor = first.into_page(&options)?.next_cursor.unwrap();
+            options.set_validated_cursor(Some(cursor.try_into().unwrap()));
+            let database_options = candidate_execution_options(&options)?;
+            let error = load_aggregate_candidate_batch(connection,
+                ObjectAggregateCandidateQuery::new(&database_options, &target, &spec), &mut budget).await
+                .err().expect("the repeated lookahead must exceed the remaining capacity");
+            assert_eq!(StorageError::from(error).api_request_rejection(), Some(ApiRequestRejection::SourceBytes));
+            Ok(())
+        }).await.unwrap();
+    }
 }

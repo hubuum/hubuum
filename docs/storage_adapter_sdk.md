@@ -90,9 +90,11 @@ owner registry bounds this set to 256. A live claim can overlap a recorded
 location after catalog handoff. Recorded history
 begins when the relevant migration is installed.
 
-Clients matching `ApiRequestRejection` exhaustively must add `Candidates`.
-It maps to `StorageErrorKind::InputTooLarge` and a terminal HTTP 413 with the
-wire reason `api_capacity_candidates`.
+Clients matching `ApiRequestRejection` exhaustively must handle `Candidates`
+and `SourceBytes`. Both map to `StorageErrorKind::InputTooLarge` and terminal
+HTTP 413. Their wire reasons are `api_capacity_candidates` and
+`api_capacity_source_bytes`, respectively. Aggregate adapters must charge
+each candidate capture against one cumulative budget, including repeated reads.
 
 **Breaking archive recovery capability.** Complete adapters must implement
 `load_history_archive_cleanup` and `settle_history_archive_cleanup` under

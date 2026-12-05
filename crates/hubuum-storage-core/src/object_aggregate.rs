@@ -4,6 +4,7 @@ use std::str::FromStr;
 
 use async_trait::async_trait;
 use base64::Engine;
+use hubuum_budget::{ByteBudget, ByteLimit};
 use hubuum_domain::{ClassId, CollectionId, ObjectId, PrincipalId};
 use hubuum_query::{ComputedFieldScope, JsonFieldPath, QueryOptions};
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,8 @@ use serde_json::Value;
 
 use crate::page::validate_page_total;
 use crate::{
-    StorageAuthorizationPermission, StorageError, StorageValidationError, StorageVisibility,
+    ApiRequestRejection, StorageAuthorizationPermission, StorageError, StorageObject,
+    StorageValidationError, StorageVisibility,
 };
 
 /// Authorization strategy for one object-aggregate operation.
@@ -649,6 +651,54 @@ impl fmt::Debug for StorageObjectAggregateSpec {
     }
 }
 
+/// Cumulative compact JSON captured during one aggregate operation. A page
+/// boundary, rejected authorization decision, or repeated read never refunds work.
+#[derive(Debug)]
+pub struct StorageObjectAggregateSourceBudget(ByteBudget);
+
+impl Default for StorageObjectAggregateSourceBudget {
+    fn default() -> Self {
+        Self(ByteLimit::new(Self::MAX_BYTES).start())
+    }
+}
+
+impl StorageObjectAggregateSourceBudget {
+    /// Maximum compact candidate bytes captured during one execution.
+    pub const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+    /// Charge a row already measured by the adapter's bounded batch encoder.
+    pub fn charge_encoded(&mut self, bytes: usize) -> Result<(), StorageError> {
+        self.0
+            .consume(bytes)
+            .map_err(|_| StorageError::api_request(ApiRequestRejection::SourceBytes))
+    }
+
+    /// Measure the entire in-memory snapshot before cloning it. Fields are
+    /// encoded in storage order directly to a sink, with no second payload buffer.
+    pub fn charge_object(&mut self, object: &StorageObject) -> Result<(), StorageError> {
+        let row = (
+            object.id().id(),
+            object.name(),
+            object.collection_id().id(),
+            object.class_id().id(),
+            object.data(),
+            object.description(),
+            object.created_at(),
+            object.updated_at(),
+            object.revision().get(),
+        );
+        let limit = self.0.limit();
+        let mut writer = self.0.writer(std::io::sink(), limit);
+        serde_json::to_writer(&mut writer, &row).map_err(|error| {
+            if writer.budget().exceeded() {
+                StorageError::api_request(ApiRequestRejection::SourceBytes)
+            } else {
+                StorageError::internal(format!("Failed to measure aggregate source: {error}"))
+            }
+        })
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct StorageObjectAggregateQuery {
     target: StorageObjectAggregateTarget,
@@ -1080,6 +1130,56 @@ mod tests {
     use hubuum_query::{FilterField, ParsedQueryParam, SearchOperator};
 
     const CURSOR_BUDGET: usize = 1_024;
+
+    #[rstest::rstest]
+    #[case::exact_boundary(1, true)]
+    #[case::lookahead_reread(2, false)]
+    fn source_budget_charges_each_capture_across_pages(
+        #[case] captures: usize,
+        #[case] accepted: bool,
+    ) {
+        let mut budget = StorageObjectAggregateSourceBudget::default();
+        budget
+            .charge_encoded(StorageObjectAggregateSourceBudget::MAX_BYTES - 1024)
+            .unwrap();
+        let result = (0..captures).try_for_each(|_| budget.charge_encoded(1024));
+        assert_eq!(
+            result.err().and_then(|err| err.api_request_rejection()),
+            (!accepted).then_some(ApiRequestRejection::SourceBytes)
+        );
+    }
+
+    #[test]
+    fn capture_charges_encoded_memory_payload_before_cloning() {
+        use crate::StorageRecordMetadata;
+        use hubuum_domain::{ResourceId, ResourceRevision};
+        let at = "2026-12-01T00:00:00Z".parse().unwrap();
+        let object = StorageObject::new(
+            StorageRecordMetadata::try_new(
+                ResourceId::new(1).unwrap(),
+                at,
+                at,
+                ResourceRevision::new(1).unwrap(),
+            )
+            .unwrap(),
+            "source",
+            CollectionId::new(1).unwrap(),
+            ClassId::new(1).unwrap(),
+            serde_json::json!({"data": "\n".repeat(512)}),
+            "",
+        );
+        let mut budget = StorageObjectAggregateSourceBudget::default();
+        budget
+            .charge_encoded(StorageObjectAggregateSourceBudget::MAX_BYTES - 1024)
+            .unwrap();
+        assert_eq!(
+            budget
+                .charge_object(&object)
+                .unwrap_err()
+                .api_request_rejection(),
+            Some(ApiRequestRejection::SourceBytes)
+        );
+    }
 
     fn aggregate_spec(
         dimension: &str,

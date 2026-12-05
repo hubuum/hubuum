@@ -73,8 +73,20 @@ page when its filter matches nothing.
 PostgreSQL probes for one extra object ID in the same repeatable-read
 transaction used for grouping and pagination. The probe selects no object
 documents. The memory adapter checks the same population before cloning
-matching objects. Source byte costs and repeated reads still need separate
-qualification.
+matching objects.
+
+A computed grouping or delegated aggregate on PostgreSQL captures at most
+64 MiB of compact JSON candidate projections over all batches. Every row
+decoded by the adapter counts, including a lookahead row read again on the
+next page and a row later denied by the policy service. Fields omitted from
+the SQL projection consume no candidate bytes. The memory adapter measures
+each scoped object's fields as a compact JSON array before evaluating filters
+or cloning the object. Crossing the aggregate capture ceiling returns HTTP
+413 with `api_capacity_source_bytes`. Narrow the source scope or use an export.
+
+This counter covers candidate data read into the adapter. PostgreSQL index
+and table scans, pushed-down SQL aggregates and execution of SQL predicates
+require database-side measurement.
 
 ## Import preparation
 
@@ -169,7 +181,7 @@ other principal's identity, counts or workload appears in the body.
 | --- | --- | --- |
 | 429 | `api_capacity_deployment`, `api_capacity_principal` | Yes, after capacity drains |
 | 503 | `api_capacity_identity_unavailable`, `api_capacity_reconciliation_required` | Yes, after recovery |
-| 413 | `api_capacity_input_bytes`, `api_capacity_output_bytes`, `api_capacity_candidates` | No; reduce the request |
+| 413 | `api_capacity_input_bytes`, `api_capacity_output_bytes`, `api_capacity_candidates`, `api_capacity_source_bytes` | No; reduce the request |
 | 422 | `api_capacity_deadline_exceeded` | No; reduce the request |
 
 ```http
@@ -209,7 +221,7 @@ Scanned-byte qualification is still open.
 
 | Path | Current estimate/charging | Allocation before checks | Required remaining evidence/enforcement |
 | --- | --- | --- | --- |
-| Aggregates | Shared occupancy/time; up to 10,000 scoped source objects before item filters; 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | Charge source bytes and repeated reads; reject unknown-cost shapes; qualify local and delegated paths against H5 |
+| Aggregates | Shared occupancy/time; up to 10,000 scoped source objects before item filters; 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | 64 MiB cumulative adapter captures including rereads; qualify SQL-side scan work and unknown-cost shapes against H5 |
 | History lists, population and navigation | Shared occupancy/time; returned page count | Diesel can retain a complete page, including large JSON values, before publication checking | Bound retained source production and cumulative candidates/bytes before accepting results; qualify exact totals and as-of selection |
 | Audit | Shared occupancy/time; authorization discovery has its existing candidate bound | Complete stored-event page and enrichment precede publication checking | Bound actual audit-source production and visibility work; qualify exact totals, source bytes and large event documents |
 | Import submission | Actual ingress chunks, shared time allowance and 10,000 graph preparation candidates per attempt | JSON decoding precedes the candidate check | Measure and bound scanned bytes and intermediate allocations, including duplicate preparation |

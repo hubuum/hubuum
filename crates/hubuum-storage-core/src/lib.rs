@@ -295,7 +295,7 @@ pub use object_aggregate::{
     StorageObjectAggregateMeasureState, StorageObjectAggregateMeasureValue,
     StorageObjectAggregatePage, StorageObjectAggregateQuery, StorageObjectAggregateQueryBuilder,
     StorageObjectAggregateRow, StorageObjectAggregateScalarField, StorageObjectAggregateSort,
-    StorageObjectAggregateSpec, StorageObjectAggregateTarget,
+    StorageObjectAggregateSourceBudget, StorageObjectAggregateSpec, StorageObjectAggregateTarget,
 };
 pub use operational::{
     EventHealthStorage, OperationalStateStorage, StorageEventDeliveryHealthSnapshot,
@@ -559,6 +559,7 @@ impl StorageError {
             }
             ApiRequestRejection::InputBytes
             | ApiRequestRejection::Candidates
+            | ApiRequestRejection::SourceBytes
             | ApiRequestRejection::OutputBytes => StorageErrorKind::InputTooLarge,
             ApiRequestRejection::DeadlineExceeded => StorageErrorKind::InvalidInput,
             ApiRequestRejection::IdentityUnavailable

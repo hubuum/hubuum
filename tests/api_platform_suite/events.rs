@@ -335,8 +335,13 @@ mod tests {
         assert!(rows.iter().any(|row| row.id == event.id));
     }
 
+    #[rstest]
+    #[case::transition_and_operation(true)]
+    #[case::ordinary_event_list(false)]
     #[actix_web::test]
-    async fn lifecycle_audit_filters_count_only_directly_authorized_matches() {
+    async fn lifecycle_audit_filters_count_only_directly_authorized_matches(
+        #[case] match_operation: bool,
+    ) {
         use uuid::Uuid;
         let context = TestContext::new().await;
         let fixture = context.collection_fixture("lifecycle_audit_filters").await;
@@ -369,14 +374,19 @@ mod tests {
                 AuditDocument::try_new("policy filter fixture", None, None, metadata).unwrap();
             let mut event =
                 NewEvent::from_document(entity, Action::Created, ActorKind::System, document)
-                    .unwrap();
+                    .unwrap()
+                    .with_entity_id(event_entity_id(collection));
             if direct {
                 event = event.with_collection_id(collection_id(collection));
             }
             let emitted = emit_test_event(context.pool.get_ref(), &event).await;
             emitted_ids.push(emitted.id);
         }
-        let endpoint = format!("{EVENTS_ENDPOINT}?operation_id={operation}&lifecycle_name={name}");
+        let endpoint = if match_operation {
+            format!("{EVENTS_ENDPOINT}?operation_id={operation}&lifecycle_name={name}")
+        } else {
+            format!("{EVENTS_ENDPOINT}?entity_type=lifecycle&entity_id={collection}")
+        };
         let response = get_request(&context.pool, &context.normal_token, &endpoint).await;
         let response = assert_response_status(response, StatusCode::OK).await;
         let count = header_value(&response, "X-Total-Count");
@@ -386,7 +396,19 @@ mod tests {
                 rows.iter().map(|row| row.id).collect::<Vec<_>>(),
                 count.as_deref()
             ),
-            (vec![emitted_ids[0]], Some("1"))
+            if match_operation {
+                (vec![emitted_ids[0]], Some("1"))
+            } else {
+                (
+                    vec![
+                        emitted_ids[4],
+                        emitted_ids[3],
+                        emitted_ids[2],
+                        emitted_ids[0],
+                    ],
+                    Some("4"),
+                )
+            }
         );
         fixture.cleanup().await.unwrap();
     }

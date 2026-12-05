@@ -36,28 +36,51 @@ impl AuditEventStorage for MemoryStorage {
             .map(|id| id.to_string());
         let can_read_collection =
             |id: &CollectionId| query.accessible_collection_ids().binary_search(id).is_ok();
-        let directly_visible = |event: &EventEnvelope| {
-            event
-                .collection_id()
-                .map_or(query.include_collection_less(), |id| {
-                    can_read_collection(&id)
+        let directly_visible = |recorded: &StorageAuditEvent| {
+            let (event, _, _) = recorded.as_parts();
+            let lifecycle = event.entity_type() == EntityType::Lifecycle;
+            let Some(id) = event.collection_id() else {
+                return query.include_collection_less()
+                    && (!lifecycle
+                        || recorded.logical_identity().is_none_or(|evidence| {
+                            !evidence.references().contains_key("/collection_id")
+                        }));
+            };
+            if !can_read_collection(&id) {
+                return false;
+            }
+            if !lifecycle {
+                return true;
+            }
+            let kind = StorageIdentityResourceKind::Collection;
+            let captured = recorded
+                .logical_identity()
+                .and_then(|evidence| evidence.resource_reference("/collection_id", kind));
+            let current = state
+                .logical_identities
+                .record_ref(StorageIdentityTarget::Resource {
+                    kind,
+                    id: id.into(),
                 })
+                .ok()
+                .and_then(|evidence| evidence.subject()?.record_identity());
+            captured.is_some_and(|id| current.is_some_and(|identity| identity.resource() == id))
         };
         let mut events = state
             .events
             .iter()
             .filter(|recorded| {
                 let (event, _, _) = recorded.as_parts();
-                let visible = directly_visible(event)
-                    || event
-                        .related_collection_ids()
-                        .iter()
-                        .any(can_read_collection);
+                let visible = directly_visible(recorded)
+                    || (event.entity_type() != EntityType::Lifecycle
+                        && event
+                            .related_collection_ids()
+                            .iter()
+                            .any(can_read_collection));
                 visible
                     && filters.lifecycle_value().is_none_or(|filter| {
                         let fact = &event.metadata()["lifecycle"];
-                        directly_visible(event)
-                            && event.entity_type() == EntityType::Lifecycle
+                        event.entity_type() == EntityType::Lifecycle
                             && fact["projection"] == "audit"
                             && filter.name().is_none_or(|name| fact["name"] == name)
                             && operation
@@ -104,7 +127,7 @@ impl AuditEventStorage for MemoryStorage {
         events.sort_unstable_by_key(|recorded| std::cmp::Reverse(recorded.as_parts().0.id().get()));
         project_page(events.into_iter(), query.options(), |recorded| {
             let (event, before_revision, after_revision) = recorded.as_parts();
-            if directly_visible(event) {
+            if directly_visible(recorded) {
                 return Ok(recorded.clone());
             }
             let evidence = recorded.logical_identity().expect("stored event identity");
@@ -1529,6 +1552,79 @@ mod tests {
             .build()
             .unwrap()
             .block_on(future);
+    }
+
+    #[rstest]
+    #[case::same_collection(false, 1)]
+    #[case::reused_integer(true, 0)]
+    fn lifecycle_audit_requires_its_captured_collection(
+        #[case] replaced: bool,
+        #[case] visible: usize,
+    ) {
+        run(async {
+            let storage = MemoryStorage::new();
+            let create =
+                StorageCollectionCreate::new("audit scope", "", GroupId::new(1).unwrap(), None);
+            let context = EventContext::system();
+            let collection = storage
+                .create_collection(create.clone(), &context)
+                .await
+                .unwrap()
+                .into_value()
+                .id();
+            let original = {
+                let mut state = storage.state.write().await.unwrap();
+                state
+                    .append_event_record(MemoryEventAppend {
+                        entity_type: EntityType::Lifecycle,
+                        entity_id: collection.id(),
+                        entity_name: None,
+                        collection_id: Some(collection),
+                        action: Action::Created,
+                        context: &context,
+                        document: AuditDocument::try_new(
+                            "policy created",
+                            None,
+                            None,
+                            serde_json::json!({}),
+                        )
+                        .unwrap(),
+                        before_revision: None,
+                        after_revision: None,
+                    })
+                    .unwrap();
+                state.events.last().unwrap().clone()
+            };
+            let storage = if replaced {
+                let replacement = MemoryStorage::new();
+                let restored = replacement
+                    .create_collection(create, &context)
+                    .await
+                    .unwrap()
+                    .into_value();
+                assert_eq!(restored.id(), collection);
+                replacement
+                    .state
+                    .write()
+                    .await
+                    .unwrap()
+                    .events
+                    .push(original);
+                replacement
+            } else {
+                storage
+            };
+            let query = StorageAuditEventListQuery::new(
+                vec![collection],
+                false,
+                StorageAuditEventFilters::new().entity_type(Some(EntityType::Lifecycle)),
+                QueryOptions::empty(),
+            );
+            assert_eq!(
+                storage.list_audit_events(query).await.unwrap().rows().len(),
+                visible
+            );
+        });
     }
 
     fn sink_request() -> StorageEventSinkCreate {
