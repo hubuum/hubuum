@@ -49,7 +49,7 @@ Browser transport is opt-in. Configure the public origin and optional exact BFF
 return registrations in deployment settings:
 
 ```bash
-export HUBUUM_AUTH_BROWSER='{"origin":"https://auth.example.com","return_targets":[{"id":"web","client_id":"hubuum-web","uri":"https://app.example.com/auth/callback"}]}'
+export HUBUUM_AUTH_BROWSER='{"origin":"https://auth.example.com","return_targets":[{"id":"frontend","client_id":"hubuum-frontend","uri":"https://console.example.com/_hubuum-bff/auth/interactions/return"}]}'
 ```
 
 The origin has no path, query, fragment or user information. Return URIs must use
@@ -58,7 +58,9 @@ For local development only, `allow_loopback_http: true` permits loopback HTTP
 origins and targets. Production uses host-only `__Host-` cookies with `Secure`,
 `HttpOnly`, `SameSite=Lax` and a ten-minute maximum age. A reverse proxy must
 preserve the configured public Host; forwarded headers cannot select the origin.
-All replicas must use the same browser configuration.
+All replicas must use the same browser configuration. See the
+[deployment examples](authentication/index.md#configure-the-deployment) for Compose,
+the single-host frontend and multi-replica setups.
 Application replicas must also synchronize their system clocks. Interaction
 creation, proof timestamps, transitions and retention use application UTC in
 both storage adapters. Lifecycle validation does not compare those timestamps

@@ -330,8 +330,9 @@ The database must already exist and be reachable from containers on the host. Av
 
 ## External Authentication Configuration
 
-Pass an absolute host path with `--auth-config` to enable LDAP or another
-configured external identity provider:
+For deployment-owned LDAP, pass an absolute TOML file path with `--auth-config`.
+For runtime-managed LDAP, OIDC, OAuth and hosted browser routing, follow
+[Authentication setup](authentication/index.md#configure-the-deployment).
 
 ```bash
 sudo bash ./install-single-host.sh \

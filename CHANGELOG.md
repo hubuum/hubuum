@@ -9,6 +9,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- The development Compose stack and single-host installer pass hosted login and
+  runtime provider policy settings to the server. Single-host frontend deployments
+  can also set the public browser origin and BFF return target. Development
+  Compose sets PostgreSQL 18’s data directory to the existing volume mount so
+  a fresh installation starts successfully. See the
+  [authentication setup guide](docs/authentication/index.md).
+
 - Keycloak webapps can send user access tokens to supported catalog operations.
   Configure the provider's optional `delegated_bearer` audience and calling
   clients, then sign the user into the same Hubuum provider. Hubuum applies

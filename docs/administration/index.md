@@ -14,7 +14,8 @@ administrator restore executor.
 | Native binaries | [First server](../getting-started/first-server.md) and [configuration](../quick_start.md) |
 | One database login or separate privilege roles | [PostgreSQL roles](../database_roles.md) |
 | Passwords and stable token keys | [Secret sources and rotation](../secret_sources.md) |
-| Local users, LDAP, or external policy | [Identity providers](../external_auth.md) and [Treetop](../treetop/README.md) |
+| Human login, automation credentials and provider configuration | [Authentication setup](../authentication/index.md) |
+| Catalog permission policy | [Permissions](../permissions.md) and [Treetop](../treetop/README.md) |
 
 Pin the application versions you deploy. Run migrations as a one-shot workload
 before starting the new server. Follow the release's upgrade instructions and

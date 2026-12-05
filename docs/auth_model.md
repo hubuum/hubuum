@@ -11,7 +11,7 @@ do.
 For the collection/group permission model itself (what `ReadCollection`,
 `CreateClass`, … mean), see [permissions.md](permissions.md). This page is about
 identity, tokens, and the authority gates that sit in front of those permissions.
-For provider setup, see [external_auth.md](external_auth.md).
+Choose a login method and configuration source in the [authentication setup guide](authentication/index.md).
 
 ---
 
@@ -21,7 +21,7 @@ Every authenticated identity in Hubuum is a **principal**. There are two kinds:
 
 | Kind | Table | Can password-login? | Can hold tokens? | Typical use |
 | --- | --- | --- | --- | --- |
-| `human` | `users` | Yes | Yes | People |
+| `human` | `users` | Local and LDAP scopes | Yes | People |
 | `service_account` | `service_accounts` | **No** | Yes | Automation / integrations |
 
 Principals use **class-table inheritance**: a single `principals` row owns the
@@ -67,8 +67,8 @@ Key consequences:
   principal).
 
 Identity scopes are provider-backed principal namespaces. `local` is the built-in
-scope. LDAP and future external providers can add more scopes; token scopes are a
-separate concept and only narrow what a token may do.
+scope. LDAP, OIDC and OAuth providers each have a named identity scope. Token scopes
+restrict which resources and operations a credential can access.
 
 Service accounts are currently local principals with Hubuum-issued token
 credentials. Long term, service account credentials should be treated as a

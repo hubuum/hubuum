@@ -180,6 +180,11 @@ class MonitoringTests(InstallerFixture):
                 self.assertIn("postgres_data:/var/lib/postgresql/data", postgres)
                 self.assertIn("- /var/lib/postgresql:size=16m,mode=1777", postgres)
 
+    def test_development_postgres_uses_its_mounted_data_directory(self):
+        postgres = (ROOT / "docker-compose.yml").read_text().split("  db:\n", 1)[1]
+        self.assertIn("PGDATA: /var/lib/postgresql/data", postgres)
+        self.assertIn("postgres_data:/var/lib/postgresql/data", postgres)
+
     def test_restore_executor_has_a_non_http_liveness_probe(self):
         self.install()
         compose = (self.installation / "compose.yml").read_text()
