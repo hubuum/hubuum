@@ -543,6 +543,13 @@ identities and the complete retained upstream credential lifecycle. Implement
 `fail_upstream_renewal`, `upstream_logout_credentials` and
 `upstream_approval_session` on every backend.
 
+Implement `claim_ldap_refresh` and `finish_ldap_refresh` on every backend as
+well. Grant one bounded lookup per principal after checking the provider
+revision and observed identity state. Release the transaction before the
+directory lookup. Commit its result only if the claim still belongs to the
+caller and both the revision and observed state still match. A late lookup
+must preserve the outcome of a newer login or rejection.
+
 Persist encrypted `StorageRetainedAuthentication` with an authenticated login,
 then transfer it atomically to the issued session as `StorageUpstreamSession`.
 Handle `LoginWithCredential`, `PrepareProtocol`, `ClaimProtocol`, `Fail` and the
