@@ -505,8 +505,13 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
     let provider = provider.canonicalize().unwrap();
     // Exercise normal reader settlement before injecting crashes that leave
     // durable publication owners in this database.
-    movement::assert_native_worker_publishes(&fixture, runtime.clone(), &admin, &observations)
-        .await;
+    Box::pin(movement::assert_native_worker_publishes(
+        &fixture,
+        runtime.clone(),
+        &admin,
+        &observations,
+    ))
+    .await;
     // Keep the same independent repository through both recoveries. Its
     // authority advances after each release and must never be reinitialized.
     for sealed in [false, true] {

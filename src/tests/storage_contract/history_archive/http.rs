@@ -169,7 +169,20 @@ impl Api {
         assert_eq!(task["id"], json!(reference.id));
         assert_eq!(task["task_identity"], json!(reference.task_identity));
         assert_eq!(task["status"], "succeeded");
-        self.get(task["links"]["archive_output"].as_str().unwrap(), &fresh)
-            .await
+        assert_eq!(task["archive_result"]["state"], "available");
+        let output = self
+            .get(task["links"]["archive_output"].as_str().unwrap(), &fresh)
+            .await;
+        let expires = output.headers()["x-hubuum-result-expires-at"]
+            .to_str()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_value::<chrono::DateTime<chrono::Utc>>(
+                task["archive_result"]["expires_at"].clone()
+            )
+            .unwrap(),
+            chrono::DateTime::parse_from_rfc3339(expires).unwrap()
+        );
+        output
     }
 }

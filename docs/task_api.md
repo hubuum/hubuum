@@ -274,6 +274,12 @@ work of retries or provide a phase-specific percentage.
 | Validating or running with recorded cancellation intent | `cancellation_pending` | Omitted |
 | Any terminal status | `finished` | Omitted |
 
+For a recognized archive checkpoint, `observation.wait_operation` identifies
+the work awaiting resumption. `archive_retrieval` means the query is waiting
+for its source. `warm_source_retirement` means the destination has been
+published and the worker must revisit removal of the closed hot version.
+Use the ordinary phase and wait reason when this optional field is absent.
+
 `updated_at` is the UTC timestamp of the task row's last persisted update.
 Polling the same row preserves that time. An update can include a lease renewal.
 An authorized caller may request cancellation while a task is nonterminal.

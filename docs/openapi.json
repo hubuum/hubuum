@@ -30378,6 +30378,77 @@
           }
         }
       },
+      "ArchiveResultAvailability": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "not_produced"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "expires_at",
+              "state"
+            ],
+            "properties": {
+              "expires_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "available"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "expires_at",
+              "state"
+            ],
+            "properties": {
+              "expires_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "expired"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Retained output status at task discovery time. Downloads recheck source access."
+      },
       "ArchiveTaskDocument": {
         "type": "object",
         "required": [
@@ -47836,6 +47907,16 @@
                   "waiting"
                 ]
               },
+              "wait_operation": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/TaskWaitOperation"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "wait_reason": {
                 "$ref": "#/components/schemas/TaskWaitReason"
               }
@@ -48655,6 +48736,17 @@
           "links"
         ],
         "properties": {
+          "archive_result": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArchiveResultAvailability",
+                "description": "Present when the archive query's discovery metadata is visible."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cancel_reason": {
             "type": [
               "string",
@@ -48942,6 +49034,13 @@
           "failed",
           "partially_succeeded",
           "cancelled"
+        ]
+      },
+      "TaskWaitOperation": {
+        "type": "string",
+        "enum": [
+          "archive_retrieval",
+          "warm_source_retirement"
         ]
       },
       "TaskWaitReason": {

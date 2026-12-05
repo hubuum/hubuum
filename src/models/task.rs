@@ -365,6 +365,8 @@ pub struct TaskProgressObservation {
 pub enum TaskActivity {
     Waiting {
         wait_reason: TaskWaitReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wait_operation: Option<TaskWaitOperation>,
     },
     Validating,
     Processing,
@@ -381,14 +383,27 @@ pub enum TaskWaitReason {
     AwaitingResume,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskWaitOperation {
+    ArchiveRetrieval,
+    WarmSourceRetirement,
+}
+
 impl TaskActivity {
-    fn from_status(status: TaskStatus, cancellation_requested: bool) -> Self {
+    fn from_status(
+        status: TaskStatus,
+        cancellation_requested: bool,
+        wait_operation: Option<TaskWaitOperation>,
+    ) -> Self {
         match status {
             TaskStatus::Queued => Self::Waiting {
                 wait_reason: TaskWaitReason::AwaitingClaim,
+                wait_operation: None,
             },
             TaskStatus::Waiting => Self::Waiting {
                 wait_reason: TaskWaitReason::AwaitingResume,
+                wait_operation,
             },
             TaskStatus::Validating | TaskStatus::Running if cancellation_requested => {
                 Self::CancellationPending
@@ -1196,12 +1211,25 @@ pub enum TaskRemoteSideEffectState {
     LegacyUnknown,
 }
 
+/// Retained output status at task discovery time. Downloads recheck source access.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ArchiveResultAvailability {
+    Unknown,
+    NotProduced,
+    Available { expires_at: DateTime<Utc> },
+    Expired { expires_at: DateTime<Utc> },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub struct TaskResponse {
     /// Stable UUID captured for this task. Omitted when the correspondence is unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, format = Uuid)]
     pub task_identity: Option<TaskIdentity>,
+    /// Present when the archive query's discovery metadata is visible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_result: Option<ArchiveResultAvailability>,
     pub remote_side_effect_state: Option<TaskRemoteSideEffectState>,
     pub cancel_requested_at: Option<NaiveDateTime>,
     pub cancel_requested_by: Option<i32>,
@@ -1399,6 +1427,7 @@ impl TaskRecord {
         });
         Ok(TaskResponse {
             task_identity: self.identity,
+            archive_result: self.archive_result_availability(now),
             remote_side_effect_state,
             cancel_requested_at: self
                 .control
@@ -1437,6 +1466,7 @@ impl TaskRecord {
                     activity: TaskActivity::from_status(
                         status,
                         self.control.cancellation().is_some(),
+                        self.wait_operation(kind, status),
                     ),
                 }),
             },
@@ -1768,6 +1798,56 @@ fn deserialize_cancel_reason<'de, D: serde::Deserializer<'de>>(
 mod tests;
 
 impl TaskRecord {
+    fn wait_operation(&self, kind: TaskKind, status: TaskStatus) -> Option<TaskWaitOperation> {
+        use hubuum_storage_core::HistoryWarmArchiveTask;
+
+        if !self.discovery_authorized || status != TaskStatus::Waiting {
+            return None;
+        }
+        let checkpoint = self.checkpoint.as_ref()?;
+        match kind {
+            TaskKind::ArchiveQuery => {
+                checkpoint.validate_archive_retrieval(self.identity?).ok()?;
+                Some(TaskWaitOperation::ArchiveRetrieval)
+            }
+            TaskKind::HistoryExpiry => {
+                let assignment =
+                    HistoryWarmArchiveTask::decode(self.request_payload.as_ref()?).ok()??;
+                let published = assignment.publication_checkpoint().ok()?;
+                (&published == checkpoint).then_some(TaskWaitOperation::WarmSourceRetirement)
+            }
+            _ => None,
+        }
+    }
+
+    fn archive_result_availability(&self, now: DateTime<Utc>) -> Option<ArchiveResultAvailability> {
+        use hubuum_storage_core::{TaskMetadataDetails, TaskOutputState};
+
+        let TaskMetadataDetails::ArchiveQuery {
+            target: Some(_),
+            output,
+        } = self.discovery_metadata.as_ref()?.details()
+        else {
+            return None;
+        };
+        if !self.discovery_authorized {
+            return None;
+        }
+        Some(match *output {
+            TaskOutputMetadata::Unknown => ArchiveResultAvailability::Unknown,
+            TaskOutputMetadata::NotProduced => ArchiveResultAvailability::NotProduced,
+            TaskOutputMetadata::Produced { expires_at } => {
+                if output.state(now, self.discovery_state.output_present())
+                    == TaskOutputState::Available
+                {
+                    ArchiveResultAvailability::Available { expires_at }
+                } else {
+                    ArchiveResultAvailability::Expired { expires_at }
+                }
+            }
+        })
+    }
+
     fn enrich_discovery_details(
         &self,
         details: &mut Option<TaskDetails>,
@@ -1912,7 +1992,7 @@ mod discovery_tests {
         #[case] expected: serde_json::Value,
     ) {
         assert_eq!(
-            serde_json::to_value(TaskActivity::from_status(status, cancellation)).unwrap(),
+            serde_json::to_value(TaskActivity::from_status(status, cancellation, None)).unwrap(),
             expected
         );
     }
@@ -1924,6 +2004,56 @@ mod discovery_tests {
         });
         let progress: TaskProgress = serde_json::from_value(original.clone()).unwrap();
         assert_eq!(serde_json::to_value(progress).unwrap(), original);
+    }
+
+    #[rstest]
+    #[case::available(-1, true, "available")]
+    #[case::exact_expiry(0, true, "expired")]
+    #[case::removed_before_expiry(-1, false, "expired")]
+    fn archive_discovery_preserves_publication_deadline(
+        #[case] seconds_from_expiry: i64,
+        #[case] present: bool,
+        #[case] state: &str,
+    ) {
+        use hubuum_storage_core::{
+            StorageTaskDiscoveryState, TaskExplicitTarget, TaskMetadataDetails,
+        };
+
+        let ready_at = Utc::now();
+        let expires_at = ready_at + chrono::TimeDelta::hours(48);
+        let metadata = StorageTaskMetadata::new(TaskMetadataDetails::ArchiveQuery {
+            target: Some(TaskExplicitTarget::Collection {
+                collection_id: hubuum_domain::CollectionId::new(1).unwrap(),
+            }),
+            output: TaskOutputMetadata::Produced { expires_at },
+        })
+        .unwrap();
+        let mut task = StorageTask::builder(
+            TaskID::new(42).unwrap(),
+            StorageTaskKind::ArchiveQuery,
+            StorageTaskStatus::Succeeded,
+            ready_at,
+            ready_at,
+        )
+        .started_at(Some(ready_at))
+        .finished_at(Some(ready_at))
+        .metadata(Some(metadata))
+        .try_build()
+        .unwrap();
+        task.set_discovery_state(StorageTaskDiscoveryState::new(None, present));
+        let record = crate::services::tasks::task_from_storage(task).unwrap();
+        let observed_at = expires_at + chrono::TimeDelta::seconds(seconds_from_expiry);
+        let response = record
+            .to_response_with_outputs_at(
+                ExportOutputLookup::Missing,
+                BackupOutputLookup::Missing,
+                observed_at,
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(response.archive_result).unwrap(),
+            serde_json::json!({"state":state,"expires_at":expires_at})
+        );
     }
 
     #[rstest]

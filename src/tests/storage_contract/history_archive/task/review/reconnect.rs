@@ -232,6 +232,18 @@ async fn reconnect(delay: TimeDelta) {
             processes
                 .with_api(RuntimePhase::Read, async |api| {
                     let fresh = api.login(username).await;
+                    let task: serde_json::Value = api
+                        .get(&format!("/api/v1/tasks/{}", reference.id.id()), &fresh)
+                        .await
+                        .error_for_status()
+                        .unwrap()
+                        .json()
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        task["archive_result"],
+                        json!({"state":"expired","expires_at":publication.expires_at()})
+                    );
                     let path =
                         crate::models::task::TaskLinks::archive_output(reference.task_identity);
                     let response = api.get(&path, &fresh).await;
@@ -349,6 +361,7 @@ async fn delayed_result_rechecks_revoked_access_across_processes(#[case] revoke_
                 assert_eq!(task.status(), StatusCode::OK);
                 let task: serde_json::Value = task.json().await.unwrap();
                 assert_eq!(task["task_identity"], json!(reference.task_identity));
+                assert!(task.get("archive_result").is_none());
                 let path = crate::models::task::TaskLinks::archive_output(reference.task_identity);
                 let response = api.get(&path, &fresh).await;
                 assert_eq!(
@@ -403,12 +416,24 @@ async fn cancelling_a_parked_task_still_delivers_the_shared_retrieval_to_its_oth
         processes
             .with_api(RuntimePhase::Read, async |api| {
                 let session = api.login(name).await;
+                let waiting: serde_json::Value = api
+                    .get(&format!("/api/v1/tasks/{}", reference.id.id()), &session)
+                    .await
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                let progress = &waiting["progress"]["observation"];
+                assert_eq!(progress["wait_reason"], "awaiting_resume");
+                assert_eq!(progress["wait_operation"], "archive_retrieval");
                 for _ in 0..2 {
                     let response = api.cancel(&cancel_path, &session).await;
                     assert_eq!(response.status(), StatusCode::OK);
                     let task: serde_json::Value = response.json().await.unwrap();
                     assert_eq!(task["task_identity"], json!(reference.task_identity));
                     assert_eq!(task["status"], "cancelled");
+                    assert_eq!(task["archive_result"], json!({"state":"not_produced"}));
                 }
                 assert_eq!(
                     api.get(&cancelled_output, &session).await.status(),

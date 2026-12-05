@@ -25,6 +25,14 @@ on the visible task. An authorized retry with
 the same key and query returns the original task. A changed query can return
 409 after the server checks access to the original.
 
+Both the task list and individual task response include `archive_result` when
+the collection reference is visible. Its `state` is `not_produced` before
+publication. A published result reports `available` or `expired` with its
+original UTC `expires_at` deadline. If the result has been removed, discovery
+can report `expired` before that deadline. Older tasks may lack this field or
+report `unknown`. Download checks current access to the historical version.
+Requesting a fresh result after expiry is a new submission with its own key.
+
 Once the task succeeds, an authorized session of the submitting principal
 can download its complete JSON document. Inspect `coverage` even when the
 HTTP response succeeds. The document includes the selection, capture time and
