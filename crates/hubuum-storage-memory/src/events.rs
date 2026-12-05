@@ -8,6 +8,8 @@ use hubuum_storage_core::{
 };
 use hubuum_storage_core::{ProtectedErasureMembership, StorageEventDeliveryConfiguration};
 use hubuum_storage_core::{StorageEventNotificationInput, StorageEventNotificationSelection};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::time::Instant;
 
 #[async_trait]
@@ -66,78 +68,197 @@ impl AuditEventStorage for MemoryStorage {
                 .and_then(|evidence| evidence.subject()?.record_identity());
             captured.is_some_and(|id| current.is_some_and(|identity| identity.resource() == id))
         };
-        let mut events = state
-            .events
+        let matches = state.events.iter().enumerate().filter(|(_, recorded)| {
+            let (event, _, _) = recorded.as_parts();
+            let visible = directly_visible(recorded)
+                || (event.entity_type() != EntityType::Lifecycle
+                    && event
+                        .related_collection_ids()
+                        .iter()
+                        .any(can_read_collection));
+            visible
+                && filters.lifecycle_value().is_none_or(|filter| {
+                    let fact = &event.metadata()["lifecycle"];
+                    event.entity_type() == EntityType::Lifecycle
+                        && fact["projection"] == "audit"
+                        && filter.name().is_none_or(|name| fact["name"] == name)
+                        && operation
+                            .as_deref()
+                            .is_none_or(|id| fact["operation_id"] == id)
+                })
+                && filters
+                    .involving_value()
+                    .is_none_or(|subject| audit_subject_matches(subject, event))
+                && filters
+                    .entity_type_value()
+                    .is_none_or(|value| event.entity_type() == value)
+                && filters
+                    .entity_id_value()
+                    .is_none_or(|value| event.entity_id() == Some(value))
+                && filters
+                    .action_value()
+                    .is_none_or(|value| event.action() == value)
+                && filters
+                    .actor_kind_value()
+                    .is_none_or(|value| event.actor_kind() == value)
+                && filters
+                    .actor_user_id_value()
+                    .is_none_or(|value| event.actor_user_id() == Some(value))
+                && filters.initiator_user_id_value().is_none_or(|value| {
+                    event
+                        .provenance()
+                        .initiator
+                        .as_ref()
+                        .map(|principal| principal.principal_id)
+                        == Some(value)
+                })
+                && filters
+                    .collection_id_value()
+                    .is_none_or(|value| event.collection_id() == Some(value))
+                && filters
+                    .occurred_after_value()
+                    .is_none_or(|value| event.occurred_at() >= value)
+                && filters
+                    .occurred_before_value()
+                    .is_none_or(|value| event.occurred_at() <= value)
+        });
+        let mut sorts = query.options().sort().to_vec();
+        if !sorts.iter().any(|sort| sort.field == FilterField::Id) {
+            sorts.push(SortParam {
+                field: FilterField::Id,
+                descending: true,
+            });
+        }
+        let ordering = sorts
             .iter()
-            .filter(|recorded| {
-                let (event, _, _) = recorded.as_parts();
-                let visible = directly_visible(recorded)
-                    || (event.entity_type() != EntityType::Lifecycle
-                        && event
-                            .related_collection_ids()
-                            .iter()
-                            .any(can_read_collection));
-                visible
-                    && filters.lifecycle_value().is_none_or(|filter| {
-                        let fact = &event.metadata()["lifecycle"];
-                        event.entity_type() == EntityType::Lifecycle
-                            && fact["projection"] == "audit"
-                            && filter.name().is_none_or(|name| fact["name"] == name)
-                            && operation
-                                .as_deref()
-                                .is_none_or(|id| fact["operation_id"] == id)
-                    })
-                    && filters
-                        .involving_value()
-                        .is_none_or(|subject| audit_subject_matches(subject, event))
-                    && filters
-                        .entity_type_value()
-                        .is_none_or(|value| event.entity_type() == value)
-                    && filters
-                        .entity_id_value()
-                        .is_none_or(|value| event.entity_id() == Some(value))
-                    && filters
-                        .action_value()
-                        .is_none_or(|value| event.action() == value)
-                    && filters
-                        .actor_kind_value()
-                        .is_none_or(|value| event.actor_kind() == value)
-                    && filters
-                        .actor_user_id_value()
-                        .is_none_or(|value| event.actor_user_id() == Some(value))
-                    && filters.initiator_user_id_value().is_none_or(|value| {
-                        event
-                            .provenance()
-                            .initiator
-                            .as_ref()
-                            .map(|principal| principal.principal_id)
-                            == Some(value)
-                    })
-                    && filters
-                        .collection_id_value()
-                        .is_none_or(|value| event.collection_id() == Some(value))
-                    && filters
-                        .occurred_after_value()
-                        .is_none_or(|value| event.occurred_at() > value)
-                    && filters
-                        .occurred_before_value()
-                        .is_none_or(|value| event.occurred_at() < value)
+            .map(AuditOrderField::from_sort)
+            .collect::<Result<Vec<_>, _>>()?;
+        // Audit ordering has at most two distinct fields. Keep each candidate's
+        // key inline while scanning, including the implicit ID tie-breaker.
+        let (first, second) = ordering
+            .split_first()
+            .expect("the ID tie-breaker is present");
+        let second = second.first();
+        let boundary = query
+            .options()
+            .cursor_values(&sorts)
+            .map_err(|error| StorageError::invalid_input(error.to_string()))?
+            .map(|values| -> Result<_, StorageError> {
+                let first_value = first.cursor(&values[0])?;
+                let second_value = second
+                    .zip(values.get(1))
+                    .map(|(field, value)| field.cursor(value))
+                    .transpose()?;
+                Ok((first_value, second_value))
             })
-            .collect::<Vec<_>>();
-        events.sort_unstable_by_key(|recorded| std::cmp::Reverse(recorded.as_parts().0.id().get()));
-        project_page(events.into_iter(), query.options(), |recorded| {
-            let (event, before_revision, after_revision) = recorded.as_parts();
-            if directly_visible(recorded) {
-                return Ok(recorded.clone());
+            .transpose()?;
+        let limit = query.options().limit().unwrap_or(usize::MAX);
+        let mut selected = BinaryHeap::new();
+        let mut total = 0_i64;
+        for (index, recorded) in matches {
+            total += 1;
+            let event = recorded.as_parts().0;
+            let key = (
+                first.position(event),
+                second.map(|field| field.position(event)),
+            );
+            if boundary.as_ref().is_some_and(|cursor| &key <= cursor) {
+                continue;
             }
-            let evidence = recorded.logical_identity().expect("stored event identity");
-            Ok(StorageAuditEvent::new(
-                event.clone().without_payloads(),
-                before_revision,
-                after_revision,
-            )
-            .with_logical_identity(evidence.clone()))
-        })
+            selected.push((key, index));
+            if selected.len() > limit {
+                selected.pop();
+            }
+        }
+        let rows = selected
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(_, index)| {
+                let recorded = &state.events[index];
+                let (event, before_revision, after_revision) = recorded.as_parts();
+                if directly_visible(recorded) {
+                    return recorded.clone();
+                }
+                let evidence = recorded.logical_identity().expect("stored event identity");
+                StorageAuditEvent::new(
+                    event.clone().without_payloads(),
+                    before_revision,
+                    after_revision,
+                )
+                .with_logical_identity(evidence.clone())
+            })
+            .collect();
+        StoragePage::try_new(rows, query.options().include_total().then_some(total))
+            .map_err(invalid_contract_value)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AuditOrderField {
+    Id { descending: bool },
+    OccurredAt { descending: bool },
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum AuditOrderValue {
+    Id(i64),
+    ReverseId(Reverse<i64>),
+    Time(chrono::NaiveDateTime),
+    ReverseTime(Reverse<chrono::NaiveDateTime>),
+}
+
+impl AuditOrderField {
+    fn from_sort(sort: &SortParam) -> Result<Self, StorageError> {
+        let descending = sort.descending;
+        match sort.field {
+            FilterField::Id => Ok(Self::Id { descending }),
+            FilterField::OccurredAt => Ok(Self::OccurredAt { descending }),
+            _ => Err(StorageError::invalid_input(format!(
+                "Field '{}' is not orderable for events",
+                sort.field
+            ))),
+        }
+    }
+
+    fn position(self, event: &EventEnvelope) -> AuditOrderValue {
+        match self {
+            Self::Id { descending } => AuditOrderValue::id(event.id().get(), descending),
+            Self::OccurredAt { descending } => {
+                AuditOrderValue::time(event.occurred_at().naive_utc(), descending)
+            }
+        }
+    }
+
+    fn cursor(self, value: &CursorValue) -> Result<AuditOrderValue, StorageError> {
+        match (self, value) {
+            (Self::Id { descending }, CursorValue::Integer(id)) => {
+                Ok(AuditOrderValue::id(*id, descending))
+            }
+            (Self::OccurredAt { descending }, CursorValue::DateTime(at)) => {
+                Ok(AuditOrderValue::time(*at, descending))
+            }
+            _ => Err(StorageError::invalid_input(
+                "Invalid audit event cursor value",
+            )),
+        }
+    }
+}
+
+impl AuditOrderValue {
+    fn id(value: i64, descending: bool) -> Self {
+        if descending {
+            Self::ReverseId(Reverse(value))
+        } else {
+            Self::Id(value)
+        }
+    }
+
+    fn time(value: chrono::NaiveDateTime, descending: bool) -> Self {
+        if descending {
+            Self::ReverseTime(Reverse(value))
+        } else {
+            Self::Time(value)
+        }
     }
 }
 
@@ -1624,6 +1745,104 @@ mod tests {
                 storage.list_audit_events(query).await.unwrap().rows().len(),
                 visible
             );
+        });
+    }
+
+    fn audit_fact(sequence: i64, at: DateTime<Utc>) -> StorageAuditEvent {
+        let envelope = EventEnvelope::builder()
+            .id(EventSequence::new(sequence).unwrap())
+            .event_id(Uuid::new_v4())
+            .occurred_at(at)
+            .entity_type(EntityType::Lifecycle)
+            .action(Action::Queued)
+            .actor_kind(ActorKind::System)
+            .summary("Archive request accepted".to_string())
+            .metadata(serde_json::json!({}))
+            .schema_version(CURRENT_EVENT_SCHEMA_VERSION)
+            .try_build()
+            .unwrap();
+        StorageAuditEvent::new(envelope, None, None)
+    }
+
+    #[rstest]
+    #[case::ascending_time_with_default_id(false, 3)]
+    #[case::descending_time_with_default_id(true, 1)]
+    fn audit_page_resumes_after_a_tied_timestamp(#[case] descending: bool, #[case] expected: i64) {
+        run(async {
+            let storage = MemoryStorage::new();
+            let tied = DateTime::from_timestamp(10, 123_456_000).unwrap();
+            let mut state = storage.state.write().await.unwrap();
+            state.events.extend([
+                audit_fact(1, tied - Duration::seconds(1)),
+                audit_fact(2, tied),
+                audit_fact(3, tied + Duration::seconds(1)),
+                audit_fact(4, tied),
+            ]);
+            drop(state);
+            let by_time = SortParam {
+                field: FilterField::OccurredAt,
+                descending,
+            };
+            let sorts = [
+                by_time.clone(),
+                SortParam {
+                    field: FilterField::Id,
+                    descending: true,
+                },
+            ];
+            let cursor = encode_cursor_values(
+                &sorts,
+                vec![
+                    CursorValue::DateTime(tied.naive_utc()),
+                    CursorValue::Integer(2),
+                ],
+            )
+            .unwrap();
+            let options =
+                QueryOptions::new(vec![], vec![by_time], Some(1), Some(cursor), true).unwrap();
+            let page = storage
+                .list_audit_events(StorageAuditEventListQuery::new(
+                    Vec::new(),
+                    true,
+                    StorageAuditEventFilters::new(),
+                    options,
+                ))
+                .await
+                .unwrap();
+            let ids = page
+                .rows()
+                .iter()
+                .map(|row| row.as_parts().0.id().get())
+                .collect::<Vec<_>>();
+            assert_eq!((ids, page.total()), (vec![expected], Some(4)));
+        });
+    }
+
+    #[test]
+    fn audit_time_bounds_include_an_event_at_both_endpoints() {
+        run(async {
+            let storage = MemoryStorage::new();
+            let at = DateTime::from_timestamp(10, 123_456_000).unwrap();
+            storage
+                .state
+                .write()
+                .await
+                .unwrap()
+                .events
+                .push(audit_fact(1, at));
+            let filters = StorageAuditEventFilters::new()
+                .occurred_after(Some(at))
+                .occurred_before(Some(at));
+            let page = storage
+                .list_audit_events(StorageAuditEventListQuery::new(
+                    Vec::new(),
+                    true,
+                    filters,
+                    QueryOptions::empty(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(page.rows().len(), 1);
         });
     }
 

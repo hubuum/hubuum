@@ -1194,6 +1194,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   restores and rejects exhausted writes without publishing partial history or
   audit records. Live processes must acknowledge a new restore drain before
   it can complete.
+- Memory audit pages honor the requested timestamp and ID sort, include events
+  at time-window boundaries, and preserve the full visible total on continuation.
 - On the memory backend, a failed event configuration change preserves the
   previous settings. Deleting a subscription in the wrong scope leaves the
   subscription and its pending deliveries intact.
