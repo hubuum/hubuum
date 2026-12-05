@@ -992,6 +992,72 @@ async fn a_review_without_current_independent_protection_cannot_acknowledge_appl
     );
 }
 
+#[test]
+fn lifecycle_audit_filter_names_match_the_published_catalog() {
+    use hubuum_storage_core::LifecycleAuditFilter;
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../docs/contracts/lifecycle-audit/audit-event.schema.json"
+    ))
+    .unwrap();
+    let names = schema
+        .pointer("/properties/metadata/properties/lifecycle/properties/name/enum")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let mut expected = names
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect::<Vec<_>>();
+    expected.sort_unstable();
+    assert_eq!(LifecycleAuditFilter::NAMES, expected);
+}
+
+#[actix_web::test]
+async fn audit_list_finds_the_original_hot_policy_operation() {
+    use actix_web::{App, http::StatusCode, test, web};
+    let fixture = Fixture::new().await;
+    let issued = preview(&fixture.context, &fixture.admin, fixture.proposal())
+        .await
+        .unwrap();
+    let record = apply(
+        &fixture.context,
+        &fixture.admin,
+        &fixture.options,
+        HistoryPolicyApplyRequest::new(issued.proposal().clone(), Some(issued.reference().clone())),
+    )
+    .await
+    .unwrap();
+    let bearer = fixture.bearer(false).await;
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(fixture.context.clone()))
+            .configure(crate::api::config),
+    )
+    .await;
+    let response = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!(
+                "/api/v1/events?operation_id={}&lifecycle_name=lifecycle.policy.created",
+                record.operation()
+            ))
+            .insert_header(("Authorization", format!("Bearer {bearer}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let rows: Vec<crate::events::EventResponse> = test::read_body_json(response).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].metadata["lifecycle"]["operation_id"],
+        record.operation().to_string()
+    );
+    assert_eq!(
+        rows[0].metadata["lifecycle"]["name"],
+        "lifecycle.policy.created"
+    );
+}
+
 #[actix_web::test]
 async fn emitted_policy_metadata_matches_the_reviewed_audit_schema() {
     let fixture = Fixture::new().await;

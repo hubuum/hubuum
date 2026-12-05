@@ -458,9 +458,8 @@ retention completion receipt supplies idempotency/accounting. It is audit-only
 and does not delay on a sink. Protected evidence cannot be purged merely because
 its ordinary event or task expired.
 
-The following additions are **proposed routes and filters**, not currently
-implemented API claims. Implement them with the owning feature, shared response
-helpers and `ApiError`; then add annotations and regenerate `docs/openapi.json`.
+The table below describes the full target contract. Current support and retention
+windows are documented with each implemented feature.
 The downloadable [audit schema](contracts/lifecycle-audit/audit-event.schema.json),
 [sink schema](contracts/lifecycle-audit/sink-event.schema.json),
 [membership schema](contracts/lifecycle-audit/membership-page.schema.json),
@@ -502,6 +501,13 @@ Output owned by a capture must retain explicit authorization, retention and reso
 accounting ownership before task details retire. If an adapter cannot transfer
 that ownership, dependent task purge remains blocked. Task expiry cannot erase
 an available capture or refund bytes whose physical cleanup is still pending.
+
+The global event list accepts `lifecycle_name` and `operation_id` independently
+or together. Both select ordinary retained audit events. Names come from the
+audit schema and the operation UUID identifies the operation in that event's
+authorized view. The filters and pagination totals apply only to events whose
+lifecycle metadata the caller can read directly. Filtering by resource or
+version UUID still requires a retained membership index.
 
 The receipt endpoint supports offline erasure intent UUIDs. Its scope, recovery
 checks and operator actions are described in [deletion recovery](deletion_recovery.md).

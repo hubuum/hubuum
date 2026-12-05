@@ -190,7 +190,26 @@ fn build_audit_event_query(
             .filter(related::event_id.eq(event_row_id))
             .filter(related::collection_id.eq_any(accessible_collection_ids.iter().copied())),
     );
-    if include_collection_less {
+    if let Some(lifecycle) = filters.lifecycle_value() {
+        // Related-only visibility redacts metadata. It must also exclude the
+        // row from any predicate over the protected lifecycle document.
+        let direct = collection_id.eq_any(accessible_collection_ids.iter().copied());
+        query = if include_collection_less {
+            query.filter(direct.or(collection_id.is_null()))
+        } else {
+            query.filter(direct)
+        };
+        let mut document = json!({"projection": "audit"});
+        if let Some(name) = lifecycle.name() {
+            document["name"] = name.into();
+        }
+        if let Some(operation) = lifecycle.operation() {
+            document["operation_id"] = operation.to_string().into();
+        }
+        query = query
+            .filter(entity_type.eq(EntityType::Lifecycle.as_str()))
+            .filter(metadata.contains(json!({"lifecycle": document})));
+    } else if include_collection_less {
         if !accessible_collection_ids.is_empty() {
             query = query.filter(
                 collection_id

@@ -19035,6 +19035,25 @@
         "operationId": "getApiV1Events",
         "parameters": [
           {
+            "name": "lifecycle_name",
+            "in": "query",
+            "description": "Exact transition name from the lifecycle audit catalog",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_id",
+            "in": "query",
+            "description": "Stable operation UUID from a lifecycle audit event",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
             "name": "entity_type",
             "in": "query",
             "description": "Optional event entity type filter",

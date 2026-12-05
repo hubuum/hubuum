@@ -30,6 +30,10 @@ impl AuditEventStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageAuditEvent>, StorageError> {
         let state = self.state.read().await?;
         let filters = query.filters();
+        let operation = filters
+            .lifecycle_value()
+            .and_then(|filter| filter.operation())
+            .map(|id| id.to_string());
         let can_read_collection =
             |id: &CollectionId| query.accessible_collection_ids().binary_search(id).is_ok();
         let directly_visible = |event: &EventEnvelope| {
@@ -50,6 +54,16 @@ impl AuditEventStorage for MemoryStorage {
                         .iter()
                         .any(can_read_collection);
                 visible
+                    && filters.lifecycle_value().is_none_or(|filter| {
+                        let fact = &event.metadata()["lifecycle"];
+                        directly_visible(event)
+                            && event.entity_type() == EntityType::Lifecycle
+                            && fact["projection"] == "audit"
+                            && filter.name().is_none_or(|name| fact["name"] == name)
+                            && operation
+                                .as_deref()
+                                .is_none_or(|id| fact["operation_id"] == id)
+                    })
                     && filters
                         .involving_value()
                         .is_none_or(|subject| audit_subject_matches(subject, event))

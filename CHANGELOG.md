@@ -601,6 +601,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `/api/v1/admin/task-capacity`. Policy and cumulative charges survive logical
   restore; stale claims cannot occupy capacity after reconciliation.
 
+- The global audit event list can find retained lifecycle facts by their exact
+  transition name and stable operation UUID, with permission-scoped totals.
+
 ### Changed
 
 - **Breaking for object aggregate clients.** The class ID and class name

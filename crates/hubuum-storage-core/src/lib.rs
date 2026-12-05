@@ -174,12 +174,13 @@ pub use event_administration::sink::{
 };
 pub use event_administration::{
     AuditEventStorage, EventConfigurationStorage, EventDeliveryAdministrationStorage,
-    StorageAuditEvent, StorageAuditEventFilters, StorageAuditEventListQuery, StorageAuditSubject,
-    StorageEventDelivery, StorageEventDeliveryBuilder, StorageEventDeliveryListQuery,
-    StorageEventNotificationInput, StorageEventNotificationSelection, StorageEventSubscription,
-    StorageEventSubscriptionBuilder, StorageEventSubscriptionCreate,
-    StorageEventSubscriptionCreateBuilder, StorageEventSubscriptionDelete,
-    StorageEventSubscriptionListQuery, StorageEventSubscriptionUpdate,
+    LifecycleAuditFilter, StorageAuditEvent, StorageAuditEventFilters, StorageAuditEventListQuery,
+    StorageAuditSubject, StorageEventDelivery, StorageEventDeliveryBuilder,
+    StorageEventDeliveryListQuery, StorageEventNotificationInput,
+    StorageEventNotificationSelection, StorageEventSubscription, StorageEventSubscriptionBuilder,
+    StorageEventSubscriptionCreate, StorageEventSubscriptionCreateBuilder,
+    StorageEventSubscriptionDelete, StorageEventSubscriptionListQuery,
+    StorageEventSubscriptionUpdate,
 };
 pub use events::{
     EventArchiveSink, EventDeliveryWorkerStorage, EventFanoutStorage, EventRetentionStorage,

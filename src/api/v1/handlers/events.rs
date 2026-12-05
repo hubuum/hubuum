@@ -29,6 +29,8 @@ use uuid::Uuid;
     tag = "events",
     security(("bearer_auth" = [])),
     params(
+        ("lifecycle_name" = Option<String>, Query, description = "Exact transition name from the lifecycle audit catalog"),
+        ("operation_id" = Option<Uuid>, Query, description = "Stable operation UUID from a lifecycle audit event"),
         ("entity_type" = Option<String>, Query, description = "Optional event entity type filter"),
         ("entity_id" = Option<i32>, Query, description = "Optional event entity id filter"),
         ("include_relations" = Option<bool>, Query, description = "Include direct relation events for a class or object entity_type and entity_id; defaults to false"),
@@ -64,7 +66,7 @@ async fn list_visible_events(
     req: HttpRequest,
     entity_filter: Option<(EntityType, i32)>,
 ) -> Result<impl Responder, ApiError> {
-    let filter_keys = [
+    let mut filter_keys = vec![
         "entity_type",
         "entity_id",
         "include_relations",
@@ -76,6 +78,10 @@ async fn list_visible_events(
         "occurred_after",
         "occurred_before",
     ];
+
+    if entity_filter.is_none() {
+        filter_keys.extend(["lifecycle_name", "operation_id"]);
+    }
 
     let (params, mut passthrough) =
         parse_query_parameter_with_passthrough(req.query_string(), &filter_keys)?;
