@@ -26,8 +26,9 @@ use crate::models::auth_session::{
 };
 use crate::models::task::TaskDiscoveryTarget;
 use crate::models::task::{
-    RebuildTaskDetails, RemoteCallTaskDetails, RetainedBackupDetails, RetainedExportDetails,
-    RetainedImportDetails, SchemaProfileTaskDetails, SchemaTaskDetails, TaskOutputDiscoveryState,
+    ArchiveResultAvailability, RebuildTaskDetails, RemoteCallTaskDetails, RetainedBackupDetails,
+    RetainedExportDetails, RetainedImportDetails, SchemaProfileTaskDetails, SchemaTaskDetails,
+    TaskOutputDiscoveryState,
 };
 use crate::models::{
     BackupDocument, BackupHistory, BackupManifest, BackupRequest, BackupState, BackupTaskDetails,
@@ -542,6 +543,7 @@ use utoipa::{Modify, OpenApi};
             RetainedExportDetails,
             RetainedBackupDetails,
             TaskOutputDiscoveryState,
+            ArchiveResultAvailability,
             ImportTaskDetails,
             ExportTaskDetails,
             BackupTaskDetails,

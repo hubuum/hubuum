@@ -348,6 +348,14 @@ async fn assert_worker_publishes(
         stored.checkpoint(),
         Some(&assignment.publication_checkpoint().unwrap())
     );
+    let response = crate::services::tasks::task_from_storage(stored.clone())
+        .unwrap()
+        .to_response()
+        .unwrap();
+    assert_eq!(
+        json!(response.progress)["observation"]["wait_operation"],
+        "warm_source_retirement"
+    );
     let catalog = source
         .storage
         .run_in_scope(
@@ -532,15 +540,16 @@ async fn assert_worker_publishes(
             .with_history_archive_filesystem(Some(&config))
             .await
             .unwrap();
-        // The native crash fixture also owns the lifecycle worker future.
-        // Keep its subsequent HTTP and archive-worker round trip on the heap.
-        Box::pin(assert_retired_query_downloads(
-            &runtime,
-            &reader_context,
-            user.name(),
-            row,
-        ))
-        .await;
+        // Poll the returning client and archive worker independently of the lifecycle
+        // worker's call stack, as they run after the original worker has settled.
+        let observer = runtime.clone();
+        let name = user.name().to_owned();
+        let row = row.clone();
+        actix_web::rt::spawn(async move {
+            assert_retired_query_downloads(&observer, &reader_context, &name, &row).await;
+        })
+        .await
+        .unwrap();
     }
     if !scheduled_first {
         assert_scheduled_backlog(&source, &context, policy_record, &runtime).await;
