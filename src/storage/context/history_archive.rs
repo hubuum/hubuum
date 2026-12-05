@@ -1,6 +1,5 @@
 use super::*;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskIdentity};
-use hubuum_storage_core::HistoryWarmArchiveReadback;
 use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
     ApplicationFence, HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
@@ -13,6 +12,9 @@ use hubuum_storage_core::{
     HistoryArchiveRetrievalRequest, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
     HistoryArchiveSettledPublication, HistoryArchiveStorage, HistoryArchiveVerifiedCheckpoint,
     StorageRecordIdentity,
+};
+use hubuum_storage_core::{
+    HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview, HistoryWarmArchiveReadback,
 };
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
@@ -110,6 +112,24 @@ impl HistoryArchiveStorage for StorageHandle {
         )
         .await
     }
+    async fn review_history_archive_catalog_window(
+        &self,
+        window: HistoryArchiveCatalogWindow,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveCatalogWindowReview, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "review_history_archive_catalog_window",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .review_history_archive_catalog_window(window, fence)
+                    .await)
+            },
+        )
+        .await
+    }
+
     async fn history_archive_rewrite_inventory(
         &self,
         targets: &HistoryArchiveRewriteTargets,

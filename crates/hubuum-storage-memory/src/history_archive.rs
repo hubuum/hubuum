@@ -26,6 +26,7 @@ use hubuum_storage_core::{
 };
 use serde_json::json;
 mod retrieval;
+use hubuum_storage_core::{HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview};
 pub(super) mod scheduled;
 
 #[derive(Clone)]
@@ -1414,6 +1415,23 @@ impl HistoryArchiveStorage for MemoryStorage {
             }
         }
     }
+    async fn review_history_archive_catalog_window(
+        &self,
+        window: HistoryArchiveCatalogWindow,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveCatalogWindowReview, StorageError> {
+        let state = self.state.read_control().await;
+        if state.application_control.fence() != fence {
+            return Err(StorageError::conflict(
+                "Application changed during archive catalog review",
+            ));
+        }
+        match state.history_archive.protected_catalog(window.resource()) {
+            Some(catalog) => window.review(catalog, fence),
+            None => window.review(&HistoryArchiveCatalog::empty(window.resource()), fence),
+        }
+    }
+
     async fn history_archive_rewrite_inventory(
         &self,
         targets: &HistoryArchiveRewriteTargets,

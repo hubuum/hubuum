@@ -73,6 +73,94 @@ fn segment_member(
 }
 
 #[rstest]
+#[case::ends_at_version_start(0, 10, false)]
+#[case::overlaps_start(9, 11, true)]
+#[case::exact_interval(10, 20, true)]
+#[case::overlaps_end(19, 21, true)]
+#[case::starts_at_version_end(20, 30, false)]
+fn catalog_window_returns_overlapping_versions(
+    #[case] from: i64,
+    #[case] until: i64,
+    #[case] member: bool,
+) {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let source =
+        ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [1; 32]);
+    let descriptor = segment_member(empty.resource(), &source);
+    let target = descriptor.identity();
+    let catalog = empty.publish(empty.generation(), vec![descriptor]).unwrap();
+    let observed = HistoryArchiveCatalogWindow::new(catalog.resource(), at(from), at(until))
+        .unwrap()
+        .review(&catalog, ApplicationFence::new(Uuid::new_v4(), 0).unwrap())
+        .unwrap();
+    assert_eq!(
+        observed.targets(),
+        if member {
+            std::slice::from_ref(&target)
+        } else {
+            &[]
+        }
+    );
+}
+
+#[test]
+fn catalog_window_rejects_unreviewable_size_without_truncating() {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let source =
+        ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [1; 32]);
+    let mut catalog = empty;
+    for count in [crate::HistoryExpiryManifest::MAX_MEMBERS, 1] {
+        let members = (0..count)
+            .map(|_| segment_member(catalog.resource(), &source))
+            .collect();
+        catalog = catalog.publish(catalog.generation(), members).unwrap();
+    }
+    let result = HistoryArchiveCatalogWindow::new(catalog.resource(), at(10), at(20))
+        .unwrap()
+        .review(&catalog, ApplicationFence::new(Uuid::new_v4(), 0).unwrap());
+    assert_eq!(
+        result.unwrap_err().kind(),
+        crate::StorageErrorKind::InputTooLarge
+    );
+}
+
+#[rstest]
+#[case::same_scope(true, false, false, false)]
+#[case::different_interval(false, true, false, false)]
+#[case::restored_image(false, false, true, false)]
+#[case::later_deletion(false, false, false, true)]
+fn even_an_empty_catalog_window_binds_the_original_review(
+    #[case] matches: bool,
+    #[case] later_start: bool,
+    #[case] restored: bool,
+    #[case] later_revision: bool,
+) {
+    let catalog = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let image = Uuid::new_v4();
+    let observe = |start, incarnation, revision| {
+        HistoryArchiveCatalogWindow::new(catalog.resource(), at(start), at(25))
+            .unwrap()
+            .review(
+                &catalog,
+                ApplicationFence::new(incarnation, revision).unwrap(),
+            )
+            .unwrap()
+    };
+    let original = serde_json::to_value(observe(10, image, 3)).unwrap();
+    let expected = original["selection_fingerprint"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let observed = observe(
+        if later_start { 11 } else { 10 },
+        if restored { Uuid::new_v4() } else { image },
+        if later_revision { 4 } else { 3 },
+    );
+    assert_eq!(observed.require_match(&expected).is_ok(), matches);
+}
+
+#[rstest]
 #[case::current(false)]
 #[case::displaced(true)]
 fn reviewing_shared_archive_members_binds_the_other_versions(#[case] displaced: bool) {

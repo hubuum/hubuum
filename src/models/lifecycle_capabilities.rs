@@ -33,6 +33,9 @@ pub(crate) struct LifecycleCapabilities {
     /// Present only for unscoped runtime administrators.
     #[serde(skip_serializing_if = "Option::is_none")]
     erasure_receipt: Option<LifecycleAvailability>,
+    /// Current-catalog version discovery for unscoped runtime administrators.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_catalog_preview: Option<LifecycleAvailability>,
     /// Deployment information visible to unscoped human administrators.
     #[serde(skip_serializing_if = "Option::is_none")]
     history_management: Option<HistoryManagementCapabilities>,
@@ -54,6 +57,7 @@ impl LifecycleCapabilities {
                 predicate: LifecycleAvailability::Unsupported,
             },
             erasure_receipt: None,
+            archive_catalog_preview: None,
             history_management: None,
         }
     }
@@ -70,6 +74,7 @@ impl LifecycleCapabilities {
             LifecycleAvailability::Unconfigured
         };
         self.erasure_receipt = Some(protected);
+        self.archive_catalog_preview = Some(self.archive_queries.exact_version);
         if admin.principal().is_human() {
             self.history_management = Some(HistoryManagementCapabilities {
                 list_policies: LifecycleAvailability::Available,

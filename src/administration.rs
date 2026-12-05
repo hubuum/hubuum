@@ -2,12 +2,14 @@ mod task_retention;
 
 use crate::config::artifacts::HistoryArchiveFilesystem;
 use crate::config::{ControlRecoveryOptions, SchemaValidationOptions};
+use chrono::DateTime;
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use hubuum_domain::ClassId;
 use hubuum_domain::{JsonSchemaLimits, ResourceIdentity, VersionIdentity};
 use hubuum_storage_core::{
-    ArchiveInventoryFingerprint, ArchiveRewriteFingerprint, DeletionControlStorage,
-    ExecutionStorage, HistoryArchiveRewriteTargets, StorageBackupBudget, StorageRecordIdentity,
+    ArchiveCatalogWindowFingerprint, ArchiveInventoryFingerprint, ArchiveRewriteFingerprint,
+    DeletionControlStorage, ExecutionStorage, HistoryArchiveCatalogWindow,
+    HistoryArchiveRewriteTargets, StorageBackupBudget, StorageRecordIdentity,
     StorageRestoreArtifact, StorageRestoreIdentityContext,
 };
 use serde::Serialize;
@@ -89,6 +91,22 @@ fn parse_archive_copy_target(value: &str) -> Result<StorageRecordIdentity, Strin
     Ok(StorageRecordIdentity::new(resource, version))
 }
 
+fn parse_archive_catalog_window(value: &str) -> Result<HistoryArchiveCatalogWindow, String> {
+    let format = "Expected RESOURCE_UUID/FROM/UNTIL with RFC 3339 timestamps";
+    let (resource, interval) = value.split_once('/').ok_or(format)?;
+    let (from, until) = interval.split_once('/').ok_or(format)?;
+    let resource = resource
+        .parse::<ResourceIdentity>()
+        .map_err(|e| format!("Invalid resource identity: {e}"))?;
+    let timestamp = |value| {
+        DateTime::parse_from_rfc3339(value)
+            .map(|at| at.to_utc())
+            .map_err(|e| format!("Invalid archive window timestamp: {e}"))
+    };
+    HistoryArchiveCatalogWindow::new(resource, timestamp(from)?, timestamp(until)?)
+        .map_err(|e| e.to_string())
+}
+
 #[derive(Parser)]
 #[command(
     author = "Terje Kvernes <terje@kvernes.no>",
@@ -140,6 +158,12 @@ struct AdminCli {
     /// Review recorded archive copies in control status. Repeat for a batch of up to 1,000 exact versions
     #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "archive_selection_action", value_parser = parse_archive_copy_target)]
     archive_copy_target: Vec<StorageRecordIdentity>,
+    /// Review closed versions overlapping [FROM, UNTIL) in one current archive catalog
+    #[arg(long, value_name = "RESOURCE_UUID/FROM/UNTIL", requires = "control_status", conflicts_with = "archive_copy_target", value_parser = parse_archive_catalog_window)]
+    archive_catalog_window: Option<HistoryArchiveCatalogWindow>,
+    /// Require the window, catalog and deletion authority observed during the original preview
+    #[arg(long, value_name = "FINGERPRINT", requires = "archive_catalog_window")]
+    expect_archive_catalog_window: Option<ArchiveCatalogWindowFingerprint>,
 
     /// Require the complete exact-version selection to match its earlier archive rewrite review
     #[arg(long, value_name = "FINGERPRINT", requires = "archive_copy_target")]
@@ -844,6 +868,11 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
                     .expect("Clap requires a reviewed selection"),
                 max_read_bytes,
                 filesystem: admin_cli.history_archive_filesystem,
+            })
+        } else if let Some(window) = admin_cli.archive_catalog_window {
+            Some(ArchiveCopyReview::CatalogWindow {
+                window,
+                expected: admin_cli.expect_archive_catalog_window,
             })
         } else {
             ArchiveCopyReview::from_targets(admin_cli.archive_copy_target)?
@@ -2056,6 +2085,28 @@ mod tests {
             ),
             valid
         );
+    }
+
+    #[rstest]
+    #[case::offsets("2026-12-03T01:00:00+01:00/2026-12-03T00:01:00Z", true)]
+    #[case::reversed("2026-12-03T02:00:00Z/2026-12-03T01:00:00Z", false)]
+    #[case::empty_interval("2026-12-03T01:00:00Z/2026-12-03T01:00:00Z", false)]
+    #[case::missing_timezone("2026-12-03T01:00:00/2026-12-04T01:00:00Z", false)]
+    fn archive_catalog_window_requires_an_ordered_absolute_interval(
+        #[case] clocks: &str,
+        #[case] accepted: bool,
+    ) {
+        let selector = format!("f92b92b2-db30-4501-9678-a14b9780a12f/{clocks}");
+        let args = [
+            "hubuum-admin",
+            "--control-status",
+            "/control",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-catalog-window",
+            &selector,
+        ];
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), accepted);
     }
 
     #[rstest]

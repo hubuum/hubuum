@@ -1325,6 +1325,8 @@ fn cli_requirements(command: &str, argument: &str) -> &'static [&'static str] {
             | "reapply_control",
         ) => &["control_checkpoint_key"],
         ("hubuum-admin", "archive_copy_target") => &["archive_selection_action"],
+        ("hubuum-admin", "archive_catalog_window") => &["control_status"],
+        ("hubuum-admin", "expect_archive_catalog_window") => &["archive_catalog_window"],
         ("hubuum-admin", "retire_archive_segment") => {
             &["withdraw_archive_catalog", "history_archive_filesystem"]
         }

@@ -1,4 +1,7 @@
-use hubuum_storage_core::{ArchiveRewriteFingerprint, StorageRecordIdentity};
+use hubuum_storage_core::{
+    ArchiveRewriteFingerprint, ArchiveSegmentRetirementBlocker, DeletionCopyState, DeletionIntent,
+    DeletionSubject, StorageRecordIdentity,
+};
 use serde::Serialize;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -52,6 +55,9 @@ pub(crate) struct ErasureReceipt {
     /// Number of descriptors withdrawn by the original catalog transaction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) archive_descriptors_withdrawn: Option<usize>,
+    /// Exact original selection and current retirement barriers for an archive decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) archive_selection: Option<ErasureReceiptArchiveSelection>,
     /// Whole-application quarantine as observed at lookup time.
     pub(crate) application_access_restricted: bool,
     pub(crate) recovery_protection: RecoveryProtection,
@@ -70,4 +76,43 @@ pub(crate) struct ErasureReceipt {
 pub(crate) struct ErasureReceiptMembership {
     pub(crate) membership_uuid: Uuid,
     pub(crate) target: StorageRecordIdentity,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ErasureReceiptArchiveSelection {
+    /// Canonical resource/version pairs confirmed by the operator, including displaced versions.
+    #[schema(min_items = 1, max_items = 1000)]
+    targets: Vec<StorageRecordIdentity>,
+    /// Copy obligations with a specific outstanding retirement prerequisite.
+    #[schema(max_items = 1000)]
+    retirement_blockers: Vec<ErasureReceiptArchiveBlocker>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ErasureReceiptArchiveBlocker {
+    /// Stable copy obligation in this intent, usable by the offline retirement command.
+    copy: Uuid,
+    reason: ArchiveSegmentRetirementBlocker,
+}
+
+impl ErasureReceiptArchiveSelection {
+    pub(crate) fn from_intent(intent: &DeletionIntent) -> Option<Self> {
+        let DeletionSubject::ArchiveCatalog { decision } = intent.subject() else {
+            return None;
+        };
+        let retirement_blockers = decision
+            .copies()
+            .keys()
+            .copied()
+            .filter(|copy| intent.effective_copy_state(*copy) == Some(DeletionCopyState::Blocked))
+            .filter_map(|copy| {
+                let reason = intent.archive_retirement_blocker(copy)?;
+                Some(ErasureReceiptArchiveBlocker { copy, reason })
+            })
+            .collect();
+        Some(Self {
+            targets: decision.targets().to_vec(),
+            retirement_blockers,
+        })
+    }
 }

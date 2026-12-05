@@ -632,6 +632,149 @@
         ]
       }
     },
+    "/api/v1/admin/history-lifecycle/archive-catalog-preview": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Preview closed archive versions for one resource.",
+        "description": "Select versions whose validity overlaps the half-open interval from `from` to `until`.\nThe operator can confirm the returned fingerprint during offline erasure review.\nAn empty selection covers only the current archive catalog for this resource.",
+        "operationId": "postApiV1AdminHistoryLifecycleArchiveCatalogPreview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryArchiveCatalogWindow"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Exact versions in the current archive catalog overlapping the window",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryArchiveCatalogWindowReview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid resource or time window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unscoped runtime administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request exceeds 16 KiB or the window selects more than 1,000 versions. Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Archive execution or transport unavailable. Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/history-lifecycle/archive-runs": {
       "post": {
         "tags": [
@@ -30449,6 +30592,15 @@
         ],
         "description": "Retained output status at task discovery time. Downloads recheck source access."
       },
+      "ArchiveSegmentRetirementBlocker": {
+        "type": "string",
+        "enum": [
+          "prior_removal_readback_required",
+          "survivor_handoff_required",
+          "catalog_and_reader_check_required",
+          "publication_owner_unverified"
+        ]
+      },
       "ArchiveTaskDocument": {
         "type": "object",
         "required": [
@@ -32573,6 +32725,17 @@
             "minLength": 43,
             "pattern": "^[A-Za-z0-9_-]{43}$"
           },
+          "archive_selection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ErasureReceiptArchiveSelection",
+                "description": "Exact original selection and current retirement barriers for an archive decision."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "blocked_copies": {
             "type": "integer",
             "minimum": 0
@@ -32636,6 +32799,49 @@
           "unmanaged_exports_covered": {
             "type": "boolean",
             "description": "Independently downloaded or exported copies are outside the server's authority."
+          }
+        }
+      },
+      "ErasureReceiptArchiveBlocker": {
+        "type": "object",
+        "required": [
+          "copy",
+          "reason"
+        ],
+        "properties": {
+          "copy": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Stable copy obligation in this intent, usable by the offline retirement command."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ArchiveSegmentRetirementBlocker"
+          }
+        }
+      },
+      "ErasureReceiptArchiveSelection": {
+        "type": "object",
+        "required": [
+          "targets",
+          "retirement_blockers"
+        ],
+        "properties": {
+          "retirement_blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErasureReceiptArchiveBlocker"
+            },
+            "description": "Copy obligations with a specific outstanding retirement prerequisite.",
+            "maxItems": 1000
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageRecordIdentity"
+            },
+            "description": "Canonical resource/version pairs confirmed by the operator, including displaced versions.",
+            "maxItems": 1000,
+            "minItems": 1
           }
         }
       },
@@ -35212,6 +35418,63 @@
           }
         },
         "additionalProperties": false
+      },
+      "HistoryArchiveCatalogWindow": {
+        "type": "object",
+        "description": "A discovery selector limited to closed versions in one current archive catalog.",
+        "required": [
+          "resource",
+          "from",
+          "until"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resource": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoryArchiveCatalogWindowReview": {
+        "type": "object",
+        "description": "Exact logical members at one catalog generation. Physical erasure requires a\nreviewed copy inventory for these members.",
+        "required": [
+          "window",
+          "catalog_generation",
+          "selection_fingerprint",
+          "targets"
+        ],
+        "properties": {
+          "catalog_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "selection_fingerprint": {
+            "type": "string",
+            "maxLength": 43,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageRecordIdentity"
+            },
+            "maxItems": 1000
+          },
+          "window": {
+            "$ref": "#/components/schemas/HistoryArchiveCatalogWindow"
+          }
+        }
       },
       "HistoryArchiveCoverageState": {
         "type": "string",
@@ -40345,6 +40608,17 @@
           "archive_queries"
         ],
         "properties": {
+          "archive_catalog_preview": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LifecycleAvailability",
+                "description": "Current-catalog version discovery for unscoped runtime administrators."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "archive_queries": {
             "$ref": "#/components/schemas/ArchiveQueryModes"
           },

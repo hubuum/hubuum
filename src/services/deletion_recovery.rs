@@ -13,7 +13,9 @@ mod reapplication;
 mod repository;
 mod status;
 pub(crate) use reapplication::reapply;
-pub(crate) use status::{ArchiveCopyReview, erasure_receipt, status};
+pub(crate) use status::{
+    ArchiveCopyReview, erasure_receipt, preview_archive_catalog_window, status,
+};
 mod task_admin;
 mod task_key;
 mod task_receipts;

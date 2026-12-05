@@ -105,9 +105,24 @@ pub(in crate::backend) async fn load_protected_catalog(
     connection: &mut PostgresConnection,
     resource: ResourceIdentity,
 ) -> Result<HistoryArchiveCatalog, PostgresStorageError> {
+    read_protected_catalog(connection, resource, true).await
+}
+
+pub(super) async fn read_protected_catalog(
+    connection: &mut PostgresConnection,
+    resource: ResourceIdentity,
+    for_update: bool,
+) -> Result<HistoryArchiveCatalog, PostgresStorageError> {
     let id = Uuid::from_bytes(*resource.as_bytes());
-    let row = sql_query("SELECT material::text, packed FROM hubuum_control.history_archive_catalogs WHERE resource=$1 FOR UPDATE")
-            .bind::<SqlUuid,_>(id).get_result::<CatalogRow>(connection).await.optional()?;
+    let mut query = sql_query("SELECT material::text, packed FROM hubuum_control.history_archive_catalogs WHERE resource=$1").into_boxed();
+    if for_update {
+        query = query.sql(" FOR UPDATE");
+    }
+    let row = query
+        .bind::<SqlUuid, _>(id)
+        .get_result::<CatalogRow>(connection)
+        .await
+        .optional()?;
     match row {
         Some(row) => decode_catalog(resource, row.material.as_deref(), row.packed.as_deref()),
         None => Ok(HistoryArchiveCatalog::empty(resource)),
