@@ -52,7 +52,9 @@ pub(crate) fn operation(method: &Method, path: &str) -> Option<ApiRequestClass> 
     let suffix = match &parts[2..] {
         // A receipt authenticates the independent checkpoint and reads protected
         // task and deletion authority even though the response names one intent.
-        ["lifecycle-receipts", _] => return Some(ApiRequestClass::Audit),
+        ["lifecycle-receipts", _] | ["events", _, "members"] => {
+            return Some(ApiRequestClass::Audit);
+        }
         ["classes", "by-name", _, "object-aggregates"] => {
             return Some(ApiRequestClass::Aggregate);
         }
@@ -344,6 +346,10 @@ mod tests {
         ApiRequestClass::History
     )]
     #[case("/api/v1/events", ApiRequestClass::Audit)]
+    #[case(
+        "/api/v1/events/11000000-0000-4000-8000-000000000001/members",
+        ApiRequestClass::Audit
+    )]
     #[case(
         "/api/v1/lifecycle-receipts/700a3d35-6c71-41b3-87d5-a691cd0774b7",
         ApiRequestClass::Audit

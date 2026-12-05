@@ -9,6 +9,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Unscoped administrators can page through the exact historical versions in
+  a hot-history expiry audit event, including after task or event-row purge.
+  Each page preserves the original collection and manifest ordering.
+
 - Archive query task discovery reports the result's availability and original
   UTC expiry after a fresh login. Clients can inspect these on the task list
   and individual task before downloading. Task progress identifies a wait

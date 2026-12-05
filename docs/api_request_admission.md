@@ -18,6 +18,9 @@ artifact downloads are outside this request lane. Artifact producers and durable
 task admission retain their own accounting. The audit class also covers
 `GET /api/v1/lifecycle-receipts/{receipt_uuid}`, which reads the independent
 checkpoint and current control state to verify a single erasure receipt.
+`GET /api/v1/events/{event_uuid}/members` reserves the same shared audit
+capacity before resolving the event against protected deletion or history
+authority. Each continuation reserves its own capacity.
 
 The authoritative PostgreSQL control policy initially permits 16 concurrent
 expensive requests deployment-wide and two per captured principal UUID. Each

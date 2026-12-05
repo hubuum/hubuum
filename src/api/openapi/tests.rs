@@ -731,6 +731,31 @@ fn openapi_contains_expected_operations_and_security_scheme() {
 }
 
 #[test]
+fn membership_pagination_documents_the_cursor_in_the_response_body() {
+    let json = openapi_json();
+    let operation = &json["paths"]["/api/v1/events/{event_uuid}/members"]["get"];
+    let query: BTreeSet<_> = operation["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|parameter| parameter["in"] == "query")
+        .map(|parameter| parameter["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(query, BTreeSet::from(["cursor", "limit"]));
+    let response = &operation["responses"]["200"];
+    assert!(response.get("headers").is_none());
+    assert_eq!(
+        response["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/LifecycleMembershipPage"
+    );
+    assert!(
+        json["components"]["schemas"]["LifecycleMembershipPage"]["properties"]
+            .get("next_cursor")
+            .is_some()
+    );
+}
+
+#[test]
 fn openapi_documents_cursor_pagination_for_list_endpoints() {
     let json = openapi_json();
     let limits = page_limits_or_defaults();

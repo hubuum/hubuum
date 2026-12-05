@@ -2169,18 +2169,56 @@ mod tests {
         let events = journal
             .audit_events_since(&HistoryExpiryJournal::default())
             .unwrap();
-        let fact = events
+        let event = events
             .iter()
-            .map(|event| &event.metadata()["lifecycle"])
-            .find(|fact| {
+            .find(|event| {
+                let fact = &event.metadata()["lifecycle"];
                 fact["name"] == name
                     && fact["scope"]["collection_uuid"] == "11000000-0000-4000-8000-000000000002"
             })
             .unwrap();
+        let fact = &event.metadata()["lifecycle"];
         let membership = &fact["evidence"]["membership"];
         assert_eq!(membership["sha256"], sha256);
         assert_eq!(membership["encoded_bytes"], bytes);
         assert_eq!(membership["count"], count);
+        let resolved = journal
+            .audit_membership(event.event_id().as_uuid())
+            .unwrap();
+        assert_eq!(
+            membership["membership_id"],
+            resolved.membership().to_string()
+        );
+        assert_eq!(fact["operation_id"], resolved.operation().to_string());
+        assert_eq!(
+            fact["scope"]["collection_uuid"],
+            resolved.collection().to_string()
+        );
+        let expected_versions = if count == 1 { vec![5] } else { vec![4, 5] };
+        for (target, last) in resolved.targets().iter().zip(&expected_versions) {
+            assert_eq!(
+                target.resource().to_string(),
+                "11000000-0000-4000-8000-000000000003"
+            );
+            assert_eq!(
+                target.version().to_string(),
+                format!("11000000-0000-4000-8000-00000000000{last}")
+            );
+        }
+        assert_eq!(resolved.targets().len(), expected_versions.len());
+    }
+
+    #[test]
+    fn membership_lookup_requires_the_original_committed_removal() {
+        let original = scoped_audit_intent();
+        let admitted = HistoryExpiryJournal::new(vec![original.clone()]).unwrap();
+        let removed =
+            HistoryExpiryJournal::new(vec![remove_fixture_member(&original, 0, 'a')]).unwrap();
+        let events = removed.audit_events_since(&admitted).unwrap();
+        assert_eq!(events.len(), 1);
+        let event = events[0].event_id().as_uuid();
+        assert!(admitted.audit_membership(event).is_none());
+        assert!(removed.audit_membership(event).is_some());
     }
 
     #[test]

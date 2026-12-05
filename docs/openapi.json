@@ -19304,13 +19304,13 @@
           "events"
         ],
         "summary": "Get Api V1 Events By Event Uuid Members",
-        "description": "Auto-generated documentation for GET /api/v1/events/{event_uuid}/members.",
+        "description": "Read the protected, collection-scoped version identities for an original audit event. The JSON document contains the members and an optional next_cursor for the same credential.",
         "operationId": "getApiV1EventsByEventUuidMembers",
         "parameters": [
           {
             "name": "event_uuid",
             "in": "path",
-            "description": "Event UUID from protected offline erasure",
+            "description": "Event UUID from protected offline erasure or retained hot-history expiry",
             "required": true,
             "schema": {
               "type": "string",
@@ -19320,13 +19320,22 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Page limit, default 100. An offline erasure has one member.",
+            "description": "Page limit, default 100.",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int32",
               "maximum": 250,
               "minimum": 1
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Continuation returned for this event and credential.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -19362,7 +19371,7 @@
             }
           },
           "404": {
-            "description": "No visible protected erasure membership",
+            "description": "No visible protected lifecycle membership",
             "content": {
               "application/json": {
                 "schema": {
@@ -19371,8 +19380,59 @@
               }
             }
           },
+          "413": {
+            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
           "503": {
-            "description": "Storage temporarily unavailable",
+            "description": "Storage temporarily unavailable Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
             "content": {
               "application/json": {
                 "schema": {

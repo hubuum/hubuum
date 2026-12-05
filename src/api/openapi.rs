@@ -743,8 +743,9 @@ impl Modify for OperationDefaults {
 
                 if path.ends_with("/history/timeline") && method.eq_ignore_ascii_case("get") {
                     add_history_navigation_docs(operation);
-                } else if is_cursor_paginated_get(path, method)
-                    || operation_has_cursor_pagination(operation)
+                } else if path != "/api/v1/events/{event_uuid}/members"
+                    && (is_cursor_paginated_get(path, method)
+                        || operation_has_cursor_pagination(operation))
                 {
                     add_cursor_pagination_docs(operation);
                 }

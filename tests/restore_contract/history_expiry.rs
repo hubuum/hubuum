@@ -325,6 +325,18 @@ async fn full_history_restore_replays_exact_expiry_and_preserves_first_receipts(
             backup: backup.clone(),
         });
         assert_eq!(manifest.members().len(), closed.len());
+        let admitted_journal = HistoryExpiryJournal::default()
+            .admit(manifest.clone())
+            .unwrap();
+        let memberships: Vec<_> = admitted_journal
+            .audit_events_since(&HistoryExpiryJournal::default())
+            .unwrap()
+            .into_iter()
+            .map(|event| {
+                let event = event.event_id().as_uuid();
+                (event, admitted_journal.audit_membership(event).unwrap())
+            })
+            .collect();
         let owner = storage
             .run_in_scope(
                 execution.clone(),
@@ -483,6 +495,17 @@ async fn full_history_restore_replays_exact_expiry_and_preserves_first_receipts(
             assert_closed_object_present(fixture, object, *original).await;
         }
         let repeated = storage.capture_history_lifecycle().await.unwrap();
+        for (event, original) in memberships {
+            assert_eq!(
+                repeated
+                    .control()
+                    .authority()
+                    .expiry()
+                    .audit_membership(event),
+                Some(original),
+                "signed restore changed the membership of an original audit event"
+            );
+        }
         let repeated_intent = repeated
             .control()
             .authority()

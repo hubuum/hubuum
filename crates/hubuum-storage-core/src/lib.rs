@@ -42,6 +42,7 @@ pub use history_archive::*;
 mod history_lifecycle;
 mod lifecycle_membership;
 pub use history_lifecycle::*;
+pub use lifecycle_membership::LifecycleAuditMembership;
 mod identity;
 mod identity_operations;
 mod identity_resources;
