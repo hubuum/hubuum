@@ -215,14 +215,22 @@ async fn historical_policy_denial_leaves_the_archive_submission_key_available() 
 
 #[cfg(unix)]
 async fn enable_receipts(ctx: &TestContext) -> crate::services::deletion_recovery::tests::Fixture {
+    enable_receipts_with_operator(ctx, &ctx.storage).await
+}
+
+#[cfg(unix)]
+async fn enable_receipts_with_operator(
+    ctx: &TestContext,
+    operator: &StorageHandle,
+) -> crate::services::deletion_recovery::tests::Fixture {
     use crate::services::deletion_recovery::{
         TaskRetentionAdminAction, administer_task_retention,
         tests::{Fixture, after_repository_release},
     };
-    let fixture = Fixture::with_storage(ctx.storage.clone()).await;
+    let fixture = Fixture::with_storage(operator.clone()).await;
     let options = fixture.options();
     let preview = after_repository_release(|| {
-        administer_task_retention(&ctx.context, &options, TaskRetentionAdminAction::Preview)
+        administer_task_retention(operator, &options, TaskRetentionAdminAction::Preview)
     })
     .await
     .unwrap();
@@ -230,7 +238,7 @@ async fn enable_receipts(ctx: &TestContext) -> crate::services::deletion_recover
     let confirmation = preview["preview"]["confirmation"].as_str().unwrap();
     after_repository_release(|| {
         ctx.with_archive(administer_task_retention(
-            &ctx.context,
+            operator,
             &options,
             TaskRetentionAdminAction::Enable {
                 confirmation: confirmation.into(),
@@ -792,17 +800,57 @@ async fn standard_worker_publishes_the_reviewed_archive_without_provider_wait(
 }
 
 #[cfg(unix)]
+#[rstest]
+#[case::memory(StorageBackendKind::Memory)]
+#[case::postgres(StorageBackendKind::Postgres)]
 #[actix_web::test]
-async fn a_terminal_protected_receipt_allows_reading_the_published_archive_result() {
+async fn detail_purge_preserves_the_available_archive_result(#[case] backend: StorageBackendKind) {
     use crate::services::archive::ArchiveTaskDownload;
-    use crate::services::deletion_recovery::TaskReceiptService;
+    use crate::services::deletion_recovery::{
+        TaskReceiptService, TaskRetentionAdminAction, administer_task_retention,
+        tests::after_repository_release,
+    };
+    use crate::test_support::{archive_retention_test_database_urls, postgres_test_pool};
+    use std::time::Duration;
 
-    TestContext::run(StorageHandle::memory(), async |ctx| {
-        let fixture = enable_receipts(ctx).await;
-        let receipts = TaskReceiptService::configured(&fixture.options())
-            .await
-            .unwrap();
-        ctx.context = ctx.context.clone().with_task_receipts(receipts);
+    let (runtime, operator) = match backend {
+        StorageBackendKind::Memory => {
+            let storage = StorageHandle::memory();
+            (storage.clone(), storage)
+        }
+        StorageBackendKind::Postgres => {
+            let (runtime, operator) = archive_retention_test_database_urls();
+            let storage = StorageHandle::postgres(postgres_test_pool(&runtime, 8));
+            storage
+                .bootstrap_default_admin(StorageDefaultAdminBootstrap::new(
+                    "admin",
+                    "test-only-hash",
+                ))
+                .await
+                .unwrap();
+            (
+                storage,
+                StorageHandle::postgres(postgres_test_pool(&operator, 4)),
+            )
+        }
+    };
+    TestContext::run(runtime, async |ctx| {
+        let fixture = enable_receipts_with_operator(ctx, &operator).await;
+        let options = fixture.options();
+        after_repository_release(|| {
+            administer_task_retention(
+                &operator,
+                &options,
+                TaskRetentionAdminAction::SetPolicy {
+                    deduplication: Duration::from_secs(7 * 24 * 3600),
+                    details: Some(Duration::ZERO),
+                },
+            )
+        })
+        .await
+        .unwrap();
+        let receipts = TaskReceiptService::configured(&options).await.unwrap();
+        ctx.context = ctx.context.clone().with_task_receipts(receipts.clone());
         let version = ctx.closed().await.identity().version();
         let task = reviewed_result_task(ctx, version).await;
         let runtime = ctx.storage.register_runtime().await.unwrap();
@@ -815,6 +863,31 @@ async fn a_terminal_protected_receipt_allows_reading_the_published_archive_resul
             StorageTaskStatus::Succeeded
         );
         ctx.storage.unregister_runtime(runtime).await.unwrap();
+
+        // A second terminal request under exactly the same policy has no
+        // output. Its removal proves the maintenance pass actually purged details.
+        let cancelled = reviewed_result_task(ctx, version).await;
+        ctx.storage
+            .request_task_cancellation(StorageTaskCancellationRequest::new(
+                &cancelled,
+                EventContext::system(),
+            ))
+            .await
+            .unwrap();
+        after_repository_release(|| ctx.with_archive(receipts.sweep_task_retention(&ctx.context)))
+            .await
+            .unwrap();
+        assert!(matches!(ctx.storage.get_task_access(cancelled.id()).await,
+            Err(error) if error.kind() == StorageErrorKind::NotFound));
+        let retained = ctx
+            .storage
+            .get_task_access(task.id())
+            .await
+            .unwrap()
+            .into_parts()
+            .0;
+        assert_eq!(retained.identity(), task.identity());
+        assert!(retained.discovery_state().output_present());
 
         let (session, runtime, owner) = replacement_reader(ctx).await;
         let download = ArchiveTaskDownload::read(

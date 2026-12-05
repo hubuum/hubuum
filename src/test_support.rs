@@ -768,3 +768,14 @@ pub(crate) fn erasure_test_database_urls() -> (String, String) {
             .expect("The test runner must provide isolated erasure fixture authority"),
     )
 }
+
+/// Runtime and operator connections to the isolated archive-result retention database.
+#[cfg(all(test, unix))]
+pub(crate) fn archive_retention_test_database_urls() -> (String, String) {
+    (
+        std::env::var("HUBUUM_RETENTION_TEST_DATABASE_URL")
+            .expect("The test runner must provide isolated retention fixture storage"),
+        std::env::var("HUBUUM_RETENTION_TEST_MIGRATION_DATABASE_URL")
+            .expect("The test runner must provide isolated retention fixture authority"),
+    )
+}

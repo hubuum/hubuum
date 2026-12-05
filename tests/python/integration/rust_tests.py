@@ -1,4 +1,4 @@
-"""Run Rust tests with separate split-role restore, archive, crash, claimed-publication and erasure databases."""
+"""Run Rust tests with separate split-role restore, archive, crash, claimed-publication, erasure and receipt-retention databases."""
 
 import argparse
 import os
@@ -18,6 +18,7 @@ def run_tests(command, admin, database_url, *, execute=None):
     crash_database = f"hubuum_crash_{suffix}"
     claim_database = f"hubuum_claim_{suffix}"
     erasure_database = f"hubuum_erasure_{suffix}"
+    retention_database = f"hubuum_retention_{suffix}"
     owner, migrator, runtime = (f"hubuum_{role}_{suffix}" for role in ("owner", "migrator", "runtime"))
     password = secrets.token_hex(24)
     source = urlsplit(database_url)
@@ -56,9 +57,9 @@ def run_tests(command, admin, database_url, *, execute=None):
                    "HUBUUM_DATABASE_URL": url(runtime, target),
                    "HUBUUM_MIGRATION_DATABASE_URL": url(migrator, target)}
             subprocess.run([str(admin), "--migrate"], env=env, cwd=ROOT, check=True)
-        # Erasure keeps the application quarantined. Clone the freshly migrated
-        # claim fixture before opening either one to test connections.
-        sql(f"CREATE DATABASE {erasure_database} TEMPLATE {claim_database} OWNER {owner};")
+        # Each test owns persistent control state. Clone the migrated template before opening test connections.
+        for target in (erasure_database, retention_database):
+            sql(f"CREATE DATABASE {target} TEMPLATE {claim_database} OWNER {owner};")
         test_env = {**os.environ,
                     "HUBUUM_RESTORE_TEST_DATABASE_URL": url(runtime),
                     "HUBUUM_RESTORE_TEST_MIGRATION_DATABASE_URL": url(migrator),
@@ -68,13 +69,16 @@ def run_tests(command, admin, database_url, *, execute=None):
                     "HUBUUM_CRASH_TEST_MIGRATION_DATABASE_URL": url(migrator, crash_database),
                     "HUBUUM_CLAIM_TEST_DATABASE_URL": url(runtime, claim_database),
                     "HUBUUM_CLAIM_TEST_MIGRATION_DATABASE_URL": url(migrator, claim_database),
+                    "HUBUUM_RETENTION_TEST_DATABASE_URL": url(runtime, retention_database),
+                    "HUBUUM_RETENTION_TEST_MIGRATION_DATABASE_URL": url(migrator, retention_database),
                     "HUBUUM_ERASURE_TEST_DATABASE_URL": url(runtime, erasure_database),
                     "HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL": url(migrator, erasure_database)}
         if execute is not None:
             return execute(command, test_env)
         return subprocess.run(command, env=test_env, cwd=ROOT, check=False).returncode
     finally:
-        sql(f"DROP DATABASE IF EXISTS {erasure_database} WITH (FORCE);\n"
+        sql(f"DROP DATABASE IF EXISTS {retention_database} WITH (FORCE);\n"
+            f"DROP DATABASE IF EXISTS {erasure_database} WITH (FORCE);\n"
             f"DROP DATABASE IF EXISTS {claim_database} WITH (FORCE);\n"
             f"DROP DATABASE IF EXISTS {crash_database} WITH (FORCE);\n"
             f"DROP DATABASE IF EXISTS {archive_database} WITH (FORCE);\n"

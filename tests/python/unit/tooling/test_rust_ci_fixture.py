@@ -63,9 +63,9 @@ class RustCiFixtureTests(unittest.TestCase):
         targets = {urlsplit(env[key]).path for key in (
             "HUBUUM_DATABASE_URL", "HUBUUM_RESTORE_TEST_DATABASE_URL",
             "HUBUUM_ARCHIVE_TEST_DATABASE_URL", "HUBUUM_CRASH_TEST_DATABASE_URL",
-            "HUBUUM_CLAIM_TEST_DATABASE_URL", "HUBUUM_ERASURE_TEST_DATABASE_URL",
+            "HUBUUM_CLAIM_TEST_DATABASE_URL", "HUBUUM_ERASURE_TEST_DATABASE_URL", "HUBUUM_RETENTION_TEST_DATABASE_URL",
         )}
-        self.assertEqual(len(targets), 6)
+        self.assertEqual(len(targets), 7)
         for fixture in ("ARCHIVE", "CRASH", "CLAIM"):
             with self.subTest(fixture=fixture):
                 runtime = urlsplit(env[f"HUBUUM_{fixture}_TEST_DATABASE_URL"])
@@ -80,22 +80,24 @@ class RustCiFixtureTests(unittest.TestCase):
                 ))
                 self.assertIn(f"DROP DATABASE IF EXISTS {runtime.path[1:]}", calls[-1][1]["input"])
 
-    def test_erasure_clones_migrated_claim_storage_with_its_own_split_logins(self):
+    def test_control_fixtures_clone_migrated_claim_storage_with_their_own_split_logins(self):
         code, calls = self.exercise()
         self.assertEqual(code, 23)
         test = next(i for i, (command, _) in enumerate(calls) if command[0] == "cargo")
         env = calls[test][1]["env"]
         claim = urlsplit(env["HUBUUM_CLAIM_TEST_DATABASE_URL"])
-        erasure = urlsplit(env["HUBUUM_ERASURE_TEST_DATABASE_URL"])
-        migrator = urlsplit(env["HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL"])
-        self.assertEqual(erasure.path, migrator.path)
-        self.assertNotEqual(erasure.username, migrator.username)
-        self.assertEqual(erasure.username, claim.username)
-        migration = next(i for i, (command, args) in enumerate(calls)
-                         if command[-1] == "--migrate" and args["env"]["HUBUUM_DATABASE_URL"] == claim.geturl())
-        self.assertTrue(any(f"CREATE DATABASE {erasure.path[1:]} TEMPLATE {claim.path[1:]} OWNER " in args.get("input", "")
-                            for _, args in calls[migration + 1:test]))
-        self.assertIn(f"DROP DATABASE IF EXISTS {erasure.path[1:]}", calls[-1][1]["input"])
+        for kind in ("ERASURE", "RETENTION"):
+            with self.subTest(kind=kind):
+                runtime = urlsplit(env[f"HUBUUM_{kind}_TEST_DATABASE_URL"])
+                migrator = urlsplit(env[f"HUBUUM_{kind}_TEST_MIGRATION_DATABASE_URL"])
+                self.assertEqual(runtime.path, migrator.path)
+                self.assertNotEqual(runtime.username, migrator.username)
+                self.assertEqual(runtime.username, claim.username)
+                migration = next(i for i, (command, args) in enumerate(calls)
+                                 if command[-1] == "--migrate" and args["env"]["HUBUUM_DATABASE_URL"] == claim.geturl())
+                self.assertTrue(any(f"CREATE DATABASE {runtime.path[1:]} TEMPLATE {claim.path[1:]} OWNER " in args.get("input", "")
+                                    for _, args in calls[migration + 1:test]))
+                self.assertIn(f"DROP DATABASE IF EXISTS {runtime.path[1:]}", calls[-1][1]["input"])
 
     def test_isolated_migration_failure_cleans_up_all_databases(self):
         for failure in ("archive_migration", "crash_migration", "claim_migration"):
@@ -103,7 +105,7 @@ class RustCiFixtureTests(unittest.TestCase):
                 code, calls = self.exercise(failure)
                 self.assertEqual(code, 17)
                 self.assertFalse(any(command[0] == "cargo" for command, _ in calls))
-                self.assertEqual(calls[-1][1]["input"].count("DROP DATABASE IF EXISTS"), 5)
+                self.assertEqual(calls[-1][1]["input"].count("DROP DATABASE IF EXISTS"), 6)
 
     def test_failed_test_command_preserves_its_exit_code_and_cleans_up(self):
         code, calls = self.exercise()
