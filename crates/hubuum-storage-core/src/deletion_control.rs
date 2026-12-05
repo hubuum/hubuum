@@ -301,13 +301,6 @@ impl TryFrom<ControlInput> for DeletionControlState {
                     "Invalid deletion intent generation or copy obligations",
                 ));
             }
-            if let DeletionSubject::ArchiveCatalog { decision } = intent.subject() {
-                decision.validate_prior_removals(
-                    &value.intents,
-                    intent.generation,
-                    &intent.archive_retirements,
-                )?;
-            }
             if let Some(audit) = &intent.audit
                 && (id.get_variant() != Variant::RFC4122
                     || id.get_version().is_none()
@@ -324,13 +317,18 @@ impl TryFrom<ControlInput> for DeletionControlState {
                 ));
             }
         }
-        Ok(Self {
+        let state = Self {
             format: value.format,
             lineage: value.lineage,
             epoch: value.epoch,
             revision: value.revision,
             intents: value.intents,
-        })
+        };
+        if state.format == 4 {
+            state.confirm_archive_manifests([])?;
+            state.validate_archive_removal_history()?;
+        }
+        Ok(state)
     }
 }
 
@@ -469,6 +467,12 @@ impl DeletionControlState {
         }
         let mut next = self.successor()?;
         if let DeletionSubject::ArchiveCatalog { decision } = &subject {
+            self.confirm_archive_manifests(
+                decision
+                    .copies()
+                    .values()
+                    .map(ArchiveSegmentObligation::location),
+            )?;
             let removed = self.completed_archive_removals();
             for source in decision.copies().values() {
                 if removed

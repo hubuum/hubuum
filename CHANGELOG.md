@@ -31,7 +31,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   state requires fresh proof of the replacement and physical absence.
   Later erasures can account for previously retired archive segments by
   verifying physical absence at the original issuer. Upgrade recovery readers
-  before recording a decision that refers to a previous removal.
+  before recording a decision that refers to a previous removal. New survivor
+  reservations honor deletions committed since the last checkpoint. Review and
+  recovery reject conflicting manifests for a protected archive identity.
   Segments awaiting a survivor handoff or publication-owner evidence report
   as blocked. Offline retries reclaim expired source inputs for the selected
   copy in bounded batches before retiring its bytes. Other managed copies

@@ -40,7 +40,13 @@ impl PriorFixture {
         };
         let state = DeletionControlState::empty(Uuid::new_v4(), Uuid::new_v4()).unwrap();
         let original = state.record_archive_erasure(intent, decision).unwrap();
-        let withdrawn = withdraw(original.next())
+        // This decision predates the physical removal, so its saved copy has no
+        // prior receipt even when decoded after the original operation completes.
+        let overlapping = original
+            .next()
+            .record_archive_erasure(Uuid::new_v4(), decide(&catalog, &targets))
+            .unwrap();
+        let withdrawn = withdraw(overlapping.next())
             .record_outcome(1, chrono::Utc::now())
             .unwrap();
         let withdrawal = withdraw(withdrawn.state());
@@ -88,6 +94,65 @@ impl PriorFixture {
             Self::RESPONSE,
         )
     }
+
+    fn conflicting_manifest(&self) -> ArtifactReference {
+        ArtifactReference::from_catalog(self.descriptor.location().identity().clone(), [14; 32])
+    }
+
+    fn subsequent_catalog(
+        &self,
+        reference: ArtifactReference,
+    ) -> (HistoryArchiveCatalog, HistoryArchiveRewriteTargets) {
+        let resource = self.descriptor.identity().resource();
+        let row = member(resource, reference, vec![]);
+        let targets = HistoryArchiveRewriteTargets::try_new([row.identity()]).unwrap();
+        let empty = HistoryArchiveCatalog::empty(resource);
+        (
+            empty.publish(empty.generation(), vec![row]).unwrap(),
+            targets,
+        )
+    }
+}
+
+#[test]
+fn review_rejects_a_changed_manifest_for_a_retired_archive_identity() {
+    let fixture = PriorFixture::new();
+    let (catalog, targets) = fixture.subsequent_catalog(fixture.conflicting_manifest());
+    assert!(
+        review(&catalog, &targets)
+            .confirm_manifests(&fixture.control)
+            .is_err()
+    );
+}
+
+#[test]
+fn withdrawal_rejects_a_changed_manifest_for_a_retired_archive_identity() {
+    let fixture = PriorFixture::new();
+    let (catalog, targets) = fixture.subsequent_catalog(fixture.conflicting_manifest());
+    let decision = decide(&catalog, &targets);
+    assert!(
+        fixture
+            .control
+            .record_archive_erasure(Uuid::new_v4(), decision)
+            .is_err()
+    );
+}
+
+#[test]
+fn restore_rejects_a_changed_manifest_for_a_retired_archive_identity() {
+    let fixture = PriorFixture::new();
+    let (catalog, targets) = fixture.subsequent_catalog(source());
+    let decision = decide(&catalog, &targets);
+    let copy = *decision.copies().keys().next().unwrap();
+    let intent = Uuid::new_v4();
+    let change = fixture
+        .control
+        .record_archive_erasure(intent, decision)
+        .unwrap();
+    let mut wire = serde_json::to_value(change.next()).unwrap();
+    wire["intents"][intent.to_string()]["subject"]["decision"]["copies"][copy.to_string()]["location"] =
+        json!(fixture.conflicting_manifest());
+    assert!(serde_json::from_value::<DeletionControlState>(wire).is_err());
 }
 
 #[rstest]
@@ -133,6 +198,7 @@ fn earlier_removal_authenticates_exact_membership_and_issuer(
 
 #[rstest]
 #[case::valid("valid", true)]
+#[case::omitted_original("omitted", false)]
 #[case::missing_original("intent", false)]
 #[case::missing_copy("copy", false)]
 #[case::cycle("cycle", false)]
@@ -181,6 +247,9 @@ fn decoding_requires_the_original_completed_physical_removal(
     let copy = &mut wire["intents"][id.to_string()]["subject"]["decision"]["copies"]
         [next_copy.to_string()];
     match change {
+        "omitted" => {
+            copy.as_object_mut().unwrap().remove("prior_removal");
+        }
         "intent" => copy["prior_removal"]["intent"] = json!(Uuid::new_v4()),
         "copy" => copy["prior_removal"]["copy"] = json!(Uuid::new_v4()),
         "cycle" => copy["prior_removal"] = json!({"intent":id, "copy":next_copy}),

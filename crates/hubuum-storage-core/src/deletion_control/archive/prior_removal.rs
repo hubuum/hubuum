@@ -134,27 +134,72 @@ impl CompletedArchiveRemoval<'_> {
 }
 
 impl DeletionControlState {
+    fn original_archive_removals(&self) -> impl Iterator<Item = CompletedArchiveRemoval<'_>> {
+        self.intents.iter().flat_map(move |(&intent, decision)| {
+            decision
+                .archive_retirements
+                .keys()
+                .filter_map(move |&copy| PriorArchiveRemoval { intent, copy }.lookup(&self.intents))
+        })
+    }
+
     /// The most recent completed original operation for each immutable source.
     pub fn completed_archive_removals(
         &self,
     ) -> BTreeMap<&ArtifactReference, CompletedArchiveRemoval<'_>> {
         let mut removed = BTreeMap::<_, CompletedArchiveRemoval<'_>>::new();
-        for (&id, intent) in &self.intents {
-            for &copy in intent.archive_retirements.keys() {
-                let Some(completed) =
-                    (PriorArchiveRemoval { intent: id, copy }).lookup(&self.intents)
-                else {
-                    continue;
-                };
-                let reference = completed.source.location();
-                if removed.get(reference).is_none_or(|old| {
-                    old.retirement.latest_revision() < completed.retirement.latest_revision()
-                }) {
-                    removed.insert(reference, completed);
-                }
+        for completed in self.original_archive_removals() {
+            let reference = completed.source.location();
+            if removed.get(reference).is_none_or(|old| {
+                old.retirement.latest_revision() < completed.retirement.latest_revision()
+            }) {
+                removed.insert(reference, completed);
             }
         }
         removed
+    }
+
+    /// Restore the receipt each decision had to reference at admission. A
+    /// retirement completed after that decision cannot create a prior obligation.
+    pub(in crate::deletion_control) fn validate_archive_removal_history(
+        &self,
+    ) -> Result<(), StorageValidationError> {
+        let mut history = BTreeMap::new();
+        for record in self.original_archive_removals() {
+            let revisions = history
+                .entry(record.source.location())
+                .or_insert_with(BTreeMap::new);
+            if revisions
+                .insert(record.retirement.latest_revision(), record.origin)
+                .is_some()
+            {
+                return Err(invalid(
+                    "Archive source has conflicting removals at the same revision",
+                ));
+            }
+        }
+        for intent in self.intents.values() {
+            let DeletionSubject::ArchiveCatalog { decision } = intent.subject() else {
+                continue;
+            };
+            for copy in decision.copies.values() {
+                let prior = history
+                    .get(copy.location())
+                    .and_then(|revisions| revisions.range(..intent.generation()).next_back())
+                    .map(|(_, origin)| *origin);
+                if copy.prior_removal != prior {
+                    return Err(invalid(
+                        "Archive decision does not name the original removal completed before admission",
+                    ));
+                }
+            }
+            decision.validate_prior_removals(
+                &self.intents,
+                intent.generation(),
+                &intent.archive_retirements,
+            )?;
+        }
+        Ok(())
     }
 }
 

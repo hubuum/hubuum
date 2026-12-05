@@ -45,6 +45,16 @@ impl SurvivorFixture {
         }
     }
 
+    fn filesystem(&self, root: &ArchiveRoot) -> HistoryArchiveFilesystem {
+        format!(
+            "{}={}",
+            String::from(self.destination.id()),
+            root.0.display()
+        )
+        .parse()
+        .unwrap()
+    }
+
     pub(super) async fn verify_after_restart(
         &self,
         operator: &StorageHandle,
@@ -52,16 +62,7 @@ impl SurvivorFixture {
     ) {
         let selected = self.rows[0].identity();
         let survivor = self.rows[1].identity();
-        let config = |root: &ArchiveRoot| -> HistoryArchiveFilesystem {
-            format!(
-                "{}={}",
-                String::from(self.destination.id()),
-                root.0.display()
-            )
-            .parse()
-            .unwrap()
-        };
-        let original_fs = config(&self.root);
+        let original_fs = self.filesystem(&self.root);
         let before = status(
             operator,
             &repository.directory,
@@ -108,7 +109,11 @@ impl SurvivorFixture {
         let wrong_root = ArchiveRoot::create();
         let other = FilesystemArtifactStore::open(&wrong_root.0).await.unwrap();
         other.register_destination(&self.destination).await.unwrap();
-        assert!(apply(Some(copy), config(&wrong_root)).await.is_err());
+        assert!(
+            apply(Some(copy), self.filesystem(&wrong_root))
+                .await
+                .is_err()
+        );
 
         if operator.descriptor().kind() == StorageBackendKind::Postgres {
             use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
@@ -282,7 +287,7 @@ impl SurvivorFixture {
         self.retire_previously_protected_replacement(
             operator,
             repository,
-            config(&self.root),
+            self.filesystem(&self.root),
             &provider,
             &reference,
         )

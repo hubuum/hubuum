@@ -689,11 +689,17 @@ The new decision keeps a separate copy obligation with the original
 `--retire-archive-segment` with the **new** copy ID to record its absence under
 the new decision. If a restore brings the old bytes back, reapply the original
 decision and retry. The later decision only reads the earlier tombstone.
+Restore checks that each decision names the original removal already completed
+when the decision was recorded. Overlapping decisions recorded before that
+removal keep their original obligations.
 When replaying an older removal, a replacement may itself have been retired.
 Recovery verifies each later tombstone and the last surviving publication, if
 one remains. It can then remove restored source bytes without recreating
 erased history. A new decision leaves a mixed source blocked if its proposed
 replacement would publish a previously restricted version or dependency.
+This check includes deletions committed since the last independent checkpoint.
+Review, withdrawal and recovery reject a different manifest for an archive
+identity already recorded in a source obligation or survivor publication.
 
 The report counts pending and blocked segments separately. A mixed segment
 reports `survivor_handoff_required` before replacement publication.

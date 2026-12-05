@@ -411,6 +411,41 @@ impl DeletionSubject {
 }
 
 impl DeletionControlState {
+    /// A physical archive identity must name the same manifest in the catalog,
+    /// every protected source obligation, and every survivor publication.
+    pub fn confirm_archive_manifests<'a>(
+        &'a self,
+        observed: impl IntoIterator<Item = &'a ArtifactReference>,
+    ) -> Result<(), StorageValidationError> {
+        let protected = self.intents.values().flat_map(|intent| {
+            let decision = match intent.subject() {
+                DeletionSubject::ArchiveCatalog { decision } => Some(decision),
+                _ => None,
+            };
+            decision
+                .into_iter()
+                .flat_map(|d| d.copies.values().map(ArchiveSegmentObligation::location))
+                .chain(
+                    intent
+                        .survivor_publications
+                        .values()
+                        .map(ArchiveSurvivorPublication::reference),
+                )
+        });
+        let mut manifests = BTreeMap::new();
+        for reference in protected.chain(observed) {
+            if manifests
+                .insert(reference.identity(), reference.manifest_digest())
+                .is_some_and(|previous| previous != reference.manifest_digest())
+            {
+                return Err(invalid(
+                    "Conflicting manifests for the same immutable archive identity",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn record_archive_erasure(
         &self,
         id: Uuid,

@@ -290,6 +290,8 @@ impl DeletionControlState {
             }
             self.clone()
         } else {
+            self.confirm_archive_manifests([receipt.reference()])
+                .map_err(|e| StorageError::conflict(e.to_string()))?;
             let mut next = self
                 .successor()
                 .map_err(|e| StorageError::conflict(e.to_string()))?;

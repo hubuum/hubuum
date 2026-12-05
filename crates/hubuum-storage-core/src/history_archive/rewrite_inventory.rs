@@ -5,9 +5,9 @@ use std::sync::Arc;
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
 
 use crate::{
-    ApplicationFence, ArchiveRewriteFingerprint, HISTORY_ARCHIVE_MAX_CAPTURES,
-    HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory, HistoryExpiryManifest,
-    StorageError, StorageRecordIdentity,
+    ApplicationFence, ArchiveRewriteFingerprint, DeletionControlState,
+    HISTORY_ARCHIVE_MAX_CAPTURES, HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory,
+    HistoryExpiryManifest, StorageError, StorageRecordIdentity,
 };
 
 /// Immutable exact versions shared by the storage observation and every segment in a rewrite.
@@ -173,6 +173,16 @@ pub struct HistoryArchiveRewriteInventory {
 }
 
 impl HistoryArchiveRewriteInventory {
+    pub fn confirm_manifests(&self, control: &DeletionControlState) -> Result<(), StorageError> {
+        control
+            .confirm_archive_manifests(
+                self.observations
+                    .iter()
+                    .flat_map(HistoryArchiveCopyHistory::locations),
+            )
+            .map_err(|e| StorageError::conflict(e.to_string()))
+    }
+
     pub fn fingerprint(&self) -> ArchiveRewriteFingerprint {
         ArchiveRewriteFingerprint::from_observations(&self.observations)
     }

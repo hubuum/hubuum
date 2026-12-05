@@ -75,6 +75,57 @@ impl<'a> ReviewedErasure<'a> {
     }
 }
 
+#[rstest]
+#[case::restricted_survivor(true)]
+#[case::unrelated_restriction(false)]
+#[actix_web::test]
+async fn replacement_reservation_respects_erasures_newer_than_the_checkpoint(
+    #[case] restrict_survivor: bool,
+) {
+    let operator = StorageHandle::memory();
+    operator
+        .bootstrap_default_admin(StorageDefaultAdminBootstrap::new("admin", "test-only-hash"))
+        .await
+        .unwrap();
+    let mixed = SurvivorFixture::publish(operator.clone()).await;
+    let repository = Fixture::with_storage(operator.clone()).await;
+    let filesystem = mixed.filesystem(&mixed.root);
+    let restricted = if restrict_survivor {
+        mixed.rows[1].identity().version()
+    } else {
+        VersionIdentity::generate()
+    };
+    // A crash can leave a committed restriction ahead of the independent checkpoint.
+    let state = operator.read_deletion_control().await.unwrap();
+    let change = state
+        .record_intent(
+            Uuid::new_v4(),
+            DeletionSubject::Version {
+                identity: restricted,
+            },
+            vec![Uuid::new_v4()],
+        )
+        .unwrap();
+    operator.commit_deletion_control(change).await.unwrap();
+
+    let erasure = ReviewedErasure::new(
+        &operator,
+        &repository,
+        &filesystem,
+        mixed.rows[0].identity(),
+    )
+    .await;
+    erasure.apply(None).await.unwrap();
+    let recorded = operator.read_deletion_control().await.unwrap();
+    let decision = recorded.archive_erasure(erasure.intent).unwrap();
+    let source = decision
+        .copies()
+        .values()
+        .find(|copy| copy.location() == &mixed.original)
+        .unwrap();
+    assert_eq!(source.survivor_attempt().is_some(), !restrict_survivor);
+}
+
 impl SurvivorFixture {
     /// The previous protected replacement now contains a new selected version and a survivor.
     /// Its original owner is provable independently of any runtime publication row.

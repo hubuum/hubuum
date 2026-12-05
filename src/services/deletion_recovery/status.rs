@@ -214,6 +214,11 @@ pub(crate) async fn status(
                         "Archive observation differs from the requested version or fence".into(),
                     ));
                 }
+                current
+                    .deletion()
+                    .state()
+                    .confirm_archive_manifests(history.locations())
+                    .map_err(|e| ApiError::Conflict(e.to_string()))?;
                 report.archive_rewrite_fingerprint = Some(history.rewrite_fingerprint());
                 report.archive_copy_inventory = Some(history.into());
             }
@@ -221,6 +226,7 @@ pub(crate) async fn status(
                 let inventory = storage
                     .history_archive_rewrite_inventory(&targets, fence)
                     .await?;
+                inventory.confirm_manifests(current.deletion().state())?;
                 report.record_rewrite_inventory(inventory, &targets, fence)?;
             }
             ArchiveCopyReview::VerifySegments {
@@ -237,6 +243,7 @@ pub(crate) async fn status(
                     max_read_bytes,
                     filesystem.as_ref(),
                     ArchiveReviewAuthority {
+                        committed: current.deletion().state(),
                         protected: required
                             .as_ref()
                             .ok_or_else(|| {
@@ -258,6 +265,7 @@ pub(crate) async fn status(
 }
 
 pub(super) struct ArchiveReviewAuthority<'a> {
+    pub(super) committed: &'a DeletionControlState,
     pub(super) protected: &'a DeletionControlState,
     pub(super) intent: Option<Uuid>,
 }
@@ -275,6 +283,7 @@ pub(super) async fn verify_segments(
         .history_archive_rewrite_inventory(targets, fence)
         .await?;
     inventory.fingerprint().require_match(expected)?;
+    inventory.confirm_manifests(authority.committed)?;
     let mut readers = HistoryArchiveReaders::new(storage.artifact_store());
     readers.configure_filesystem(filesystem).await?;
     let mut budget = ByteLimit::new(max_read_bytes.get()).start();
@@ -291,7 +300,7 @@ pub(super) async fn verify_segments(
     let erasure = authority.intent.map(|id| {
         (
             id,
-            authority.protected.prior_archive_survivor_restrictions(),
+            authority.committed.prior_archive_survivor_restrictions(),
         )
     });
     let verified = plan.verify_contents(&readers, &mut budget, erasure).await?;

@@ -114,6 +114,7 @@ pub(crate) async fn withdraw_archive_catalogs(
             options.max_read_bytes,
             options.filesystem.as_ref(),
             status::ArchiveReviewAuthority {
+                committed: before,
                 protected: session.checkpoint().state(),
                 intent: Some(options.intent),
             },
