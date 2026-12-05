@@ -40,6 +40,79 @@ async fn configure(
     store
 }
 
+#[actix_web::test]
+async fn warm_filesystem_discovery_pages_only_registered_ids_and_roles() {
+    use crate::permissions::LocalPermissionBackend;
+    use actix_web::{App, http, test, web};
+
+    let backend = StorageHandle::memory();
+    let user = create_backend_user(&backend, &prefix("filesystem_discovery_admin")).await;
+    let _ = backend
+        .add_group_member(user.principal_id, group_id(1), &EventContext::system())
+        .await
+        .unwrap();
+    let context = AppContext::new(
+        backend.clone(),
+        Arc::new(LocalPermissionBackend::new(backend, "admin".to_owned())),
+    );
+    let roots = [ArchiveRoot::create(), ArchiveRoot::create()];
+    let ids = [
+        DestinationId::from_bytes([1; 16]).unwrap(),
+        DestinationId::from_bytes([2; 16]).unwrap(),
+    ];
+    let mut bindings = Vec::new();
+    for (id, root) in ids.into_iter().zip(&roots) {
+        let store = FilesystemArtifactStore::open(&root.0).await.unwrap();
+        store
+            .register_destination(&Destination::new(id, "private-provider-label").unwrap())
+            .await
+            .unwrap();
+        bindings.push(
+            format!("{}={}", String::from(id), root.0.display())
+                .parse()
+                .unwrap(),
+        );
+    }
+    let context = context
+        .with_history_archive_filesystems(Some(&bindings[1]), &bindings[..1])
+        .await
+        .unwrap();
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(context))
+            .configure(crate::api::config),
+    )
+    .await;
+    let lookup = async |query: &str| {
+        let response = test::TestRequest::get()
+            .uri(&format!(
+                "/api/v1/admin/history-lifecycle/warm-filesystems?{query}"
+            ))
+            .insert_header((
+                http::header::AUTHORIZATION,
+                format!("Bearer {}", user.raw_token),
+            ))
+            .send_request(&app)
+            .await;
+        assert_eq!(response.status(), http::StatusCode::OK);
+        assert_eq!(
+            response.headers().get(http::header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        test::read_body_json::<serde_json::Value, _>(response).await
+    };
+    let first = lookup("limit=1").await;
+    assert_eq!(
+        first,
+        serde_json::json!({"destinations":[{"destination":ids[0],"role":"read_only"}],"next_after":ids[0]})
+    );
+    let after = first["next_after"].as_str().unwrap();
+    assert_eq!(
+        lookup(&format!("limit=1&after={after}")).await,
+        serde_json::json!({"destinations":[{"destination":ids[1],"role":"active"}]})
+    );
+}
+
 #[cfg(feature = "integration-test-support")]
 #[rstest]
 #[case::active(false)]
@@ -49,7 +122,9 @@ async fn operator_verifies_recorded_archive_segments_on_registered_filesystem(
     #[case] draining: bool,
 ) {
     use crate::config::artifacts::HistoryArchiveFilesystems;
-    use crate::services::deletion_recovery::{ArchiveCopyReview, status, tests::Fixture};
+    use crate::services::deletion_recovery::{
+        ArchiveCopyReview, ArchiveErasureSelection, status, tests::Fixture,
+    };
 
     with_overflow_backend(async |ctx| {
         let rows = [ctx.closed().await, ctx.closed().await];
@@ -76,7 +151,9 @@ async fn operator_verifies_recorded_archive_segments_on_registered_filesystem(
             .parse()
             .unwrap();
         let report = review(ArchiveCopyReview::VerifySegments {
-            targets: HistoryArchiveRewriteTargets::try_new([rows[0].identity()]).unwrap(),
+            selection: ArchiveErasureSelection::Exact(
+                HistoryArchiveRewriteTargets::try_new([rows[0].identity()]).unwrap(),
+            ),
             expected: serde_json::from_value(expected).unwrap(),
             max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
             filesystems: if draining {

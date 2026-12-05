@@ -161,6 +161,60 @@ fn even_an_empty_catalog_window_binds_the_original_review(
 }
 
 #[rstest]
+#[case::original(10, true, true)]
+#[case::another_interval_with_same_members(11, true, false)]
+#[case::different_confirmation(10, false, false)]
+fn resuming_withdrawal_requires_the_approved_window_and_fingerprint(
+    #[case] from: i64,
+    #[case] original_fingerprint: bool,
+    #[case] accepted: bool,
+) {
+    let catalog = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+    let window =
+        |from| HistoryArchiveCatalogWindow::new(catalog.resource(), at(from), at(20)).unwrap();
+    let original = window(10).review(&catalog, fence).unwrap().confirmation();
+    let confirmed = if original_fingerprint {
+        original.fingerprint().parse().unwrap()
+    } else {
+        window(12)
+            .review(&catalog, fence)
+            .unwrap()
+            .confirmation()
+            .fingerprint()
+            .parse()
+            .unwrap()
+    };
+    assert_eq!(
+        original.require_request(window(from), &confirmed).is_ok(),
+        accepted
+    );
+}
+
+#[test]
+fn admission_rechecks_every_window_member_even_at_the_same_generation() {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let source =
+        ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [1; 32]);
+    let reviewed = segment_member(empty.resource(), &source);
+    let later = segment_member(empty.resource(), &source);
+    let original = empty
+        .publish(empty.generation(), vec![reviewed.clone()])
+        .unwrap();
+    let changed = empty
+        .publish(empty.generation(), vec![reviewed, later])
+        .unwrap();
+    let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+    let window = HistoryArchiveCatalogWindow::new(empty.resource(), at(10), at(20)).unwrap();
+    let confirmed = window.review(&original, fence).unwrap().confirmation();
+    assert_eq!(original.generation(), changed.generation());
+    assert_eq!(
+        confirmed.check_catalog(&changed, fence).unwrap_err().kind(),
+        crate::StorageErrorKind::Conflict
+    );
+}
+
+#[rstest]
 #[case::current(false)]
 #[case::displaced(true)]
 fn reviewing_shared_archive_members_binds_the_other_versions(#[case] displaced: bool) {

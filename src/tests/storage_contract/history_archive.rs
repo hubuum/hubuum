@@ -940,7 +940,9 @@ async fn operator_verifies_recorded_archive_segments(
     #[case] hot_only: bool,
     #[case] budget: usize,
 ) {
-    use crate::services::deletion_recovery::{ArchiveCopyReview, status, tests::Fixture};
+    use crate::services::deletion_recovery::{
+        ArchiveCopyReview, ArchiveErasureSelection, status, tests::Fixture,
+    };
 
     with_overflow_backend(async |ctx| {
         let rows = [ctx.closed().await, ctx.closed().await];
@@ -966,7 +968,9 @@ async fn operator_verifies_recorded_archive_segments(
             .unwrap();
         let previous = serde_json::to_value(prior).unwrap();
         let verification = review(Some(ArchiveCopyReview::VerifySegments {
-            targets: HistoryArchiveRewriteTargets::try_new(targets).unwrap(),
+            selection: ArchiveErasureSelection::Exact(
+                HistoryArchiveRewriteTargets::try_new(targets).unwrap(),
+            ),
             expected: serde_json::from_value(previous["archive_rewrite_fingerprint"].clone())
                 .unwrap(),
             max_read_bytes: budget.try_into().unwrap(),

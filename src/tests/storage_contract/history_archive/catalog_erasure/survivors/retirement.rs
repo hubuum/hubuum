@@ -51,7 +51,9 @@ impl<'a> ReviewedErasure<'a> {
             ArchiveWithdrawalOptions {
                 intent: self.intent,
                 retire_copy,
-                targets: HistoryArchiveRewriteTargets::try_new([self.target]).unwrap(),
+                selection: ArchiveErasureSelection::Exact(
+                    HistoryArchiveRewriteTargets::try_new([self.target]).unwrap(),
+                ),
                 review: self.review.clone(),
                 max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
                 filesystems: HistoryArchiveFilesystems {
@@ -252,7 +254,9 @@ impl SurvivorFixture {
             &repository.directory,
             &repository.key,
             Some(ArchiveCopyReview::VerifySegments {
-                targets: HistoryArchiveRewriteTargets::try_new([retained]).unwrap(),
+                selection: ArchiveErasureSelection::Exact(
+                    HistoryArchiveRewriteTargets::try_new([retained]).unwrap(),
+                ),
                 expected: third.review.clone(),
                 max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
                 filesystems: HistoryArchiveFilesystems {

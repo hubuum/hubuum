@@ -85,7 +85,9 @@ impl SurvivorFixture {
                 ArchiveWithdrawalOptions {
                     intent,
                     retire_copy,
-                    targets: HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
+                    selection: ArchiveErasureSelection::Exact(
+                        HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
+                    ),
                     review: review.clone(),
                     max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
                     filesystems: HistoryArchiveFilesystems {

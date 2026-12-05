@@ -357,10 +357,19 @@ impl DeletionControlStorage for MemoryStorage {
         if expected.intents().contains_key(&intent) {
             expected
                 .archive_erasure(intent)?
-                .matches_request(&targets, review.fingerprint())?;
+                .matches_inspection(&targets, &review)?;
             return Ok(expected);
         }
         let fence = state.application_control.fence();
+        if let Some(window) = review.window() {
+            let catalog = state
+                .history_archive
+                .protected_catalog(window.window().resource())
+                .ok_or_else(|| {
+                    StorageError::conflict("Reviewed archive catalog is no longer present")
+                })?;
+            window.check_catalog(catalog, fence)?;
+        }
         let inventory = super::history_archive::rewrite_inventory(&state, &targets, fence)?;
         let decision = ArchiveErasureDecision::from_inventory(&targets, fence, review, inventory)?;
         let change = expected

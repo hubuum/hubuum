@@ -10,6 +10,11 @@ original operation, membership, historical collection and exact resource/version
 pair. Keep the lookup available after ordinary events expire and update its
 index atomically with control recovery and replacement.
 
+For `list_audit_events`, apply visibility and the requested filters before
+counting. With an exact total, stop at 10,001 matching events and return
+`api_capacity_candidates`. Count before seeking the page cursor. Without a
+total, a page remains available even when more than 10,000 events match.
+
 Recheck clock-dependent review protection while holding the policy commit lock
 after verifying the predecessor and fence. Use
 `HistoryLifecycleControlChange::validate_commit_at` or equivalent native checks;
@@ -62,6 +67,13 @@ commitments so an operator can review every blocker. The planner requires
 settled observations before it reads any segment. At most 1,000 selected
 versions and 1,000 physical frames can enter one batch. Release the snapshot
 before reading artifacts.
+
+At archive erasure admission, call the window confirmation’s `check_catalog`
+on the entire resource catalog and its deletion fence under the same lock as
+the rewrite inventory and decision write. The check re-enumerates the window
+and verifies its members, generation and fence. On replay, match the original
+selector and fingerprints against the persisted decision. Upgrade recovery
+readers before storing this selector in a checkpoint.
 
 **Breaking archive copy history lookup.** Implement `history_archive_copy_history`
 under operator database authority. This replaces the unreleased

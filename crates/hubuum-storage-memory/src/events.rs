@@ -1,5 +1,7 @@
+mod audit_filters;
 use super::*;
 use crate::event_deliveries::{rebuild_event_delivery, with_deferred_reason};
+use audit_filters::AuditFilters;
 use hubuum_events_core::EventSubscriptionScope;
 use hubuum_storage_core::StorageEventDeliveryDisposition;
 use hubuum_storage_core::{
@@ -31,6 +33,7 @@ impl AuditEventStorage for MemoryStorage {
         query: StorageAuditEventListQuery,
     ) -> Result<StoragePage<StorageAuditEvent>, StorageError> {
         let state = self.state.read().await?;
+        let predicate = AuditFilters::for_query(query.options())?;
         let filters = query.filters();
         let operation = filters
             .lifecycle_value()
@@ -77,6 +80,7 @@ impl AuditEventStorage for MemoryStorage {
                         .iter()
                         .any(can_read_collection));
             visible
+                && predicate.matches(recorded)
                 && filters.lifecycle_value().is_none_or(|filter| {
                     let fact = &event.metadata()["lifecycle"];
                     event.entity_type() == EntityType::Lifecycle
@@ -156,7 +160,9 @@ impl AuditEventStorage for MemoryStorage {
         let mut selected = BinaryHeap::new();
         let mut total = 0_i64;
         for (index, recorded) in matches {
-            total += 1;
+            if query.options().include_total() {
+                total = StorageAuditEventListQuery::check_exact_total(total + 1)?;
+            }
             let event = recorded.as_parts().0;
             let key = (
                 first.position(event),
@@ -1815,6 +1821,129 @@ mod tests {
                 .map(|row| row.as_parts().0.id().get())
                 .collect::<Vec<_>>();
             assert_eq!((ids, page.total()), (vec![expected], Some(4)));
+        });
+    }
+
+    #[rstest]
+    #[case::exact_limit(10_000, true, true)]
+    #[case::overflow(10_001, true, false)]
+    #[case::page_without_total(10_001, false, true)]
+    fn audit_exact_totals_bound_visible_matches(
+        #[case] entries: i64,
+        #[case] exact: bool,
+        #[case] accepted: bool,
+    ) {
+        run(async {
+            let storage = MemoryStorage::new();
+            let at = DateTime::from_timestamp(100, 0).unwrap();
+            storage
+                .state
+                .write()
+                .await
+                .unwrap()
+                .events
+                .extend((1..=entries).map(|id| audit_fact(id, at)));
+            let options = QueryOptions::new(vec![], vec![], Some(1), None, exact).unwrap();
+            let page = storage
+                .list_audit_events(StorageAuditEventListQuery::new(
+                    vec![],
+                    true,
+                    StorageAuditEventFilters::new(),
+                    options,
+                ))
+                .await;
+            if accepted {
+                let page = page.unwrap();
+                assert_eq!(
+                    (page.rows().len(), page.total()),
+                    (1, exact.then_some(entries))
+                );
+            } else {
+                assert!(
+                    matches!(page, Err(error) if error.api_request_rejection() == Some(hubuum_storage_core::ApiRequestRejection::Candidates))
+                );
+            }
+        });
+    }
+
+    #[rstest]
+    #[case::revision_exact("before_revision", "2", Some(2))]
+    #[case::revision_absent("after_revision", "2", None)]
+    fn audit_revision_filters_apply_before_count_and_page(
+        #[case] field: &str,
+        #[case] value: &str,
+        #[case] expected: Option<i64>,
+    ) {
+        run(async {
+            let storage = MemoryStorage::new();
+            let at = DateTime::from_timestamp(100, 0).unwrap();
+            let mut state = storage.state.write().await.unwrap();
+            for id in 1..=3 {
+                let (event, _, _) = audit_fact(id, at).into_parts();
+                state.events.push(StorageAuditEvent::new(
+                    event,
+                    Some(ResourceRevision::new(id).unwrap()),
+                    None,
+                ));
+            }
+            drop(state);
+            let filter = ParsedQueryParam::new(field, None, value).unwrap();
+            let options = QueryOptions::new(vec![filter], vec![], Some(1), None, true).unwrap();
+            let page = storage
+                .list_audit_events(StorageAuditEventListQuery::new(
+                    vec![],
+                    true,
+                    StorageAuditEventFilters::new(),
+                    options,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(page.total(), Some(i64::from(expected.is_some())));
+            assert_eq!(
+                page.rows().first().map(|row| row.as_parts().0.id().get()),
+                expected
+            );
+        });
+    }
+
+    #[test]
+    fn selective_structured_audit_query_counts_its_predicate_within_budget() {
+        run(async {
+            use hubuum_query::{StructuredQueryExpression as Expr, StructuredQueryField as Key};
+            let storage = MemoryStorage::new();
+            let at = DateTime::from_timestamp(100, 0).unwrap();
+            let last = StorageAuditEventListQuery::MAX_TOTAL_CANDIDATES + 1;
+            storage
+                .state
+                .write()
+                .await
+                .unwrap()
+                .events
+                .extend((1..=last).map(|id| audit_fact(id, at)));
+            let field = |field, name, value: &str| Expr::Field {
+                field,
+                parameter: ParsedQueryParam::new(name, None, value).unwrap(),
+            };
+            let mut options = QueryOptions::new(vec![], vec![], Some(1), None, true).unwrap();
+            options.set_structured_filter(Some(Expr::And(vec![
+                field(Key::Id, "id", &last.to_string()),
+                Expr::Or(vec![
+                    field(Key::Action, "name", "queued"),
+                    field(Key::Summary, "name", "never"),
+                ]),
+                Expr::Not(Box::new(field(Key::Metadata, "json_data", "secret=hidden"))),
+            ])));
+            let page = storage
+                .list_audit_events(StorageAuditEventListQuery::new(
+                    vec![],
+                    true,
+                    StorageAuditEventFilters::new(),
+                    options,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(page.total(), Some(1));
+            assert_eq!(page.rows()[0].as_parts().0.id().get(), last);
         });
     }
 

@@ -13,7 +13,7 @@ mod publication;
 pub use publication::{ClaimedFilesystemHistory, SealedFilesystemHistory};
 
 use chrono::{DateTime, Utc};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, ops::Bound, sync::Arc};
 
 use hubuum_artifacts::ArtifactResult;
 use hubuum_artifacts::{ArtifactError, ArtifactReference, ArtifactStore, DestinationId};
@@ -175,7 +175,11 @@ impl HistoryArchiveReaders {
             read_filesystems.insert(id, store);
         }
         self.filesystem = match active {
-            Some(config) => Some(config.open().await?),
+            Some(config) => {
+                let (id, store) = config.open().await?;
+                read_filesystems.insert(id, store.clone());
+                Some((id, store))
+            }
             None => None,
         };
         self.read_filesystems = Arc::new(read_filesystems);
@@ -188,18 +192,23 @@ impl HistoryArchiveReaders {
             .map(|(destination, _)| *destination)
     }
 
+    /// Registered destinations on this replica in stable UUID order.
+    pub(crate) fn filesystem_destinations_after(
+        &self,
+        after: Option<DestinationId>,
+    ) -> impl Iterator<Item = DestinationId> + '_ {
+        let start = after.map_or(Bound::Unbounded, Bound::Excluded);
+        self.read_filesystems
+            .range((start, Bound::Unbounded))
+            .map(|(id, _)| *id)
+    }
+
     pub(crate) fn filesystem_for_reference(
         &self,
         reference: &ArtifactReference,
     ) -> Option<&Arc<RegisteredHistoryStore>> {
-        self.filesystem
-            .as_ref()
-            .filter(|(id, _)| *id == reference.identity().destination())
-            .map(|(_, store)| store)
-            .or_else(|| {
-                self.read_filesystems
-                    .get(&reference.identity().destination())
-            })
+        self.read_filesystems
+            .get(&reference.identity().destination())
     }
 
     pub fn for_reference(&self, reference: &ArtifactReference) -> Arc<dyn ArtifactStore> {

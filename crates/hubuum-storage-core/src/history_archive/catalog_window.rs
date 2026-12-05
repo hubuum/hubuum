@@ -38,7 +38,7 @@ impl TryFrom<WindowInput> for HistoryArchiveCatalogWindow {
 }
 
 /// Binds the exact window, application image, deletion fence, generation and members.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct ArchiveCatalogWindowFingerprint(ArchiveInventoryFingerprint);
 
@@ -55,6 +55,9 @@ impl FromStr for ArchiveCatalogWindowFingerprint {
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HistoryArchiveCatalogWindowReview {
+    #[serde(skip)]
+    #[cfg_attr(feature = "openapi", schema(ignore))]
+    fence: ApplicationFence,
     window: HistoryArchiveCatalogWindow,
     #[cfg_attr(feature = "openapi", schema(value_type = i64, minimum = 0))]
     catalog_generation: HistoryArchiveCatalogGeneration,
@@ -108,6 +111,22 @@ impl HistoryArchiveCatalogWindow {
             }
         }
         targets.sort_unstable_by_key(|target| target.version());
+        let selection_fingerprint = self.fingerprint(catalog.generation(), fence, &targets);
+        Ok(HistoryArchiveCatalogWindowReview {
+            fence,
+            window: self,
+            catalog_generation: catalog.generation(),
+            selection_fingerprint,
+            targets,
+        })
+    }
+
+    fn fingerprint(
+        self,
+        generation: HistoryArchiveCatalogGeneration,
+        fence: ApplicationFence,
+        targets: &[StorageRecordIdentity],
+    ) -> ArchiveCatalogWindowFingerprint {
         let mut digest = Sha256::new();
         digest.update(b"hubuum/archive-catalog-window/v1\0");
         digest.update(fence.incarnation().as_bytes());
@@ -117,22 +136,106 @@ impl HistoryArchiveCatalogWindow {
             digest.update(boundary.timestamp().to_be_bytes());
             digest.update(boundary.timestamp_subsec_nanos().to_be_bytes());
         }
-        digest.update(catalog.generation().value().to_be_bytes());
-        for target in &targets {
+        digest.update(generation.value().to_be_bytes());
+        for target in targets {
             digest.update(target.version().as_bytes());
         }
-        Ok(HistoryArchiveCatalogWindowReview {
-            window: self,
-            catalog_generation: catalog.generation(),
-            selection_fingerprint: ArchiveCatalogWindowFingerprint(
-                ArchiveInventoryFingerprint::from_digest(digest.finalize().into()),
-            ),
-            targets,
-        })
+        ArchiveCatalogWindowFingerprint(ArchiveInventoryFingerprint::from_digest(
+            digest.finalize().into(),
+        ))
+    }
+}
+
+/// Original selector and its reviewed snapshot. Exact members are retained once in the decision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveCatalogWindowConfirmation {
+    window: HistoryArchiveCatalogWindow,
+    generation: HistoryArchiveCatalogGeneration,
+    fence: ApplicationFence,
+    fingerprint: ArchiveCatalogWindowFingerprint,
+}
+
+impl ArchiveCatalogWindowConfirmation {
+    pub const fn window(&self) -> HistoryArchiveCatalogWindow {
+        self.window
+    }
+
+    pub const fn catalog_generation(&self) -> HistoryArchiveCatalogGeneration {
+        self.generation
+    }
+
+    pub fn fingerprint(&self) -> &str {
+        self.fingerprint.0.as_str()
+    }
+
+    /// Re-enumerate the current catalog under the adapter's admission lock.
+    pub fn check_catalog(
+        &self,
+        catalog: &HistoryArchiveCatalog,
+        fence: ApplicationFence,
+    ) -> Result<(), StorageError> {
+        self.window
+            .review(catalog, fence)?
+            .require_match(&self.fingerprint)
+    }
+
+    pub fn require_request(
+        &self,
+        window: HistoryArchiveCatalogWindow,
+        fingerprint: &ArchiveCatalogWindowFingerprint,
+    ) -> Result<(), StorageError> {
+        if self.window != window || &self.fingerprint != fingerprint {
+            return Err(StorageError::conflict(
+                "Archive intent was admitted with a different catalog window",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_members(
+        &self,
+        targets: &[StorageRecordIdentity],
+    ) -> Result<(), StorageValidationError> {
+        if targets
+            .iter()
+            .any(|target| target.resource() != self.window.resource())
+            || self
+                .window
+                .fingerprint(self.generation, self.fence, targets)
+                != self.fingerprint
+        {
+            return Err(StorageValidationError::invalid(
+                "Archive window confirmation differs from its exact members",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_snapshot(
+        &self,
+        fence: ApplicationFence,
+        mut generations: impl Iterator<Item = HistoryArchiveCatalogGeneration>,
+    ) -> Result<(), StorageError> {
+        if self.fence != fence || !generations.all(|generation| generation == self.generation) {
+            return Err(StorageError::conflict(
+                "Archive catalog or deletion authority changed after window review",
+            ));
+        }
+        Ok(())
     }
 }
 
 impl HistoryArchiveCatalogWindowReview {
+    pub(crate) fn confirmation(&self) -> ArchiveCatalogWindowConfirmation {
+        ArchiveCatalogWindowConfirmation {
+            window: self.window,
+            generation: self.catalog_generation,
+            fence: self.fence,
+            fingerprint: self.selection_fingerprint.clone(),
+        }
+    }
+
     pub fn require_match(
         &self,
         expected: &ArchiveCatalogWindowFingerprint,

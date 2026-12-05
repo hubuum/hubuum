@@ -7,9 +7,11 @@ use survivors::publish_survivors;
 use std::{num::NonZeroUsize, path::Path};
 
 use hubuum_storage_core::{
-    ArchiveCatalogWithdrawal, ArchiveCatalogWithdrawalReceipt, ArchiveRewriteFingerprint,
+    ApplicationFence, ArchiveCatalogWindowFingerprint, ArchiveCatalogWithdrawal,
+    ArchiveCatalogWithdrawalReceipt, ArchiveErasureDecision, ArchiveRewriteFingerprint,
     ArchiveSegmentRetirementBlocker, DeletionCheckpointIdentity, DeletionControlStorage,
-    DeletionCopyState, HistoryArchiveRewriteTargets, TaskRetentionStorage,
+    DeletionCopyState, HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview,
+    HistoryArchiveRewriteTargets, HistoryArchiveStorage, StorageError, TaskRetentionStorage,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -24,10 +26,66 @@ use crate::errors::ApiError;
 use crate::storage::StorageHandle;
 use crate::storage::{StorageContext, storage_handle};
 
+pub(crate) enum ArchiveErasureSelection {
+    Exact(HistoryArchiveRewriteTargets),
+    Window {
+        window: HistoryArchiveCatalogWindow,
+        expected: ArchiveCatalogWindowFingerprint,
+    },
+}
+
+impl ArchiveErasureSelection {
+    pub(super) async fn resolve(
+        self,
+        storage: &StorageHandle,
+        fence: ApplicationFence,
+    ) -> Result<
+        (
+            HistoryArchiveRewriteTargets,
+            Option<HistoryArchiveCatalogWindowReview>,
+        ),
+        StorageError,
+    > {
+        match self {
+            Self::Exact(targets) => Ok((targets, None)),
+            Self::Window { window, expected } => {
+                let observed = storage
+                    .review_history_archive_catalog_window(window, fence)
+                    .await?;
+                observed.require_match(&expected)?;
+                let targets =
+                    HistoryArchiveRewriteTargets::try_new(observed.targets().iter().copied())?;
+                Ok((targets, Some(observed)))
+            }
+        }
+    }
+
+    fn confirm_replay(
+        &self,
+        decision: &ArchiveErasureDecision,
+        rewrite: &ArchiveRewriteFingerprint,
+    ) -> Result<(), StorageError> {
+        match self {
+            Self::Exact(targets) => decision.matches_request(targets, rewrite),
+            Self::Window { window, expected } => {
+                decision.review().require_match(rewrite)?;
+                decision
+                    .window()
+                    .ok_or_else(|| {
+                        StorageError::conflict(
+                            "Archive intent was admitted without a window selector",
+                        )
+                    })?
+                    .require_request(*window, expected)
+            }
+        }
+    }
+}
+
 pub(crate) struct ArchiveWithdrawalOptions {
     pub(crate) intent: Uuid,
     pub(crate) retire_copy: Option<Uuid>,
-    pub(crate) targets: HistoryArchiveRewriteTargets,
+    pub(crate) selection: ArchiveErasureSelection,
     pub(crate) review: ArchiveRewriteFingerprint,
     pub(crate) max_read_bytes: NonZeroUsize,
     pub(crate) filesystems: HistoryArchiveFilesystems,
@@ -100,15 +158,16 @@ pub(crate) async fn withdraw_archive_catalogs(
     }
     let before = current.deletion().state();
     let prepared = if before.intents().contains_key(&options.intent) {
-        before
-            .archive_erasure(options.intent)?
-            .matches_request(&options.targets, &options.review)?;
+        options
+            .selection
+            .confirm_replay(before.archive_erasure(options.intent)?, &options.review)?;
         before.clone()
     } else {
         let fence = storage.read_application_control().await?.fence();
+        let (targets, window) = options.selection.resolve(&storage, fence).await?;
         let (_, verified) = status::verify_segments(
             &storage,
-            &options.targets,
+            &targets,
             fence,
             &options.review,
             options.max_read_bytes,
@@ -120,13 +179,12 @@ pub(crate) async fn withdraw_archive_catalogs(
             },
         )
         .await?;
+        let mut inspection = verified.into_inspection(options.review)?;
+        if let Some(window) = window {
+            inspection = inspection.with_window(&window);
+        }
         storage
-            .prepare_archive_erasure(
-                before.clone(),
-                options.intent,
-                options.targets,
-                verified.into_inspection(options.review)?,
-            )
+            .prepare_archive_erasure(before.clone(), options.intent, targets, inspection)
             .await?
     };
     let capture = storage.capture_control_checkpoint().await?;

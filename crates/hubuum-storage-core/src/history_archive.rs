@@ -1566,7 +1566,8 @@ pub use pins::{
 mod catalog_window;
 mod rewrite_inventory;
 pub use catalog_window::{
-    ArchiveCatalogWindowFingerprint, HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview,
+    ArchiveCatalogWindowConfirmation, ArchiveCatalogWindowFingerprint, HistoryArchiveCatalogWindow,
+    HistoryArchiveCatalogWindowReview,
 };
 pub use rewrite_inventory::{
     HistoryArchiveInventoryScan, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,

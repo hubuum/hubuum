@@ -700,7 +700,7 @@ pub(crate) async fn execute_structured_search(
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),
         (status = 404, description = "Explicit object target class not found", body = ApiErrorResponse),
-        (status = 413, description = "Request body exceeds the structured-search size limit", body = ApiErrorResponse),
+        (status = 413, description = "Request body exceeds the structured-search size limit or the requested exact audit-event total exceeds 10,000 visible matches. Narrow the filter or set include_total to false.", body = ApiErrorResponse),
         (status = 415, description = "Content type is not application/json", body = ApiErrorResponse)
     )
 )]
@@ -743,7 +743,7 @@ pub async fn post_search(
     post,
     path = "/api/v1/search/stream",
     tag = "search",
-    description = "Runs the same versioned structured resource-search DSL as POST /api/v1/search and returns server-sent events. The stream emits started, zero or more tagged result events, and one terminal done event carrying cursor metadata; execution failures after streaming starts produce a terminal error event.",
+    description = "Runs the same versioned structured resource-search DSL as POST /api/v1/search and returns server-sent events. The stream emits started, zero or more tagged result events, and one terminal done event carrying cursor metadata; execution failures after streaming starts produce a terminal error event, including an audit-event exact count above 10,000 visible matches.",
     security(("bearer_auth" = [])),
     request_body(content = StructuredSearchRequest, content_type = "application/json"),
     responses(

@@ -9,6 +9,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Unscoped human administrators can list the registered warm archive filesystems
+  on each replica by destination UUID and check which accepts new publications.
+
+- Operators can withdraw a reviewed archive time window using its original
+  window and rewrite fingerprints. The receipt preserves the approved selector
+  after catalog movement or withdrawal. **Breaking for older recovery readers.**
+  Upgrade every reader of deletion checkpoints before recording a window-based decision.
+
 - Unscoped administrators can page through the exact historical versions in
   a hot-history expiry audit event, including after task or event-row purge.
   Each page preserves the original collection and manifest ordering.
@@ -615,6 +623,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking for clients that request large audit totals.** Exact counts return
+  HTTP 413 with `api_capacity_candidates` above 10,000 visible matching events.
+  Narrow the filters or page with `include_total=false` to read a larger result.
+
 - **Breaking for object aggregate clients.** The class ID and class name
   endpoints accept up to 10,000 source objects in the selected class and token
   scope. A larger population returns HTTP 413 with `api_capacity_candidates`
@@ -866,6 +878,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [0.7 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-06-to-07).
 
 ### Fixed
+
+- Audit pages and totals from the memory storage adapter now honor revision
+  filters and nested structured audit predicates.
 
 - Archive erasure review reports readers of other versions that still need a
   shared segment, including after relocation. The review fingerprint changes

@@ -2,6 +2,7 @@ mod task_retention;
 
 use crate::config::artifacts::HistoryArchiveFilesystems;
 use crate::config::{ControlRecoveryOptions, SchemaValidationOptions};
+use crate::services::deletion_recovery::ArchiveErasureSelection;
 use chrono::DateTime;
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use hubuum_domain::ClassId;
@@ -91,6 +92,24 @@ fn parse_archive_copy_target(value: &str) -> Result<StorageRecordIdentity, Strin
     Ok(StorageRecordIdentity::new(resource, version))
 }
 
+fn reviewed_archive_selection(
+    targets: Vec<StorageRecordIdentity>,
+    window: Option<HistoryArchiveCatalogWindow>,
+    expected: Option<ArchiveCatalogWindowFingerprint>,
+) -> Result<ArchiveErasureSelection, ApiError> {
+    match (window, expected) {
+        (None, None) => Ok(ArchiveErasureSelection::Exact(
+            HistoryArchiveRewriteTargets::try_new(targets)?,
+        )),
+        (Some(window), Some(expected)) if targets.is_empty() => {
+            Ok(ArchiveErasureSelection::Window { window, expected })
+        }
+        _ => Err(ApiError::BadRequest(
+            "Provide the exact targets or the window and its original selection fingerprint".into(),
+        )),
+    }
+}
+
 fn parse_archive_catalog_window(value: &str) -> Result<HistoryArchiveCatalogWindow, String> {
     let format = "Expected RESOURCE_UUID/FROM/UNTIL with RFC 3339 timestamps";
     let (resource, interval) = value.split_once('/').ok_or(format)?;
@@ -113,6 +132,7 @@ fn parse_archive_catalog_window(value: &str) -> Result<HistoryArchiveCatalogWind
     version = env!("CARGO_PKG_VERSION"),
     about = "Admin CLI for Hubuum",
     long_about = None,
+    group(clap::ArgGroup::new("reviewed_archive_selection").args(["archive_copy_target", "expect_archive_catalog_window"])),
     group(clap::ArgGroup::new("archive_selection_action").args(["control_status", "withdraw_archive_catalog"])),
     group(clap::ArgGroup::new("offline_cleanup_action").args(["delete_object_history_version", "withdraw_archive_catalog"]))
 )]
@@ -145,7 +165,7 @@ struct AdminCli {
 
     /// Withdraw exact reviewed archive descriptors while all runtimes are stopped
     #[arg(long, value_name = "INTENT_UUID", value_parser = parse_non_nil_uuid,
-        requires_all = ["control_repository", "control_checkpoint_key", "archive_copy_target", "verify_archive_segments"],
+        requires_all = ["control_repository", "control_checkpoint_key", "reviewed_archive_selection", "verify_archive_segments"],
         conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "recover_control", "reapply_control", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
     #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
     withdraw_archive_catalog: Option<Uuid>,
@@ -159,14 +179,18 @@ struct AdminCli {
     #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "archive_selection_action", value_parser = parse_archive_copy_target)]
     archive_copy_target: Vec<StorageRecordIdentity>,
     /// Review closed versions overlapping [FROM, UNTIL) in one current archive catalog
-    #[arg(long, value_name = "RESOURCE_UUID/FROM/UNTIL", requires = "control_status", conflicts_with = "archive_copy_target", value_parser = parse_archive_catalog_window)]
+    #[arg(long, value_name = "RESOURCE_UUID/FROM/UNTIL", requires = "archive_selection_action", conflicts_with = "archive_copy_target", value_parser = parse_archive_catalog_window)]
     archive_catalog_window: Option<HistoryArchiveCatalogWindow>,
     /// Require the window, catalog and deletion authority observed during the original preview
     #[arg(long, value_name = "FINGERPRINT", requires = "archive_catalog_window")]
     expect_archive_catalog_window: Option<ArchiveCatalogWindowFingerprint>,
 
     /// Require the complete exact-version selection to match its earlier archive rewrite review
-    #[arg(long, value_name = "FINGERPRINT", requires = "archive_copy_target")]
+    #[arg(
+        long,
+        value_name = "FINGERPRINT",
+        requires = "reviewed_archive_selection"
+    )]
     expect_archive_rewrite: Option<ArchiveRewriteFingerprint>,
 
     /// Verify every frame in the reviewed segments within a cumulative byte budget
@@ -789,7 +813,11 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
         let options = crate::services::deletion_recovery::ArchiveWithdrawalOptions {
             intent,
             retire_copy: admin_cli.retire_archive_segment,
-            targets: HistoryArchiveRewriteTargets::try_new(admin_cli.archive_copy_target)?,
+            selection: reviewed_archive_selection(
+                admin_cli.archive_copy_target,
+                admin_cli.archive_catalog_window,
+                admin_cli.expect_archive_catalog_window,
+            )?,
             review: admin_cli
                 .expect_archive_rewrite
                 .expect("Clap requires the reviewed fingerprint"),
@@ -855,7 +883,11 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
             .expect("Clap requires the status authentication key");
         let review = if let Some(max_read_bytes) = admin_cli.verify_archive_segments {
             Some(ArchiveCopyReview::VerifySegments {
-                targets: HistoryArchiveRewriteTargets::try_new(admin_cli.archive_copy_target)?,
+                selection: reviewed_archive_selection(
+                    admin_cli.archive_copy_target,
+                    admin_cli.archive_catalog_window,
+                    admin_cli.expect_archive_catalog_window,
+                )?,
                 expected: admin_cli
                     .expect_archive_rewrite
                     .clone()
@@ -2155,6 +2187,35 @@ mod tests {
                 "--expect-archive-rewrite",
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             ]);
+        }
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case::confirmed(true, true)]
+    #[case::missing_window_confirmation(false, false)]
+    fn archive_withdrawal_by_window_requires_its_preview(
+        #[case] confirm: bool,
+        #[case] valid: bool,
+    ) {
+        let fingerprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let mut args = vec![
+            "hubuum-admin",
+            "--withdraw-archive-catalog",
+            "f92b92b2-db30-4501-9678-a14b9780a12f",
+            "--control-repository",
+            "/repo",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-catalog-window",
+            "f92b92b2-db30-4501-9678-a14b9780a12f/2026-12-03T00:00:00Z/2026-12-04T00:00:00Z",
+            "--expect-archive-rewrite",
+            fingerprint,
+            "--verify-archive-segments",
+            "1",
+        ];
+        if confirm {
+            args.extend(["--expect-archive-catalog-window", fingerprint]);
         }
         assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
     }

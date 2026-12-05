@@ -88,6 +88,16 @@ This counter covers candidate data read into the adapter. PostgreSQL index
 and table scans, pushed-down SQL aggregates and execution of SQL predicates
 require database-side measurement.
 
+## Audit event totals
+
+An exact audit count covers visible matching events before applying the page
+cursor, including structured searches with an audit-event target. At 10,001 matches the server returns HTTP 413 with
+`api_capacity_candidates`. Narrow the collection, time or event filters, or
+request `include_total=false` to continue paging a larger result. PostgreSQL
+counts a limited subquery in the page’s read snapshot. A structured search
+that has already started streaming reports a terminal error event. This ceiling measures
+matching rows and excludes the database work to find them.
+
 ## Import preparation
 
 One import may contain up to 10,000 candidates. Count each row in every graph
@@ -223,7 +233,7 @@ Scanned-byte qualification is still open.
 | --- | --- | --- | --- |
 | Aggregates | Shared occupancy/time; up to 10,000 scoped source objects before item filters; 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | 64 MiB cumulative adapter captures including rereads; qualify SQL-side scan work and unknown-cost shapes against H5 |
 | History lists, population and navigation | Shared occupancy/time; returned page count | Diesel can retain a complete page, including large JSON values, before publication checking | Bound retained source production and cumulative candidates/bytes before accepting results; qualify exact totals and as-of selection |
-| Audit | Shared occupancy/time; authorization discovery has its existing candidate bound | Complete stored-event page and enrichment precede publication checking | Bound actual audit-source production and visibility work; qualify exact totals, source bytes and large event documents |
+| Audit | Shared occupancy/time; authorization discovery has its existing candidate bound and exact totals admit 10,000 visible matches | Complete stored-event page and enrichment precede publication checking | Bound actual audit-source production and visibility work; qualify exact totals, source bytes and large event documents |
 | Import submission | Actual ingress chunks, shared time allowance and 10,000 graph preparation candidates per attempt | JSON decoding precedes the candidate check | Measure and bound scanned bytes and intermediate allocations, including duplicate preparation |
 | Export submission | Direct and template submissions share ingress, time and occupancy limits | Submission decodes the request and can load the selected template. Only the worker loads the collection's rendering templates | Measure and bound request preparation independently of artifact production, including duplicate preparation |
 

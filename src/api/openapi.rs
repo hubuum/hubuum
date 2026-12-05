@@ -112,6 +112,7 @@ use utoipa::{Modify, OpenApi};
         probes::readyz,
         client_config::get_client_config,
         client_config::get_lifecycle_capabilities,
+        history_lifecycle::warm_filesystems,
         history_lifecycle::policies,
         history_lifecycle::inspect,
         history_lifecycle::accounting,
@@ -775,6 +776,8 @@ impl Modify for OperationDefaults {
                                 "The import exceeds 10,000 preparation candidates (api_capacity_candidates), or input/output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes). Reduce the request. Cache-Control: no-store; no Retry-After."
                             } else if path.ends_with("/object-aggregates") {
                                 "The requested class contains more than 10,000 source candidates in the token scope (api_capacity_candidates), cumulative candidate captures exceed 64 MiB (api_capacity_source_bytes), or input/output exceeds its admitted byte allowance. Result filters and page limits do not reduce the source count. Cache-Control: no-store; no Retry-After."
+                            } else if path.ends_with("/events") {
+                                "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After."
                             } else {
                                 "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After."
                             },

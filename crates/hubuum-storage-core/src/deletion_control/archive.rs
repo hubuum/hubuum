@@ -11,9 +11,9 @@ pub use prior_removal::{
 mod survivor;
 use crate::artifacts::{ArtifactIdentity, ArtifactReference};
 use crate::{
-    ArchiveRewriteFingerprint, HistoryArchiveCatalog, HistoryArchiveCatalogUpdate,
-    HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets, HistoryExpiryManifest,
-    StorageRecordIdentity,
+    ArchiveCatalogWindowConfirmation, ArchiveRewriteFingerprint, HistoryArchiveCatalog,
+    HistoryArchiveCatalogUpdate, HistoryArchiveCatalogWindowReview, HistoryArchiveRewriteInventory,
+    HistoryArchiveRewriteTargets, HistoryExpiryManifest, StorageRecordIdentity,
 };
 pub(super) use retirement::validate_archive_retirements;
 pub use retirement::*;
@@ -28,6 +28,8 @@ pub use survivor::{
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "ArchiveDecisionInput")]
 pub struct ArchiveErasureDecision {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<ArchiveCatalogWindowConfirmation>,
     review: ArchiveRewriteFingerprint,
     targets: Vec<StorageRecordIdentity>,
     copies: BTreeMap<Uuid, ArchiveSegmentObligation>,
@@ -50,6 +52,7 @@ pub struct ArchiveSegmentObligation {
 /// A reviewed inventory accounts for each source with either a read of its frames
 /// or fresh issuer evidence of an earlier protected removal.
 pub struct ArchiveErasureInspection {
+    window: Option<ArchiveCatalogWindowConfirmation>,
     review: ArchiveRewriteFingerprint,
     frames: BTreeMap<ArtifactReference, NonZeroUsize>,
     survivor_attempts: BTreeMap<ArtifactReference, ArchiveSurvivorAttempt>,
@@ -71,11 +74,21 @@ impl ArchiveErasureInspection {
             ));
         }
         Ok(Self {
+            window: None,
             review,
             frames,
             survivor_attempts: BTreeMap::new(),
             prior_removals: BTreeMap::new(),
         })
+    }
+
+    pub fn with_window(mut self, review: &HistoryArchiveCatalogWindowReview) -> Self {
+        self.window = Some(review.confirmation());
+        self
+    }
+
+    pub fn window(&self) -> Option<&ArchiveCatalogWindowConfirmation> {
+        self.window.as_ref()
     }
 
     pub fn with_survivor_attempt(
@@ -124,6 +137,8 @@ impl ArchiveErasureInspection {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ArchiveDecisionInput {
+    #[serde(default)]
+    window: Option<ArchiveCatalogWindowConfirmation>,
     review: ArchiveRewriteFingerprint,
     targets: Vec<StorageRecordIdentity>,
     copies: BTreeMap<Uuid, ArchiveSegmentObligation>,
@@ -141,6 +156,9 @@ impl TryFrom<ArchiveDecisionInput> for ArchiveErasureDecision {
             return Err(invalid(
                 "Protected archive targets must be in canonical order",
             ));
+        }
+        if let Some(window) = &input.window {
+            window.check_members(&input.targets)?;
         }
         let mut physical = BTreeSet::new();
         let mut replacements = BTreeSet::new();
@@ -195,6 +213,7 @@ impl TryFrom<ArchiveDecisionInput> for ArchiveErasureDecision {
             ));
         }
         Ok(Self {
+            window: input.window,
             review: input.review,
             targets: input.targets,
             copies: input.copies,
@@ -214,6 +233,12 @@ impl ArchiveErasureDecision {
             .fingerprint()
             .require_match(inspected.fingerprint())?;
         let observations = inventory.into_settled_observations(targets, fence)?;
+        if let Some(window) = &inspected.window {
+            window.check_snapshot(
+                fence,
+                observations.iter().map(|entry| entry.catalog_generation()),
+            )?;
+        }
         let mut selected = Vec::with_capacity(observations.len());
         let mut physical = BTreeMap::<ArtifactIdentity, ArchiveSegmentObligation>::new();
         for observation in observations {
@@ -263,6 +288,7 @@ impl ArchiveErasureDecision {
             ));
         }
         ArchiveDecisionInput {
+            window: inspected.window,
             review: inspected.review,
             targets: selected,
             copies: physical
@@ -276,6 +302,10 @@ impl ArchiveErasureDecision {
 
     pub fn review(&self) -> &ArchiveRewriteFingerprint {
         &self.review
+    }
+
+    pub fn window(&self) -> Option<&ArchiveCatalogWindowConfirmation> {
+        self.window.as_ref()
     }
 
     pub fn targets(&self) -> &[StorageRecordIdentity] {
@@ -567,7 +597,33 @@ impl ArchiveCatalogWithdrawal {
 }
 
 impl ArchiveErasureDecision {
+    pub fn matches_inspection(
+        &self,
+        targets: &HistoryArchiveRewriteTargets,
+        inspection: &ArchiveErasureInspection,
+    ) -> Result<(), StorageError> {
+        if inspection.window() != self.window() {
+            return Err(StorageError::conflict(
+                "Archive intent has a different window confirmation",
+            ));
+        }
+        self.matches_targets(targets, inspection.fingerprint())
+    }
+
     pub fn matches_request(
+        &self,
+        targets: &HistoryArchiveRewriteTargets,
+        expected: &ArchiveRewriteFingerprint,
+    ) -> Result<(), StorageError> {
+        if self.window().is_some() {
+            return Err(StorageError::conflict(
+                "Archive intent requires its original catalog window confirmation",
+            ));
+        }
+        self.matches_targets(targets, expected)
+    }
+
+    fn matches_targets(
         &self,
         targets: &HistoryArchiveRewriteTargets,
         expected: &ArchiveRewriteFingerprint,

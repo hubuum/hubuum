@@ -15,7 +15,7 @@ use hubuum_storage_core::{
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::{RecoveryEvidence, evidence};
+use super::{ArchiveErasureSelection, RecoveryEvidence, evidence};
 use crate::config::artifacts::HistoryArchiveFilesystems;
 use crate::errors::ApiError;
 use crate::extractors::UnscopedRuntimeAdmin;
@@ -121,7 +121,7 @@ pub(crate) enum ArchiveCopyReview {
     Single(StorageRecordIdentity),
     Batch(HistoryArchiveRewriteTargets),
     VerifySegments {
-        targets: HistoryArchiveRewriteTargets,
+        selection: ArchiveErasureSelection,
         expected: ArchiveRewriteFingerprint,
         max_read_bytes: NonZeroUsize,
         filesystems: HistoryArchiveFilesystems,
@@ -276,11 +276,13 @@ pub(crate) async fn status(
                     .await?;
             }
             ArchiveCopyReview::VerifySegments {
-                targets,
+                selection,
                 expected,
                 max_read_bytes,
                 filesystems,
             } => {
+                let (targets, window) = selection.resolve(&storage, fence).await?;
+                report.archive_catalog_window = window;
                 let (latest, verified) = verify_segments(
                     &storage,
                     &targets,

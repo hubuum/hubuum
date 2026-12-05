@@ -1471,6 +1471,87 @@
         ]
       }
     },
+    "/api/v1/admin/history-lifecycle/warm-filesystems": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Api V1 Admin History Lifecycle Warm Filesystems",
+        "description": "Auto-generated documentation for GET /api/v1/admin/history-lifecycle/warm-filesystems.",
+        "operationId": "getApiV1AdminHistoryLifecycleWarmFilesystems",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Exclusive destination UUID on this replica.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum destinations per page. Defaults to 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Registered warm filesystem UUIDs and effective read or publication roles on this replica.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WarmFilesystemPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unscoped human administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/runtime-settings": {
       "get": {
         "tags": [
@@ -7099,7 +7180,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12934,7 +13015,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16057,7 +16138,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19242,7 +19323,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20116,7 +20197,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21841,7 +21922,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25833,7 +25914,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -28168,7 +28249,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -28869,7 +28950,7 @@
             }
           },
           "413": {
-            "description": "Request body exceeds the structured-search size limit",
+            "description": "Request body exceeds the structured-search size limit or the requested exact audit-event total exceeds 10,000 visible matches. Narrow the filter or set include_total to false.",
             "content": {
               "application/json": {
                 "schema": {
@@ -29115,7 +29196,7 @@
           "search"
         ],
         "summary": "Post Api V1 Search Stream",
-        "description": "Runs the same versioned structured resource-search DSL as POST /api/v1/search and returns server-sent events. The stream emits started, zero or more tagged result events, and one terminal done event carrying cursor metadata; execution failures after streaming starts produce a terminal error event.",
+        "description": "Runs the same versioned structured resource-search DSL as POST /api/v1/search and returns server-sent events. The stream emits started, zero or more tagged result events, and one terminal done event carrying cursor metadata; execution failures after streaming starts produce a terminal error event, including an audit-event exact count above 10,000 visible matches.",
         "operationId": "postApiV1SearchStream",
         "requestBody": {
           "content": {
@@ -32907,6 +32988,17 @@
           "retirement_blockers"
         ],
         "properties": {
+          "catalog_window": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ErasureReceiptCatalogWindow",
+                "description": "Original window when the operator confirmed a catalog-window preview."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "retirement_blockers": {
             "type": "array",
             "items": {
@@ -32923,6 +33015,30 @@
             "description": "Canonical resource/version pairs confirmed by the operator, including displaced versions.",
             "maxItems": 1000,
             "minItems": 1
+          }
+        }
+      },
+      "ErasureReceiptCatalogWindow": {
+        "type": "object",
+        "required": [
+          "window",
+          "catalog_generation",
+          "selection_fingerprint"
+        ],
+        "properties": {
+          "catalog_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "selection_fingerprint": {
+            "type": "string",
+            "maxLength": 43,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          "window": {
+            "$ref": "#/components/schemas/HistoryArchiveCatalogWindow"
           }
         }
       },
@@ -36380,6 +36496,7 @@
         "type": "object",
         "required": [
           "list_policies",
+          "list_warm_filesystems",
           "inspect",
           "preview_policy",
           "apply_policy",
@@ -36405,6 +36522,9 @@
             "$ref": "#/components/schemas/LifecycleAvailability"
           },
           "list_policies": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "list_warm_filesystems": {
             "$ref": "#/components/schemas/LifecycleAvailability"
           },
           "manage_holds": {
@@ -50483,6 +50603,52 @@
         "type": "string",
         "format": "uuid",
         "description": "Immutable identity of one historical version; closure preserves it."
+      },
+      "WarmFilesystemEntry": {
+        "type": "object",
+        "required": [
+          "destination",
+          "role"
+        ],
+        "properties": {
+          "destination": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "$ref": "#/components/schemas/WarmFilesystemRole"
+          }
+        }
+      },
+      "WarmFilesystemPage": {
+        "type": "object",
+        "required": [
+          "destinations"
+        ],
+        "properties": {
+          "destinations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WarmFilesystemEntry"
+            },
+            "maxItems": 100
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Exclusive destination UUID for the next page on this replica."
+          }
+        }
+      },
+      "WarmFilesystemRole": {
+        "type": "string",
+        "enum": [
+          "active",
+          "read_only"
+        ]
       }
     },
     "securitySchemes": {

@@ -1,10 +1,13 @@
 use std::collections::HashSet;
 
 use diesel::dsl::sql;
+use diesel::pg::Pg;
 use diesel::prelude::{
     BoolExpressionMethods, ExpressionMethods, PgJsonbExpressionMethods, QueryDsl,
 };
-use diesel::sql_types::{Bool, Uuid as SqlUuid};
+use diesel::query_builder::{AstPass, Query, QueryFragment, QueryId};
+use diesel::result::QueryResult;
+use diesel::sql_types::{BigInt, Bool, Uuid as SqlUuid};
 use diesel::{OptionalExtension, QueryableByName, SelectableHelper, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
@@ -72,6 +75,24 @@ pub async fn read_protected_erasure_membership(
         .await
 }
 
+// Count the limited match query as a subquery so the limit applies to input
+// rows. Only the scalar count crosses the database connection.
+#[derive(QueryId)]
+struct AuditCount<Q>(Q);
+
+impl<Q> Query for AuditCount<Q> {
+    type SqlType = BigInt;
+}
+
+impl<Q: QueryFragment<Pg>> QueryFragment<Pg> for AuditCount<Q> {
+    fn walk_ast<'bind>(&'bind self, mut out: AstPass<'_, 'bind, Pg>) -> QueryResult<()> {
+        out.push_sql("SELECT count(*) FROM (");
+        self.0.walk_ast(out.reborrow())?;
+        out.push_sql(") AS visible_audit_candidates");
+        Ok(())
+    }
+}
+
 /// List visibility-scoped audit events from one consistent PostgreSQL snapshot.
 pub async fn list_audit_events(
     runtime: &PostgresRuntime,
@@ -99,18 +120,17 @@ pub async fn list_audit_events(
                     None => None,
                 };
                 let total = if include_total {
-                    Some(
-                        build_audit_event_query(
-                            &accessible_collection_ids,
-                            query.include_collection_less(),
-                            query.filters(),
-                            query.options(),
-                            structured_predicate.clone(),
-                        )?
-                        .count()
-                        .get_result::<i64>(connection)
-                        .await?,
-                    )
+                    let matches = build_audit_event_query(
+                        &accessible_collection_ids,
+                        query.include_collection_less(),
+                        query.filters(),
+                        query.options(),
+                        structured_predicate.clone(),
+                    )?
+                    .select(crate::schema::events::id)
+                    .limit(StorageAuditEventListQuery::MAX_TOTAL_CANDIDATES + 1);
+                    let total = AuditCount(matches).get_result::<i64>(connection).await?;
+                    Some(StorageAuditEventListQuery::check_exact_total(total)?)
                 } else {
                     None
                 };

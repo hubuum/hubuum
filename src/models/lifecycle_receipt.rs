@@ -1,6 +1,6 @@
 use hubuum_storage_core::{
     ArchiveRewriteFingerprint, ArchiveSegmentRetirementBlocker, DeletionCopyState, DeletionIntent,
-    DeletionSubject, StorageRecordIdentity,
+    DeletionSubject, HistoryArchiveCatalogWindow, StorageRecordIdentity,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -80,12 +80,24 @@ pub(crate) struct ErasureReceiptMembership {
 
 #[derive(Serialize, ToSchema)]
 pub(crate) struct ErasureReceiptArchiveSelection {
+    /// Original window when the operator confirmed a catalog-window preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catalog_window: Option<ErasureReceiptCatalogWindow>,
     /// Canonical resource/version pairs confirmed by the operator, including displaced versions.
     #[schema(min_items = 1, max_items = 1000)]
     targets: Vec<StorageRecordIdentity>,
     /// Copy obligations with a specific outstanding retirement prerequisite.
     #[schema(max_items = 1000)]
     retirement_blockers: Vec<ErasureReceiptArchiveBlocker>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ErasureReceiptCatalogWindow {
+    window: HistoryArchiveCatalogWindow,
+    #[schema(minimum = 0)]
+    catalog_generation: i64,
+    #[schema(pattern = "^[A-Za-z0-9_-]{43}$", min_length = 43, max_length = 43)]
+    selection_fingerprint: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -111,6 +123,13 @@ impl ErasureReceiptArchiveSelection {
             })
             .collect();
         Some(Self {
+            catalog_window: decision
+                .window()
+                .map(|confirmed| ErasureReceiptCatalogWindow {
+                    window: confirmed.window(),
+                    catalog_generation: confirmed.catalog_generation().value(),
+                    selection_fingerprint: confirmed.fingerprint().to_owned(),
+                }),
             targets: decision.targets().to_vec(),
             retirement_blockers,
         })

@@ -3,7 +3,8 @@ mod survivors;
 use super::*;
 use crate::services::deletion_recovery::tests::{Fixture, erasure_receipt_http_context};
 use crate::services::deletion_recovery::{
-    ArchiveCopyReview, ArchiveWithdrawalOptions, status, withdraw_archive_catalogs,
+    ArchiveCopyReview, ArchiveErasureSelection, ArchiveWithdrawalOptions, status,
+    withdraw_archive_catalogs,
 };
 
 #[actix_web::test]
@@ -89,11 +90,15 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
         let review: ArchiveRewriteFingerprint =
             serde_json::from_value(value["archive_rewrite_fingerprint"].clone()).unwrap();
         let intent = uuid::Uuid::new_v4();
-        let apply = async |retire_copy| {
+        let original_selection = || ArchiveErasureSelection::Window {
+            window,
+            expected: expected.clone(),
+        };
+        let apply = async |retire_copy, selection| {
             let options = ArchiveWithdrawalOptions {
                 intent,
                 retire_copy,
-                targets: HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
+                selection,
                 review: review.clone(),
                 max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
                 filesystems: HistoryArchiveFilesystems {
@@ -109,7 +114,7 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
             let fault = PostgresFaultController::failing(
                 PostgresFaultPoint::ArchiveWithdrawalBeforeReceipt,
             );
-            assert!(fault.run(apply(None)).await.is_err());
+            assert!(fault.run(apply(None, original_selection())).await.is_err());
             let prepared = operator.read_deletion_control().await.unwrap();
             assert_eq!(prepared.archive_erasure(intent).unwrap().copies().len(), 1);
             assert!(prepared.intents()[&intent].catalog_withdrawal().is_none());
@@ -121,9 +126,16 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
             assert_eq!(rolled_back.catalog_generation(), initial_generation);
             assert_eq!(rolled_back.current_location(), Some(&original));
         }
-        let first = serde_json::to_value(apply(None).await.unwrap()).unwrap();
+        let first = serde_json::to_value(apply(None, original_selection()).await.unwrap()).unwrap();
         assert_eq!(first["withdrawn_descriptors_this_attempt"], 1);
         assert_eq!(first["blocked_archive_segments"], 1);
+        let substituted = ArchiveErasureSelection::Exact(
+            HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
+        );
+        assert!(matches!(
+            apply(None, substituted).await,
+            Err(crate::errors::ApiError::Conflict(message)) if message.contains("original catalog window")
+        ));
         let source = &first["archive_segments"][0];
         assert_eq!(source["block_reason"], "survivor_handoff_required");
         assert_eq!(source["selected_frames"], 1);
@@ -132,7 +144,7 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
         let copy = uuid::Uuid::parse_str(source["copy"].as_str().unwrap()).unwrap();
         assert!(!copy.is_nil());
         assert!(matches!(
-            apply(Some(copy)).await,
+            apply(Some(copy), original_selection()).await,
             Err(crate::errors::ApiError::Conflict(message)) if message.contains("survivor handoff")
         ));
         let fence = operator.read_application_control().await.unwrap().fence();
@@ -150,7 +162,7 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
                 &repository.key,
                 Some(ArchiveCopyReview::CatalogWindow {
                     window,
-                    expected: Some(expected)
+                    expected: Some(expected.clone())
                 })
             )
             .await,
@@ -178,7 +190,8 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
             .await
             .unwrap();
         assert_eq!(survivor.current_location(), Some(&original));
-        let recovered = serde_json::to_value(apply(None).await.unwrap()).unwrap();
+        let recovered =
+            serde_json::to_value(apply(None, original_selection()).await.unwrap()).unwrap();
         assert_eq!(recovered["withdrawn_descriptors_this_attempt"], 0);
         assert_eq!(recovered["pending_archive_segments"], 0);
         assert_eq!(recovered["blocked_archive_segments"], 1);
@@ -238,6 +251,9 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
         expected["receipt_uuid"] = intent.to_string().into();
         expected["generation"] = recorded["generation"].as_i64().unwrap().to_string().into();
         expected["archive_rewrite_fingerprint"] = value["archive_rewrite_fingerprint"].clone();
+        for field in ["window", "catalog_generation", "selection_fingerprint"] {
+            expected["archive_selection"]["catalog_window"][field] = public_preview[field].clone();
+        }
         expected["archive_selection"]["targets"][0] = serde_json::to_value(selected).unwrap();
         expected["archive_selection"]["retirement_blockers"][0]["copy"] = copy.to_string().into();
         assert_eq!(receipt, expected);
@@ -310,7 +326,9 @@ async fn assert_whole_source_retirement(
         let options = ArchiveWithdrawalOptions {
             intent,
             retire_copy,
-            targets: HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
+            selection: ArchiveErasureSelection::Exact(
+                HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
+            ),
             review: review.clone(),
             max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
             filesystems: HistoryArchiveFilesystems {

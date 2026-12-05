@@ -534,11 +534,25 @@ empty window has no rewrite fingerprint. Narrow a window containing more
 than 1,000 versions. A concurrent catalog change during inventory review
 requires a fresh preview.
 
-To act on a preview, pass each returned pair as an `--archive-copy-target`
-and confirm the returned `archive_rewrite_fingerprint` using the withdrawal
-command below. Apply uses the exact reviewed membership. Versions present
-only in displaced copies, primary history or backups fall outside this
-catalog selector. Review known displaced versions by exact identity.
+To withdraw the reviewed window, pass the same `--archive-catalog-window`,
+its `--expect-archive-catalog-window` selection fingerprint, and the
+`--expect-archive-rewrite` fingerprint from offline status. The withdrawal
+command also requires its filesystem verification budget and independent
+checkpoint settings. A change to the catalog, membership, or deletion
+authority before admission requires a fresh review. Once admitted, the same
+command resumes the original intent, including after the descriptors have
+been withdrawn. Retrying that intent requires the same window and both
+fingerprints. The receipt includes the original window, catalog generation
+and selection fingerprint. Exact-target commands remain available for
+reviewed resource/version pairs.
+
+Upgrade API, administrator, worker and recovery binaries before recording
+window-based decisions. Older recovery binaries reject a checkpoint that
+contains the new selector evidence. Existing exact-identity decisions can
+be retried with their original exact targets.
+
+Versions present only in displaced copies, primary history or backups fall
+outside this catalog selector. Review known displaced versions by exact identity.
 
 To review the recorded archive copies of one version, add
 `--archive-copy-target RESOURCE_UUID/VERSION_UUID` to the same command. This

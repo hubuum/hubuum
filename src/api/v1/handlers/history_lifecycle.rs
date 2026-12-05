@@ -1,4 +1,6 @@
-use actix_web::{Responder, error::JsonPayloadError, get, http::StatusCode, post, put, web};
+use actix_web::{
+    HttpRequest, Responder, error::JsonPayloadError, get, http::StatusCode, post, put, web,
+};
 use hubuum_storage_core::{
     HistoryExpiryTaskAdmission, HistoryPolicyPreview, HistoryPolicyRecord, HistoryPolicyReference,
     HistoryPolicyRevision, HistoryRetentionHold, HistorySizeAccounting, StorageRecordIdentity,
@@ -15,11 +17,33 @@ use crate::models::history_lifecycle::{
     HistoryPolicyPage, HistoryPolicyPreviewRequest, HistoryRetentionHoldReleaseRequest,
     HistoryRetentionHoldRequest,
 };
+use crate::models::lifecycle_capabilities::{WarmFilesystemListRequest, WarmFilesystemPage};
 use crate::permissions::AppContext;
 use crate::services::deletion_recovery::history_policy;
 use hubuum_storage_core::{
     HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview, HistoryArchiveExecutionPermit,
 };
+
+#[utoipa::path(get, path = "/api/v1/admin/history-lifecycle/warm-filesystems", tag = "admin", security(("bearer_auth" = [])),
+    params(("after" = Option<String>, Query, format = "uuid", description = "Exclusive destination UUID on this replica."),
+           ("limit" = Option<u16>, Query, minimum = 1, maximum = 100, description = "Maximum destinations per page. Defaults to 100.")),
+    responses((status = 200, description = "Registered warm filesystem UUIDs and effective read or publication roles on this replica.", body = WarmFilesystemPage),
+              (status = 400, description = "Invalid cursor or limit", body = ApiErrorResponse),
+              (status = 401, description = "Authentication required", body = ApiErrorResponse),
+              (status = 403, description = "Unscoped human administrator required", body = ApiErrorResponse)))]
+#[get("/warm-filesystems")]
+pub async fn warm_filesystems(
+    context: AppContext,
+    _admin: AdminAccess,
+    request: HttpRequest,
+) -> Result<impl Responder, ApiError> {
+    let query = web::Query::<WarmFilesystemListRequest>::from_query(request.query_string())
+        .map_err(|_| ApiError::BadRequest("Invalid warm filesystem cursor or page size".into()))?;
+    Ok(ApiResponse::new_no_store(
+        query.page(context.history_archive_readers())?,
+        StatusCode::OK,
+    ))
+}
 
 #[utoipa::path(get, path = "/api/v1/admin/history-lifecycle/policies", tag = "admin", security(("bearer_auth" = [])),
     params(("after_revision" = Option<HistoryPolicyRevision>, Query, description = "Exclusive revision cursor. Defaults to 0."),
@@ -247,6 +271,7 @@ pub fn config(config: &mut web::ServiceConfig) {
             }),
     );
     config
+        .service(warm_filesystems)
         .service(policies)
         .service(inspect)
         .service(accounting)

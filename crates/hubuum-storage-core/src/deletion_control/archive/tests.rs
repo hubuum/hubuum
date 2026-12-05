@@ -179,6 +179,53 @@ fn decide(
 }
 
 #[rstest]
+#[case::original("original", true)]
+#[case::another_window_with_same_members("window", false)]
+#[case::another_application("fence", false)]
+#[case::another_catalog_generation("generation", false)]
+#[case::different_fingerprint("fingerprint", false)]
+fn recovered_window_decision_authenticates_its_original_selector(
+    #[case] field: &str,
+    #[case] valid: bool,
+) {
+    use crate::HistoryArchiveCatalogWindow;
+    let resource = ResourceIdentity::generate();
+    let location = source();
+    let descriptor = member(resource, location.clone(), vec![]);
+    let targets = HistoryArchiveRewriteTargets::try_new([descriptor.identity()]).unwrap();
+    let window =
+        HistoryArchiveCatalogWindow::new(resource, descriptor.valid_from(), descriptor.valid_to())
+            .unwrap();
+    let empty = HistoryArchiveCatalog::empty(resource);
+    let catalog = empty.publish(empty.generation(), vec![descriptor]).unwrap();
+    let fence = ApplicationFence::new(Uuid::from_u128(1), 0).unwrap();
+    let snapshot = review(&catalog, &targets);
+    let inspected = ArchiveErasureInspection::new(
+        snapshot.fingerprint(),
+        BTreeMap::from([(location, NonZeroUsize::MIN)]),
+    )
+    .unwrap()
+    .with_window(&window.review(&catalog, fence).unwrap());
+    let decision =
+        ArchiveErasureDecision::from_inventory(&targets, fence, inspected, snapshot).unwrap();
+    let mut saved = serde_json::to_value(decision).unwrap();
+    match field {
+        "original" => (),
+        "window" => saved["window"]["window"]["from"] = json!("2020-01-01T00:00:00Z"),
+        "fence" => saved["window"]["fence"]["incarnation"] = json!(Uuid::new_v4()),
+        "generation" => saved["window"]["generation"] = json!(99),
+        "fingerprint" => {
+            saved["window"]["fingerprint"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+        }
+        _ => unreachable!(),
+    }
+    assert_eq!(
+        serde_json::from_value::<ArchiveErasureDecision>(saved).is_ok(),
+        valid
+    );
+}
+
+#[rstest]
 #[case::missing(false, false)]
 #[case::substituted(false, true)]
 #[case::extra(true, true)]
