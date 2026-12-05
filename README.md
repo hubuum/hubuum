@@ -105,6 +105,8 @@ the workspace package classifications and promotion policy.
 - OpenAPI JSON is served at `/api-doc/openapi.json`.
 - Swagger UI is served at `/swagger-ui/` when built with the `swagger-ui` feature.
 
+Choose a login method and configure the server using the [authentication setup guide](docs/authentication/index.md).
+
 ### Authentication in OpenAPI/Swagger
 
 Most endpoints require bearer authentication.

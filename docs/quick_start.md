@@ -259,7 +259,10 @@ Paginated responses include `X-Page-Limit` with the effective page size.
 | -------- | ------- | ----------- |
 | `HUBUUM_ADMIN_GROUPNAME` | `admin` | Name of the admin group |
 | `HUBUUM_ADMIN_IDENTITY_SCOPE` | `local` | Identity scope containing the admin group |
-| `HUBUUM_AUTH_CONFIG_PATH` | *(empty)* | Optional TOML file for external auth providers such as LDAP |
+| `HUBUUM_AUTH_CONFIG_PATH` | *(empty)* | Optional TOML file containing deployment-owned LDAP definitions |
+| `HUBUUM_AUTH_BROWSER` | `{}` | JSON object with the public origin and registered BFF return targets for hosted login |
+| `HUBUUM_AUTH_RUNTIME_ALLOW_PRIVATE_TARGETS` | `false` | Allow private network targets for runtime provider connections |
+| `HUBUUM_AUTH_RUNTIME_LOCKED_PROVIDERS` | *(empty)* | Comma-separated provider scope names protected from runtime changes |
 | `HUBUUM_TOKEN_LIFETIME_HOURS` | `24` | Token lifetime in hours |
 | `HUBUUM_MAX_TOKEN_LIFETIME_HOURS` | `8760` | Maximum lifetime in hours for an explicitly requested token expiry |
 | `HUBUUM_TOKEN_RETENTION_PURGE_ENABLED` | `true` | Delete terminal token rows after the retention period |
@@ -288,8 +291,8 @@ Paginated responses include `X-Page-Limit` with the effective page size.
 | `HUBUUM_SECRET_FILE_ROOT` | *(empty)* | Mounted secret directory required by file mode; overridden by `--secret-file-root` on either binary |
 
 See [Secret Sources](secret_sources.md) for the mounted-file layout and
-rotation contracts, and [External Authentication](external_auth.md) for LDAP
-scopes.
+rotation contracts, and [Authentication setup](authentication/index.md) for login
+methods, provider configuration and deployment examples.
 
 **Token lifetime note**: Newly issued tokens always receive an explicit
 `expires_at`. If a mint request omits it, the server applies
@@ -418,7 +421,7 @@ not provision its database or apply migrations.
 
 - [Development Setup](development.md) - Git hooks, testing, and development workflow
 - [Authentication & Authorization Model](auth_model.md) - Principals, service accounts, tokens, and scopes
-- [External Authentication](external_auth.md) - Local and LDAP-backed identity scopes
+- [Authentication setup](authentication/index.md) - Choose a login method, configuration owner and deployment setup
 - [Permissions](permissions.md) - Access control and authorization system
 - [Collection Hierarchy](collection_hierarchy.md) - Recursive collections, inherited permissions, and move rules
 - [Querying](querying.md) - API query syntax and filtering

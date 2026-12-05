@@ -156,13 +156,14 @@ password authentication is always enabled and cannot be replaced, disabled, or
 included in that selection. An empty external selection therefore means local
 login only.
 
-Each provider entry has a stable `name` matching its LDAP identity scope,
-`kind: "ldap"`, an explicit `enabled` flag, and one of two definition sources:
+Each provider entry has a scope `name`, a `kind` (`ldap`, `oidc` or `oauth`),
+an explicit `enabled` flag and a definition source. See [Authentication setup](authentication/index.md)
+for the supported combinations.
 
-- `source: "deployment"` references the definition in `HUBUUM_AUTH_CONFIG_PATH`.
+- `source: "deployment"` references an LDAP definition in `HUBUUM_AUTH_CONFIG_PATH`.
   The API can change activation but rejects a `configuration` field. Connection
   settings and secret references stay deployment-owned.
-- `source: "runtime"` supplies `configuration`. Taking over an existing
+- `source: "runtime"` supplies LDAP, OIDC or OAuth `configuration`. Taking over an existing LDAP
   deployment definition requires `adopt_deployment: true` on the first write.
   Subsequent edits use the stored definition, including after restart. To return
   that provider to deployment ownership, explicitly replace its entry with a
@@ -237,8 +238,9 @@ curl --fail-with-body --request PATCH \
 The merged values are validated together. Lowering the maximum below the current
 default requires changing both in the same request. `PATCH` rejects `null`.
 
-To give a group back to deployment configuration, delete its runtime value. The
-release is recorded as a new revision:
+To release an operational group such as pagination, delete its runtime value.
+Authentication and authorization use a verified, approved `release_ownership`
+[security candidate](security_candidates.md) instead. A pagination release records a new revision:
 
 ```sh
 curl --fail-with-body --request DELETE \

@@ -569,7 +569,10 @@ HUBUUM_TOKEN_HASH_KEY=""
 # --recreate, and never replace the material behind an existing reference.
 runtime_key_ref="$(read_env_value HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF || true)"
 runtime_key_lines=""
+auth_env_lines=""
 if [[ -f "$ENV_FILE" ]]; then
+  # Keep operator-supplied single-line Compose assignments, including JSON quoting.
+  auth_env_lines="$(grep -E '^(HUBUUM_AUTH_BROWSER|HUBUUM_AUTH_RUNTIME_ALLOW_PRIVATE_TARGETS|HUBUUM_AUTH_RUNTIME_LOCKED_PROVIDERS|AUTH_BROWSER_ORIGIN|AUTH_BFF_RETURN_TARGET_ID)=' "$ENV_FILE" || true)"
   runtime_key_lines="$(grep -E '^HUBUUM_RUNTIME_SETTINGS_KEY_[A-Z0-9_]+=' "$ENV_FILE" || true)"
 fi
 if [[ -n "$runtime_key_ref" ]]; then
@@ -721,6 +724,9 @@ write_deployment_env() {
   printf 'HUBUUM_AUTH_CONFIG_HOST_PATH=%s\n' "$(quote_env "$AUTH_CONFIG_HOST_PATH")"
   printf 'HUBUUM_AUTH_CONFIG_PATH=%s\n' "$AUTH_CONFIG_CONTAINER_PATH"
   printf '\n'
+  if [[ -n "$auth_env_lines" ]]; then
+    printf '%s\n' "$auth_env_lines"
+  fi
   printf 'BACKEND_BASE_URL=http://caddy:8081\n'
   printf 'VALKEY_URL=redis://valkey:6379/0\n'
   printf 'SESSION_TTL_SECONDS=28800\n'
@@ -1169,6 +1175,9 @@ cat >> "$INSTALL_DIR/compose.yml" <<'EOF'
       HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS: ${HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS}
       HUBUUM_LOGIN_RATE_LIMIT_BACKEND: ${HUBUUM_LOGIN_RATE_LIMIT_BACKEND}
       HUBUUM_LOGIN_RATE_LIMIT_VALKEY_URL: ${HUBUUM_LOGIN_RATE_LIMIT_VALKEY_URL}
+      HUBUUM_AUTH_BROWSER:
+      HUBUUM_AUTH_RUNTIME_ALLOW_PRIVATE_TARGETS:
+      HUBUUM_AUTH_RUNTIME_LOCKED_PROVIDERS:
       HUBUUM_AUTH_CONFIG_PATH: ${HUBUUM_AUTH_CONFIG_PATH}
       HUBUUM_METRICS_ENABLED: ${HUBUUM_METRICS_ENABLED:-true}
     volumes:
@@ -1246,6 +1255,8 @@ EOF
       PORT: 3000
       HOSTNAME: 0.0.0.0
       BACKEND_BASE_URL: ${BACKEND_BASE_URL}
+      AUTH_BROWSER_ORIGIN:
+      AUTH_BFF_RETURN_TARGET_ID:
       VALKEY_URL: ${VALKEY_URL}
       SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS}
       SESSION_PREFIX: ${SESSION_PREFIX}
