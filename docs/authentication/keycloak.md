@@ -272,10 +272,11 @@ assurance from unspecified `acr` or `amr` values.
 
 ## Upgrade and recovery
 
-This increment is an offline upgrade. Stop all API and worker replicas, back up
-the database, apply migrations through
-`2026-11-27-000001_token_revocation_order` and role grants,
-then start matching binaries everywhere and begin new interactions. Upgrade
+Stop all API and worker replicas and take a verified backup of the database and
+private configuration. Apply all migrations bundled with the new server,
+including `2026-12-03-000001_ldap_refresh_claims`, even on Keycloak-only
+deployments. Reconcile database role grants, start matching binaries on every
+replica and begin new interactions. Upgrade
 external storage adapters and all ten SDK dependencies to `0.11.0`. Regenerate
 OpenAPI clients for the new browser routes and OIDC option. Older binaries and
 recovery tools cannot enforce this credential lifecycle; restore the pre-upgrade

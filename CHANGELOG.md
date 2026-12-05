@@ -358,8 +358,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   key and display name limits.
 - **Breaking for mixed-version preview deployments and external storage
   adapters.** Stop API and worker replicas, back up the database, apply
-  all pending migrations through `2026-11-27-000001_token_revocation_order`,
-  and restart matching binaries. Keep OAuth bearers recoverable during profile reads and return
+  all migrations bundled with the new server, reconcile role grants, and
+  restart matching binaries. Keep OAuth bearers recoverable during profile reads and return
   `AuthenticationRequired` when a session or claim fence rejects renewal.
   **Breaking for external storage adapters on the unreleased 0.11 SDK.** Handle
   the new `StorageUpstreamFailure::Interrupted` variant by releasing the fenced
