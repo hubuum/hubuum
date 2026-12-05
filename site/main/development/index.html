@@ -5470,7 +5470,7 @@ Embedded Rust inputs and unknown
 paths still select Rust validation.</p>
 <h2 id="benchmarks">Benchmarks<a class="headerlink" href="#benchmarks" title="Permanent link">&para;</a></h2>
 <p>Benchmarking runs in a separate GitHub workflow, <code>.github/workflows/benchmarks.yml</code>, via
-<code>terjekv/rust-pr-bench</code> v1.3.0, pinned to its release commit.</p>
+<code>terjekv/rust-pr-bench</code> v1.5.0, pinned to its release commit.</p>
 <p>PR comparisons cache Cargo downloads, compiled outputs, exact-version benchmark
 runners, and verified benchmark executables under separate
 <code>hubuum-benchmarks-standard</code> and <code>hubuum-benchmarks-postgres</code> namespaces.
@@ -5497,9 +5497,9 @@ production release profile; their compiled outputs are not interchangeable.</p>
 inputs or custom compile-time environment variables, version them with matching
 <code>binary_cache_key</code> values in both jobs. Declare extra runtime assets through
 <code>binary_cache_paths</code>; Cargo build-script outputs are bundled automatically.
-Review the build/cache tables and <code>performance.jsonl</code> artifacts for hit/miss,
-transfer, compilation, and executable-reuse evidence. See the upstream
-<a href="https://github.com/terjekv/rust-pr-bench/blob/v1.3.0/docs/caching.md">cache setup and diagnostics</a>.</p>
+Open <strong>Complete evidence</strong> in the PR comment for cache hits and misses, transfer
+and compilation times, and executable reuse. See the upstream
+<a href="https://github.com/terjekv/rust-pr-bench/blob/v1.5.0/docs/caching.md">cache setup and diagnostics</a>.</p>
 <h3 id="local-execution">Local execution<a class="headerlink" href="#local-execution" title="Permanent link">&para;</a></h3>
 <p>The benchmark targets are split one benchmark binary per file so CI can fan them out independently:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>cargo<span class="w"> </span>bench<span class="w"> </span>-p<span class="w"> </span>hubuum-query<span class="w"> </span>--bench<span class="w"> </span>parse_query_parameter_callgrind
