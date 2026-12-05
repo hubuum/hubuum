@@ -151,28 +151,23 @@ impl HistoryStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageCollectionHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
         let state = self.state.read().await?;
-        let mut entries = state
+        let entries = state
             .history
             .iter()
+            .rev()
             .filter(|entry| state.history_entry_visible(entry))
             .filter(|entry| {
                 entry.value.entity_id() == entity_id.id()
                     && matches!(entry.value, MemoryHistoryValue::Collection(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
-            })
-            .collect::<Vec<_>>();
-        entries.reverse();
-        let rows = entries
-            .into_iter()
-            .map(|entry| match &entry.value {
-                MemoryHistoryValue::Collection(record) => {
-                    StorageCollectionHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                        .map_err(invalid_contract_value)
-                }
-                _ => unreachable!("collection history filter guarantees the variant"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        page(rows, &options)
+            });
+        project_page(entries, &options, |entry| match &entry.value {
+            MemoryHistoryValue::Collection(record) => {
+                StorageCollectionHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                    .map_err(invalid_contract_value)
+            }
+            _ => unreachable!("collection history filter guarantees the variant"),
+        })
     }
 
     async fn get_collection_history_as_of(
@@ -228,28 +223,23 @@ impl HistoryStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageClassHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
         let state = self.state.read().await?;
-        let mut entries = state
+        let entries = state
             .history
             .iter()
+            .rev()
             .filter(|entry| state.history_entry_visible(entry))
             .filter(|entry| {
                 entry.value.entity_id() == entity_id.id()
                     && matches!(entry.value, MemoryHistoryValue::Class(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
-            })
-            .collect::<Vec<_>>();
-        entries.reverse();
-        let rows = entries
-            .into_iter()
-            .map(|entry| match &entry.value {
-                MemoryHistoryValue::Class(record) => {
-                    StorageClassHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                        .map_err(invalid_contract_value)
-                }
-                _ => unreachable!("class history filter guarantees the variant"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        page(rows, &options)
+            });
+        project_page(entries, &options, |entry| match &entry.value {
+            MemoryHistoryValue::Class(record) => {
+                StorageClassHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                    .map_err(invalid_contract_value)
+            }
+            _ => unreachable!("class history filter guarantees the variant"),
+        })
     }
 
     async fn get_class_history_as_of(
@@ -305,9 +295,10 @@ impl HistoryStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageObjectHistoryRecord>, StorageError> {
         let (object_id, class_id, options, scope) = query.into_parts();
         let state = self.state.read().await?;
-        let mut entries = state
+        let entries = state
             .history
             .iter()
+            .rev()
             .filter(|entry| state.history_entry_visible(entry))
             .filter(|entry| match &entry.value {
                 MemoryHistoryValue::Object(record) => {
@@ -316,20 +307,14 @@ impl HistoryStorage for MemoryStorage {
                         && history_scope_allows(&scope, record.collection_id())
                 }
                 _ => false,
-            })
-            .collect::<Vec<_>>();
-        entries.reverse();
-        let rows = entries
-            .into_iter()
-            .map(|entry| match &entry.value {
-                MemoryHistoryValue::Object(record) => {
-                    StorageObjectHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                        .map_err(invalid_contract_value)
-                }
-                _ => unreachable!("object history filter guarantees the variant"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        page(rows, &options)
+            });
+        project_page(entries, &options, |entry| match &entry.value {
+            MemoryHistoryValue::Object(record) => {
+                StorageObjectHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                    .map_err(invalid_contract_value)
+            }
+            _ => unreachable!("object history filter guarantees the variant"),
+        })
     }
 
     async fn list_object_history_by_name(
@@ -609,28 +594,23 @@ impl HistoryStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageExportTemplateHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
         let state = self.state.read().await?;
-        let mut entries = state
+        let entries = state
             .history
             .iter()
+            .rev()
             .filter(|entry| state.history_entry_visible(entry))
             .filter(|entry| {
                 entry.value.entity_id() == entity_id.id()
                     && matches!(entry.value, MemoryHistoryValue::ExportTemplate(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
-            })
-            .collect::<Vec<_>>();
-        entries.reverse();
-        let rows = entries
-            .into_iter()
-            .map(|entry| match &entry.value {
-                MemoryHistoryValue::ExportTemplate(record) => {
-                    StorageExportTemplateHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                        .map_err(invalid_contract_value)
-                }
-                _ => unreachable!("export-template history filter guarantees the variant"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        page(rows, &options)
+            });
+        project_page(entries, &options, |entry| match &entry.value {
+            MemoryHistoryValue::ExportTemplate(record) => {
+                StorageExportTemplateHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                    .map_err(invalid_contract_value)
+            }
+            _ => unreachable!("export-template history filter guarantees the variant"),
+        })
     }
 
     async fn get_export_template_history_as_of(
@@ -686,28 +666,23 @@ impl HistoryStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageRemoteTargetHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
         let state = self.state.read().await?;
-        let mut entries = state
+        let entries = state
             .history
             .iter()
+            .rev()
             .filter(|entry| state.history_entry_visible(entry))
             .filter(|entry| {
                 entry.value.entity_id() == entity_id.id()
                     && matches!(entry.value, MemoryHistoryValue::RemoteTarget(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
-            })
-            .collect::<Vec<_>>();
-        entries.reverse();
-        let rows = entries
-            .into_iter()
-            .map(|entry| match &entry.value {
-                MemoryHistoryValue::RemoteTarget(record) => {
-                    StorageRemoteTargetHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                        .map_err(invalid_contract_value)
-                }
-                _ => unreachable!("remote-target history filter guarantees the variant"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        page(rows, &options)
+            });
+        project_page(entries, &options, |entry| match &entry.value {
+            MemoryHistoryValue::RemoteTarget(record) => {
+                StorageRemoteTargetHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                    .map_err(invalid_contract_value)
+            }
+            _ => unreachable!("remote-target history filter guarantees the variant"),
+        })
     }
 
     async fn get_remote_target_history_as_of(

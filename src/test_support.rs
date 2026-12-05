@@ -4,11 +4,11 @@
 //! `integration-test-support` feature. Production builds do not include these
 //! process-global reset and capture facilities.
 
+use crate::logger::test_support::ensure_test_tracing_baseline;
 use hubuum_auth_core::AuthenticatedExternalUser;
 use hubuum_domain::EventSinkId;
 #[cfg(test)]
 use reqwest::Url;
-use std::sync::OnceLock;
 use tracing::Dispatch;
 use tracing_subscriber::layer::SubscriberExt;
 
@@ -100,14 +100,6 @@ pub async fn start_history_expiry_qualification_api(
         crate::tls::PreparedListener::Plain,
     )
     .await
-}
-
-static TEST_TRACING_BASELINE: OnceLock<()> = OnceLock::new();
-
-fn ensure_test_tracing_baseline() {
-    TEST_TRACING_BASELINE.get_or_init(|| {
-        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
-    });
 }
 
 pub fn tracing_middleware_with_log_capture()

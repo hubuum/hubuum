@@ -30,20 +30,25 @@ impl AuditEventStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageAuditEvent>, StorageError> {
         let state = self.state.read().await?;
         let filters = query.filters();
+        let can_read_collection =
+            |id: &CollectionId| query.accessible_collection_ids().binary_search(id).is_ok();
+        let directly_visible = |event: &EventEnvelope| {
+            event
+                .collection_id()
+                .map_or(query.include_collection_less(), |id| {
+                    can_read_collection(&id)
+                })
+        };
         let mut events = state
             .events
             .iter()
             .filter(|recorded| {
                 let (event, _, _) = recorded.as_parts();
-                let visible = event
-                    .collection_id()
-                    .map_or(query.include_collection_less(), |id| {
-                        query.accessible_collection_ids().contains(&id)
-                    })
+                let visible = directly_visible(event)
                     || event
                         .related_collection_ids()
                         .iter()
-                        .any(|id| query.accessible_collection_ids().contains(id));
+                        .any(can_read_collection);
                 visible
                     && filters
                         .involving_value()
@@ -81,39 +86,21 @@ impl AuditEventStorage for MemoryStorage {
                         .occurred_before_value()
                         .is_none_or(|value| event.occurred_at() < value)
             })
-            .map(|recorded| {
-                let evidence = recorded
-                    .logical_identity()
-                    .expect("stored event identity")
-                    .clone();
-                let (event, before_revision, after_revision) = recorded.clone().into_parts();
-                let directly_visible = event
-                    .collection_id()
-                    .map_or(query.include_collection_less(), |id| {
-                        query.accessible_collection_ids().contains(&id)
-                    });
-                let event = if directly_visible {
-                    event
-                } else {
-                    event.without_payloads()
-                };
-                StorageAuditEvent::new(event, before_revision, after_revision)
-                    .with_logical_identity(evidence)
-            })
             .collect::<Vec<_>>();
-        events.sort_by_key(|recorded| {
-            let (event, _, _) = recorded.clone().into_parts();
-            std::cmp::Reverse(event.id().get())
-        });
-        let total = query
-            .options()
-            .include_total()
-            .then(|| i64::try_from(events.len()).unwrap_or(i64::MAX));
-        if let Some(limit) = query.options().limit() {
-            events.truncate(limit);
-        }
-        StoragePage::try_new(events, total)
-            .map_err(|error| StorageError::backend_failure(error.to_string()))
+        events.sort_unstable_by_key(|recorded| std::cmp::Reverse(recorded.as_parts().0.id().get()));
+        project_page(events.into_iter(), query.options(), |recorded| {
+            let (event, before_revision, after_revision) = recorded.as_parts();
+            if directly_visible(event) {
+                return Ok(recorded.clone());
+            }
+            let evidence = recorded.logical_identity().expect("stored event identity");
+            Ok(StorageAuditEvent::new(
+                event.clone().without_payloads(),
+                before_revision,
+                after_revision,
+            )
+            .with_logical_identity(evidence.clone()))
+        })
     }
 }
 

@@ -170,7 +170,7 @@ impl ApiError {
                 "Expensive request admission is temporarily unavailable; retry after capacity or control state recovers"
             }
             ApiError::ApiRequestAdmission(ApiRequestRejection::Candidates) => {
-                "An import accepts up to 10,000 preparation candidates. Reduce the graph or its nested entries."
+                "This operation accepts up to 10,000 source candidates. Reduce the import graph or the aggregate source scope."
             }
             ApiError::ApiRequestAdmission(_) => {
                 "The request exceeds its execution or size allowance; reduce the request before retrying"

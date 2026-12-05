@@ -1,7 +1,6 @@
 # Expensive request admission
 
-The server reserves shared capacity for expensive requests and limits the number
-of candidates in each import submission. The [measured request inventory](performance/api_admission.md)
+The server reserves shared capacity for expensive requests and bounds the source population for object aggregates and import submissions. The [measured request inventory](performance/api_admission.md)
 identifies the paths covered by [#521](https://github.com/hubuum/hubuum/issues/521).
 Full [H5 resource qualification](performance/lifecycle_budgets.md) remains open.
 
@@ -25,7 +24,9 @@ authority. Each continuation reserves its own capacity.
 The authoritative PostgreSQL control policy initially permits 16 concurrent
 expensive requests deployment-wide and two per captured principal UUID. Each
 request receives 15,000 milliseconds, a 16 MiB ingress ceiling and a 16 MiB
-response-publication ceiling. These are provisional finite safety settings, not
+response-publication ceiling. The publication limit for each admitted operation
+is the smaller of the configured allowance and 16 MiB. JSON responses stop
+serialization at the first write that exceeds this limit. These are provisional finite safety settings, not
 measured production sizing recommendations. The duration accepts 1–60,000 ms;
 count/byte limits are positive signed-64-bit values.
 
@@ -58,6 +59,23 @@ Cancellation uses the existing isolated operational pool. Settlement uses a
 primary-pool control transaction so waiting for an owner cannot occupy the
 connection needed to cancel that owner's productive work.
 
+## Aggregate source candidates
+
+An object aggregate accepts up to 10,000 objects in the requested class and
+token resource scope. Both the class ID and class name routes apply the limit.
+The server checks target authorization first. It counts the scoped population
+before evaluating item filters, grouping, exact totals, or delegated object
+decisions. A restrictive name filter or a small page can still require reading
+every source. A request over the ceiling returns HTTP 413 with
+`api_capacity_candidates`. A query at the ceiling can return a complete empty
+page when its filter matches nothing.
+
+PostgreSQL probes for one extra object ID in the same repeatable-read
+transaction used for grouping and pagination. The probe selects no object
+documents. The memory adapter checks the same population before cloning
+matching objects. Source byte costs and repeated reads still need separate
+qualification.
+
 ## Import preparation
 
 One import may contain up to 10,000 candidates. Count each row in every graph
@@ -74,6 +92,12 @@ operation. An over-limit request returns HTTP 413 with
 `api_capacity_candidates`. A rejected retry cannot establish whether an earlier
 attempt committed. Use the existing task ID or task discovery to inspect it,
 including for imports accepted before this limit was introduced.
+
+A recognized protected import retry compares its original and keyed fingerprints
+before validation or encryption. A fresh credential-bearing import seals its
+approved request for the worker. Direct exports reuse the digest of the original
+submission when persisting a fresh task. Template exports bind the legacy
+digest to the resolved template ID and request.
 
 When dividing an import, keep references within each request or use stable
 keys for already committed dependencies. Each new import has its own
@@ -172,13 +196,20 @@ failure without principal, owner, path or resource IDs in metric labels.
 
 The ingress wrapper counts HTTP payload chunks before forwarding them to JSON
 extraction. The JSON extractor also retains its existing decompression limits.
-The response wrapper rejects over-limit publication. Neither check implies that
-all producer allocations happened after a byte check. Time occupancy charges are
-configured execution allowances; they are not measurements of scanned bytes.
+The shared JSON responder serializes admitted output through the byte limit and
+discards an oversized result before publishing headers or any partial document.
+The response wrapper also checks other body producers. A fixed admission-error
+envelope keeps its original reason even when the configured result allowance
+is smaller than the error message. Storage queries may
+already have allocated their input rows before serialization. The memory adapter
+constructs ordinary history rows and audit envelopes only for the returned page.
+An exact history total counts remaining matching records without copying their
+payloads. Time occupancy is charged against the configured execution allowance.
+Scanned-byte qualification is still open.
 
 | Path | Current estimate/charging | Allocation before checks | Required remaining evidence/enforcement |
 | --- | --- | --- | --- |
-| Aggregates | Shared occupancy/time; existing 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | Bound/charge request-wide actual candidates and source bytes; reject unknown-cost shapes; qualify local and delegated paths against H5 |
+| Aggregates | Shared occupancy/time; up to 10,000 scoped source objects before item filters; 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | Charge source bytes and repeated reads; reject unknown-cost shapes; qualify local and delegated paths against H5 |
 | History lists, population and navigation | Shared occupancy/time; returned page count | Diesel can retain a complete page, including large JSON values, before publication checking | Bound retained source production and cumulative candidates/bytes before accepting results; qualify exact totals and as-of selection |
 | Audit | Shared occupancy/time; authorization discovery has its existing candidate bound | Complete stored-event page and enrichment precede publication checking | Bound actual audit-source production and visibility work; qualify exact totals, source bytes and large event documents |
 | Import submission | Actual ingress chunks, shared time allowance and 10,000 graph preparation candidates per attempt | JSON decoding precedes the candidate check | Measure and bound scanned bytes and intermediate allocations, including duplicate preparation |

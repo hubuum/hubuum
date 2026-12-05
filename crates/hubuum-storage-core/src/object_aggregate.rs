@@ -673,6 +673,9 @@ pub struct StorageObjectAggregateQueryBuilder {
 }
 
 impl StorageObjectAggregateQuery {
+    /// Maximum number of scoped source objects before user filters and grouping.
+    pub const MAX_SOURCE_CANDIDATES: usize = 10_000;
+
     #[must_use]
     pub const fn builder(
         target: StorageObjectAggregateTarget,

@@ -14,6 +14,7 @@ use hubuum_storage_core::{ApiRequestAdmissionStorage, ApiRequestClass, ApiReques
 use hubuum_task_core::{TaskExecutionContext, TaskStopHandle, TaskStopReason};
 use tracing::{Instrument, instrument::WithSubscriber};
 
+use crate::api::response::AdmittedResponseLimit;
 use crate::errors::ApiError;
 use crate::permissions::AppContext;
 use crate::storage::ExecutionStorage;
@@ -213,8 +214,8 @@ pub(super) async fn run(
                     execution.clone(),
                 );
                 let active = execution.clone();
-                let output_limit =
-                    usize::try_from(permit.policy().output_bytes().bytes()).unwrap_or(usize::MAX);
+                let output_limit = AdmittedResponseLimit::from_policy(permit.policy());
+                req.extensions_mut().insert(output_limit);
                 let scope = work_storage
                     .current_execution_scope()
                     .with_api_request(permit.clone())
@@ -239,9 +240,10 @@ pub(super) async fn run(
                         )
                         .into());
                     }
+                    let body_limit = output_limit.body_limit(response.response());
                     let (request, response) = response.into_parts();
                     let (head, body) = response.into_parts();
-                    let bytes = to_bytes_limited(body, output_limit)
+                    let bytes = to_bytes_limited(body, body_limit)
                         .await
                         .map_err(|_| {
                             ApiError::ApiRequestAdmission(ApiRequestRejection::OutputBytes)

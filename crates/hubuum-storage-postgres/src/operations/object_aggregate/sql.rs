@@ -25,7 +25,7 @@ use crate::operations::computed_objects::query::{
 use crate::{PostgresConnection, PostgresStorageError};
 
 macro_rules! visible_filtered_object_query {
-    ($collection_id:expr, $resource_scope:expr, $query_options:expr, $computed_filter_snapshot:expr) => {{
+    ($target:expr, $resource_scope:expr, $query_options:expr, $computed_filter_snapshot:expr) => {{
         use crate::schema::hubuumobject::dsl::{
             collection_id as object_collection_id, created_at as object_created_at,
             description as object_description, hubuum_class_id, hubuumobject, id as object_id,
@@ -33,7 +33,8 @@ macro_rules! visible_filtered_object_query {
         };
 
         let mut query = hubuumobject
-            .filter(object_collection_id.eq($collection_id))
+            .filter(object_collection_id.eq($target.collection_id))
+            .filter(hubuum_class_id.eq($target.class_id))
             .into_boxed();
         if let Some(scope) = $resource_scope {
             query = query.filter(
@@ -67,7 +68,7 @@ macro_rules! visible_filtered_object_query {
 }
 
 macro_rules! visible_filtered_aggregate_query {
-    ($collection_id:expr, $resource_scope:expr, $query_options:expr, $sort_key_sql:expr, $measures_sql:expr, $computed_filter_snapshot:expr) => {{
+    ($target:expr, $resource_scope:expr, $query_options:expr, $sort_key_sql:expr, $measures_sql:expr, $computed_filter_snapshot:expr) => {{
         use crate::schema::hubuumobject::dsl::{
             collection_id as object_collection_id, created_at as object_created_at,
             description as object_description, hubuum_class_id, hubuumobject, id as object_id,
@@ -82,7 +83,8 @@ macro_rules! visible_filtered_aggregate_query {
                 sql::<Jsonb>($measures_sql),
             ))
             .into_boxed()
-            .filter(object_collection_id.eq($collection_id));
+            .filter(object_collection_id.eq($target.collection_id))
+            .filter(hubuum_class_id.eq($target.class_id));
         if let Some(scope) = $resource_scope {
             query = query.filter(
                 object_collection_id
@@ -131,7 +133,7 @@ pub(super) async fn aggregate_visible_filtered_objects_with_sql(
     let measures_sql = direct_measure_response_sql(spec, "hubuumobject");
     let total = if query_options.include_total() {
         let query = visible_filtered_object_query!(
-            target.collection_id,
+            target,
             visibility.resources(),
             query_options,
             computed_filter_snapshot
@@ -147,7 +149,7 @@ pub(super) async fn aggregate_visible_filtered_objects_with_sql(
     };
 
     let mut query = visible_filtered_aggregate_query!(
-        target.collection_id,
+        target,
         visibility.resources(),
         query_options,
         &sort_key_sql,

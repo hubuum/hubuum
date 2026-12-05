@@ -92,6 +92,7 @@ pub struct ApiRequestPolicy {
     principal: TaskCapacityLimit,
     duration: ApiRequestDuration,
     input_bytes: TaskByteLimit,
+    /// Configured response allowance. Expensive HTTP operations publish at most 16 MiB.
     output_bytes: TaskByteLimit,
 }
 

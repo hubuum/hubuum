@@ -603,6 +603,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking for object aggregate clients.** The class ID and class name
+  endpoints accept up to 10,000 source objects in the selected class and token
+  scope. A larger population returns HTTP 413 with `api_capacity_candidates`
+  even for a single result page or a filter that matches nothing. Clients
+  querying a larger population must select a smaller authorized object scope
+  or move the analysis to an export. Protected import retries avoid encrypting
+  an already accepted request, and direct export submissions reuse the
+  original request digest.
+- **Breaking for deployments with an expensive-request output allowance above
+  16 MiB.** Admitted responses now publish at most 16 MiB, including when the
+  configured allowance is larger. Request smaller pages or use the existing
+  export workflow for larger downloads. JSON serialization stops as soon as
+  the response exceeds the effective limit.
+
 - **Breaking storage SDK change.** Archive handoff recovery now checks the decoded
   collection version against the captured source before releasing the claim.
   Update callers of `HistoryArchiveRetainedHandoff::after_readback` to supply

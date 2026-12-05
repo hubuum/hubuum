@@ -7,7 +7,7 @@ use crate::models::credential_approval::{
     CredentialOperation,
 };
 use crate::models::user::ValidatedLogin;
-use crate::models::{LoginUser, PrincipalID, User, configured_token_lifetime};
+use crate::models::{ImportRequest, LoginUser, PrincipalID, User, configured_token_lifetime};
 use crate::permissions::AppContext;
 use crate::services::identity;
 use crate::storage::{AuthenticationStorage, storage_handle};
@@ -380,11 +380,12 @@ fn observe_consumption<T>(
 pub(crate) fn approved_import(
     approved: ApprovedCredentialOperation,
     context: &EventContext,
-) -> Result<StorageCredentialUse, ApiError> {
+) -> Result<(Box<ImportRequest>, StorageCredentialUse), ApiError> {
     match approved.operation {
-        CredentialOperation::ImportCredentials { .. } => {
-            Ok(StorageCredentialUse::new(approved.claim, context.clone()))
-        }
+        CredentialOperation::ImportCredentials { import } => Ok((
+            import,
+            StorageCredentialUse::new(approved.claim, context.clone()),
+        )),
         _ => Err(ApiError::InternalServerError(
             "Invalid approved import operation".into(),
         )),

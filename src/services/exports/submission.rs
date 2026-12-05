@@ -3,68 +3,64 @@ use crate::services::tasks::TaskSubmissionAttempt;
 
 use super::*;
 
+/// The digest identifies the original, unnormalized queue payload, including
+/// the selected template ID on template submissions.
 pub(crate) struct ExportTaskSubmission {
-    export: ExportRequest,
+    payload: StoredExportTaskPayload,
     template: Option<ExportTemplate>,
-    attempt: TaskSubmissionAttempt,
-    scope_snapshot: StorageTaskScopeSnapshot,
+    legacy_digest: String,
 }
 
 impl ExportTaskSubmission {
-    pub(crate) fn for_token(
+    pub(crate) fn new(
         export: ExportRequest,
+        template: Option<ExportTemplate>,
+    ) -> Result<Self, ApiError> {
+        let payload = StoredExportTaskPayload {
+            export,
+            template_id: template.as_ref().map(|template| template.id),
+        };
+        let legacy_digest = request_hash(&serde_json::to_value(&payload)?)?;
+        Ok(Self {
+            payload,
+            template,
+            legacy_digest,
+        })
+    }
+
+    pub(crate) fn export(&self) -> &ExportRequest {
+        &self.payload.export
+    }
+
+    pub(crate) fn legacy_digest(&self) -> &str {
+        &self.legacy_digest
+    }
+
+    pub(crate) async fn submit<S: AuthzSubject>(
+        self,
+        context: &AppContext,
+        subject: &S,
+        attempt: TaskSubmissionAttempt,
         token_id: TokenID,
         scopes: Option<&TokenScope>,
-        attempt: TaskSubmissionAttempt,
-    ) -> Self {
-        Self {
-            export,
-            template: None,
-            attempt,
-            scope_snapshot: task_scope_snapshot(Some(token_id), scopes),
-        }
-    }
-
-    pub(crate) fn template(mut self, template: ExportTemplate) -> Self {
-        self.template = Some(template);
-        self
-    }
-}
-
-pub(crate) async fn submit_export_task<S: AuthzSubject>(
-    context: &AppContext,
-    subject: &S,
-    submission: ExportTaskSubmission,
-) -> Result<TaskRecord, ApiError> {
-    let ExportTaskSubmission {
-        export,
-        template,
-        attempt,
-        scope_snapshot,
-    } = submission;
-    let task_payload = StoredExportTaskPayload {
-        export,
-        template_id: template.as_ref().map(|template| template.id),
-    };
-    let hash = request_hash(&serde_json::to_value(&task_payload)?)?;
-
-    let runtime = prepare_export_runtime(task_payload.export, template)?;
-    let task_payload = runtime_to_task_payload(runtime)?;
-
-    attempt
-        .submit(
-            context,
-            subject,
-            TaskSubmission::new(
-                TaskKind::Export,
-                PrincipalID::new(subject.principal_id())?,
-                serde_json::to_value(task_payload)?,
-                1,
+    ) -> Result<TaskRecord, ApiError> {
+        let runtime = prepare_export_runtime(self.payload.export, self.template)?;
+        let payload = runtime_to_task_payload(runtime)?;
+        attempt
+            .submit(
+                context,
+                subject,
+                TaskSubmission::new(
+                    TaskKind::Export,
+                    PrincipalID::new(subject.principal_id())?,
+                    serde_json::to_value(payload)?,
+                    1,
+                )
+                .request_hash(Some(self.legacy_digest))
+                .scope_snapshot(task_scope_snapshot(Some(token_id), scopes)),
             )
-            .request_hash(Some(hash))
-            .scope_snapshot(scope_snapshot),
-        )
-        .await
+            .await
+    }
 }
 
 pub(super) fn prepare_export_runtime(
@@ -140,4 +136,20 @@ pub(super) fn runtime_to_task_payload(
         export,
         template_id: runtime.template.as_ref().map(|template| template.id),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_export_reuses_the_legacy_digest_before_defaults_are_resolved() {
+        let export: ExportRequest =
+            serde_json::from_value(json!({"scope":{"kind":"collections"}})).unwrap();
+        let submitted = ExportTaskSubmission::new(export, None).unwrap();
+        assert_eq!(
+            submitted.legacy_digest(),
+            "659da2982990b2b7e6615d0d8d4c6a666b2f8351e3e5b29fa743430e1830658c"
+        );
+    }
 }
