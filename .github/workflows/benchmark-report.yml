@@ -30,6 +30,14 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+      - name: Check out the shared benchmark renderer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: terjekv/rust-pr-bench
+          ref: 6091f2e699d8b167d3116973d8668c7871c94838 # rust-pr-bench PR 41
+          path: .benchmark-action
+          sparse-checkout: scripts
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
