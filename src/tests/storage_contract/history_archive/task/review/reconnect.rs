@@ -1,5 +1,6 @@
 //! Exercise delayed retrieval across API and worker process restarts.
 mod process;
+use super::super::super::http::{self, Api, Login, Reference};
 use super::*;
 use crate::permissions::LocalPermissionBackend;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -8,132 +9,9 @@ use hubuum_storage_core::artifacts::{ArtifactCleanupBatch, ArtifactId};
 use hubuum_storage_postgres::test_support::{IsolatedRestoreTarget, age_isolated_archive_wait};
 use hubuum_storage_postgres::{PostgresPool, PostgresStorageError, with_connection};
 use process::{ArchiveProcesses, RuntimePhase};
-use reqwest::{Client, StatusCode};
-use serde::Deserialize;
+use reqwest::StatusCode;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
-
-#[derive(Deserialize)]
-struct Login {
-    session_id: uuid::Uuid,
-    access_token: String,
-}
-
-#[derive(Deserialize)]
-struct Reference {
-    id: TaskId,
-    task_identity: TaskIdentity,
-}
-
-struct Api {
-    client: Client,
-    origin: String,
-}
-
-impl Api {
-    fn new(origin: String) -> Self {
-        Self {
-            client: Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(30))
-                .build()
-                .unwrap(),
-            origin,
-        }
-    }
-
-    async fn login(&self, name: &str) -> Login {
-        let credentials =
-            json!({"client_id": "archive-reconnect", "name": name, "password": "testpassword"});
-        self.client
-            .post(format!("{}/api/v1/auth/login", self.origin))
-            .json(&credentials)
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap()
-    }
-
-    async fn get(&self, path: &str, session: &Login) -> reqwest::Response {
-        self.client
-            .get(format!("{}{path}", self.origin))
-            .bearer_auth(&session.access_token)
-            .send()
-            .await
-            .unwrap()
-    }
-
-    async fn submit_and_logout(
-        &self,
-        name: &str,
-        query: &HistoryArchiveTaskQuery,
-    ) -> (Login, Reference) {
-        let session = self.login(name).await;
-        let submission = self
-            .client
-            .post(format!("{}/api/v1/archive-queries", self.origin))
-            .bearer_auth(&session.access_token)
-            .header("Idempotency-Key", prefix("delayed_reconnect"))
-            .json(query)
-            .send()
-            .await
-            .unwrap();
-        let status = submission.status();
-        let body = submission.bytes().await.unwrap();
-        assert_eq!(
-            status,
-            StatusCode::ACCEPTED,
-            "{}",
-            String::from_utf8_lossy(&body)
-        );
-        let reference = serde_json::from_slice(&body).unwrap();
-        let logout = self
-            .client
-            .post(format!("{}/api/v1/auth/logout", self.origin))
-            .bearer_auth(&session.access_token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(logout.status(), StatusCode::OK);
-        (session, reference)
-    }
-
-    async fn discover(
-        &self,
-        original: &Login,
-        username: &str,
-        reference: &Reference,
-    ) -> reqwest::Response {
-        let uuid = uuid::Uuid::from_bytes(*reference.task_identity.as_bytes());
-        let path = format!("/api/v1/tasks?task_identity={uuid}");
-        assert_eq!(
-            self.get(&path, original).await.status(),
-            StatusCode::UNAUTHORIZED
-        );
-        let fresh = self.login(username).await;
-        assert_ne!(fresh.session_id, original.session_id);
-        let tasks: Vec<serde_json::Value> = self
-            .get(&path, &fresh)
-            .await
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let [task] = tasks.as_slice() else {
-            panic!("expected exactly the original task")
-        };
-        assert_eq!(task["id"], json!(reference.id));
-        assert_eq!(task["task_identity"], json!(reference.task_identity));
-        assert_eq!(task["status"], "succeeded");
-        self.get(task["links"]["archive_output"].as_str().unwrap(), &fresh)
-            .await
-    }
-}
 
 #[actix_web::test]
 async fn fresh_login_discovers_and_downloads_the_delayed_result() {
@@ -213,17 +91,7 @@ async fn with_parked_archive(test: impl AsyncFnOnce(&TestContext, ParkedArchive)
     let pool = crate::test_support::postgres_test_pool(&migration_url, 2);
     with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime_url, async |ctx| {
         let username = ctx.subject.name();
-        let changed = ctx
-            .storage
-            .reset_local_password(StorageLocalPasswordReset::new(
-                username,
-                crate::tests::TEST_USER_PASSWORD_HASH.as_str(),
-                EventContext::system(),
-            ))
-            .await
-            .unwrap()
-            .into_value();
-        assert_eq!(changed, 1);
+        http::enable_password(&ctx.storage, username).await;
         ctx.storage
             .apply_local_collection_grant(StorageAuthorizationGrantMutation::new(
                 StorageAuthorizationGrantKey::new(
@@ -536,14 +404,7 @@ async fn cancelling_a_parked_task_still_delivers_the_shared_retrieval_to_its_oth
             .with_api(RuntimePhase::Read, async |api| {
                 let session = api.login(name).await;
                 for _ in 0..2 {
-                    let response = api
-                        .client
-                        .post(format!("{}{cancel_path}", api.origin))
-                        .bearer_auth(&session.access_token)
-                        .json(&json!({}))
-                        .send()
-                        .await
-                        .unwrap();
+                    let response = api.cancel(&cancel_path, &session).await;
                     assert_eq!(response.status(), StatusCode::OK);
                     let task: serde_json::Value = response.json().await.unwrap();
                     assert_eq!(task["task_identity"], json!(reference.task_identity));
