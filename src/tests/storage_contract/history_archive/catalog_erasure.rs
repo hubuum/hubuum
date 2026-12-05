@@ -44,6 +44,13 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
             .unwrap()
             .parse::<ArchiveCatalogWindowFingerprint>()
             .unwrap();
+        let fence = operator.read_application_control().await.unwrap().fence();
+        let catalog_review = operator
+            .review_history_archive_catalog_window(window, fence)
+            .await
+            .unwrap();
+        assert_eq!(catalog_review.targets(), &[selected]);
+        catalog_review.require_match(&expected).unwrap();
         ctx.settle_direct_work().await;
         ctx.storage
             .unregister_runtime(ctx.registration.take().unwrap())
