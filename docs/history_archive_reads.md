@@ -49,7 +49,7 @@ after each archive response. On supported listeners, budget one additional
 socket descriptor per connection for this check. Windows listeners and multiplexed connections currently
 report these modes as unsupported.
 
-## Audit of request acceptance and result publication
+## Audit of request acceptance, provider wait and result publication
 
 A caller with `ReadAudit` on the original collection can filter
 `GET /api/v1/events` by the stable archive task UUID using `operation_id`.
@@ -60,12 +60,17 @@ collection was removed remain available to unscoped administrators.
 The `lifecycle.data_request.requested` event
 commits with the queued request. When protected task receipts are enabled, the
 event commits when the receipt activates. Replaying an accepted key preserves
-the first event. The `lifecycle.data_request.ready` event commits with the
+the first event. A delayed provider produces `lifecycle.data_request.provider_wait`
+when the worker first commits its checkpoint and releases its execution slot.
+Subsequent provider polls and worker restarts reuse that checkpoint. A directly
+readable source proceeds to preparation without a provider wait.
+
+The `lifecycle.data_request.ready` event commits with the
 verified result and terminal task transition. Its `availability` records the
 actual publication time and result deadline. Rolled-back publication leaves
 the request without a ready event.
 
-Both events retain the original collection and submitting principal UUIDs.
+These events retain the original collection and submitting principal UUIDs.
 The ordinary audit retention policy applies. The ready event describes result
 availability. Download still requires current source and caller authorization.
 Lifecycle sink delivery is disabled for these events.

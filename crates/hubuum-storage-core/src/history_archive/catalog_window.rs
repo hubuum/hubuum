@@ -89,6 +89,11 @@ impl HistoryArchiveCatalogWindow {
         self.resource
     }
 
+    /// Half-open time interval shared by catalog selection and retained segment readers.
+    pub fn interval(self) -> std::ops::Range<DateTime<Utc>> {
+        self.from..self.until
+    }
+
     pub fn review(
         self,
         catalog: &HistoryArchiveCatalog,

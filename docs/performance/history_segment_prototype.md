@@ -638,3 +638,36 @@ cargo test --lib filesystem_subset_rewrite_traffic --locked -- --ignored --nocap
 The maximum per-segment column uses source open, source scan and destination
 writes. Each touched segment stayed within the P8 allowance of 134,217,728 bytes
 in all five runs. Destination verification reads are reported separately.
+
+### Segment-local timeline reads
+
+The segment diagnostic opens the published manifest and looks up the selected
+resource over a half-open time window. The reader locates intersecting intervals
+in chronological order. Each accepted frame must match the authenticated index
+and pass block verification. Adjacent records share the last verified block.
+The reader charges every intersecting candidate before applying a predicate.
+Repeated reads use the caller's remaining physical-byte and candidate allowances.
+The retained-frame allowance includes the length prefixes of matching records.
+
+The optional second argument sets the number of adjacent closed versions of
+the sample resource. The diagnostic checks their complete ordered version list
+and compares the middle record with both the exact and as-of reads.
+
+```sh
+cargo run --locked --example history_segments -- 10000 1000
+```
+
+One local run per window size against a published 10,000-record format-3
+in-memory segment produced the following byte counts. Cold reads include the
+manifest, index and verified data blocks. Each retained frame includes its
+four-byte length prefix.
+
+| Versions in window | Candidates examined | Retained frame bytes | Cold timeline read bytes |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 | 4,411 | 360,980 |
+| 100 | 100 | 441,100 | 754,047 |
+| 1,000 | 1,000 | 4,411,000 | 4,801,743 |
+
+These counters measure one published segment. A task spanning hot and archived
+history still needs a durable capture, catalog membership, dependency coverage,
+authorization and a limit on the final encoded result.

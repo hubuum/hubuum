@@ -209,6 +209,29 @@ fn cli_dependency_probes_supply_last_positionals_after_the_separator() {
 }
 
 #[rstest]
+#[case::window("archive_catalog_window", ["control_status", "withdraw_archive_catalog"])]
+#[case::rewrite("expect_archive_rewrite", ["archive_copy_target", "expect_archive_catalog_window"])]
+#[case::withdraw("withdraw_archive_catalog", ["archive_copy_target", "expect_archive_catalog_window"])]
+fn archive_cli_contract_lists_both_selector_alternatives(
+    #[case] argument: &str,
+    #[case] alternatives: [&str; 2],
+) {
+    let command = cli_contract("hubuum-admin", crate::administration::admin_command());
+    let option = command
+        .options
+        .iter()
+        .find(|option| option.id == argument)
+        .unwrap();
+    assert_eq!(option.requires_one_of, [alternatives]);
+    assert!(
+        !option
+            .requires
+            .iter()
+            .any(|required| alternatives.contains(&required.as_str()))
+    );
+}
+
+#[rstest]
 #[case("backup")]
 #[case("backup_without_history")]
 fn cli_dependencies_are_checked_separately_from_command_requirements(#[case] required: &str) {

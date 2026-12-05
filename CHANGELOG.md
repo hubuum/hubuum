@@ -21,9 +21,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   a hot-history expiry audit event, including after task or event-row purge.
   Each page preserves the original collection and manifest ordering.
 
-- The audit log records when a collection archive request becomes executable and
-  when its verified result becomes available. Both transitions use the stable
-  task UUID. The ready event records the original post-publication deadline.
+- The audit log records when a collection archive request becomes executable,
+  first waits for a delayed provider, and publishes its verified result. Each
+  transition uses the stable task UUID. The ready event records the original
+  post-publication deadline.
 
 - Archive query task discovery reports the result's availability and original
   UTC expiry after a fresh login. Clients can inspect these on the task list
@@ -615,8 +616,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - The global audit event list can find retained lifecycle facts by their exact
   transition name and stable operation UUID, with permission-scoped totals.
-  Collection audit readers can look up new archive request acceptance and
-  readiness events for their original collection, including the result deadline.
+  Collection audit readers can look up request acceptance, provider wait and
+  readiness for their original collection, including the result deadline.
 - Operators can retain read access to multiple registered warm archive
   filesystems while directing new movement to a replacement. Set
   `--history-archive-filesystem-reader` for each draining destination.

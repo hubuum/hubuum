@@ -12526,8 +12526,13 @@
           "requires": [
             "control_repository",
             "control_checkpoint_key",
-            "archive_copy_target",
             "verify_archive_segments"
+          ],
+          "requires_one_of": [
+            [
+              "archive_copy_target",
+              "expect_archive_catalog_window"
+            ]
           ]
         },
         {
@@ -12590,8 +12595,12 @@
           "conflicts_with": [
             "archive_copy_target"
           ],
-          "requires": [
-            "control_status"
+          "requires": [],
+          "requires_one_of": [
+            [
+              "control_status",
+              "withdraw_archive_catalog"
+            ]
           ]
         },
         {
@@ -12628,8 +12637,12 @@
           "allowed_values": [],
           "required": false,
           "conflicts_with": [],
-          "requires": [
-            "archive_copy_target"
+          "requires": [],
+          "requires_one_of": [
+            [
+              "archive_copy_target",
+              "expect_archive_catalog_window"
+            ]
           ]
         },
         {

@@ -1,10 +1,13 @@
 use super::*;
-use crate::{StorageIdentityResourceKind, history_lifecycle::event_identity};
+use crate::{
+    StorageIdentityResourceKind, StorageTaskCheckpoint, history_lifecycle::event_identity,
+};
 use hubuum_events_core::{Action, ActorKind, AuditDocument, EntityType, NewEvent};
 use serde_json::json;
 
 enum RequestTransition<'a> {
     Requested(DateTime<Utc>),
+    ProviderWait(DateTime<Utc>),
     Ready(&'a HistoryArchiveReadyResult),
 }
 
@@ -88,6 +91,15 @@ impl ArchiveRequestAudit {
                 at,
                 None,
             ),
+            RequestTransition::ProviderWait(at) => (
+                "lifecycle.data_request.provider_wait",
+                "Archive request waiting for provider",
+                Action::Updated,
+                ActorKind::Worker,
+                "3",
+                at,
+                None,
+            ),
             RequestTransition::Ready(result) => (
                 "lifecycle.data_request.ready",
                 "Verified archive result available",
@@ -132,6 +144,45 @@ impl ArchiveRequestAudit {
     }
 }
 
+impl From<&HistoryArchiveCapture> for ArchiveRequestAudit {
+    fn from(capture: &HistoryArchiveCapture) -> Self {
+        Self {
+            operation: capture.id(),
+            principal: capture.principal(),
+            collection: capture.selection().resource(),
+        }
+    }
+}
+
+impl HistoryArchiveRetrievalSnapshot {
+    /// Verify the source before parking. The first committed checkpoint releases
+    /// execution capacity and records the wait. Later rechecks retain that checkpoint.
+    pub fn provider_wait_audit_event(
+        &self,
+        task: TaskId,
+        previous: Option<&StorageTaskCheckpoint>,
+        at: DateTime<Utc>,
+    ) -> Result<Option<HistoryArchiveRequestEvent>, StorageError> {
+        self.validate_task_wait(task)?;
+        let capture = self.capture();
+        if let Some(checkpoint) = previous {
+            let identity = TaskIdentity::from_bytes(*capture.id().as_bytes())
+                .map_err(|error| invalid(&error.to_string()))?;
+            checkpoint
+                .validate_archive_retrieval(identity)
+                .map_err(|_| {
+                    StorageError::conflict(
+                        "Stored provider wait checkpoint differs from its capture",
+                    )
+                })?;
+            return Ok(None);
+        }
+        ArchiveRequestAudit::from(capture)
+            .event(RequestTransition::ProviderWait(at))
+            .map(Some)
+    }
+}
+
 impl HistoryArchiveReadyResult {
     /// The publication transaction records the actual ready time and its persisted output deadline.
     pub fn ready_audit_event(
@@ -145,11 +196,6 @@ impl HistoryArchiveReadyResult {
                 "Archive result belongs to a different request",
             ));
         }
-        ArchiveRequestAudit {
-            operation: capture.id(),
-            principal: capture.principal(),
-            collection: capture.selection().resource(),
-        }
-        .event(RequestTransition::Ready(self))
+        ArchiveRequestAudit::from(capture).event(RequestTransition::Ready(self))
     }
 }

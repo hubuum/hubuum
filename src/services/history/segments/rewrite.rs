@@ -460,8 +460,7 @@ impl RetainedHistorySegment {
         let mut candidate = entries.iter();
         let manifest = output.proof().manifest();
         let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
-        let mut reader = SegmentBlockReader::new(destination, manifest, &mut budget);
-        reader.sequential = true;
+        let mut reader = SegmentBlockReader::sequential(destination, manifest, &mut budget);
         // Keep the actual header and compressed index so a codec upgrade can
         // recover older output. The verified index bounds a contiguous frame
         // stream. Reconstruct that stream from the source without a second
@@ -500,8 +499,7 @@ impl RetainedHistorySegment {
         mut visit: impl AsyncFnMut(SegmentRecord, Vec<u8>) -> ArtifactResult<()>,
     ) -> ArtifactResult<()> {
         let mut removed = 0;
-        let mut reader = SegmentBlockReader::new(source, &self.manifest, source_budget);
-        reader.sequential = true;
+        let mut reader = SegmentBlockReader::sequential(source, &self.manifest, source_budget);
         for entry in &self.entries {
             let frame = reader
                 .range(u64::from(entry.offset), entry.length as usize)

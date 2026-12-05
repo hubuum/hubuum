@@ -1,22 +1,28 @@
 use hubuum_artifacts::{ArtifactWriter, Destination, DestinationId, verify};
+use hubuum_storage_core::HistoryArchiveCatalogWindow;
 use hubuum_storage_memory::MemoryStorage;
 use rstest::rstest;
 use serde_json::json;
 
 use super::*;
 
-fn scope() -> SegmentScope {
+pub(super) fn scope() -> SegmentScope {
     SegmentScope::new(
         StorageBackupHistorySection::ObjectHistory,
         ResourceIdentity::generate(),
     )
 }
 
-fn at(seconds: i64) -> DateTime<Utc> {
+pub(super) fn at(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(seconds, 0).unwrap()
 }
 
-fn record(scope: SegmentScope, resource: ResourceIdentity, from: i64, to: i64) -> SegmentRecord {
+pub(super) fn record(
+    scope: SegmentScope,
+    resource: ResourceIdentity,
+    from: i64,
+    to: i64,
+) -> SegmentRecord {
     SegmentRecord::new(
         scope,
         VersionInterval::new(resource, VersionIdentity::generate(), at(from), at(to)).unwrap(),
@@ -24,7 +30,7 @@ fn record(scope: SegmentScope, resource: ResourceIdentity, from: i64, to: i64) -
     )
 }
 
-async fn fixture(
+pub(super) async fn fixture(
     records: Vec<SegmentRecord>,
     scope: SegmentScope,
 ) -> ArtifactResult<(MemoryStorage, HistorySegment)> {
@@ -91,6 +97,43 @@ async fn as_of_uses_half_open_intervals(#[case] instant: i64, #[case] expected: 
     assert_eq!(
         result.map(|record| record.interval.valid_from),
         expected.map(at)
+    );
+}
+
+#[rstest]
+#[case::overlapping(15, 42, vec![10, 20, 40])]
+#[case::adjacent(20, 40, vec![20])]
+#[case::gap(30, 40, vec![])]
+#[tokio::test]
+async fn segment_timeline_reads_only_intersecting_resource_intervals(
+    #[case] from: i64,
+    #[case] until: i64,
+    #[case] expected: Vec<i64>,
+) {
+    let scope = scope();
+    let resource = ResourceIdentity::generate();
+    let records = vec![
+        record(scope.clone(), resource, 40, 50),
+        record(scope.clone(), ResourceIdentity::generate(), 10, 50),
+        record(scope.clone(), resource, 10, 20),
+        record(scope.clone(), resource, 20, 30),
+    ];
+    let (store, segment) = fixture(records, scope).await.unwrap();
+    let reference = store.publish(segment.proof()).await.unwrap();
+    let mut budget = SegmentTimelineBudget::default();
+    let reader = RetainedHistorySegment::open(&store, &reference, budget.reads())
+        .await
+        .unwrap();
+    let window = HistoryArchiveCatalogWindow::new(resource, at(from), at(until)).unwrap();
+    let rows = reader
+        .read_window(&store, window, &mut budget, |_| Ok(true))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r.interval().valid_from().timestamp())
+            .collect::<Vec<_>>(),
+        expected
     );
 }
 

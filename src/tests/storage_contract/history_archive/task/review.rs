@@ -1299,6 +1299,38 @@ async fn park_delayed_archive(
     (waiting, version, destination, requests)
 }
 
+#[rstest]
+#[case::original_collection(true)]
+#[case::outside_collection(false)]
+#[actix_web::test]
+async fn provider_wait_audit_records_the_original_scope(#[case] visible: bool) {
+    with_overflow_backend(async |ctx| {
+        let (task, _, _, _) = park_delayed_archive(ctx, Utc::now() + TimeDelta::minutes(15)).await;
+        let events = request_audit_facts(
+            ctx,
+            task.identity().unwrap(),
+            "lifecycle.data_request.provider_wait",
+            visible.then_some(ctx.fixture.collection.id()),
+        )
+        .await;
+        if visible {
+            let [event] = events.as_slice() else {
+                panic!("Expected one provider wait")
+            };
+            assert_eq!(event["scope"]["collection_uuid"], json!(ctx.resource));
+            assert_eq!(
+                event["attribution"]["initiator_principal_uuid"],
+                json!(ctx.principal)
+            );
+            assert_eq!(event["operation_revision"], "3");
+            assert!(event["availability"].is_null());
+        } else {
+            assert!(events.is_empty());
+        }
+    })
+    .await;
+}
+
 #[actix_web::test]
 async fn standard_worker_parks_delayed_archive_under_its_original_capture() {
     with_overflow_backend(async |ctx| {
@@ -1668,6 +1700,18 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
         assert_eq!(retry.status(), StorageTaskStatus::Waiting);
         assert_eq!(retry.checkpoint(), waiting.checkpoint());
         assert_eq!(retry.control().deadline(), waiting.control().deadline());
+        assert_eq!(
+            request_audit_facts(
+                ctx,
+                stable,
+                "lifecycle.data_request.provider_wait",
+                Some(ctx.fixture.collection.id())
+            )
+            .await
+            .len(),
+            1,
+            "rechecking the original provider wait must preserve its first audit fact"
+        );
         ctx.storage.unregister_runtime(runtime).await.unwrap();
         age_isolated_archive_wait(
             &pool,

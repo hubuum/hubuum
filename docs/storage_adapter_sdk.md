@@ -102,8 +102,14 @@ owner registry bounds this set to 256. A live claim can overlap a recorded
 location after catalog handoff. Recorded history
 begins when the relevant migration is installed.
 
-When appending an archive request acceptance or readiness event, resolve the
-original collection UUID in the publication transaction. Pass its current
+When a worker parks a delayed archive query, pass its locked task's previous
+checkpoint to `HistoryArchiveRetrievalSnapshot::provider_wait_audit_event`.
+Append the returned event in the transaction that releases execution capacity.
+A later poll or worker reopening the same checkpoint preserves the original
+wait fact. Older checkpoints retain their original audit coverage.
+
+When appending acceptance, provider-wait or readiness events, resolve the
+original collection UUID in the same transaction. Pass its current
 compatibility ID and retained identity evidence to
 `HistoryArchiveRequestEvent::for_current_collection`. If the collection has
 been removed, publish the protected event with no direct collection. Preserve
