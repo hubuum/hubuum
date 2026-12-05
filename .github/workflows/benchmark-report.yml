@@ -34,7 +34,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: terjekv/rust-pr-bench
-          ref: 6091f2e699d8b167d3116973d8668c7871c94838 # rust-pr-bench PR 41
+          ref: 7cfb2c17e89b1e8ca6bcb0c2f6f9341721870743 # v1.5.0
           path: .benchmark-action
           sparse-checkout: scripts
           persist-credentials: false
