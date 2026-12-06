@@ -89,7 +89,9 @@ macro_rules! fenced {
             .bind::<BigInt, _>($permit.fence().revision())
     };
 }
+mod destination_review;
 mod pins;
+use hubuum_storage_core::HistoryArchiveDestinationReview;
 mod result;
 mod retrieval;
 pub(super) mod scheduled;
@@ -929,6 +931,28 @@ impl HistoryArchiveStorage for PostgresStorage {
         }
         outcome
     }
+    async fn review_history_archive_destination(
+        &self,
+        destination: DestinationId,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveDestinationReview, StorageError> {
+        self.runtime()
+            .with_control_snapshot(async |connection| {
+                if super::deletion_control::read_application_on(connection)
+                    .await?
+                    .fence()
+                    != fence
+                {
+                    return Err(PostgresStorageError::conflict(
+                        "Application changed during archive destination review",
+                    ));
+                }
+                destination_review::read(connection, destination).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn review_history_archive_catalog_window(
         &self,
         window: HistoryArchiveCatalogWindow,

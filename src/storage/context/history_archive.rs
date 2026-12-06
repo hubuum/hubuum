@@ -1,6 +1,5 @@
 use super::*;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskIdentity};
-use hubuum_storage_core::HistoryArchiveDispatchReceipt;
 use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
     ApplicationFence, HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
@@ -17,6 +16,7 @@ use hubuum_storage_core::{
 use hubuum_storage_core::{
     HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview, HistoryWarmArchiveReadback,
 };
+use hubuum_storage_core::{HistoryArchiveDestinationReview, HistoryArchiveDispatchReceipt};
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
 };
@@ -113,6 +113,24 @@ impl HistoryArchiveStorage for StorageHandle {
         )
         .await
     }
+    async fn review_history_archive_destination(
+        &self,
+        destination: DestinationId,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveDestinationReview, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "review_history_archive_destination",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .review_history_archive_destination(destination, fence)
+                    .await)
+            },
+        )
+        .await
+    }
+
     async fn review_history_archive_catalog_window(
         &self,
         window: HistoryArchiveCatalogWindow,

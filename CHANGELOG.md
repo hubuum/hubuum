@@ -17,6 +17,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   group observed copies, catalog references, readers and outstanding retrievals
   by destination UUID. Catalog-window and warm-migration previews identify
   intervals without catalogued versions and flag overlapping assignments.
+  Offline control status can now review references to one destination across
+  all resources, including displaced copies and detached provider attempts.
+  Supplying its filesystem registration also reports on-disk publication,
+  cleanup and retained fencing records without exposing object paths.
 
 - Administrators can preview a committed warm archive publication or hot-source
   retirement through a webhook template for the original collection. The
@@ -711,6 +715,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - PostgreSQL counts groups in the first page of a locally authorized object
   aggregate using the same grouped query. Cursor pages retain the total across
   the complete filtered result.
+
+- **Breaking storage SDK change.** Implement
+  `HistoryArchiveStorage::review_history_archive_destination` for fenced
+  operator snapshots before upgrading a custom storage adapter.
 
 - A warm archive worker can retire a closed hot version on its publication
   lease once earlier readers have drained and the published copy passes an

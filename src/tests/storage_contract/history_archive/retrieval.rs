@@ -10,6 +10,80 @@ pub(super) fn block(
     source.block(0, physical, ticket.to_vec()).unwrap()
 }
 
+#[rstest]
+#[case::unrelated("unrelated")]
+#[case::catalog_assignment("catalog")]
+#[case::pinned_displacement("displaced")]
+#[case::detached_retrieval("retrieval")]
+#[actix_web::test]
+async fn archive_destination_review_reports_retained_references(#[case] phase: &str) {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let descriptor = ctx.descriptor(&row, false, vec![]).await;
+        let location = descriptor.location().clone();
+        let destination = location.identity().destination();
+        ctx.publish(descriptor).await;
+        let point = HistoryArchivePoint::Exact {
+            version: row.identity().version(),
+        };
+        let selected = if phase == "unrelated" {
+            DestinationId::generate()
+        } else {
+            destination
+        };
+        if phase == "displaced" {
+            ctx.capture(point.clone()).await;
+            ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
+        }
+        if phase == "retrieval" {
+            let store = ctx.storage.artifact_store();
+            let bytes = ctx
+                .with_archive(store.published_manifest(&location))
+                .await
+                .unwrap();
+            let source = HistoryArchiveRetrievalSource::new(
+                ArtifactManifest::decode(
+                    &bytes,
+                    location.identity(),
+                    ArtifactLimits::format_ceiling(),
+                )
+                .unwrap(),
+            );
+            let read = ctx.query(point).await;
+            read.reserve_retrieval(
+                &ctx.context,
+                &ctx.subject,
+                None,
+                block(&source, b"private-ticket"),
+            )
+            .await
+            .unwrap();
+            read.withdraw_retrieval(&ctx.context, &ctx.subject, None)
+                .await
+                .unwrap();
+        }
+        let review = pin_operator(ctx)
+            .review_history_archive_destination(selected, ctx.permit.fence())
+            .await
+            .unwrap();
+        let references = match phase {
+            "unrelated" => json!([]),
+            "catalog" => json!(["current_catalog"]),
+            "displaced" => json!(["captured_reader", "historical_location"]),
+            "retrieval" => json!(["current_catalog", "captured_reader", "provider_retrieval"]),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            serde_json::to_value(review).unwrap(),
+            json!({
+                "destination": selected,
+                "recorded_references": references
+            })
+        );
+    })
+    .await;
+}
+
 #[actix_web::test]
 async fn erasure_review_tracks_the_physical_attempt_after_its_last_consumer_leaves() {
     with_overflow_backend(async |ctx| {

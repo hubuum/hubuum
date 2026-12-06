@@ -2930,6 +2930,14 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         fixture_result()
     }
 
+    async fn review_history_archive_destination(
+        &self,
+        destination: DestinationId,
+        fence: ApplicationFence,
+    ) -> Result<hubuum_storage_core::HistoryArchiveDestinationReview, StorageError> {
+        fixture_result()
+    }
+
     async fn review_history_archive_catalog_window(
         &self,
         window: hubuum_storage_core::HistoryArchiveCatalogWindow,

@@ -315,6 +315,16 @@ async fn assert_worker_publishes(
         .unwrap()
         .unwrap();
     assert_eq!(assignment.sample(), selected.sample());
+    let review = fixture
+        .storage
+        .review_history_archive_destination(
+            source.location.destination(),
+            source.permit.application().fence(),
+        )
+        .await
+        .unwrap();
+    assert!(review.contains(ArchiveDestinationReference::RetainedPolicy));
+    assert!(review.contains(ArchiveDestinationReference::MovementTask));
     let policy_record = snapshot
         .control()
         .authority()

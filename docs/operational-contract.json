@@ -2407,6 +2407,7 @@
             "resume_terminal_restore",
             "retire_warm_archive_source",
             "review_history_archive_catalog_window",
+            "review_history_archive_destination",
             "review_history_archive_task",
             "review_warm_archive_retirement",
             "revoke_all_local_collection_grants",
@@ -2955,6 +2956,7 @@
             "resume_terminal_restore",
             "retire_warm_archive_source",
             "review_history_archive_catalog_window",
+            "review_history_archive_destination",
             "review_history_archive_task",
             "review_warm_archive_retirement",
             "revoke_all_local_collection_grants",
@@ -12648,6 +12650,28 @@
           "requires": [
             "withdraw_archive_catalog",
             "history_archive_filesystem"
+          ]
+        },
+        {
+          "id": "archive_destination",
+          "long": "archive-destination",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [
+            "archive_catalog_window",
+            "archive_copy_target"
+          ],
+          "requires": [
+            "control_status"
           ]
         },
         {

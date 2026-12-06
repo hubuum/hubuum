@@ -247,6 +247,20 @@ async fn operator_verifies_recorded_archive_segments_on_registered_filesystem(
             )
             .await
         };
+        let config = format!("{}={}", String::from(destination.id()), root.0.display()).parse().unwrap();
+        let physical = review(ArchiveCopyReview::Destination {
+            destination: destination.id(),
+            filesystems: if draining {
+                HistoryArchiveFilesystems { active: None, readers: vec![config] }
+            } else {
+                HistoryArchiveFilesystems { active: Some(config), readers: vec![] }
+            }
+        }).await.unwrap();
+        let physical = serde_json::to_value(physical).unwrap();
+        assert_eq!(physical["archive_destination_filesystem"], json!({
+            "state":"examined", "active_writer_here":!draining,
+            "entries":{"staging":0,"sealed":0,"published":1,"pending_cleanup":0,"tombstones":0,"attempt_indexes":1,"version_indexes":1}
+        }));
         let prior = review(ArchiveCopyReview::Single(rows[0].identity()))
             .await
             .unwrap();

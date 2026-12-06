@@ -266,6 +266,51 @@ Median insert time was 394.0 ms without the size trigger and
 420.4 ms with it. The 10,000-object lifecycle scale fixture
 loaded all 10,000 object, 1,000 audit event and 16 export template measurements.
 
+### Authenticated request memory in a fresh API process
+
+At `c3a39f42`, 50 measured native API processes each served one authenticated
+request after a warm-up. The largest sampled RSS increase was 5.73 MiB for the
+six read shapes and 36.88 MiB for submission. A matching retry of a 1,720,054-byte
+import reused the task while still growing process RSS by a median 33.25 MiB.
+The [individual measurements](api_admission_process_memory.json) include exact
+byte counts, sample counts, response lengths and the server binary checksum.
+
+| Operation | Request | Median RSS increase (MiB) | Max RSS increase (MiB) | Max lifetime RSS (MiB) | Median elapsed (ms) |
+| --- | --- | --- | --- | --- | --- |
+| Object aggregates | Page only | 4.28 | 4.31 | 199.45 | 41.86 |
+| Object aggregates | Exact total | 4.30 | 4.31 | 200.98 | 42.47 |
+| Collection history | Page only | 5.67 | 5.70 | 201.86 | 32.69 |
+| Collection history | Exact total | 5.69 | 5.73 | 201.94 | 57.21 |
+| Collection audit | Page only | 5.62 | 5.66 | 201.42 | 28.82 |
+| Collection audit | Exact total | 5.64 | 5.66 | 201.25 | 32.84 |
+| Dry-run import | New key | 32.47 | 36.30 | 230.88 | 395.68 |
+| Dry-run import | Matching retry | 33.25 | 36.88 | 230.98 | 293.64 |
+| Object export | New key | 6.59 | 6.61 | 201.89 | 41.87 |
+| Object export | Matching retry | 6.27 | 6.28 | 201.75 | 34.32 |
+
+Use an API-only dev build with debug symbols disabled and embedded migrations.
+The measured host ran macOS arm64, native PostgreSQL 18.7 with 128 MiB of shared
+buffers and split database roles, two Actix threads and a six-connection pool.
+For reads, seed 10,000 objects with distinct names, 10,000 history versions of
+one collection and 10,000 events in another. Each fixture had a 256-byte
+repeated-digest field. Use a local administrator token, group aggregates by
+name, sort history and audit by descending identity and request 25 rows.
+Consume and decode each full response. For submission, use a dry-run v2 graph
+of 10,000 distinct collections with 128-byte descriptions or an objects-in-class
+export with `sort=name` (70 body bytes). Use a new key for each fixture. For
+retries, create the original task from a separate process before measuring.
+Check HTTP 202, the task identity and the change in persisted task count.
+
+Run each shape five times, rotating the order. Start a fresh server and wait
+for readiness before each trial. Use one authenticated ordinary collection GET
+to warm the connection. Record process RSS immediately before the measured
+request, sample with macOS `proc_pidinfo(PROC_PIDTASKINFO)` on a 1 ms timer
+and read once more after consuming the response. Record lifetime maximum RSS
+from `wait4` after process exit. Each database stays in place across its
+measurement series. Short-lived allocations can fall between samples. These
+figures include the server allocator and runtime. PostgreSQL, workers, delegated
+authorization, concurrency and larger response bodies require separate measurements.
+
 ### H5 and physical work
 
 Lifecycle budget H5 proposes ceilings of 10,000 candidates, 64 MiB of

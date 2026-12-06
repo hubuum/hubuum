@@ -267,6 +267,12 @@ Scanned-byte qualification is still open.
 | Import submission | Actual ingress chunks, shared time allowance and 10,000 graph preparation candidates per attempt | JSON decoding precedes the candidate check | Measure and bound scanned bytes and intermediate allocations, including duplicate preparation |
 | Export submission | Direct and template submissions share ingress, time and occupancy limits | Saved export submission authorizes the template name and collection before reading stored settings. The actual body and saved settings share a 64 MiB allowance. The worker loads rendering text | Qualify cumulative preparation bytes across repeated physical attempts |
 
+Five fresh API processes per shape measured 10,000-row reads and task submission.
+The six small-page reads reached a maximum sampled process RSS increase of
+5.73 MiB. A 10,000-collection import reached 36.88 MiB on a matching retry
+even though it reused the original task. See the
+[per-shape measurements and procedure](performance/api_admission.md#authenticated-request-memory-in-a-fresh-api-process).
+
 H5 remains 10,000 candidates, 64 MiB captured/scanned input and 16 MiB results.
 SQL statement counts, response sizes and planner estimates cannot substitute for
 actual source accounting. Unsupported or unknown-cost shapes must fail or use an

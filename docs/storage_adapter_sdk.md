@@ -455,6 +455,15 @@ version. Return the original compatible task on a retry. Its immutable attempt
 and initiator must survive coalescing. A worker may claim the task only when its
 registered filesystem destination matches the stored assignment.
 
+**Breaking destination-review capability.** Implement
+`HistoryArchiveStorage::review_history_archive_destination` on the protected
+operator snapshot. Require the supplied application fence, inspect all catalog
+encodings with the shared limits and include retained pins, displaced locations,
+publication claims, unfinished movement assignments, retained policies and
+provider attempts without requiring an attached consumer.
+The offline status service also checks the authenticated deletion repository.
+The result provides evidence for reconciling a draining destination.
+
 **Breaking warm archive retirement capability.** Implement
 `HistoryArchiveStorage::review_warm_archive_retirement` and
 `retire_warm_archive_source`. Return the settled publication only to the

@@ -390,6 +390,29 @@ Before removing a reader, also account for displaced copies, pinned reads,
 provider retrievals, pending publications and erasure obligations across all
 resources.
 
+Run `hubuum-admin --control-status <repository> --control-checkpoint-key <key> --archive-destination <uuid>`
+for a destination-wide review under the independent recovery checkpoint.
+The `archive_destination_review.recorded_references` list reports current catalog
+assignments, retained readers, historical locations, pending publication claims,
+provider attempts (including detached attempts), unfinished movement tasks,
+retained policies naming the destination, outstanding erasure sources
+and recorded survivor replacements. Historical locations can represent copies
+that were already removed. Reconcile them against their physical removal receipts.
+An earlier prospective policy can still apply to older closed versions.
+The catalog check reads at most 1,000 resources and 64 MiB of logical catalog
+metadata and stops at the first matching assignment. A limit or failed snapshot
+returns an error. An empty list still requires draining policy and worker writes,
+checking the filesystem and reconciling external copies before removing a reader.
+With a matching active or draining filesystem registration, the separate
+`archive_destination_filesystem` observation inspects its on-disk metadata under
+the root lock. It counts staged, sealed, published, cleanup and tombstone entries
+for this destination and its retained attempt and version indexes. The bound
+is 10,000 entries across all three namespaces of the root. An unattributed
+directory, unreadable state or exhausted budget fails the review. Without a
+matching local registration, the report says `unconfigured`. The filesystem
+observation follows the database snapshot. Stop all writers before relying on
+a drain, and preserve the issuer and fencing tombstones.
+
 After the lifecycle worker retires a closed collection version, submit the
 same exact-version or as-of query to read it from the warm segment. The
 retirement record supplies the original authorization facts and content

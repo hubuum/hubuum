@@ -1565,6 +1565,8 @@ pub use pins::{
     HistoryArchiveSourceRetirement,
 };
 mod catalog_window;
+mod destination_review;
+pub use destination_review::{ArchiveDestinationReference, HistoryArchiveDestinationReview};
 mod migration_preview;
 pub use migration_preview::{HistoryArchiveMigrationPreview, HistoryArchiveMigrationSelection};
 mod declared_copies;
@@ -1697,6 +1699,13 @@ pub trait HistoryArchiveStorage: Send + Sync {
         target: StorageRecordIdentity,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveCopyHistory, StorageError>;
+
+    /// Observe durable references across all resources in one fenced operator snapshot.
+    async fn review_history_archive_destination(
+        &self,
+        destination: DestinationId,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveDestinationReview, StorageError>;
 
     /// Enumerate exact closed versions intersecting a half-open interval in one
     /// resource's current archive catalog, in a fenced operator snapshot.

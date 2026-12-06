@@ -29,7 +29,10 @@ use hubuum_storage_core::{
 use serde_json::json;
 use std::num::NonZeroU64;
 mod retrieval;
-use hubuum_storage_core::{HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview};
+use hubuum_storage_core::{
+    ArchiveDestinationReference, HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview,
+    HistoryArchiveDestinationReview,
+};
 pub(super) mod scheduled;
 
 #[derive(Clone)]
@@ -1470,6 +1473,85 @@ impl HistoryArchiveStorage for MemoryStorage {
             }
         }
     }
+    async fn review_history_archive_destination(
+        &self,
+        destination: DestinationId,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveDestinationReview, StorageError> {
+        let state = self.state.read_control().await;
+        if state.application_control.fence() != fence {
+            return Err(StorageError::conflict(
+                "Application changed during archive destination review",
+            ));
+        }
+        let archive = &state.history_archive;
+        let mut review = HistoryArchiveDestinationReview::new(destination);
+        review.observe_policies(&state.history_lifecycle);
+        for payload in state
+            .tasks
+            .values()
+            .filter(|task| {
+                task.kind == StorageTaskKind::HistoryExpiry
+                    && !task.status.is_terminal()
+                    && task.deleted_at.is_none()
+            })
+            .filter_map(|task| task.request_payload.as_ref())
+        {
+            if HistoryWarmArchiveTask::decode(payload)?
+                .is_some_and(|task| task.location().destination() == destination)
+            {
+                review.record(ArchiveDestinationReference::MovementTask);
+                break;
+            }
+        }
+        let mut remaining = HistoryArchiveDestinationReview::MAX_CATALOG_BYTES;
+        for (index, catalog) in archive.catalogs.values().enumerate() {
+            if index >= HistoryArchiveDestinationReview::MAX_CATALOGS {
+                return Err(StorageError::input_too_large(
+                    "Archive destination review exceeds catalog limit",
+                ));
+            }
+            review.observe_catalog(catalog, &mut remaining)?;
+            if review.contains(ArchiveDestinationReference::CurrentCatalog) {
+                break;
+            }
+        }
+        for (reference, present) in [
+            (
+                ArchiveDestinationReference::CapturedReader,
+                archive
+                    .captures
+                    .values()
+                    .filter_map(HistoryArchiveCapture::archive)
+                    .any(|entry| entry.location().identity().destination() == destination),
+            ),
+            (
+                ArchiveDestinationReference::HistoricalLocation,
+                archive
+                    .historical
+                    .values()
+                    .flatten()
+                    .any(|location| location.identity().destination() == destination),
+            ),
+            (
+                ArchiveDestinationReference::PendingPublication,
+                archive
+                    .claims
+                    .values()
+                    .any(|claim| claim.manifest().location().destination() == destination),
+            ),
+            (
+                ArchiveDestinationReference::ProviderRetrieval,
+                archive.retrievals.references_destination(destination),
+            ),
+        ] {
+            if present {
+                review.record(reference);
+            }
+        }
+        Ok(review)
+    }
+
     async fn review_history_archive_catalog_window(
         &self,
         window: HistoryArchiveCatalogWindow,

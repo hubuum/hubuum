@@ -540,7 +540,7 @@ async fn recover_and_reconcile_publications(
     // This final scenario deliberately leaves a displaced producer outstanding.
     // Its durable ownership must survive the catalog conflict.
     let source = archive_source(runtime, &root).await;
-    assert_catalog_rollback_can_resume(&source, admin).await;
+    assert_catalog_rollback_can_resume(&source, admin, fixture).await;
 }
 
 async fn assert_live_completion_rolls_back_and_replays(
@@ -754,9 +754,14 @@ async fn reconcile_committed_native_handoff(
 
 // This database belongs only to the interrupted-claim fixture. Fail the final receipt write
 // after the real filesystem publication, then reconnect and retry through the original owner.
-async fn assert_catalog_rollback_can_resume(source: &ArchiveSource, admin: &PostgresPool) {
+async fn assert_catalog_rollback_can_resume(
+    source: &ArchiveSource,
+    admin: &PostgresPool,
+    fixture: &Fixture,
+) {
     let attempt = source.reserve().await;
     let sealed = attempt.seal(&source.store).await.unwrap();
+    assert_live_destination_claim(fixture, source).await;
     let reference = sealed.artifact().reference();
     let table = "hubuum_control.history_archive_publication_claims";
     with_connection(admin, async |connection| {
@@ -1442,12 +1447,25 @@ async fn assert_checkpoint_is_write_once(
         .unwrap();
 }
 
+async fn assert_live_destination_claim(fixture: &Fixture, source: &ArchiveSource) {
+    let review = fixture
+        .storage
+        .review_history_archive_destination(
+            source.location.destination(),
+            source.permit.application().fence(),
+        )
+        .await
+        .unwrap();
+    assert!(review.contains(ArchiveDestinationReference::PendingPublication));
+}
+
 #[tokio::test]
 async fn sealed_memory_claim_preserves_first_verified_output_through_recovery() {
     let (fixture, source) = memory_source().await;
     let attempt = source.reserve().await;
     let sealed = attempt.seal(&source.store).await.unwrap();
     let expected = sealed.artifact().reference();
+    assert_live_destination_claim(&fixture, &source).await;
     assert_checkpoint_is_write_once(&source, &attempt, sealed.artifact()).await;
     let id = source.permit.producer().parent().id();
     source.lifetime.release();

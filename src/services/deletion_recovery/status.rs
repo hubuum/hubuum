@@ -4,6 +4,7 @@ use std::path::Path;
 
 use hubuum_artifacts::DestinationId;
 use hubuum_budget::ByteLimit;
+use hubuum_storage_core::HistoryArchiveDestinationReview;
 use hubuum_storage_core::{
     ApplicationControlState, ApplicationFence, ArchiveCatalogWindowFingerprint,
     ArchiveInventoryFingerprint, ArchiveRewriteFingerprint, ControlCheckpointCapture,
@@ -19,7 +20,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::{ArchiveErasureSelection, RecoveryEvidence, evidence};
-use crate::config::artifacts::HistoryArchiveFilesystems;
+use crate::config::artifacts::{HistoryArchiveFilesystem, HistoryArchiveFilesystems};
 use crate::errors::ApiError;
 use crate::extractors::{AdminAccess, UnscopedRuntimeAdmin};
 use crate::models::lifecycle_receipt::{
@@ -52,6 +53,10 @@ pub(crate) struct DeletionStatusReport {
     intents: Vec<IntentStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_copy_inventory: Option<ArchiveCopyInventory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_destination_review: Option<HistoryArchiveDestinationReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_destination_filesystem: Option<DestinationFilesystemReview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_rewrite_fingerprint: Option<ArchiveRewriteFingerprint>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,7 +125,63 @@ impl DeletionStatusReport {
     }
 }
 
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum DestinationFilesystemReview {
+    Unconfigured,
+    #[cfg(unix)]
+    Examined {
+        active_writer_here: bool,
+        entries: hubuum_artifacts::FilesystemDestinationInventory,
+    },
+}
+
+impl DestinationFilesystemReview {
+    async fn inspect(
+        destination: DestinationId,
+        filesystems: &HistoryArchiveFilesystems,
+    ) -> Result<Self, ApiError> {
+        HistoryArchiveFilesystem::validate_bindings(
+            filesystems.active.as_ref(),
+            &filesystems.readers,
+        )?;
+        let registration = filesystems
+            .active
+            .iter()
+            .chain(&filesystems.readers)
+            .find(|config| config.destination() == destination);
+        let Some(registration) = registration else {
+            return Ok(Self::Unconfigured);
+        };
+        #[cfg(unix)]
+        {
+            let (_, store) = registration.open().await?;
+            Ok(Self::Examined {
+                active_writer_here: filesystems
+                    .active
+                    .as_ref()
+                    .is_some_and(|config| config.destination() == destination),
+                entries: store
+                    .inspect_destination(destination)
+                    .await
+                    .map_err(crate::services::artifacts::error)?,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = registration;
+            Err(ApiError::BadRequest(
+                "Filesystem archive inspection requires Unix".into(),
+            ))
+        }
+    }
+}
+
 pub(crate) enum ArchiveCopyReview {
+    Destination {
+        destination: DestinationId,
+        filesystems: HistoryArchiveFilesystems,
+    },
     CatalogWindow {
         window: HistoryArchiveCatalogWindow,
         expected: Option<ArchiveCatalogWindowFingerprint>,
@@ -248,6 +309,21 @@ pub(crate) async fn status(
             ));
         }
         match review {
+            ArchiveCopyReview::Destination {
+                destination,
+                filesystems,
+            } => {
+                let mut observed = storage
+                    .review_history_archive_destination(destination, fence)
+                    .await?;
+                observed.observe_erasure(current.deletion().state());
+                if let Some(protected) = required.as_ref() {
+                    observed.observe_erasure(protected.state());
+                }
+                report.archive_destination_review = Some(observed);
+                report.archive_destination_filesystem =
+                    Some(DestinationFilesystemReview::inspect(destination, &filesystems).await?);
+            }
             ArchiveCopyReview::CatalogWindow { window, expected } => {
                 let observed = report.archive_catalog_window.insert(
                     storage
@@ -635,6 +711,8 @@ fn observe(
         archive_copy_inventory: None,
         archive_copy_inventories: Vec::new(),
         archive_catalog_window: None,
+        archive_destination_review: None,
+        archive_destination_filesystem: None,
         archive_rewrite_fingerprint: None,
         verified_archive_segments: None,
         declared_copies: DeclaredArchiveCopies::default(),

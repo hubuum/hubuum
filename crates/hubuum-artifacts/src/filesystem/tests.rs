@@ -4,7 +4,7 @@ use crate::{
     verify_and_publish,
 };
 use rstest::rstest;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::sync::atomic::Ordering;
 use tempfile::TempDir;
 
@@ -84,6 +84,66 @@ async fn protocol_roundtrip_survives_reopen(#[case] bytes: &[u8]) {
     }
     let reference = writer.finish().await.unwrap();
     assert_eq!(drain(&fixture.reopen().await, &reference).await, bytes);
+}
+
+#[rstest]
+#[case::sealed("sealed")]
+#[case::published("published")]
+#[case::retained_tombstone("tombstones")]
+#[case::other_destination("other")]
+#[tokio::test]
+async fn destination_inventory_reports_its_own_physical_entries(#[case] phase: &str) {
+    let fixture = Fixture::new().await;
+    let manifest = fixture.sealed(b"archive").await;
+    let mut destination = fixture.destination.id();
+    match phase {
+        "sealed" => {}
+        "published" => {
+            let verified = verify(&fixture.store, &manifest).await.unwrap();
+            fixture.store.publish(&verified).await.unwrap();
+        }
+        "tombstones" => {
+            fixture.store.abort(manifest.identity()).await.unwrap();
+            fixture.store.cleanup().await.unwrap();
+        }
+        "other" => {
+            let other = Destination::new(DestinationId::generate(), "another").unwrap();
+            fixture.store.register_destination(&other).await.unwrap();
+            destination = other.id();
+        }
+        _ => unreachable!(),
+    }
+    let inventory = fixture
+        .reopen()
+        .await
+        .inspect_destination(destination)
+        .await
+        .unwrap();
+    let mut expected = serde_json::json!({"staging":0,"sealed":0,"published":0,"pending_cleanup":0,"tombstones":0,"attempt_indexes":0,"version_indexes":0});
+    if phase != "other" {
+        expected[phase] = 1.into();
+        expected["attempt_indexes"] = 1.into();
+        expected["version_indexes"] = 1.into();
+    }
+    assert_eq!(serde_json::to_value(inventory).unwrap(), expected);
+}
+
+#[tokio::test]
+async fn destination_inventory_fails_on_an_unattributed_artifact() {
+    let fixture = Fixture::new().await;
+    let directory = fixture.directory(&fixture.identity());
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .inspect_destination(fixture.destination.id())
+            .await
+            .is_err()
+    );
+    assert!(directory.is_dir());
 }
 
 #[tokio::test]

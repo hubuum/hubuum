@@ -5,6 +5,7 @@ use crate::config::{ControlRecoveryOptions, SchemaValidationOptions};
 use crate::services::deletion_recovery::ArchiveErasureSelection;
 use chrono::DateTime;
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
+use hubuum_artifacts::DestinationId;
 use hubuum_domain::ClassId;
 use hubuum_domain::{JsonSchemaLimits, ResourceIdentity, VersionIdentity};
 use hubuum_storage_core::{
@@ -70,6 +71,10 @@ const DEFAULT_DATABASE_RUNTIME_ROLE: &str = "hubuum_runtime";
 fn parse_query_usage_class(value: &str) -> Result<ClassId, String> {
     let id = value.parse::<i32>().map_err(|error| error.to_string())?;
     ClassId::new(id).map_err(|error| error.to_string())
+}
+
+fn parse_archive_destination(value: &str) -> Result<DestinationId, String> {
+    DestinationId::try_from(value.to_owned()).map_err(|error| error.to_string())
 }
 
 fn parse_non_nil_uuid(value: &str) -> Result<Uuid, String> {
@@ -175,6 +180,10 @@ struct AdminCli {
     #[arg(long, value_name = "COPY_UUID", value_parser = parse_non_nil_uuid,
         requires_all = ["withdraw_archive_catalog", "history_archive_filesystem"])]
     retire_archive_segment: Option<Uuid>,
+
+    /// Inspect recorded references across resources before draining an archive destination
+    #[arg(long, value_name = "DESTINATION_UUID", value_parser = parse_archive_destination, requires = "control_status", conflicts_with_all = ["archive_copy_target", "archive_catalog_window"])]
+    archive_destination: Option<DestinationId>,
 
     /// Review recorded archive copies in control status. Repeat for a batch of up to 1,000 exact versions
     #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "archive_selection_action", value_parser = parse_archive_copy_target)]
@@ -911,6 +920,11 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
                     .clone()
                     .expect("Clap requires a reviewed selection"),
                 max_read_bytes,
+                filesystems: admin_cli.archive_filesystems,
+            })
+        } else if let Some(destination) = admin_cli.archive_destination {
+            Some(ArchiveCopyReview::Destination {
+                destination,
                 filesystems: admin_cli.archive_filesystems,
             })
         } else if let Some(window) = admin_cli.archive_catalog_window {
@@ -2069,6 +2083,23 @@ mod tests {
         DEFAULT_DATABASE_RUNTIME_ROLE, DatabaseRoleMode, StorageBackendKind,
         StorageDatabaseRoleNames, resolve_database_roles,
     };
+
+    #[rstest]
+    #[case::status(&["--control-status", "/control", "--control-checkpoint-key", "/key"], true)]
+    #[case::missing_status(&[], false)]
+    #[case::mixed_selection(&["--control-status", "/control", "--control-checkpoint-key", "/key", "--archive-copy-target", "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec"], false)]
+    fn archive_destination_review_requires_dedicated_control_status(
+        #[case] extra: &[&str],
+        #[case] valid: bool,
+    ) {
+        let mut args = vec![
+            "hubuum-admin",
+            "--archive-destination",
+            "f92b92b2-db30-4501-9678-a14b9780a12f",
+        ];
+        args.extend_from_slice(extra);
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
 
     #[rstest]
     #[case::exact_version(

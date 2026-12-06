@@ -109,6 +109,10 @@ impl SurvivorFixture {
         let plan = protected.archive_erasure(intent).unwrap().copies()[&copy]
             .survivor_attempt()
             .unwrap();
+        let mut destination_review = HistoryArchiveDestinationReview::new(self.destination.id());
+        destination_review.observe_erasure(&protected);
+        assert!(destination_review.contains(ArchiveDestinationReference::ErasureSource));
+        assert!(destination_review.contains(ArchiveDestinationReference::SurvivorReplacement));
         let provider_intent = ArtifactCreationIntent::decode(plan.encoded()).unwrap();
         let provider = FilesystemArtifactStore::open_existing(&self.root.0)
             .await

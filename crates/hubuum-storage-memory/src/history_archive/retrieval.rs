@@ -78,6 +78,12 @@ pub(super) struct Reservations {
 }
 
 impl Reservations {
+    pub(super) fn references_destination(&self, destination: DestinationId) -> bool {
+        self.attempts
+            .values()
+            .any(|attempt| attempt.block.reference().identity().destination() == destination)
+    }
+
     pub(super) fn inventory(&self) -> Result<HistoryArchiveRetrievalInventory, StorageError> {
         HistoryArchiveRetrievalInventory::from_attempts(
             self.attempts
