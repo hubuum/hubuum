@@ -272,12 +272,13 @@ impl Fixture {
 #[case::exact_boundary(10_000, true, StatusCode::OK)]
 #[case::page_without_total(10_001, false, StatusCode::OK)]
 #[actix_web::test]
-async fn audit_exact_total_limits_only_matching_visible_events(
+async fn exact_total_limits_only_matching_visible_records(
+    #[values(Operation::Audit, Operation::History)] operation: Operation,
     #[case] rows: i32,
     #[case] include_total: bool,
     #[case] expected: StatusCode,
 ) {
-    let fixture = Fixture::new(Operation::Audit, rows).await;
+    let fixture = Fixture::new(operation, rows).await;
     let app = test::init_service(
         App::new()
             .app_data(crate::tests::app_context(&fixture.context.pool))

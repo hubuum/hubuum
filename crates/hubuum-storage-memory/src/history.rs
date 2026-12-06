@@ -1,4 +1,35 @@
 use super::*;
+use crate::object_filters::ValueFilter;
+use hubuum_storage_core::ApiRequestExactTotal;
+
+fn project_resource_history<'a, R>(
+    entries: impl Iterator<Item = &'a MemoryHistoryEntry>,
+    options: &QueryOptions,
+    project: impl FnMut(&'a MemoryHistoryEntry) -> Result<R, StorageError>,
+) -> Result<StoragePage<R>, StorageError> {
+    let filters = options
+        .filters()
+        .iter()
+        .map(|parameter| {
+            if *parameter.field() != FilterField::Revision {
+                return Err(StorageError::invalid_input(format!(
+                    "Field '{}' is not searchable for history",
+                    parameter.field()
+                )));
+            }
+            ValueFilter::new(parameter)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let matches = entries.filter(|entry| {
+        filters.is_empty() || {
+            let revision = serde_json::Value::from(entry.value.revision().get());
+            filters
+                .iter()
+                .all(|filter| filter.matches_value(Some(&revision)))
+        }
+    });
+    project_page(matches, options, project)
+}
 
 #[async_trait]
 impl HistoryStorage for MemoryStorage {
@@ -161,7 +192,7 @@ impl HistoryStorage for MemoryStorage {
                     && matches!(entry.value, MemoryHistoryValue::Collection(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
             });
-        project_page(entries, &options, |entry| match &entry.value {
+        project_resource_history(entries, &options, |entry| match &entry.value {
             MemoryHistoryValue::Collection(record) => {
                 StorageCollectionHistoryRecord::try_new(record.clone(), entry.metadata()?)
                     .map_err(invalid_contract_value)
@@ -233,7 +264,7 @@ impl HistoryStorage for MemoryStorage {
                     && matches!(entry.value, MemoryHistoryValue::Class(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
             });
-        project_page(entries, &options, |entry| match &entry.value {
+        project_resource_history(entries, &options, |entry| match &entry.value {
             MemoryHistoryValue::Class(record) => {
                 StorageClassHistoryRecord::try_new(record.clone(), entry.metadata()?)
                     .map_err(invalid_contract_value)
@@ -308,7 +339,7 @@ impl HistoryStorage for MemoryStorage {
                 }
                 _ => false,
             });
-        project_page(entries, &options, |entry| match &entry.value {
+        project_resource_history(entries, &options, |entry| match &entry.value {
             MemoryHistoryValue::Object(record) => {
                 StorageObjectHistoryRecord::try_new(record.clone(), entry.metadata()?)
                     .map_err(invalid_contract_value)
@@ -376,7 +407,9 @@ impl HistoryStorage for MemoryStorage {
             if !visible {
                 continue;
             }
-            total += 1;
+            if options.include_total() {
+                total = ApiRequestExactTotal::new(total + 1)?.get();
+            }
             let key = sorts
                 .iter()
                 .map(|sort| {
@@ -604,7 +637,7 @@ impl HistoryStorage for MemoryStorage {
                     && matches!(entry.value, MemoryHistoryValue::ExportTemplate(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
             });
-        project_page(entries, &options, |entry| match &entry.value {
+        project_resource_history(entries, &options, |entry| match &entry.value {
             MemoryHistoryValue::ExportTemplate(record) => {
                 StorageExportTemplateHistoryRecord::try_new(record.clone(), entry.metadata()?)
                     .map_err(invalid_contract_value)
@@ -676,7 +709,7 @@ impl HistoryStorage for MemoryStorage {
                     && matches!(entry.value, MemoryHistoryValue::RemoteTarget(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
             });
-        project_page(entries, &options, |entry| match &entry.value {
+        project_resource_history(entries, &options, |entry| match &entry.value {
             MemoryHistoryValue::RemoteTarget(record) => {
                 StorageRemoteTargetHistoryRecord::try_new(record.clone(), entry.metadata()?)
                     .map_err(invalid_contract_value)

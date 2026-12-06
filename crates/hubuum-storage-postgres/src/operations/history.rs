@@ -34,6 +34,7 @@ use hubuum_storage_core::{
 use serde_json::Value;
 use uuid::Uuid;
 
+use super::bounded_count::count_matches;
 use crate::cursor::{CursorSqlField, CursorSqlType};
 use crate::revision::record_metadata;
 use crate::{PostgresRevision, PostgresRuntime, PostgresStorageError};
@@ -603,7 +604,7 @@ macro_rules! history_operations {
                         crate::postgres_revision_filter!(count_query, parameter, revision);
                     }
                     let total = if options.include_total() {
-                        Some(count_query.count().get_result::<i64>(connection).await?)
+                        Some(count_matches(connection, count_query.select(history_id)).await?)
                     } else {
                         None
                     };
@@ -765,7 +766,7 @@ pub async fn list_object_history(
                 crate::postgres_revision_filter!(count_query, parameter, history::revision);
             }
             let total = if options.include_total() {
-                Some(count_query.count().get_result::<i64>(connection).await?)
+                Some(count_matches(connection, count_query.select(history::history_id)).await?)
             } else {
                 None
             };
@@ -846,10 +847,12 @@ pub async fn list_object_history_by_name(
         .with_read_only_snapshot(async |connection| {
             let total = if options.include_total() {
                 Some(
-                    object_name_history_query(&query)?
-                        .count()
-                        .get_result::<i64>(connection)
-                        .await?,
+                    count_matches(
+                        connection,
+                        object_name_history_query(&query)?
+                            .select(crate::schema::hubuumobject_history::history_id),
+                    )
+                    .await?,
                 )
             } else {
                 None

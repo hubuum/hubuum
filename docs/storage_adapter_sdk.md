@@ -38,6 +38,12 @@ total, a page remains available even when more than 10,000 events match.
 Apply `StorageAuditEventFilters::event_id_value` before limiting or counting.
 The event detail route uses the same visibility checks and snapshot redaction
 as a list and reads at most one retained event.
+On ordinary resource history lists and object-name history, apply revision and
+visibility predicates before counting. Stop on the first visible candidate
+above `ApiRequestExactTotal::MAX_MATCHES` when exact totals are requested.
+Return the typed capacity rejection. A paginated request without an exact
+total may continue over more than 10,000 versions.
+
 Resolve `StorageAuditEventFilters::member_value` against committed protected
 membership in that same snapshot. Filter paired UUIDs on the same member,
 preserve historical batch encoding, and require direct scope for lifecycle

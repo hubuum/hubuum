@@ -7488,7 +7488,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8431,7 +8431,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13224,7 +13224,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16467,7 +16467,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20722,7 +20722,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27711,7 +27711,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {

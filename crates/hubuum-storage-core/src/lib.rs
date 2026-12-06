@@ -78,8 +78,8 @@ pub use restore_artifact::{
 pub use runtime_settings::*;
 mod api_request_admission;
 pub use api_request_admission::{
-    ApiRequestAdmissionStorage, ApiRequestClass, ApiRequestDuration, ApiRequestPolicy,
-    ApiRequestRejection, StorageApiRequestPermit, StorageApiRequestPolicy,
+    ApiRequestAdmissionStorage, ApiRequestClass, ApiRequestDuration, ApiRequestExactTotal,
+    ApiRequestPolicy, ApiRequestRejection, StorageApiRequestPermit, StorageApiRequestPolicy,
     StorageApiRequestPolicyUpdate,
 };
 mod task_capacity;

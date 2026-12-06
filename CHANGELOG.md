@@ -704,6 +704,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   and return per-block `HistoryArchiveDispatchReceipt` values from
   `ArchiveRetrievalProvider::dispatch` for acknowledged requests.
 
+- **Breaking for clients that request large history totals.** An exact count
+  above 10,000 visible matching collection, class, object, export template
+  or remote target versions returns HTTP 413 with `api_capacity_candidates`.
+  Page with `include_total=false` or narrow the revision filter.
+
 - **Breaking for clients that request large audit totals.** Exact counts return
   HTTP 413 with `api_capacity_candidates` above 10,000 visible matching events.
   Narrow the filters or page with `include_total=false` to read a larger result.

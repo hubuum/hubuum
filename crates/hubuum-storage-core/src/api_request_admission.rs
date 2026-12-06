@@ -9,6 +9,28 @@ use crate::{
     StorageError, StorageValidationError, TaskByteLimit, TaskCapacityLimit, TaskPolicyRevision,
 };
 
+/// A visible match count that fits the synchronous exact-total budget.
+#[derive(Clone, Copy, Debug)]
+pub struct ApiRequestExactTotal(i64);
+
+impl ApiRequestExactTotal {
+    pub const MAX_MATCHES: i64 = 10_000;
+
+    pub fn new(matches: i64) -> Result<Self, StorageError> {
+        if matches < 0 {
+            return Err(StorageError::internal("Invalid negative match count"));
+        }
+        if matches > Self::MAX_MATCHES {
+            return Err(StorageError::api_request(ApiRequestRejection::Candidates));
+        }
+        Ok(Self(matches))
+    }
+
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
 /// A server-selected operation class. Resource IDs, paths and client supplied
 /// priority values must never become admission classes or metric labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

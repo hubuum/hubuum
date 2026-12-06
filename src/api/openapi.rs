@@ -779,6 +779,16 @@ impl Modify for OperationDefaults {
                                 "The captured request body and saved run settings exceed 64 MiB (api_capacity_source_bytes), or input or output exceeds its admitted byte allowance. Reduce the body or saved settings before trying again. Cache-Control: no-store. No Retry-After."
                             } else if path.ends_with("/object-aggregates") {
                                 "The requested class contains more than 10,000 source candidates in the token scope (api_capacity_candidates), cumulative candidate captures exceed 64 MiB (api_capacity_source_bytes), or input/output exceeds its admitted byte allowance. Result filters and page limits do not reduce the source count. Cache-Control: no-store; no Retry-After."
+                            } else if matches!(
+                                path.as_str(),
+                                "/api/v1/classes/{class_id}/history"
+                                    | "/api/v1/classes/{class_id}/objects/history"
+                                    | "/api/v1/classes/{class_id}/{object_id}/history"
+                                    | "/api/v1/collections/{collection_id}/history"
+                                    | "/api/v1/export-templates/{template_id}/history"
+                                    | "/api/v1/remote-targets/{remote_target_id}/history"
+                            ) {
+                                "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After."
                             } else if path.ends_with("/events") {
                                 "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After."
                             } else if path == "/api/v1/events/{event_uuid}" {

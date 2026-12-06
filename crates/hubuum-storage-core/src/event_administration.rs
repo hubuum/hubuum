@@ -27,7 +27,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    ApiRequestRejection, LifecycleAuditMembership, ProtectedErasureMembership, StorageError,
+    ApiRequestExactTotal, LifecycleAuditMembership, ProtectedErasureMembership, StorageError,
     StorageMutationOutcome, StoragePage, StorageValidationError,
 };
 
@@ -480,7 +480,7 @@ pub struct StorageAuditEventListQuery {
 
 impl StorageAuditEventListQuery {
     /// Exact totals may examine this many matching visible events before the cursor.
-    pub const MAX_TOTAL_CANDIDATES: i64 = 10_000;
+    pub const MAX_TOTAL_CANDIDATES: i64 = ApiRequestExactTotal::MAX_MATCHES;
 
     /// Fetch at most one extra identifier to detect an over-budget unpaged request.
     pub fn page_candidate_limit(&self) -> usize {
@@ -493,13 +493,7 @@ impl StorageAuditEventListQuery {
     /// An exact total must fit the request's candidate budget. Adapters stop
     /// counting on the first excess visible match.
     pub fn check_exact_total(total: i64) -> Result<i64, StorageError> {
-        if total > Self::MAX_TOTAL_CANDIDATES {
-            return Err(StorageError::api_request(ApiRequestRejection::Candidates));
-        }
-        if total < 0 {
-            return Err(StorageError::internal("Invalid negative audit event count"));
-        }
-        Ok(total)
+        ApiRequestExactTotal::new(total).map(ApiRequestExactTotal::get)
     }
 
     #[must_use]
