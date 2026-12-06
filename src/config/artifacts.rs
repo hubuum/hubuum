@@ -239,8 +239,12 @@ mod tests {
     #[case::two_readers(false)]
     fn archive_bindings_reject_duplicate_destination_uuids(#[case] active: bool) {
         let id = String::from(DestinationId::generate());
-        let first: HistoryArchiveFilesystem = format!("{id}=/first").parse().unwrap();
-        let second = format!("{id}=/second").parse().unwrap();
+        let directory = std::env::temp_dir();
+        let [first, second] = ["first", "second"].map(|name| {
+            format!("{id}={}", directory.join(name).display())
+                .parse::<HistoryArchiveFilesystem>()
+                .unwrap()
+        });
         let result = if active {
             HistoryArchiveFilesystem::validate_bindings(Some(&first), &[second])
         } else {
