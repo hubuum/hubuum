@@ -70,6 +70,7 @@ nav = [
     ] },
     { "Identity & security" = [
       { "Authentication setup" = "authentication/index.md" },
+      { "Authentication security review and upgrade" = "authentication/security_review.md" },
       { "Authentication & authorization" = "auth_model.md" },
       { "LDAP" = "external_auth.md" },
       { "Security configuration candidates" = "security_candidates.md" },

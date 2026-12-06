@@ -207,6 +207,8 @@ impl StorageInteractionCreateBuilder {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageInteractionLogin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external_subject: Option<String>,
     subject: EventSubject,
     fingerprint: InteractionDigest,
     revision: Option<ResourceRevision>,
@@ -268,6 +270,20 @@ impl StorageInteractionLogin {
             _ => Err(invalid()),
         }
     }
+    fn validate_subject(
+        &self,
+        proof: &VerifiedInteractionSubject,
+    ) -> Result<(), StorageValidationError> {
+        self.validate(proof.binding())?;
+        let matches = match proof.binding().provider().external_id() {
+            Some(_) => self.external_subject.as_deref() == Some(proof.subject()),
+            None => {
+                self.external_subject.is_none()
+                    && proof.subject() == self.subject.principal_id().id().to_string()
+            }
+        };
+        if matches { Ok(()) } else { Err(invalid()) }
+    }
     fn validate(&self, binding: &InteractionBinding) -> Result<(), StorageValidationError> {
         if self.subject.kind() != hubuum_domain::PrincipalKind::Human
             || match binding.provider().external_id() {
@@ -325,17 +341,17 @@ impl StorageInteractionAuthentication {
         authenticated_at: DateTime<Utc>,
     ) -> Result<Self, StorageValidationError> {
         let snapshot = StorageInteractionLogin {
+            external_subject: proof
+                .binding()
+                .provider()
+                .external_id()
+                .map(|_| proof.subject().to_owned()),
             subject: login.subject().clone(),
             fingerprint: login.interaction_fingerprint(),
             revision: login.authentication_revision(),
             authenticated_at,
         };
-        snapshot.validate(proof.binding())?;
-        if proof.binding().provider().external_id().is_none()
-            && proof.subject() != login.subject().principal_id().id().to_string()
-        {
-            return Err(invalid());
-        }
+        snapshot.validate_subject(&proof)?;
         Ok(Self {
             proof,
             evidence: StorageInteractionEvidence::Login(snapshot),
@@ -661,6 +677,13 @@ impl StorageInteractionRecord {
         Ok(())
     }
     fn validate_bindings(&self) -> Result<(), StorageValidationError> {
+        if let Some(StorageInteractionEvidence::Login(login)) = &self.authenticated
+            && let Some(provider) = &self.provider
+            && (login.subject.identity_scope() != provider.name()
+                || login.subject.authentication_provider_kind() != provider.kind().as_str())
+        {
+            return Err(invalid());
+        }
         if let Some(StorageInteractionEvidence::Verification(result)) = &self.authenticated
             && !result.matches_provider(self.provider.as_ref())
         {

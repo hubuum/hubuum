@@ -171,15 +171,29 @@ impl MemoryState {
     pub(super) fn refresh_owner(
         &self,
         credential: &RefreshCredential,
-    ) -> Result<PrincipalId, StorageError> {
+        client: &SessionClientId,
+    ) -> Result<hubuum_storage_core::RefreshPrincipal, StorageError> {
+        let now = Utc::now();
         self.sessions
             .values()
-            .find(|s| {
-                s.refresh
-                    .get(credential.digest().lookup_value())
-                    .is_some_and(|(digest, _, _)| digest == credential.digest())
+            .find_map(|session| {
+                let (digest, expires, consumed) =
+                    session.refresh.get(credential.digest().lookup_value())?;
+                if digest != credential.digest() || &session.client != client {
+                    return None;
+                }
+                if *consumed {
+                    Some(hubuum_storage_core::RefreshPrincipal::Replay(
+                        session.principal_id(),
+                    ))
+                } else if session.active(now) && now < *expires {
+                    Some(hubuum_storage_core::RefreshPrincipal::Active(
+                        session.principal_id(),
+                    ))
+                } else {
+                    None
+                }
             })
-            .map(MemorySession::principal_id)
             .ok_or_else(denied)
     }
     fn revoke_family(&mut self, session: &mut MemorySession) -> Result<(), StorageError> {

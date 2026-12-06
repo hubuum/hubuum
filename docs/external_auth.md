@@ -67,6 +67,11 @@ by a group rule.
 
 ### Identity subjects and account eligibility
 
+Activation binds an LDAP scope to the directory URL, user search base and scope,
+and stable subject attribute. Choose a new scope when any of those changes.
+Changing the bind account requires explicitly replacing or clearing its
+credential. See the [upgrade steps](authentication/security_review.md).
+
 `subject_attribute` selects the identity key within each scope. Use an immutable
 identifier such as `entryUUID` when the provider exposes one. Providers that only
 expose usernames can use `subject_attribute = "uid"` (or their username attribute).

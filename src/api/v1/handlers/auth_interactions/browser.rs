@@ -180,7 +180,7 @@ fn request_cookies(req: &HttpRequest) -> Result<Vec<Cookie<'_>>, ApiError> {
     for header in req.headers().get_all(header::COOKIE) {
         let value =
             std::str::from_utf8(header.as_bytes()).map_err(|_| InteractionError::Invalid)?;
-        cookies.extend(Cookie::split_parse_encoded(value).filter_map(Result::ok));
+        cookies.extend(Cookie::split_parse(value).filter_map(Result::ok));
     }
     Ok(cookies)
 }

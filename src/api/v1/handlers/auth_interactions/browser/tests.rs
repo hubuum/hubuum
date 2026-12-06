@@ -399,7 +399,7 @@ async fn bff_redirect_contains_only_bound_id_and_nonce() {
 }
 
 #[actix_web::test]
-async fn request_cookie_parsing_preserves_header_order_and_percent_decoding() {
+async fn request_cookie_parsing_preserves_header_order_and_literal_names() {
     let request = test::TestRequest::get()
         .append_header((header::COOKIE, "invalid; language=en"))
         .append_header((header::COOKIE, "team%2Dname=Example%20Team; language=no"))
@@ -413,10 +413,39 @@ async fn request_cookie_parsing_preserves_header_order_and_percent_decoding() {
         pairs,
         [
             ("language", "en"),
-            ("team-name", "Example Team"),
+            ("team%2Dname", "Example%20Team"),
             ("language", "no")
         ]
     );
+}
+
+#[actix_web::test]
+async fn a_percent_encoded_name_cannot_select_the_host_cookie() {
+    let request = test::TestRequest::get()
+        .insert_header((header::COOKIE, "%5F%5FHost-entry=placeholder"))
+        .to_http_request();
+    assert!(
+        super::named_session(&request, "__Host-entry")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[actix_web::test]
+async fn public_approval_omits_the_client_supplied_name() {
+    let f = Fixture::new(false).await;
+    let (cookie, _) = f.authenticate().await;
+    let response = f
+        .call(
+            test::TestRequest::get()
+                .uri(&f.path())
+                .insert_header((header::COOKIE, cookie)),
+        )
+        .await;
+    let html = String::from_utf8(test::read_body(response).await.to_vec()).unwrap();
+    assert!(html.contains("An unverified application"));
+    assert!(!html.contains(&f.client));
+    f.cleanup().await;
 }
 
 #[actix_web::test]

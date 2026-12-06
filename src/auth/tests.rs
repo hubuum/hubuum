@@ -761,3 +761,22 @@ async fn runtime_ldap_credential_edits_preserve_explicit_intent(
         expected
     );
 }
+
+#[rstest]
+#[case("url")]
+#[case("bind_dn")]
+#[tokio::test]
+async fn changed_ldap_recipient_cannot_inherit_a_saved_password(#[case] field: &str) {
+    let current = existing_runtime_provider();
+    let mut changed = serde_json::json!({"scope":"corporate"});
+    changed[field] = serde_json::json!("different");
+    let result = protect_runtime_authentication_settings(
+        vec![runtime_request(changed, true, false)],
+        Some(&current),
+        &AuthProvidersConfig { ldap: vec![] },
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ApiError::BadRequest(reason)) if reason.contains("replacement credential"))
+    );
+}

@@ -104,8 +104,9 @@ impl AuthenticationStorage for MemoryStorage {
     async fn refresh_principal(
         &self,
         credential: RefreshCredential,
-    ) -> Result<PrincipalId, StorageError> {
-        self.state.read().await.refresh_owner(&credential)
+        client: hubuum_storage_core::SessionClientId,
+    ) -> Result<hubuum_storage_core::RefreshPrincipal, StorageError> {
+        self.state.read().await.refresh_owner(&credential, &client)
     }
     async fn rotate_auth_session(
         &self,

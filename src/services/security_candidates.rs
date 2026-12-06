@@ -158,7 +158,7 @@ async fn binding(
     }
     Ok(StorageSecurityCandidateBinding::new(
         fingerprint(
-            b"definition",
+            b"definition-credential-destinations-v2",
             &json!({"selection": assignment.to_document(), "release_ownership": release_ownership}),
         )?,
         fingerprint(b"secrets", &secret_versions)?,
@@ -177,7 +177,10 @@ fn deployment_fingerprint(
             true
         }
         Some(StorageRuntimeSettingsValue::RemoteAuthorization(connection)) => {
-            connection.trust_profile_id() == "deployment"
+            matches!(
+                connection.trust_profile_id(),
+                "deployment" | "deployment_only"
+            )
         }
         _ => false,
     };
@@ -222,6 +225,7 @@ pub(crate) async fn create(
     context: &AppContext,
     actor: &CredentialActor,
     request: SecurityCandidateRequest,
+    fresh: Option<&super::credential_approvals::FreshCredentialAuthentication>,
     event: EventContext,
 ) -> Result<SecurityCandidateReport, ApiError> {
     let administrator = LocalSettingsAdministrator::require(context, &event).await?;
@@ -250,6 +254,7 @@ pub(crate) async fn create(
     ];
     let (revision, assignment, release_ownership) = match request {
         SecurityCandidateRequest::Authentication {
+            admin_password: _,
             expected_revision,
             providers,
             release_ownership,
@@ -264,6 +269,14 @@ pub(crate) async fn create(
             } else {
                 crate::auth::runtime_deployment_config()
             };
+            providers::check_candidate_authority(
+                &providers,
+                current.authentication(),
+                &deployment,
+                release_ownership,
+                &crate::config::get_config()?.auth_runtime_locked_providers,
+                fresh.is_some_and(|proof| proof.authenticates(actor)),
+            )?;
             let mut ldap = Vec::new();
             let mut protected = Vec::new();
             for provider in providers {
@@ -342,7 +355,23 @@ pub(crate) async fn create(
                     })
                     .or_else(|| previous.and_then(StorageAuthenticationProvider::id))
                     .unwrap_or_else(Uuid::new_v4);
-                let provider = provider.clone().with_id(id).map_err(invalid)?;
+                let provider = providers::pin_directory(
+                    provider.clone().with_id(id).map_err(invalid)?,
+                    previous,
+                    bound.as_ref(),
+                    &deployment,
+                )?;
+                identified.push(provider);
+            }
+            // Validate the entire selection before any provider receives a credential.
+            let identified =
+                StorageAuthenticationProviders::try_new(identified).map_err(invalid)?;
+            for provider in identified.providers() {
+                let previous = current.authentication().and_then(|all| {
+                    all.providers()
+                        .iter()
+                        .find(|old| old.name() == provider.name())
+                });
                 let unchanged = previous.is_some_and(|old| {
                     !release_ownership
                         && old.enabled()
@@ -351,7 +380,7 @@ pub(crate) async fn create(
                 });
                 if provider.enabled() && !unchanged {
                     if provider.kind() != StorageAuthenticationProviderKind::Ldap {
-                        for endpoint in providers::browser_endpoints(&provider)? {
+                        for endpoint in providers::browser_endpoints(provider)? {
                             providers::screen_endpoint(&endpoint).await?;
                         }
                         if matches!(
@@ -359,7 +388,7 @@ pub(crate) async fn create(
                             StorageAuthenticationProviderKind::Oidc
                                 | StorageAuthenticationProviderKind::Oauth
                         ) {
-                            crate::services::auth_interactions::oidc::adapter(context, &provider)
+                            crate::services::auth_interactions::oidc::adapter(context, provider)
                                 .await?
                                 .check_configuration()
                                 .await
@@ -368,13 +397,12 @@ pub(crate) async fn create(
                         checks.push(check(
                             CheckKind::Identity,
                             CheckStatus::NotRun,
-                            Some(id),
+                            provider.id(),
                             "test_sign_in_required",
                         ));
-                        identified.push(provider);
                         continue;
                     }
-                    let configured = ldap_configuration(&provider, Some(&deployment)).await?;
+                    let configured = ldap_configuration(provider, Some(&deployment)).await?;
                     if configured.ldap.connect_timeout_seconds > 30
                         || configured.ldap.operation_timeout_seconds > 30
                     {
@@ -401,7 +429,7 @@ pub(crate) async fn create(
                         } else {
                             CheckStatus::Failed
                         },
-                        Some(id),
+                        provider.id(),
                         if connected {
                             "test_sign_in_required"
                         } else {
@@ -409,48 +437,11 @@ pub(crate) async fn create(
                         },
                     ));
                 }
-                identified.push(provider);
-            }
-            for locked in &crate::config::get_config()?.auth_runtime_locked_providers {
-                let proposed = identified.iter().find(|provider| provider.name() == locked);
-                let existing = current.authentication().and_then(|providers| {
-                    providers
-                        .providers()
-                        .iter()
-                        .find(|provider| provider.name() == locked)
-                });
-                let unchanged = match (existing, proposed) {
-                    (Some(old), Some(new)) => {
-                        old.kind() == new.kind()
-                            && old.enabled() == new.enabled()
-                            && old.configuration() == new.configuration()
-                    }
-                    (None, Some(new)) => {
-                        new.enabled()
-                            && new.configuration().is_none()
-                            && deployment
-                                .ldap
-                                .iter()
-                                .any(|provider| provider.ldap.scope == *locked)
-                    }
-                    (None, None) => !deployment
-                        .ldap
-                        .iter()
-                        .any(|provider| provider.ldap.scope == *locked),
-                    _ => false,
-                };
-                if !unchanged {
-                    return Err(ApiError::Forbidden(
-                        "Provider is locked by deployment policy".into(),
-                    ));
-                }
             }
             (
                 expected_revision,
                 StorageRuntimeSettingsAssignment::Managed(
-                    StorageRuntimeSettingsValue::Authentication(
-                        StorageAuthenticationProviders::try_new(identified).map_err(invalid)?,
-                    ),
+                    StorageRuntimeSettingsValue::Authentication(identified),
                 ),
                 release_ownership,
             )
@@ -946,6 +937,7 @@ mod receipt_tests {
     #[rstest]
     #[case::system("system", true)]
     #[case::deployment("deployment", false)]
+    #[case::deployment_only("deployment_only", false)]
     fn only_deployment_trust_requires_the_configured_ca(
         #[case] profile: &str,
         #[case] independent: bool,

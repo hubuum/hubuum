@@ -272,6 +272,7 @@ fn blocked_outbound_nets() -> &'static [IpNet] {
             "::1/128",
             "::ffff:0:0/96",
             "64:ff9b::/96",
+            "64:ff9b:1::/48",
             "100::/64",
             "2001::/32",
             "2001:10::/28",
@@ -280,6 +281,7 @@ fn blocked_outbound_nets() -> &'static [IpNet] {
             "2002::/16",
             "fc00::/7",
             "fe80::/10",
+            "fec0::/10",
             "ff00::/8",
         ]
         .iter()
@@ -1163,6 +1165,13 @@ mod tests {
 
         assert_eq!(parts.path(), "/b/c");
         assert_eq!(parts.query(), Some("x=1&y=2"));
+    }
+
+    #[rstest::rstest]
+    #[case("64:ff9b:1::1")]
+    #[case("fec0::1")]
+    fn local_ipv6_ranges_are_blocked(#[case] address: &str) {
+        assert!(ip_blocked(address.parse().unwrap()));
     }
 
     #[test]

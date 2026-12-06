@@ -96,14 +96,14 @@ pub async fn run_runtime_from_environment() -> std::io::Result<()> {
             login_rate_limit_store_settings(&effective).map_err(std::io::Error::other)?;
             crate::permissions::build_permission_backend_for_assignment(
                 &effective,
-                storage,
+                storage.clone(),
                 snapshot
                     .record(StorageRuntimeSettingsGroup::Authorization)
                     .assignment(),
             )
             .await
             .map_err(|error| std::io::Error::other(error.to_string()))?;
-            crate::auth::validate_authentication_settings(snapshot.authentication())
+            crate::auth::validate_authentication_settings(&storage, snapshot.authentication())
                 .await
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             println!(

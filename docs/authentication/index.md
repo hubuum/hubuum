@@ -41,6 +41,9 @@ selection, verify and activate a `release_ownership` candidate. Review the
 [change and revocation rules](../security_candidates.md#changes-release-and-replicas)
 before applying either operation.
 
+Before upgrading an existing Project 6 deployment, read the
+[authentication security findings and upgrade steps](security_review.md).
+
 ## Configure the deployment
 
 **Native binaries and distributed deployments.** Set `HUBUUM_AUTH_BROWSER` in

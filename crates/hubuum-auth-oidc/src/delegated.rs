@@ -85,7 +85,13 @@ impl<'a> PresentedAccessToken<'a> {
     /// Recheck token time after potentially slow local authority renewal.
     pub fn current(&self, now: i64) -> bool {
         let claims = &self.claims;
-        claims.iat <= now && now < claims.exp && claims.nbf.is_none_or(|time| time <= now)
+        claims.iat <= now
+            && now < claims.exp
+            && claims
+                .exp
+                .checked_sub(claims.iat)
+                .is_some_and(|lifetime| lifetime <= 900)
+            && claims.nbf.is_none_or(|time| time <= now)
     }
 
     pub fn matches(&self, definition: &OidcProviderDefinition) -> bool {
@@ -117,10 +123,14 @@ impl<'a> PresentedAccessToken<'a> {
             "{}/protocol/openid-connect/certs",
             definition.issuer().as_str().trim_end_matches('/')
         );
-        let keys = Transport::new(private_targets)
-            .json(&url)
-            .await
-            .map_err(|_| OidcError::Unavailable)?;
+        let keys = super::documents::fetch(
+            Transport::delegated(private_targets),
+            &url,
+            super::documents::Purpose::Delegated,
+            Some(&self.header.kid),
+        )
+        .await
+        .map_err(|_| OidcError::Unavailable)?;
         self.verify_keys(&keys, Utc::now().timestamp())
     }
 
@@ -174,6 +184,9 @@ mod tests {
     #[case::multiple_audiences("aud", json!(["account", "catalog-api"]), true)]
     #[case::another_client("azp", json!("unregistered"), false)]
     #[case::another_issuer("iss", json!("https://other.example"), false)]
+    #[case::fifteen_minutes("exp", json!(980), true)]
+    #[case::over_fifteen_minutes("exp", json!(981), false)]
+    #[case::overflow("iat", json!(i64::MIN), false)]
     #[case::expired("exp", json!(100), false)]
     #[case::future("nbf", json!(101), false)]
     #[case::future_issue("iat", json!(101), false)]

@@ -4,7 +4,7 @@ use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 use chrono::{Duration, NaiveDateTime};
 use diesel::{
     prelude::*,
-    sql_types::{BigInt, Integer, Nullable, Text, Timestamp, Uuid as SqlUuid},
+    sql_types::{BigInt, Bool, Integer, Nullable, Text, Timestamp, Uuid as SqlUuid},
 };
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{PrincipalId, TokenId};
@@ -13,9 +13,10 @@ use hubuum_events_core::{
 };
 use hubuum_storage_core::StorageTokenRevocations;
 use hubuum_storage_core::{
-    AuthSessionId, RefreshCredential, SessionCredentials, SessionLifetimes, SessionRevocation,
-    StorageAuditReceipt, StorageAuditReceipts, StorageMutationOutcome, StorageSessionCreate,
-    StorageSessionIssued, StorageSessionRotate, StorageSessionRotation,
+    AuthSessionId, RefreshCredential, RefreshPrincipal, SessionClientId, SessionCredentials,
+    SessionLifetimes, SessionRevocation, StorageAuditReceipt, StorageAuditReceipts,
+    StorageMutationOutcome, StorageSessionCreate, StorageSessionIssued, StorageSessionRotate,
+    StorageSessionRotation,
 };
 use uuid::Uuid;
 
@@ -257,17 +258,35 @@ pub(super) async fn create_on_connection(
 pub async fn refresh_principal(
     runtime: &PostgresRuntime,
     credential: RefreshCredential,
-) -> Result<PrincipalId, PostgresStorageError> {
+    client: SessionClientId,
+) -> Result<RefreshPrincipal, PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct Eligible {
+        #[diesel(sql_type = Integer)]
+        principal_id: i32,
+        #[diesel(sql_type = Bool)]
+        consumed: bool,
+    }
     runtime
         .with_connection(async move |connection| -> Result<_, PostgresStorageError> {
-            let owner = diesel::sql_query("SELECT s.principal_id FROM auth_sessions s JOIN refresh_tokens r ON r.session_id=s.id WHERE r.digest=$1 AND r.hash_key_id=$2")
+            let owner = diesel::sql_query("SELECT s.principal_id, r.consumed_at IS NOT NULL AS consumed
+                FROM auth_sessions s JOIN refresh_tokens r ON r.session_id=s.id
+                WHERE r.digest=$1 AND r.hash_key_id=$2 AND s.client_id=$3 AND
+                (r.consumed_at IS NOT NULL OR (s.revoked_at IS NULL AND
+                 LEAST(s.idle_expires_at,s.absolute_expires_at,r.expires_at) > clock_timestamp() AT TIME ZONE 'UTC'))")
                 .bind::<Text, _>(credential.digest().lookup_value())
                 .bind::<Text, _>(credential.digest().key_id().ok_or_else(denied)?.as_str())
-                .get_result::<Owner>(connection)
+                .bind::<Text, _>(client.as_str())
+                .get_result::<Eligible>(connection)
                 .await
                 .optional()?
                 .ok_or_else(denied)?;
-            Ok(PrincipalId::new(owner.principal_id)?)
+            let id = PrincipalId::new(owner.principal_id)?;
+            Ok(if owner.consumed {
+                RefreshPrincipal::Replay(id)
+            } else {
+                RefreshPrincipal::Active(id)
+            })
         })
         .await
 }

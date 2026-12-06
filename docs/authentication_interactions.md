@@ -70,9 +70,11 @@ A CLI or BFF sends `interaction_mode: "browser"` when beginning an interaction.
 The default remains `credentials` for existing password clients. The browser next
 step returns `verification_uri` and a short `user_code`. Open that URI and enter
 the code; never pass the redemption secret to the browser. The hosted forms show
-the requesting client identifier and provider, authenticate the user, and show
-an explicit approve/deny page with the identity, purpose and safe request details.
-Client identifiers are correlation labels, not verified application identities.
+the provider and identify polling clients as unverified applications. BFF flows
+show the registered return origin. The approval page shows the identity, purpose
+and request details. Caller-supplied client IDs are internal correlation labels.
+Enter only a code displayed on your own device by an application you opened.
+An unsolicited code can grant the initiating client a session in your name.
 The browser never receives session tokens, approval secrets or candidate receipts.
 
 Code attachment consumes the code's ability to attach another browser. The

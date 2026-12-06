@@ -18,6 +18,10 @@ use crate::models::runtime_settings::{
 #[serde(tag = "group", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SecurityCandidateRequest {
     Authentication {
+        /// Fresh password of the acting local administrator when assigning a deployment secret alias.
+        #[serde(default)]
+        #[schema(write_only)]
+        admin_password: Option<String>,
         expected_revision: ResourceRevision,
         #[serde(
             default,
@@ -216,7 +220,7 @@ impl SecurityCandidateProviderRequest {
         Ok(providers)
     }
 
-    fn identity(&self) -> (&str, Option<Uuid>) {
+    pub(crate) fn identity(&self) -> (&str, Option<Uuid>) {
         match self {
             Self::Ldap(
                 RuntimeAuthenticationProviderRequest::Deployment {

@@ -28,7 +28,9 @@ pub fn config(cfg: &mut web::ServiceConfig) {
 #[utoipa::path(post, path = "/api/v1/admin/runtime-settings/security-candidates", tag = "admin", security(("bearer_auth" = [])),
     request_body = SecurityCandidateRequest,
     responses((status = 201, description = "Non-live candidate; receipt only after every required check passes", body = SecurityCandidateReport),
-        (status = 400, description = "Invalid candidate", body = ApiErrorResponse), (status = 403, description = "Local unscoped human administrator required", body = ApiErrorResponse),
+        (status = 400, description = "Invalid candidate", body = ApiErrorResponse), (status = 401, description = "Administrator authentication failed", body = ApiErrorResponse),
+        (status = 403, description = "A local unscoped administrator is required. Assigning a deployment secret alias also requires fresh authentication.", body = ApiErrorResponse),
+        (status = 429, description = "Administrator password attempt limit reached", body = ApiErrorResponse),
         (status = 412, description = "Settings revision changed", body = ApiErrorResponse), (status = 503, description = "Provider or secret unavailable", body = ApiErrorResponse)))]
 #[post("/runtime-settings/security-candidates")]
 pub async fn create_candidate(
@@ -38,10 +40,35 @@ pub async fn create_candidate(
     body: web::Json<SecurityCandidateRequest>,
 ) -> Result<impl Responder, ApiError> {
     let actor = CredentialActor::resolve(&context, &authenticated).await?;
+    let mut request = body.into_inner();
+    let proof = if let SecurityCandidateRequest::Authentication {
+        admin_password: Some(password),
+        ..
+    } = &mut request
+    {
+        crate::services::runtime_settings::LocalSettingsAdministrator::require(
+            &context,
+            &authenticated.event_context(&req),
+        )
+        .await?;
+        Some(
+            super::credential_approvals::reauthenticate(
+                &context,
+                &actor,
+                std::mem::take(password),
+                &req,
+                "assign_provider_secret",
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let report = security_candidates::create(
         &context,
         &actor,
-        body.into_inner(),
+        request,
+        proof.as_ref(),
         authenticated.event_context(&req),
     )
     .await?;

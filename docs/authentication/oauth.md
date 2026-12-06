@@ -7,6 +7,12 @@ browser cookie/CSRF, interaction claim, revision, admission, session and members
 fences. Neither caller-supplied tokens nor caller-supplied user documents are
 accepted as login. Web/BFF and local/remote CLI flows use the same interaction.
 
+Use `keep` only with the original provider profile, authorization endpoint, token
+endpoint, client ID and authentication method. Supply a replacement for a new
+client or changed credential destination. A deployment alias requires the acting
+local administrator's current password on candidate creation.
+[Candidate workflow](../security_candidates.md)
+
 ## GitHub.com
 
 Register a **GitHub OAuth App** for the Hubuum deployment. GitHub Apps and GitHub

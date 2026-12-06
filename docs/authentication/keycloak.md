@@ -39,8 +39,12 @@ UserInfo and revocation requests use the hardened transport without redirects,
 proxy environment variables or automatic retries. Discovery validates every
 advertised destination. Each response is limited to 128 KiB, JWKS to 32 keys,
 requests to five seconds, discovery to fifteen seconds and an exchange to
-25 seconds. At most 32 transport requests run concurrently per process. Keys
-are fetched for every operation so rotations require no cache invalidation.
+25 seconds. Interactive operations share 32 outbound permits per process.
+Discovery and interactive signing keys are cached for five seconds. A new key
+on a token-endpoint response triggers one coalesced key refresh during that
+window. Hubuum verifies the original response after refreshing. Delegated
+key fetches have four separate permits. Publish new keys before issuing tokens
+with them.
 
 ## Signing algorithms and transport
 
@@ -172,12 +176,16 @@ S256 PKCE, disable service accounts and register its exact callback. Add a
 Keycloak audience mapper that includes the API audience in its access tokens.
 The client sends its access token in the HTTP `Authorization: Bearer` header.
 The API verifies an RS256 signature with a public key from the configured
-realm's `protocol/openid-connect/certs` endpoint on each request. It checks
+realm's `protocol/openid-connect/certs` endpoint. Each request checks the signature,
 issuer, subject, access-token type, audience, calling client and token times.
 Use ordinary bearer tokens. The endpoint rejects tokens bound to a client
 certificate or proof-of-possession key.
-The API returns 503 if the keys are unavailable. A short access-token lifetime
-bounds the time before upstream logout is reflected in offline token checks.
+Set the effective access-token lifespan to **15 minutes or less** for each
+calling client. The API rejects a longer interval between issue and expiration.
+A matching key is cached for up to 60 seconds. A key miss or upstream failure
+has a five-second refresh cooldown. The API returns 503 when it cannot load
+required keys. An already issued token can remain usable until it expires
+after upstream logout.
 
 The user must have signed into Hubuum through that same provider. Hubuum
 resolves the immutable realm subject, rechecks its configured admission and

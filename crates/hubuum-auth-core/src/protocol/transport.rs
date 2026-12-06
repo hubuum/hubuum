@@ -8,6 +8,7 @@ use tokio::sync::Semaphore;
 use super::{ProtocolError, profile};
 
 const RESPONSE_LIMIT: usize = 128 * 1024;
+static DELEGATED_REQUESTS: Semaphore = Semaphore::const_new(4);
 static REQUESTS: Semaphore = Semaphore::const_new(32);
 
 fn temporary_status(status: u16) -> bool {
@@ -27,6 +28,7 @@ fn transport_error(error: OutboundHttpError) -> ProtocolError {
 /// resolves and screens all addresses through the shared transport.
 #[derive(Clone, Copy)]
 pub struct Transport {
+    requests: &'static Semaphore,
     allow_private_targets: bool,
 }
 
@@ -34,6 +36,13 @@ impl Transport {
     pub const fn new(allow_private_targets: bool) -> Self {
         Self {
             allow_private_targets,
+            requests: &REQUESTS,
+        }
+    }
+    pub const fn delegated(allow_private_targets: bool) -> Self {
+        Self {
+            allow_private_targets,
+            requests: &DELEGATED_REQUESTS,
         }
     }
     pub const fn allow_private_targets(self) -> bool {
@@ -65,7 +74,8 @@ impl Transport {
         dispatch: impl FnOnce() -> bool,
         skip_get_body: fn(u16, &serde_json::Value) -> bool,
     ) -> Result<HttpResponse, ProtocolError> {
-        let _permit = REQUESTS
+        let _permit = self
+            .requests
             .try_acquire()
             .map_err(|_| ProtocolError::Unavailable)?;
         let method = match *request.method() {

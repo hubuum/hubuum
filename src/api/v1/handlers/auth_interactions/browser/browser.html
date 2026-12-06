@@ -14,7 +14,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:.9rem}dt{
 </style>
 <main><p>HUBUUM</p><h1>{{ title }}</h1>
 {% if page.stage == "entry" %}
-<p>Enter the code shown by the application where you started signing in.</p>
+<p>Enter only a code shown by an application you personally opened to sign in. Discard codes sent to you by another person.</p>
 <form method="post" action="/api/v1/auth/interactions/browser">
 <input type="hidden" name="csrf" value="{{ page.csrf }}">
 <label for="user_code">Verification code</label>
@@ -24,7 +24,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:.9rem}dt{
 <p><a href="{{ page.url }}" rel="noreferrer">Continue to sign in</a></p>
 <p>You will return here to review and approve the request.</p>
 {% elif page.stage == "credentials" or page.stage == "approval" or page.stage == "provider" %}
-<dl><dt>Requesting client</dt><dd>{{ page.request.client }}</dd>
+<dl>{% if page.request.return_origin %}<dt>Registered return site</dt><dd>{{ page.request.return_origin }}</dd>{% else %}<dt>Requested by</dt><dd>An unverified application</dd>{% endif %}
 <dt>Provider</dt><dd>{{ page.request.provider }}</dd><dt>Purpose</dt><dd>{{ page.request.purpose }}</dd></dl>
 {% if page.stage == "provider" %}
 <p>Continue to your identity provider. Signing in does not approve this request.</p>
@@ -40,7 +40,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:.9rem}dt{
 {% else %}
 {% if page.request.details %}<h2>Request details</h2><pre>{{ page.request.details }}</pre>{% endif %}
 <dl><dt>Signed in as</dt><dd>{{ page.name }}</dd></dl>
-<p class="warning">Only approve if you started this request. Someone else may be trying to act as you.</p>
+<p class="warning">Approve only if you started this exact request on your device. If someone sent you this code, select Deny.</p>
 <form method="post" action="/api/v1/auth/interactions/browser/{{ page.request.id }}/decision">
 <input type="hidden" name="csrf" value="{{ page.csrf }}">
 <button name="decision" value="approve">Approve</button><button name="decision" value="deny">Deny</button></form>

@@ -57,6 +57,21 @@ pub struct ConfiguredLdapScope {
 }
 
 impl ConfiguredLdapScope {
+    pub(crate) fn directory_namespace(&self) -> Result<String, ApiError> {
+        use sha2::{Digest, Sha256};
+        let url = reqwest::Url::parse(&self.ldap.url)
+            .map_err(|_| ApiError::BadRequest("Invalid LDAP directory URL".into()))?;
+        let descriptor = serde_json::to_vec(&(
+            url.as_str(),
+            &self.ldap.user_base_dn,
+            &self.ldap.user_scope,
+            self.ldap.subject_attribute.to_ascii_lowercase(),
+        ))?;
+        Ok(format!(
+            "ldap:v1:{}",
+            crate::models::security_candidate::hex(&Sha256::digest(descriptor))
+        ))
+    }
     pub(crate) fn refresh_policy(&self) -> Result<RefreshPolicy, ApiError> {
         RefreshPolicy::new(
             self.refresh_ttl_seconds
@@ -179,6 +194,22 @@ pub(crate) async fn protect_runtime_authentication_settings(
                     .find(|provider| provider.name() == name && provider.kind() == kind)
             })
             .and_then(StorageAuthenticationProvider::configuration);
+        if let Some(old) = previous_configuration
+            && ["url", "bind_dn"]
+                .iter()
+                .any(|key| old.get(key) != config.get(*key))
+            && !config.contains_key("bind_password")
+            && (old
+                .get(RUNTIME_AUTHENTICATION_PASSWORD_ENVELOPE_FIELD)
+                .is_some()
+                || (old
+                    .get("bind_password_ref")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some()
+                    && !config.contains_key("bind_password_ref")))
+        {
+            return Err(ApiError::BadRequest("A changed LDAP bind destination or account requires an explicit replacement credential or null to clear it".into()));
+        }
         let previous_envelope = previous_configuration
             .and_then(|config| config.get(RUNTIME_AUTHENTICATION_PASSWORD_ENVELOPE_FIELD))
             .cloned();
@@ -395,6 +426,7 @@ trait AuthProviderBackend: Send + Sync {
 }
 
 struct RegisteredAuthProvider {
+    ldap_namespace: Option<String>,
     name: String,
     kind: String,
     display_order: u16,
@@ -738,6 +770,7 @@ pub(crate) fn auth_provider_statuses() -> Result<Vec<RuntimeAuthenticationProvid
 impl LocalAuthProvider {
     fn register(registry: &mut AuthProviderRegistry) -> Result<(), ApiError> {
         registry.register(RegisteredAuthProvider {
+            ldap_namespace: None,
             name: LOCAL_IDENTITY_SCOPE.to_string(),
             kind: LOCAL_PROVIDER_KIND.to_string(),
             display_order: 0,
@@ -773,6 +806,7 @@ impl LdapAuthProvider {
         configured: ConfiguredLdapScope,
         registry: &mut AuthProviderRegistry,
     ) -> Result<(), ApiError> {
+        let namespace = configured.directory_namespace()?;
         let refresh_policy = configured.refresh_policy()?;
         let scope = configured.ldap.scope.clone();
         let provider = LdapIdentityProvider::with_secret_source(
@@ -782,6 +816,7 @@ impl LdapAuthProvider {
         .map_err(provider_config_error)?
         .with_transport(Arc::new(ApplicationLdapTransport));
         registry.register(RegisteredAuthProvider {
+            ldap_namespace: Some(namespace),
             name: scope.clone(),
             kind: LDAP_PROVIDER_KIND.to_string(),
             display_order: 100,
@@ -1072,10 +1107,11 @@ pub async fn ensure_configured_identity_scopes(
 }
 
 pub(crate) async fn apply_runtime_authentication_settings(
+    storage: &crate::storage::StorageHandle,
     providers: Option<&StorageAuthenticationProviders>,
     revision: ResourceRevision,
 ) -> Result<bool, ApiError> {
-    let registry = registry_for_settings(providers).await;
+    let registry = registry_for_settings(storage, providers).await;
     let mut registry = match registry {
         Ok(registry) => registry,
         Err(error) => {
@@ -1115,21 +1151,43 @@ fn auth_provider_registry() -> Result<Arc<AuthProviderRegistry>, ApiError> {
 }
 
 pub(crate) async fn validate_authentication_settings(
+    storage: &crate::storage::StorageHandle,
     providers: Option<&StorageAuthenticationProviders>,
 ) -> Result<(), ApiError> {
-    registry_for_settings(providers).await?.check_availability()
+    registry_for_settings(storage, providers)
+        .await?
+        .check_availability()
 }
 
 async fn registry_for_settings(
+    storage: &crate::storage::StorageHandle,
     providers: Option<&StorageAuthenticationProviders>,
 ) -> Result<AuthProviderRegistry, ApiError> {
-    match providers {
+    let registry = match providers {
         Some(providers) => {
             AuthProviderRegistry::from_runtime_providers(providers, &runtime_deployment_config())
                 .await
         }
         None => build_auth_provider_registry(),
+    }?;
+    use hubuum_storage_core::RuntimeSettingsStorage;
+    for provider in registry.providers() {
+        if let Some(namespace) = &provider.ldap_namespace
+            && let Some(bound) = storage
+                .authentication_provider_binding(
+                    hubuum_domain::IdentityScopeName::new(provider.name.clone())
+                        .map_err(|error| ApiError::BadRequest(error.to_string()))?,
+                )
+                .await?
+            && (bound.kind() != StorageAuthenticationProviderKind::Ldap
+                || (bound.namespace() != bound.name() && bound.namespace() != namespace))
+        {
+            return Err(ApiError::ServiceUnavailable(
+                "LDAP configuration differs from the bound directory namespace".into(),
+            ));
+        }
     }
+    Ok(registry)
 }
 
 fn build_auth_provider_registry() -> Result<AuthProviderRegistry, ApiError> {

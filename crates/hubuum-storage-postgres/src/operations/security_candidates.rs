@@ -189,7 +189,7 @@ pub async fn activate(
                     return Err(PostgresStorageError::conflict("Existing identity scope belongs to another provider kind"));
                 }
                 let binding = StorageProviderIdentityBinding::from_provider(provider).map_err(|error| PostgresStorageError::invalid_input(error.to_string()))?;
-                let written = sql_query("INSERT INTO authentication_provider_bindings (name,provider_id,kind,namespace) VALUES ($1,$2,$3,$4) ON CONFLICT (name) DO UPDATE SET name=EXCLUDED.name WHERE authentication_provider_bindings.provider_id=EXCLUDED.provider_id AND authentication_provider_bindings.kind=EXCLUDED.kind AND authentication_provider_bindings.namespace=EXCLUDED.namespace")
+                let written = sql_query("INSERT INTO authentication_provider_bindings (name,provider_id,kind,namespace) VALUES ($1,$2,$3,$4) ON CONFLICT (name) DO UPDATE SET namespace=EXCLUDED.namespace WHERE authentication_provider_bindings.provider_id=EXCLUDED.provider_id AND authentication_provider_bindings.kind=EXCLUDED.kind AND (authentication_provider_bindings.namespace=EXCLUDED.namespace OR (EXCLUDED.kind='ldap' AND authentication_provider_bindings.namespace=EXCLUDED.name AND EXCLUDED.namespace LIKE 'ldap:v1:%'))")
                     .bind::<Text,_>(binding.name()).bind::<SqlUuid,_>(binding.id()).bind::<Text,_>(binding.kind().as_str()).bind::<Text,_>(binding.namespace()).execute(connection).await?;
                 if written != 1 { return Err(PostgresStorageError::conflict("Provider identity namespace is immutable; use a new scope")); }
             }
