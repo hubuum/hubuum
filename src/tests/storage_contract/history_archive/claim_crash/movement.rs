@@ -1,6 +1,7 @@
 //! Exercise normal lifecycle claim and publication under a protected runtime.
 use super::super::{http, task::process_archive_request};
 use super::*;
+mod measurement;
 mod retirement_audit;
 
 #[rstest::rstest]

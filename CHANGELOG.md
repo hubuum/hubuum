@@ -697,6 +697,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- A warm archive worker can retire a closed hot version on its publication
+  lease once earlier readers have drained and the published copy passes an
+  independent readback. A blocked or interrupted retirement keeps its
+  checkpoint and original deadline for a later worker.
+
 - **Breaking for audit clients.** Audit lists, event details and structured searches return
   HTTP 413 with `api_capacity_source_bytes` when a page exceeds 64 MiB of
   authorized source data. Reduce the page size or narrow the filter. A single

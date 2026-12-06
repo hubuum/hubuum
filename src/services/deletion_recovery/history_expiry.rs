@@ -296,8 +296,8 @@ pub(crate) async fn execute(
     }
 }
 
-/// A verified publication enters a durable wait for source retirement. A later
-/// lease that sees this checkpoint must never create another artifact attempt.
+/// Retire a verified source under the original lease when its readers have drained.
+/// A later lease resumes the committed publication without creating another artifact.
 async fn execute_warm(
     context: &AppContext,
     task: &ClaimedTask,
@@ -323,20 +323,6 @@ async fn execute_warm(
                 "Warm archive task has an unrelated checkpoint".into(),
             ));
         }
-        #[cfg(unix)]
-        match context
-            .history_archive_readers()
-            .retire_selected(&storage, work, run)
-            .await
-        {
-            Ok(true) => return complete_warm_retirement(context, task).await,
-            Ok(false) => {}
-            Err(error) => {
-                // A lost commit response may leave a physical receipt. The next
-                // lease checks it before starting another retirement attempt.
-                tracing::warn!(message = "Warm archive retirement will be rechecked", task_id = task.id, error = %error);
-            }
-        }
     } else {
         #[cfg(unix)]
         context
@@ -347,6 +333,23 @@ async fn execute_warm(
         return Err(ApiError::ServiceUnavailable(
             "Warm archive publication requires a registered Unix filesystem".into(),
         ));
+    }
+
+    // Settling the handoff also commits the task checkpoint. The original lease
+    // can now enter the same fenced retirement path used after a durable wait.
+    #[cfg(unix)]
+    match context
+        .history_archive_readers()
+        .retire_selected(&storage, work, run)
+        .await
+    {
+        Ok(true) => return complete_warm_retirement(context, task).await,
+        Ok(false) => {}
+        Err(error) => {
+            // A lost commit response may leave a physical receipt. The next
+            // lease checks it before starting another retirement attempt.
+            tracing::warn!(message = "Warm archive retirement will be rechecked", task_id = task.id, error = %error);
+        }
     }
     crate::tasks::history::retry_control(&storage, || async {
         storage

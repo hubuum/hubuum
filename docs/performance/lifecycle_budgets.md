@@ -179,6 +179,35 @@ The narrow
 qualify the seven-shape profile or the combined maximum-metadata and
 maximum-count authority envelopes.
 
+### Warm movement on the publication lease
+
+On 2026-12-06 the ordinary worker moved one closed collection version to a
+registered filesystem on macOS arm64 with split-role PostgreSQL 18.7. Each
+variant ran one warm-up and five measurements, each on a fresh database. The
+fixture released the earlier reader before admission. Each transfer accounted
+for 3,146,487 logical source bytes and published 3,148,647 artifact bytes.
+The timer and cluster WAL positions bracketed task admission through confirmed
+hot-source retirement. Each run then checked the removal receipt and reopened
+the original filesystem publication.
+
+| Worker behavior | Elapsed seconds, in run order | Median / p95 seconds | Median logical MiB/s | WAL bytes, median / p95 |
+| --- | --- | --- | --- | --- |
+| Wait for the retirement poll after every publication | 35.354, 35.777, 36.309, 36.011, 35.670 | 35.777 / 36.309 | 0.084 | 3,584,624 / 3,647,112 |
+| Retire on the publication lease when earlier readers have drained | 5.596, 5.412, 5.446, 5.359, 5.426 | 5.426 / 5.596 | 0.553 | 3,546,880 / 3,546,936 |
+
+The five first-lease WAL deltas were 3,546,872, 3,545,744, 3,546,880,
+3,546,936 and 3,546,896 bytes. Both variants stayed below the 64 MiB WAL
+ceiling for these single-row transfers. Logical throughput in this unoptimized
+test build was below the 4 MiB/s sustained P5 target. Artifact size counts
+stored bytes once. Measuring repeated verification traffic and sustained
+movement on the named Linux worker profiles remains open.
+
+This command reproduces one transfer on an isolated, idle PostgreSQL instance.
+
+```bash
+source .env && ./run_tests.sh warm_worker_wal_and_logical_throughput -- --ignored --test-threads=1 --nocapture
+```
+
 ## Performance targets
 
 Use five fresh runs after declared warm-up; report all samples and median/p95

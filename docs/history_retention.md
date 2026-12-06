@@ -108,8 +108,10 @@ revision and initiator, and one immutable filesystem attempt. Only a worker
 configured with the selected filesystem destination can claim the task. If none
 is available, the task stays queued without consuming an attempt. The worker checks
 the stored task, current policy, dependencies and original cutoff before
-capturing the source. After readback and catalog handoff, the task enters
-`waiting` with a publication checkpoint. The hot source is still retained.
+capturing the source. Verified handoff commits the publication checkpoint while
+the hot source is still retained. The same worker can then verify and retire
+it if earlier readers have drained. If retirement must be retried, the task
+enters `waiting` with that checkpoint and releases its execution slot.
 Recovery attaches the checkpoint only if the restored task still has its original
 logical identity and complete assignment, including the initiator and policy
 cutoff. Attaching the checkpoint to a previously started task also caps its
