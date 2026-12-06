@@ -615,8 +615,8 @@ The same 1% selection ran against a registered Unix filesystem after one warm-up
 Each of five independent runs published the replacements, reopened the destination,
 compared every surviving record, and confirmed that every selected version was absent.
 The local host ran other qualification work concurrently. The table reports bytes
-requested from the artifact provider. OS disk-sector traffic, PostgreSQL/WAL,
-worker RSS and interruption recovery require separate measurements.
+requested from the artifact provider. OS disk-sector traffic, PostgreSQL/WAL
+and interruption recovery require separate measurements.
 
 ```bash
 cargo test --lib filesystem_subset_rewrite_traffic --locked -- --ignored --nocapture --test-threads=1
@@ -638,6 +638,25 @@ cargo test --lib filesystem_subset_rewrite_traffic --locked -- --ignored --nocap
 The maximum per-segment column uses source open, source scan and destination
 writes. Each touched segment stayed within the P8 allowance of 134,217,728 bytes
 in all five runs. Destination verification reads are reported separately.
+
+On 6 December 2026 the same test ran on macOS arm64 at `a17b7196`.
+Each profile used one warm-up and five fresh processes, each running one test.
+The process built the fixture, rewrote the selected 1% and verified every
+survivor on the registered filesystem. The table gives peak resident memory in
+bytes. Kernel high-water values include the process baseline and fixture setup.
+
+| Versions | Kernel peak, runs 1–5 | Median | p95 | Largest sampled peak |
+| ---: | --- | ---: | ---: | ---: |
+| 10,000 | 58,490,880, 57,868,288, 56,770,560, 58,507,264, 58,621,952 | 58,490,880 | 58,621,952 | 58,621,952 |
+| 100,000 | 276,545,536, 267,436,032, 257,359,872, 239,337,472, 269,418,496 | 267,436,032 | 276,545,536 | 276,545,536 |
+
+The observer sampled `ps -o rss=` at a nominal 20 ms interval and collected
+the child kernel high-water mark with `wait4`. The longest interval between
+samples was 184.2 ms across the ten measured runs. Other builds ran on the host.
+The measured test executable had SHA-256
+`ec4aa3593f6101f67ebd10ac2a57cea79e325ad668c3dfbc95e3c219aef7c667`.
+Production worker H1 qualification still requires maximum-size rows and concurrent
+work under the 512 MiB Linux profile.
 
 ### Segment-local timeline reads
 
