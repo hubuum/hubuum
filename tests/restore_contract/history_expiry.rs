@@ -3,7 +3,13 @@ use super::*;
 use futures_util::FutureExt;
 use hubuum::test_support::history_replay_fixture_protection;
 use hubuum_domain::{ClassId, CollectionId, ObjectId, PrincipalIdentity};
+use hubuum_query::QueryOptions;
 use hubuum_storage_core::StorageIdentityHistoryKind as Family;
+use hubuum_storage_core::{
+    AuditEventStorage, LifecycleAuditMemberFilter, StorageAuditEventFilters,
+    StorageAuditEventListQuery,
+};
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::path::Path;
@@ -337,6 +343,42 @@ async fn full_history_restore_replays_exact_expiry_and_preserves_first_receipts(
                 (event, admitted_journal.audit_membership(event).unwrap())
             })
             .collect();
+        let selected = manifest.members()[0].target();
+        let collection = current_identity(
+            fixture,
+            HistorySource::Collection(class.collection_id()).target(),
+        )
+        .await
+        .resource();
+        let expected: BTreeSet<_> = memberships
+            .iter()
+            .filter(|(_, membership)| {
+                membership.collection() == collection && membership.targets().contains(&selected)
+            })
+            .map(|(event, _)| *event)
+            .collect();
+        assert!(!expected.is_empty());
+        let (rows, count) = storage
+            .run_in_scope(
+                execution.clone(),
+                storage.list_audit_events(StorageAuditEventListQuery::new(
+                    vec![class.collection_id()],
+                    false,
+                    StorageAuditEventFilters::new()
+                        .member(Some(LifecycleAuditMemberFilter::Exact(selected))),
+                    QueryOptions::empty(),
+                )),
+            )
+            .await
+            .unwrap()
+            .into_parts();
+        assert_eq!(count, Some(expected.len() as i64));
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.as_parts().0.event_id())
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
         let owner = storage
             .run_in_scope(
                 execution.clone(),

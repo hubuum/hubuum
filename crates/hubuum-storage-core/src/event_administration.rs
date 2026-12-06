@@ -1,6 +1,8 @@
 use crate::StorageHistoryCollectionScope;
+mod movement_preview;
 pub(super) mod sink;
-use hubuum_domain::EventDeliveryPurpose;
+use crate::StorageRecordIdentity;
+use hubuum_domain::{EventDeliveryPurpose, ResourceIdentity, VersionIdentity};
 use hubuum_events_core::EventSubscriptionScope;
 use sink::{
     StorageAuthorizedEventSink, StorageEventSink, StorageEventSinkCreate, StorageEventSinkDelete,
@@ -217,10 +219,58 @@ impl LifecycleAuditFilter {
     }
 }
 
+/// Select immutable versions from committed audit membership. When both IDs are
+/// supplied they must describe the same member of the manifest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LifecycleAuditMemberFilter {
+    Resource(ResourceIdentity),
+    Version(VersionIdentity),
+    Exact(StorageRecordIdentity),
+}
+
+impl LifecycleAuditMemberFilter {
+    pub fn from_parts(
+        resource: Option<ResourceIdentity>,
+        version: Option<VersionIdentity>,
+    ) -> Option<Self> {
+        match (resource, version) {
+            (Some(r), Some(v)) => Some(Self::Exact(StorageRecordIdentity::new(r, v))),
+            (Some(r), None) => Some(Self::Resource(r)),
+            (None, Some(v)) => Some(Self::Version(v)),
+            (None, None) => None,
+        }
+    }
+
+    pub const fn resource(self) -> Option<ResourceIdentity> {
+        match self {
+            Self::Resource(resource) => Some(resource),
+            Self::Exact(target) => Some(target.resource()),
+            Self::Version(_) => None,
+        }
+    }
+
+    pub const fn version(self) -> Option<VersionIdentity> {
+        match self {
+            Self::Version(version) => Some(version),
+            Self::Exact(target) => Some(target.version()),
+            Self::Resource(_) => None,
+        }
+    }
+
+    pub fn matches(self, target: StorageRecordIdentity) -> bool {
+        match self {
+            Self::Resource(resource) => target.resource() == resource,
+            Self::Version(version) => target.version() == version,
+            Self::Exact(pair) => target == pair,
+        }
+    }
+}
+
 /// Typed audit filters interpreted by the selected backend.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct StorageAuditEventFilters {
     event_id: Option<EventId>,
+    member: Option<LifecycleAuditMemberFilter>,
     lifecycle: Option<LifecycleAuditFilter>,
     entity_type: Option<EntityType>,
     entity_id: Option<EventEntityId>,
@@ -239,6 +289,7 @@ impl StorageAuditEventFilters {
     pub const fn new() -> Self {
         Self {
             event_id: None,
+            member: None,
             lifecycle: None,
             entity_type: None,
             entity_id: None,
@@ -272,6 +323,16 @@ impl StorageAuditEventFilters {
 
     pub const fn lifecycle_value(&self) -> Option<&LifecycleAuditFilter> {
         self.lifecycle.as_ref()
+    }
+
+    #[must_use]
+    pub const fn member(mut self, member: Option<LifecycleAuditMemberFilter>) -> Self {
+        self.member = member;
+        self
+    }
+
+    pub const fn member_value(&self) -> Option<LifecycleAuditMemberFilter> {
+        self.member
     }
 
     #[must_use]

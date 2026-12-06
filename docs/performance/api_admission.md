@@ -160,6 +160,18 @@ input. An unknown estimate must reject or use a documented conservative bound;
 it must not silently admit unbounded work. Budget exhaustion must remain an
 explicit failure or incomplete/planning outcome, never a complete empty result.
 
+### Historical member lookup
+
+A PostgreSQL 18.7 fixture contained two historical collections with overlapping
+versions, plus 100,000 unrelated expiry members and 100,000 unrelated erasure
+members. After eight warm-up calls per selector, the resource-only, version-only
+and exact-pair queries each used 17 shared buffer accesses according to
+`EXPLAIN (ANALYZE, BUFFERS)`. The query returned the original audit event
+identities for both supported expiry encodings. A mismatched pair and a scope
+without access returned no members. These measurements cover the database
+lookup on a warm cache. HTTP admission and sustained mixed traffic have
+separate qualification.
+
 ## Acceptance matrix for shared request reservations
 
 The baseline above measures one request at a time. The

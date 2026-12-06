@@ -1,5 +1,5 @@
-use crate::StorageRecordIdentity;
 use crate::lifecycle_membership::canonical_membership;
+use crate::{LifecycleAuditMemberFilter, StorageRecordIdentity};
 use chrono::{DateTime, Utc};
 use hubuum_events_core::{Action, ActorKind, AuditDocument, EntityType, EventId, NewEvent};
 use serde_json::json;
@@ -441,6 +441,22 @@ impl DeletionControlState {
             }
         }
         Ok(None)
+    }
+
+    /// Reverse lookup over historical bindings in independently protected authority.
+    pub fn erasure_audit_events_for_member(
+        &self,
+        selector: LifecycleAuditMemberFilter,
+        events: &mut BTreeSet<Uuid>,
+    ) -> Result<(), StorageValidationError> {
+        for intent in self.intents.values() {
+            if let Some(audit) = &intent.audit
+                && selector.matches(audit.target(intent)?)
+            {
+                events.extend(audit.events.iter().map(|fact| fact.identity));
+            }
+        }
+        Ok(())
     }
 
     pub fn new_audit_events_since(

@@ -82,6 +82,28 @@ pub async fn read_archive_movement_membership(
     event: Uuid,
     scope: StorageHistoryCollectionScope,
 ) -> Result<Option<LifecycleAuditMembership>, PostgresStorageError> {
+    let ids = match scope {
+        StorageHistoryCollectionScope::All => None,
+        StorageHistoryCollectionScope::Visible(ids) if ids.is_empty() => return Ok(None),
+        StorageHistoryCollectionScope::Visible(ids) => {
+            Some(ids.into_iter().map(|id| id.id()).collect::<Vec<_>>())
+        }
+    };
+    let load = async |connection: &mut PostgresConnection| {
+        movement_member_on(connection, event, ids.as_deref()).await
+    };
+    if ids.is_some() {
+        runtime.with_connection(load).await
+    } else {
+        runtime.with_control_connection(load).await
+    }
+}
+
+pub(super) async fn movement_member_on(
+    connection: &mut PostgresConnection,
+    event: Uuid,
+    ids: Option<&[i32]>,
+) -> Result<Option<LifecycleAuditMembership>, PostgresStorageError> {
     #[derive(QueryableByName)]
     struct MovementMember {
         #[diesel(sql_type = SqlUuid)]
@@ -93,45 +115,31 @@ pub async fn read_archive_movement_membership(
         #[diesel(sql_type = SqlUuid)]
         version: Uuid,
     }
-    let ids = match scope {
-        StorageHistoryCollectionScope::All => None,
-        StorageHistoryCollectionScope::Visible(ids) if ids.is_empty() => return Ok(None),
-        StorageHistoryCollectionScope::Visible(ids) => {
-            Some(ids.into_iter().map(|id| id.id()).collect::<Vec<_>>())
-        }
-    };
-    let load = async |connection: &mut PostgresConnection| {
-        let row = sql_query(
-            "SELECT m.* FROM public.hubuum_read_archive_movement_member($1) m
+    let row = sql_query(
+        "SELECT m.* FROM public.hubuum_read_archive_movement_member($1) m
               WHERE $2::integer[] IS NULL OR EXISTS (
                 SELECT 1 FROM public.collections c WHERE c.id = ANY($2) AND
                   c.logical_identity #>> '{subject,identity,identity}' = m.resource::text)",
+    )
+    .bind::<SqlUuid, _>(event)
+    .bind::<Nullable<Array<Integer>>, _>(ids)
+    .get_result::<MovementMember>(connection)
+    .await
+    .optional()?;
+    row.map(|r| {
+        let invalid =
+            |_| PostgresStorageError::database("Invalid archive movement membership identity");
+        let run = TaskIdentity::from_bytes(*r.run.as_bytes()).map_err(invalid)?;
+        let resource = ResourceIdentity::from_bytes(*r.resource.as_bytes()).map_err(invalid)?;
+        let version = VersionIdentity::from_bytes(*r.version.as_bytes()).map_err(invalid)?;
+        LifecycleAuditMembership::collection_archive_movement(
+            run,
+            r.publication,
+            StorageRecordIdentity::new(resource, version),
         )
-        .bind::<SqlUuid, _>(event)
-        .bind::<Nullable<Array<Integer>>, _>(&ids)
-        .get_result::<MovementMember>(connection)
-        .await
-        .optional()?;
-        row.map(|r| {
-            let invalid =
-                |_| PostgresStorageError::database("Invalid archive movement membership identity");
-            let run = TaskIdentity::from_bytes(*r.run.as_bytes()).map_err(invalid)?;
-            let resource = ResourceIdentity::from_bytes(*r.resource.as_bytes()).map_err(invalid)?;
-            let version = VersionIdentity::from_bytes(*r.version.as_bytes()).map_err(invalid)?;
-            LifecycleAuditMembership::collection_archive_movement(
-                run,
-                r.publication,
-                StorageRecordIdentity::new(resource, version),
-            )
-            .map_err(PostgresStorageError::from)
-        })
-        .transpose()
-    };
-    if ids.is_some() {
-        runtime.with_connection(load).await
-    } else {
-        runtime.with_control_connection(load).await
-    }
+        .map_err(PostgresStorageError::from)
+    })
+    .transpose()
 }
 
 // Count the limited match query as a subquery so the limit applies to input
@@ -259,6 +267,17 @@ fn build_audit_event_query(
     let mut query = events.into_boxed();
     if let Some(id) = filters.event_id_value() {
         query = query.filter(event_id.eq(id.as_uuid()));
+    }
+    if let Some(member) = filters.member_value() {
+        let resource = member.resource().map(|id| Uuid::from_bytes(*id.as_bytes()));
+        let version = member.version().map(|id| Uuid::from_bytes(*id.as_bytes()));
+        query = query.filter(sql::<Bool>("events.event_id IN (SELECT event_uuid FROM public.hubuum_lifecycle_member_events(")
+            .bind::<Nullable<SqlUuid>,_>(resource).sql(",")
+            .bind::<Nullable<SqlUuid>,_>(version).sql(",")
+            .bind::<Array<Integer>,_>(accessible_collection_ids.to_vec()).sql(",")
+            .bind::<Bool,_>(include_collection_less).sql("))"))
+            .filter(entity_type.eq(EntityType::Lifecycle.as_str()))
+            .filter(metadata.contains(json!({"lifecycle": {"projection": "audit"}})));
     }
     if let Some(predicate) = structured_predicate {
         query = query.filter(predicate);

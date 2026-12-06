@@ -18981,7 +18981,7 @@
         },
         "responses": {
           "200": {
-            "description": "Rendered webhook test payload; no secret resolution or delivery",
+            "description": "Rendered webhook preview, including eligible warm archive movements in their original collection",
             "content": {
               "application/json": {
                 "schema": {
@@ -19128,6 +19128,26 @@
             "name": "operation_id",
             "in": "query",
             "description": "Stable operation UUID from a lifecycle audit event",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "resource_uuid",
+            "in": "query",
+            "description": "Historical resource UUID in a committed lifecycle membership manifest",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version_uuid",
+            "in": "query",
+            "description": "Historical version UUID in the same manifest member as resource_uuid, if supplied",
             "required": false,
             "schema": {
               "type": "string",

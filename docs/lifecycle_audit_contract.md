@@ -21,8 +21,9 @@ completion. Their original identities, times and exact membership survive recove
 through the protected control lineage. This introduces the `lifecycle` catalog
 entity, while subscription creation, updates and test delivery reject it.
 Unscoped administrators can retrieve minimum membership by event UUID after the
-canonical audit row expires. The broader transition catalog, remaining public
-evidence endpoints and sink projection require implementation and qualification.
+canonical audit row expires. Webhook previews implement the safe view for committed warm publication and
+hot-source retirement. The remaining catalog, protected evidence endpoints,
+bounded live delivery and catch-up require implementation and qualification.
 
 The audit schema groups the exact updated-action names by family in one anchored
 pattern. Its accepted name/action pairs match the closed catalog; pressure start
@@ -483,7 +484,7 @@ naive-UTC event occurrence timestamps still require typed calendar validation.
 
 | Surface | Contract |
 | --- | --- |
-| `GET /api/v1/events` | Add validated `lifecycle_name`, `operation_id`, `resource_uuid`, `version_uuid` filters. Resource/version predicates use the retained membership index, not today's integer resource tables. Preserve existing integer filters. |
+| `GET /api/v1/events` | Supports `lifecycle_name`, `operation_id`, `resource_uuid` and `version_uuid`. Historical predicates use committed warm movement, online expiry and offline erasure membership. Both UUIDs must match the same member. Current collection visibility and ordinary event retention apply before pagination and totals. |
 | `GET /api/v1/events/{event_uuid}` | Implemented for retained canonical events, independently of the original task. The event UUID lookup uses current list visibility and snapshot redaction. Missing, expired and inaccessible events return HTTP 404. After ordinary event cleanup, authorized readers can use the protected membership endpoint. |
 | `GET /api/v1/events/{event_uuid}/members` | Bounded exact membership page with manifest UUID, scoped operation UUID, coverage, advertised expiry and opaque next cursor. Bind cursor to manifest generation, filter and authority scope; recheck access on every page. |
 | `GET /api/v1/lifecycle-receipts/{receipt_uuid}` | #511/#545 durable, permission-scoped acknowledgement and exact evidence lookup independent of transient task/event detail. Distinguish access restricted, recovery pending, cleanup pending, blocked copies and confirmed managed-scope completion. |

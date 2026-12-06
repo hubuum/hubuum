@@ -2208,6 +2208,55 @@ mod tests {
         assert_eq!(resolved.targets().len(), expected_versions.len());
     }
 
+    #[rstest]
+    #[case::canonical(false)]
+    #[case::legacy(true)]
+    fn reverse_audit_lookup_matches_the_original_protected_manifests(
+        #[case] legacy: bool,
+        #[values("resource", "version", "exact", "other", "mixed")] selection: &str,
+    ) {
+        use crate::LifecycleAuditMemberFilter;
+        let mut raw = serde_json::to_value(scoped_audit_intent()).unwrap();
+        if legacy {
+            raw.as_object_mut().unwrap().remove("membership_encoding");
+        }
+        let intent: HistoryExpiryIntent = serde_json::from_value(raw).unwrap();
+        let retained = remove_fixture_member(&intent, 0, 'a');
+        let journal = HistoryExpiryJournal::new(vec![retained.clone()]).unwrap();
+        let events = journal
+            .audit_events_since(&HistoryExpiryJournal::default())
+            .unwrap();
+        let a = retained.manifest().members()[0].target();
+        let b = retained.manifest().members()[1].target();
+        let c = retained.manifest().members()[2].target();
+        let selector = match selection {
+            "resource" => LifecycleAuditMemberFilter::Resource(a.resource()),
+            "version" => LifecycleAuditMemberFilter::Version(b.version()),
+            "exact" => LifecycleAuditMemberFilter::Exact(a),
+            "other" => LifecycleAuditMemberFilter::Exact(c),
+            "mixed" => LifecycleAuditMemberFilter::Exact(StorageRecordIdentity::new(
+                a.resource(),
+                c.version(),
+            )),
+            _ => unreachable!(),
+        };
+        let expected: BTreeSet<_> = events
+            .iter()
+            .map(|event| event.event_id().as_uuid())
+            .filter(|&id| {
+                journal
+                    .audit_membership(id)
+                    .unwrap()
+                    .targets()
+                    .iter()
+                    .any(|&member| selector.matches(member))
+            })
+            .collect();
+        let mut result = BTreeSet::new();
+        retained.audit_events_for_member(selector, &mut result);
+        assert_eq!(result, expected);
+    }
+
     #[test]
     fn membership_lookup_requires_the_original_committed_removal() {
         let original = scoped_audit_intent();

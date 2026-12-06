@@ -66,6 +66,10 @@ Supported audit filters are:
 | ------ | ------- |
 | `entity_type` | Event entity type, such as `collection`, `class`, `object`, or `task` |
 | `entity_id` | Integer id of the affected entity |
+| `lifecycle_name` | Exact lifecycle transition name |
+| `operation_id` | Stable lifecycle operation UUID |
+| `resource_uuid` | Stable historical resource in committed lifecycle membership |
+| `version_uuid` | Stable historical version in committed lifecycle membership |
 | `include_relations` | Include direct relation events for a class or object selected by type and id; defaults to `false` |
 | `action` | Event action for the entity type, such as `created`, `updated`, or `deleted` |
 | `actor_kind` | Immediate actor class: `user`, `worker`, or `system` |
@@ -74,6 +78,14 @@ Supported audit filters are:
 | `collection_id` | Collection directly attached to the event |
 | `occurred_after` | Lower `occurred_at` bound; accepts RFC 3339 or `YYYY-MM-DD` |
 | `occurred_before` | Upper `occurred_at` bound; accepts RFC 3339 or `YYYY-MM-DD` |
+
+On the global event list, supply both historical UUIDs to match a single
+resource/version pair. They can identify a removed resource or a purged task's
+source. Results include visible canonical events still within ordinary event
+retention. The index covers collection warm movement, online expiry and
+unscoped administrator erasure. An online removal with the older batch encoding
+matches the original scoped batch. A canonical v1 removal matches the one
+version it removed. Copies of unrelated members cannot satisfy a paired filter.
 | `before_revision` | Positive revision from the pre-mutation entity snapshot |
 | `after_revision` | Positive revision from the post-mutation entity snapshot |
 
@@ -911,6 +923,14 @@ Replace the example identifiers with real saved records. Both verify sink and
 event scope. Tests bypass filters and enabled flags for setup but respect
 throttling. Preview renders the same test context as delivery. Include
 `test_marker` in templates when a visible message label is wanted.
+
+For a collection's warm archive publication or hot-source retirement, the
+preview renders a fixed summary, the direct collection UUID, scoped operation
+and revision, outcome and counts. It requires the current collection grant and
+the protected member recorded when that transition committed. Removing the
+grant prevents another preview. The source event must still be retained.
+These two lifecycle events support preview only. The test route rejects
+lifecycle events and ordinary subscriptions exclude them.
 
 The test route returns `202` with an inspectable delivery and Location header.
 The request is audited as `event_sink.invoked`. Repeated tests create separate

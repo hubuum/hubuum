@@ -1,12 +1,14 @@
 use crate::extractors::UnscopedRuntimeAdmin;
 use crate::models::SystemEventSubscription;
 use crate::models::event_subscription::validate_webhook_templates;
-use hubuum_domain::{ClassId, CollectionId, ObjectId, PrincipalId};
+use hubuum_domain::{
+    ClassId, CollectionId, ObjectId, PrincipalId, ResourceIdentity, VersionIdentity,
+};
 use hubuum_events_core::EventSubscriptionScope;
 use hubuum_storage_core::{EventSinkGrantAction, StorageAuditSubject, StorageEventSinkGrantChange};
 use hubuum_storage_core::{
-    HistoryLifecycleStorage, LifecycleAuditFilter, LifecycleAuditMembership,
-    StorageHistoryCollectionScope,
+    HistoryLifecycleStorage, LifecycleAuditFilter, LifecycleAuditMemberFilter,
+    LifecycleAuditMembership, StorageHistoryCollectionScope,
 };
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -156,6 +158,14 @@ pub(crate) fn parse_audit_event_filters(
     entity_filter: Option<(EntityType, i32)>,
 ) -> Result<StorageAuditEventFilters, ApiError> {
     let lifecycle_name = take_single(passthrough, "lifecycle_name")?;
+    let resource = take_single(passthrough, "resource_uuid")?
+        .map(|value| value.parse::<ResourceIdentity>())
+        .transpose()
+        .map_err(|error| ApiError::BadRequest(format!("resource_uuid: {error}")))?;
+    let version = take_single(passthrough, "version_uuid")?
+        .map(|value| value.parse::<VersionIdentity>())
+        .transpose()
+        .map_err(|error| ApiError::BadRequest(format!("version_uuid: {error}")))?;
     let operation = take_single(passthrough, "operation_id")?
         .map(|value| {
             Uuid::parse_str(&value)
@@ -218,6 +228,7 @@ pub(crate) fn parse_audit_event_filters(
     };
     Ok(filters
         .lifecycle(lifecycle)
+        .member(LifecycleAuditMemberFilter::from_parts(resource, version))
         .action(action)
         .actor_kind(actor_kind)
         .actor_user_id(actor_user_id.map(PrincipalId::new).transpose()?)

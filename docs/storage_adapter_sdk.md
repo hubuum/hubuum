@@ -38,6 +38,17 @@ total, a page remains available even when more than 10,000 events match.
 Apply `StorageAuditEventFilters::event_id_value` before limiting or counting.
 The event detail route uses the same visibility checks and snapshot redaction
 as a list and reads at most one retained event.
+Resolve `StorageAuditEventFilters::member_value` against committed protected
+membership in that same snapshot. Filter paired UUIDs on the same member,
+preserve historical batch encoding, and require direct scope for lifecycle
+facts. Reading the event list requires the canonical row to remain retained.
+
+When loading a webhook preview for a lifecycle event, verify the sink grant
+and the direct collection's stable UUID against the protected movement
+membership. Use `StorageEventNotificationInput::for_movement_preview` to build
+the allowlisted template input. Test delivery admission continues to use
+`StorageEventNotificationInput::try_new` so privileged audit documents cannot
+reach the delivery queue.
 
 Recheck clock-dependent review protection while holding the policy commit lock
 after verifying the predecessor and fence. Use

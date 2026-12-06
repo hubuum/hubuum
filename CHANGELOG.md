@@ -9,6 +9,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Administrators can preview a committed warm archive publication or hot-source
+  retirement through a webhook template for the original collection. The
+  payload includes the scoped operation and counts. Preview checks the
+  current sink grant and the original protected membership. Live lifecycle
+  subscriptions and test deliveries remain unavailable.
+
+- Audit readers can filter `GET /api/v1/events` by `resource_uuid`,
+  `version_uuid` or both. Historical membership covers warm archive movement,
+  hot-history expiry and protected offline erasure according to the caller's
+  current access. Install the grouped audit lookup migration and reconcile
+  PostgreSQL runtime grants before deploying the updated API.
+
 - Warm archive workers record transfer start, successful verification, catalog
   publication and hot-source retirement for each assigned collection version.
   Collection audit readers can follow the original task UUID and resolve its
