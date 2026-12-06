@@ -202,6 +202,25 @@ test build was below the 4 MiB/s sustained P5 target. Artifact size counts
 stored bytes once. Measuring repeated verification traffic and sustained
 movement on the named Linux worker profiles remains open.
 
+The optimized test executable at `41ce4f37` used optimization level 3 and
+disabled LTO. The same fixture ran once for warm-up and five more times with
+fresh PostgreSQL instances. Every transfer finished on its first lease.
+Other builds were active on the host. Kernel peak RSS covers the test process,
+including fixture creation and post-transfer verification.
+
+| Run | Elapsed seconds | Logical MiB/s | WAL bytes | Process peak RSS (bytes) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 2.454 | 1.223 | 3,546,896 | 95,256,576 |
+| 2 | 3.779 | 0.794 | 3,545,712 | 95,961,088 |
+| 3 | 2.146 | 1.398 | 3,546,320 | 99,500,032 |
+| 4 | 1.863 | 1.611 | 3,545,768 | 102,514,688 |
+| 5 | 1.941 | 1.546 | 3,546,920 | 106,708,992 |
+
+Median elapsed time was 2.146 seconds and nearest-rank p95 was 3.779 seconds.
+Median logical throughput was 1.398 MiB/s. The p95 WAL delta was 3,546,920
+bytes and p95 process RSS was 106,708,992 bytes. All five used executable
+SHA-256 `03404da5304519285a0ae942295e740266e37e0642839059697cf30c6e06e367`.
+
 This command reproduces one transfer on an isolated, idle PostgreSQL instance.
 
 ```bash
