@@ -356,6 +356,19 @@ snapshot = "one native snapshot of the supplied application fence and catalog ge
 invalid_error = "InvalidInput"
 unsupported_error = "InvalidInput"
 
+[collection_profiles.archive_destination_review]
+shape = "complete"
+ordering = "reference kinds in their stable enum order"
+duplicate_inputs = "one immutable destination UUID"
+missing_inputs = "an unreferenced destination has an empty set of database references"
+multiplicity = "one entry per reference kind present"
+completeness = "indicates current catalog locations, retained policies, captured readers, historical locations, queued movements, pending publications, provider retrievals, erasure sources and survivor replacements"
+bounds = "inspect up to 1000 resource catalogs and 64 MiB of cumulative catalog representations to resolve current-location presence and fail on exhaustion"
+visibility = "operator control storage returns reference kinds without payloads or physical locations"
+snapshot = "one native control snapshot with the supplied application fence"
+invalid_error = "InvalidInput"
+unsupported_error = "InvalidInput"
+
 [collection_profiles.archive_copy_history]
 shape = "complete"
 ordering = "immutable destination, artifact, attempt, and object version ascending"
@@ -1247,6 +1260,11 @@ profile = "archive_rewrite_inventory"
 effect = "complete_read"
 carrier = "HistoryArchiveCatalogWindow and ApplicationFence"
 profile = "archive_catalog_window"
+
+[methods."HistoryArchiveStorage::review_history_archive_destination"]
+effect = "complete_read"
+carrier = "DestinationId and ApplicationFence"
+profile = "archive_destination_review"
 
 [methods."DeletionControlStorage::observe_archive_survivors"]
 effect = "batch_read"
