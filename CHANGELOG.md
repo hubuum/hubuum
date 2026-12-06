@@ -705,6 +705,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Large imports reuse their prepared JSON when matching protected task receipts.
+  Requests issued before an upgrade keep their original idempotency fingerprints.
+
 - **Breaking for large synchronous aggregates.** PostgreSQL now charges the
   scoped objects before filtering and grouping under the 64 MiB source limit.
   Counted continuations reserve a second pass. Requests over budget receive

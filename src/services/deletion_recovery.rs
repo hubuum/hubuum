@@ -21,6 +21,7 @@ pub(crate) use status::{
 };
 mod task_admin;
 mod task_key;
+pub(crate) use task_key::ReceiptInput;
 mod task_receipts;
 pub(crate) use task_admin::{TaskRetentionAdminAction, administer_task_retention};
 pub(crate) use task_receipts::{TaskReceiptService, TaskRetentionSweep};

@@ -48,20 +48,20 @@ pub async fn create_import(
     let import_request = import_request.into_inner();
     let items = import_request.admit_items()?;
     let actor = requestor.principal.id();
-    let original = serde_json::to_value(&import_request)?;
+    let mut original = serde_json::to_value(&import_request)?;
     let legacy_hash = crate::tasks::request_hash(&original)?;
-    let prepared =
-        PreparedImportPayload::prepare(&import_request, actor, original, &legacy_hash).await;
     let mut attempt = TaskSubmissionAttempt::prepare(
         &context,
         &requestor.principal,
         idempotency_key_from_headers(req.headers())?,
         TaskSubmissionOperation::Import,
-        &import_request,
+        &mut original,
         Some(&legacy_hash),
         requestor.scopes().is_some(),
     )
     .await?;
+    let prepared =
+        PreparedImportPayload::prepare(&import_request, actor, original, &legacy_hash).await;
     // Backfilled imports can carry the original digest or the keyed digest of
     // an encrypted submission. Only keyed fingerprints reach protected storage.
     if let Ok(prepared) = &prepared

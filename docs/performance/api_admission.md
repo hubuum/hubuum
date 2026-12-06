@@ -290,7 +290,8 @@ byte counts, sample counts, response lengths and the server binary checksum.
 
 Use an API-only dev build with debug symbols disabled and embedded migrations.
 The measured host ran macOS arm64, native PostgreSQL 18.7 with 128 MiB of shared
-buffers and split database roles, two Actix threads and a six-connection pool.
+buffers and split database roles, two Actix threads and a six-connection pool. The recovery repository was
+configured. Task receipt retention was initially disabled.
 For reads, seed 10,000 objects with distinct names, 10,000 history versions of
 one collection and 10,000 events in another. Each fixture had a 256-byte
 repeated-digest field. Use a local administrator token, group aggregates by
@@ -310,6 +311,38 @@ from `wait4` after process exit. Each database stays in place across its
 measurement series. Short-lived allocations can fall between samples. These
 figures include the server allocator and runtime. PostgreSQL, workers, delegated
 authorization, concurrency and larger response bodies require separate measurements.
+
+### Import receipt fingerprint preparation
+
+The import API reuses the JSON it prepares for the legacy digest and eventual
+task payload when authenticating the protected receipt. The receipt writer
+buffers its output and preserves the version-one canonical JSON encoding.
+Other submission types retain their typed input. The same control key and
+original request must yield the same fingerprint across an upgrade.
+
+Forty fresh processes compared the original and updated binaries after enabling
+protected retention through its preview and confirmation. The policy retained
+details for two hours and deduplicated for four. Each binary used an independent
+database. For each matching retry, the original binary first submitted the same
+request to that database. Each measured response reused its original task ID or
+created exactly one new task, as applicable. All 20 protected receipts were
+present at the end of each series. The table reports medians from five requests
+per shape in the order original / updated.
+
+| Operation | Request | Elapsed ms | Sampled RSS increase (MiB) |
+| --- | --- | --- | --- |
+| Dry-run import | New key | 544.92 / 506.56 | 31.92 / 32.44 |
+| Dry-run import | Matching retry | 283.23 / 254.14 | 34.12 / 33.62 |
+| Object export | New key | 104.31 / 94.30 | 6.98 / 7.17 |
+| Object export | Matching retry | 35.87 / 30.49 | 5.70 / 5.88 |
+
+The 10,000-collection import saved 38 ms at the median on a new key and 29 ms
+on a retry. Median RSS increased by 0.52 MiB on new imports and fell by 0.50
+MiB on retries. Before activation, another 20 fresh processes exercised the
+same four shapes on the updated binary. The median matching import retry moved
+from 293.64 to 265.45 ms and from 33.25 to 33.31 MiB. The complete trials
+and binary identities accompany the
+[request memory measurements](api_admission_process_memory.json).
 
 ### H5 and physical work
 
