@@ -9,6 +9,43 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Administrators can review the current catalog assignments for a warm
+  filesystem migration window. The review identifies versions still on the
+  draining source, already on the configured replacement or held elsewhere.
+  Each response includes the original intervals and a fingerprint for the
+  selected route and catalog generation. Offline exact-version reviews also
+  group observed copies, catalog references, readers and outstanding retrievals
+  by destination UUID. Catalog-window and warm-migration previews identify
+  intervals without catalogued versions and flag overlapping assignments.
+  Offline control status can now review references to one destination across
+  all resources, including displaced copies and detached provider attempts.
+  Supplying its filesystem registration also reports on-disk publication,
+  cleanup and retained fencing records without exposing object paths.
+
+- Unscoped human administrators can confirm a reviewed warm filesystem move
+  with `POST /api/v1/admin/history-lifecycle/warm-migration-runs`. Protected
+  workers verify the replacement before switching the catalog. An authorized
+  task response reports when the original archive still awaits retirement.
+  **Breaking for storage adapters.** Implement the warm migration admission,
+  reservation and handoff operations in `HistoryArchiveStorage`. Apply the
+  grouped lifecycle migration and refresh the restricted runtime grants
+  before deploying the updated workers.
+
+- Administrators can preview a committed warm archive publication or hot-source
+  retirement through a webhook template for the original collection. The
+  payload includes the scoped operation and counts. Preview checks the
+  current sink grant and the original protected membership. Previews also
+  support accepted, ready, failed, cancelled and expired archive data requests
+  for the original live collection. Ready and expiry show the original result
+  window. Actor identities and result locations stay private. Live lifecycle
+  subscriptions and test deliveries remain unavailable.
+
+- Audit readers can filter `GET /api/v1/events` by `resource_uuid`,
+  `version_uuid` or both. Historical membership covers warm archive movement,
+  hot-history expiry and protected offline erasure according to the caller's
+  current access. Install the grouped audit lookup migration and reconcile
+  PostgreSQL runtime grants before deploying the updated API.
+
 - Warm archive workers record transfer start, successful verification, catalog
   publication and hot-source retirement for each assigned collection version.
   Collection audit readers can follow the original task UUID and resolve its
@@ -676,6 +713,58 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `--history-archive-filesystem-reader` for each draining destination.
 
 ### Changed
+
+- **Breaking for large synchronous history lists.** Collection, class, object,
+  export-template and remote-target history, including the object population
+  of a class at a requested instant and individual as-of versions, can return
+  HTTP 413 above 64 MiB of source or 10,000 fetched rows in one request.
+  Reduce the page size or narrow the history filter. An individual version
+  larger than the allowance exceeds it even when selected on its own.
+
+- Large imports reuse their prepared JSON when matching protected task receipts.
+  Requests issued before an upgrade keep their original idempotency fingerprints.
+
+- **Breaking for large synchronous aggregates.** PostgreSQL now charges the
+  scoped objects before filtering and grouping under the 64 MiB source limit.
+  Counted continuations reserve a second pass. Requests over budget receive
+  HTTP 413 with `api_capacity_source_bytes`. Narrow the class or token scope
+  or omit the continuation total. Apply the grouped offline migration and
+  reconcile runtime grants before starting the new server.
+
+- PostgreSQL counts groups in the first page of a locally authorized object
+  aggregate using the same grouped query. Cursor pages retain the total across
+  the complete filtered result.
+
+- **Breaking storage SDK change.** Implement
+  `HistoryArchiveStorage::review_history_archive_destination` for fenced
+  operator snapshots before upgrading a custom storage adapter.
+
+- A warm archive worker can retire a closed hot version on its publication
+  lease once earlier readers have drained and the published copy passes an
+  independent readback. A blocked or interrupted retirement keeps its
+  checkpoint and original deadline for a later worker.
+
+- **Breaking for audit clients.** Audit lists, event details and structured searches return
+  HTTP 413 with `api_capacity_source_bytes` when a page exceeds 64 MiB of
+  authorized source data. Reduce the page size or narrow the filter. A single
+  oversized visible event also exceeds the limit. Stop event writers for the
+  retained-event size backfill and reconcile grants before restarting.
+
+- Delayed archive retrieval now returns physical capacity after the final
+  consumer leaves and the provider confirms the copy is settled. Lost
+  dispatch replies keep their reservation. Stop archive producers to migrate
+  and reconcile runtime grants. Downgrade refuses after the first physical
+  settlement to preserve cumulative work accounting. **Breaking for custom storage
+  and retrieval adapters.** Implement `HistoryArchiveStorage::confirm_history_archive_dispatch`
+  and return per-block `HistoryArchiveDispatchReceipt` values from
+  `ArchiveRetrievalProvider::dispatch` for acknowledged requests.
+
+- **Breaking for clients that request large history totals.** An exact count
+  above 10,000 visible matching collection, class, object, export template
+  or remote target versions returns HTTP 413 with `api_capacity_candidates`.
+  Page with `include_total=false` or narrow the revision filter. This includes class and object
+  timelines, historical relationships and as-of class object populations.
+  External policy decisions and token restrictions are applied before counting.
 
 - **Breaking for clients that request large audit totals.** Exact counts return
   HTTP 413 with `api_capacity_candidates` above 10,000 visible matching events.

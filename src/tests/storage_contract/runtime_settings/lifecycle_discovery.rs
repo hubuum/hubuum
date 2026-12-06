@@ -136,7 +136,7 @@ async fn administrator_discovery_reflects_effective_limits_and_configuration(
     assert_eq!(
         body["history_management"],
         json!({
-            "list_policies": "available", "list_warm_filesystems": "available", "inspect": "available", "preview_policy": "available",
+            "list_policies": "available", "list_warm_filesystems": "available", "preview_warm_migration": "unsupported", "run_warm_migration": "unsupported", "inspect": "available", "preview_policy": "available",
             "apply_policy": expected, "manage_holds": expected, "size_accounting": expected,
             "run_hot_expiry": "disabled", "cold_retrieval": "disabled",
             "warm_filesystem_configured": protected, "warm_filesystem_readers": 2, "max_request_bytes": HISTORY_LIFECYCLE_MAX_REQUEST_BYTES,

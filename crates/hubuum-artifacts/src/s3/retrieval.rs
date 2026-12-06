@@ -6,7 +6,7 @@ use aws_sdk_s3::operation::head_object::HeadObjectOutput;
 use aws_sdk_s3::primitives::{DateTime, DateTimeFormat};
 use aws_sdk_s3::types::{GlacierJobParameters, RestoreRequest, StorageClass, Tier};
 use hubuum_storage_core::{
-    HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalBlock,
+    HistoryArchiveDispatchReceipt, HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalBlock,
     HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPlan, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalSource,
 };
@@ -25,6 +25,21 @@ pub enum S3BlockAvailability {
     Archived,
     Restoring,
     TemporarilyReadable { until: SystemTime },
+    ExpiredTemporary { until: SystemTime },
+}
+
+impl From<S3BlockAvailability> for HistoryArchiveRetrievalObservation {
+    fn from(value: S3BlockAvailability) -> Self {
+        match value {
+            S3BlockAvailability::Archived => Self::Archived,
+            S3BlockAvailability::Restoring => Self::Restoring,
+            S3BlockAvailability::DirectlyReadable => Self::Direct,
+            S3BlockAvailability::TemporarilyReadable { until }
+            | S3BlockAvailability::ExpiredTemporary { until } => Self::Temporary {
+                until: until.into(),
+            },
+        }
+    }
 }
 
 /// One dispatch grant has been consumed. Only a new exact-version observation
@@ -109,24 +124,27 @@ impl crate::ArchiveRetrievalProvider for S3ArtifactStore {
         &self,
         reference: &ArtifactReference,
         attempts: Vec<HistoryArchiveRetrievalAttempt>,
-    ) -> ArtifactResult<()> {
+    ) -> ArtifactResult<Vec<HistoryArchiveDispatchReceipt>> {
         self.require_glacier_endpoint()?;
         let publication = self.published_retrieval(reference).await?;
-        let mut result = Ok(());
+        let mut confirmed = Vec::new();
         for attempt in attempts {
-            let dispatched = async {
+            let outcome = async {
                 let ticket = S3RetrievalTicket::decode(attempt.block().ticket())?;
                 publication
                     .resume(&ticket)?
-                    .request_glacier_restore(attempt)
-                    .await?;
-                Ok(())
+                    .observe_or_request(&attempt)
+                    .await
             }
             .await;
-            // An ambiguous response for one block does not spend the other grants.
-            result = result.and(dispatched);
+            if let Ok(S3RestoreOutcome::Observed(observed)) = outcome {
+                let receipt = attempt.confirm_dispatch(observed.into()).map_err(|_| {
+                    ArtifactError::Corrupt("Invalid archive dispatch receipt".into())
+                })?;
+                confirmed.push(receipt);
+            }
         }
-        result
+        Ok(confirmed)
     }
 
     async fn observe(
@@ -162,16 +180,7 @@ impl S3ArtifactStore {
                 "Stored retrieval poll differs from the published block".into(),
             ));
         }
-        Ok(match block.observe().await? {
-            S3BlockAvailability::Archived => HistoryArchiveRetrievalObservation::Archived,
-            S3BlockAvailability::Restoring => HistoryArchiveRetrievalObservation::Restoring,
-            S3BlockAvailability::DirectlyReadable => HistoryArchiveRetrievalObservation::Direct,
-            S3BlockAvailability::TemporarilyReadable { until } => {
-                HistoryArchiveRetrievalObservation::Temporary {
-                    until: until.into(),
-                }
-            }
-        })
+        Ok(block.observe().await?.into())
     }
 
     pub async fn published_retrieval(
@@ -306,6 +315,13 @@ impl S3PublishedBlock<'_> {
         &self,
         attempt: HistoryArchiveRetrievalAttempt,
     ) -> ArtifactResult<S3RestoreOutcome> {
+        self.observe_or_request(&attempt).await
+    }
+
+    async fn observe_or_request(
+        &self,
+        attempt: &HistoryArchiveRetrievalAttempt,
+    ) -> ArtifactResult<S3RestoreOutcome> {
         self.store.require_glacier_endpoint()?;
         if !attempt.matches(&self.reservation()?) {
             return Err(ArtifactError::Conflict(
@@ -313,7 +329,10 @@ impl S3PublishedBlock<'_> {
             ));
         }
         let observed = self.observe().await?;
-        if observed != S3BlockAvailability::Archived {
+        if !matches!(
+            observed,
+            S3BlockAvailability::Archived | S3BlockAvailability::ExpiredTemporary { .. }
+        ) {
             return Ok(S3RestoreOutcome::Observed(observed));
         }
         let standard = GlacierJobParameters::builder()
@@ -399,7 +418,7 @@ fn availability(
             if now < until {
                 Ok(S3BlockAvailability::TemporarilyReadable { until })
             } else {
-                Ok(S3BlockAvailability::Archived)
+                Ok(S3BlockAvailability::ExpiredTemporary { until })
             }
         }
         (None | Some(StorageClass::Standard), Some(_)) => Err(invalid()),
@@ -448,7 +467,7 @@ mod tests {
         Some(StorageClass::Glacier),
         Some(READY),
         172_800,
-        S3BlockAvailability::Archived
+        S3BlockAvailability::ExpiredTemporary { until: UNIX_EPOCH + Duration::from_secs(172_800) }
     )]
     fn observes_availability_on_the_provider_clock(
         #[case] class: Option<StorageClass>,

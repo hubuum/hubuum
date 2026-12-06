@@ -78,8 +78,8 @@ pub use restore_artifact::{
 pub use runtime_settings::*;
 mod api_request_admission;
 pub use api_request_admission::{
-    ApiRequestAdmissionStorage, ApiRequestClass, ApiRequestDuration, ApiRequestPolicy,
-    ApiRequestRejection, StorageApiRequestPermit, StorageApiRequestPolicy,
+    ApiRequestAdmissionStorage, ApiRequestClass, ApiRequestDuration, ApiRequestExactTotal,
+    ApiRequestPolicy, ApiRequestRejection, StorageApiRequestPermit, StorageApiRequestPolicy,
     StorageApiRequestPolicyUpdate,
 };
 mod task_capacity;
@@ -174,9 +174,9 @@ pub use event_administration::sink::{
 };
 pub use event_administration::{
     AuditEventStorage, EventConfigurationStorage, EventDeliveryAdministrationStorage,
-    LifecycleAuditFilter, StorageAuditEvent, StorageAuditEventFilters, StorageAuditEventListQuery,
-    StorageAuditSubject, StorageEventDelivery, StorageEventDeliveryBuilder,
-    StorageEventDeliveryListQuery, StorageEventNotificationInput,
+    LifecycleAuditFilter, LifecycleAuditMemberFilter, StorageAuditEvent, StorageAuditEventFilters,
+    StorageAuditEventListQuery, StorageAuditPageBudget, StorageAuditSubject, StorageEventDelivery,
+    StorageEventDeliveryBuilder, StorageEventDeliveryListQuery, StorageEventNotificationInput,
     StorageEventNotificationSelection, StorageEventSubscription, StorageEventSubscriptionBuilder,
     StorageEventSubscriptionCreate, StorageEventSubscriptionCreateBuilder,
     StorageEventSubscriptionDelete, StorageEventSubscriptionListQuery,
@@ -214,12 +214,12 @@ pub use history::{
     StorageHistoryCollectionScope, StorageHistoryEndpointSnapshot, StorageHistoryEntry,
     StorageHistoryEntryQuery, StorageHistoryListQuery, StorageHistoryMarker,
     StorageHistoryMetadata, StorageHistoryMetadataParts, StorageHistoryNavigationQuery,
-    StorageHistoryOperation, StorageHistoryPosition, StorageHistoryPrincipalName,
-    StorageHistoryResource, StorageHistorySelection, StorageHistoryWindow,
-    StorageObjectHistoryAsOfQuery, StorageObjectHistoryListQuery, StorageObjectHistoryNameQuery,
-    StorageObjectHistoryRecord, StorageRelationHistoryEntry, StorageRelationHistoryQuery,
-    StorageRelationHistoryRecord, StorageRelationHistoryResource, StorageRelationHistorySelection,
-    StorageRemoteTargetHistoryRecord,
+    StorageHistoryOperation, StorageHistoryPageBudget, StorageHistoryPosition,
+    StorageHistoryPrincipalName, StorageHistoryResource, StorageHistorySelection,
+    StorageHistoryWindow, StorageObjectHistoryAsOfQuery, StorageObjectHistoryListQuery,
+    StorageObjectHistoryNameQuery, StorageObjectHistoryRecord, StorageRelationHistoryEntry,
+    StorageRelationHistoryQuery, StorageRelationHistoryRecord, StorageRelationHistoryResource,
+    StorageRelationHistorySelection, StorageRemoteTargetHistoryRecord,
 };
 pub use hubuum_domain::PrincipalKind;
 pub use hubuum_events_core::AuditDocument;

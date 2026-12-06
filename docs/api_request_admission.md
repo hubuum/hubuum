@@ -86,9 +86,39 @@ each scoped object's fields as a compact JSON array before evaluating filters
 or cloning the object. Crossing the aggregate capture ceiling returns HTTP
 413 with `api_capacity_source_bytes`. Narrow the source scope or use an export.
 
-This counter covers candidate data read into the adapter. PostgreSQL index
-and table scans, pushed-down SQL aggregates and execution of SQL predicates
-require database-side measurement.
+Locally authorized PostgreSQL grouping also checks its 64 MiB input allowance
+before applying item filters. The database stores a conservative charge for
+each current object at insertion or update. It includes 256 bytes for scalars
+and field framing, the JSON-escaped name and description, and the JSONB text
+before compression. The request charges all scoped candidates, including
+objects later excluded by the filter. An exact total on a continuation incurs
+another pass over those candidates. A computed predicate also reserves a pass
+for its visibility check. The initial grouped page can count its own groups.
+
+Narrow the token or class scope, or omit the exact total on a continuation, to
+reduce the charge. Missing size evidence fails the request. Apply the grouped
+migration offline and reconcile runtime grants before deploying the API. The
+migration builds the measurements for existing objects. PostgreSQL buffer
+activity, query-planner scans and intermediate memory are measured separately.
+
+## Ordinary history pages
+
+Collection, class, object, named-object, export-template and remote-target
+history lists and the as-of object population of a class admit at most
+10,000 selected rows and 64 MiB of logical source
+per authenticated request. The page includes any lookahead row. Cursor fetches
+and delegated authorization batches inside the same request share the allowance.
+Point-in-time lookups for collections, classes, objects, export templates and remote targets charge each selected version to the same allowance. This includes the class version read before its population is listed. An exact count independently retains its 10,000-match ceiling.
+
+PostgreSQL selects the ordered history IDs and their sizes under the same
+repeatable-read snapshot used to fetch the selected records. Each row counts
+256 bytes for scalars and framing, the UTF-8 bytes of the selected text, and the
+uncompressed text representation of its JSONB fields. The memory adapter measures
+the stored resource and its current history metadata before cloning it. An
+oversized page returns HTTP 413 with `api_capacity_source_bytes`. Reduce the
+page size or narrow the history filter. A single oversized version can exceed
+the allowance on its own. Database predicate work and query-plan memory still
+need separate qualification.
 
 ## Audit event totals
 
@@ -238,17 +268,30 @@ envelope keeps its original reason even when the configured result allowance
 is smaller than the error message. Storage queries may
 already have allocated their input rows before serialization. The memory adapter
 constructs ordinary history rows and audit envelopes only for the returned page.
-An exact history total counts remaining matching records without copying their
-payloads. Time occupancy is charged against the configured execution allowance.
+Resource history lists, class and object timeline markers, relationship history
+and the as-of class object population share a ceiling of 10,000 visible matches
+when an exact total is requested. Local PostgreSQL counts at most 10,001 matches
+in its page snapshot. Delegated readers apply the permission and token checks
+to each batch before counting. An excess match returns HTTP 413 with
+`api_capacity_candidates`. Continue with `include_total=false` or narrow the
+query. Retention gaps remain subject to the route's regular availability checks.
+Time occupancy is charged against the configured execution allowance.
 Scanned-byte qualification is still open.
 
 | Path | Current estimate/charging | Allocation before checks | Required remaining evidence/enforcement |
 | --- | --- | --- | --- |
-| Aggregates | Shared occupancy/time; up to 10,000 scoped source objects before item filters; 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | 64 MiB cumulative adapter captures including rereads; qualify SQL-side scan work and unknown-cost shapes against H5 |
-| History lists, population and navigation | Shared occupancy/time; returned page count | Diesel can retain a complete page, including large JSON values, before publication checking | Bound retained source production and cumulative candidates/bytes before accepting results; qualify exact totals and as-of selection |
-| Audit | Shared occupancy/time; authorization discovery has its existing candidate bound and exact totals admit 10,000 visible matches | Complete stored-event page and enrichment precede publication checking | Bound actual audit-source production and visibility work; qualify exact totals, source bytes and large event documents |
+| Aggregates | Shared occupancy/time; up to 10,000 scoped source objects before item filters; 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | 64 MiB cumulative adapter captures or conservative SQL input per source pass; qualify physical work and intermediate memory against H5 |
+| Ordinary history lists | Shared occupancy/time, up to 10,000 fetched rows and 64 MiB across authorization batches | Ordered source measurements precede payload transfer or cloning | Qualify database predicate scans and query-plan memory |
+| History population and navigation | Shared occupancy/time and bounded exact totals | As-of population pages charge object versions before projection. Navigation assembles its own projections. | Qualify expiry evidence, as-of selection, predicate scans and navigation allocations |
+| Audit | Shared occupancy/time, 10,000 visible matches for exact totals, 64 MiB of authorized source per page including lookahead | PostgreSQL measures projected fields before fetching them and omits hidden snapshots | Qualify predicate scan cost and visibility work under load |
 | Import submission | Actual ingress chunks, shared time allowance and 10,000 graph preparation candidates per attempt | JSON decoding precedes the candidate check | Measure and bound scanned bytes and intermediate allocations, including duplicate preparation |
 | Export submission | Direct and template submissions share ingress, time and occupancy limits | Saved export submission authorizes the template name and collection before reading stored settings. The actual body and saved settings share a 64 MiB allowance. The worker loads rendering text | Qualify cumulative preparation bytes across repeated physical attempts |
+
+Five fresh API processes per shape measured 10,000-row reads and task submission.
+The six small-page reads reached a maximum sampled process RSS increase of
+5.73 MiB. A 10,000-collection import reached 36.88 MiB on a matching retry
+even though it reused the original task. See the
+[per-shape measurements and procedure](performance/api_admission.md#authenticated-request-memory-in-a-fresh-api-process).
 
 H5 remains 10,000 candidates, 64 MiB captured/scanned input and 16 MiB results.
 SQL statement counts, response sizes and planner estimates cannot substitute for

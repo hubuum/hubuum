@@ -386,6 +386,8 @@ mod tests {
     #[rstest]
     #[case("/api/v1/archive-queries")]
     #[case("/api/v1/admin/history-lifecycle/archive-catalog-preview")]
+    #[case("/api/v1/admin/history-lifecycle/warm-migration-preview")]
+    #[case("/api/v1/admin/history-lifecycle/warm-migration-runs")]
     fn archive_request_uses_the_history_budget(#[case] path: &str) {
         assert_eq!(
             operation(&Method::POST, path),

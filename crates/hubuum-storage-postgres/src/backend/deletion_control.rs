@@ -236,6 +236,8 @@ async fn lock_archive_copy_inventory(
         hubuum_control.history_archive_reclaimed_pins,
         hubuum_control.history_archive_publication_claims,
         hubuum_control.history_archive_reconciled_handoffs,
+        hubuum_control.history_warm_migration_attempts,
+        hubuum_control.history_archive_migrated_custody,
         hubuum_control.history_archive_retired_sources,
         hubuum_control.history_archive_source_retirements,
         hubuum_control.archive_retrieval_attempts,

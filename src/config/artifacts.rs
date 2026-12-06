@@ -85,6 +85,10 @@ impl TryFrom<String> for HistoryArchiveFilesystem {
 }
 
 impl HistoryArchiveFilesystem {
+    pub(crate) const fn destination(&self) -> DestinationId {
+        self.destination
+    }
+
     pub(crate) fn validate_bindings(
         active: Option<&Self>,
         readers: &[Self],

@@ -133,6 +133,15 @@ impl ExecutionPrincipal {
         Ok(Self { principal })
     }
 
+    pub(crate) fn require_human(&self) -> Result<(), ApiError> {
+        if self.principal.kind != PrincipalKind::Human {
+            return Err(ApiError::Forbidden(
+                "History lifecycle administration requires a human principal".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn id(&self) -> i32 {
         self.principal.id
     }

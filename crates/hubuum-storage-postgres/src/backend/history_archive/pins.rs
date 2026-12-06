@@ -19,6 +19,8 @@ struct Pins {
     locations: Value,
     #[diesel(sql_type=Jsonb)]
     reclaimed: Value,
+    #[diesel(sql_type=Jsonb)]
+    migration_outputs: Value,
     #[diesel(sql_type=Array<Binary>)]
     pending: Vec<Vec<u8>>,
     #[diesel(sql_type=Array<SqlUuid>)]
@@ -168,6 +170,10 @@ async fn read_target(
                          AND (material #>> '{archive,identity,resource}')::uuid = $1
                          AND (material #>> '{archive,identity,version}')::uuid = $2
                        LIMIT $5),
+              migrations AS MATERIALIZED (
+                  SELECT intent_digest, published_reference FROM hubuum_control.history_warm_migration_attempts
+                  WHERE resource=$1 AND $2=ANY(versions) LIMIT $5
+              ),
               reclaimed AS (
                   SELECT artifact, attempt, destination, object_version, manifest_digest
                   FROM hubuum_control.history_archive_reclaimed_pins
@@ -181,11 +187,15 @@ async fn read_target(
                         'destination',destination,'version',object_version),
                     'manifest_digest', ARRAY(SELECT get_byte(manifest_digest,i) FROM generate_series(0,31) i)
                 )) FROM reclaimed),'[]'::jsonb) AS reclaimed,
+                COALESCE((SELECT jsonb_agg(jsonb_build_array(published_reference,
+                    ARRAY(SELECT get_byte(intent_digest,i) FROM generate_series(0,31) i)))
+                    FROM migrations WHERE published_reference IS NOT NULL),'[]'::jsonb) AS migration_outputs,
                 ARRAY(SELECT pg_catalog.sha256(a.request_commitment || a.intent_commitment)
                       FROM hubuum_control.history_archive_publication_claims a
                       CROSS JOIN LATERAL jsonb_to_record(pg_catalog.convert_from(a.material,'UTF8')::jsonb -> 'identity')
                            AS member(resource uuid, version uuid)
                       WHERE member.resource=$1 AND member.version=$2
+                      UNION ALL SELECT intent_digest FROM migrations
                       LIMIT $6) AS pending,
                 ARRAY(SELECT r.artifact_id FROM public.artifact_task_owners r
                       WHERE r.archive_resource=$1 AND r.archive_version=$2
@@ -280,17 +290,26 @@ async fn read_target(
         .map_err(|error| {
             PostgresStorageError::invalid_persisted_value("archive handoff evidence", error)
         })?;
-    let inventory = HistoryArchiveCopyHistory::from_copy_catalog(
+    let outputs: Vec<(ArtifactReference, [u8; 32])> = serde_json::from_value(row.migration_outputs)
+        .map_err(|error| {
+            PostgresStorageError::invalid_persisted_value("verified migration output", error)
+        })?;
+    let mut inventory = HistoryArchiveCopyHistory::from_copy_catalog(
         target,
         fence,
         catalog,
         locations(row.locations)?,
-        locations(row.reclaimed)?,
+        locations(row.reclaimed)?
+            .into_iter()
+            .chain(outputs.iter().map(|(reference, _)| reference.clone())),
         pending,
     )?
     .with_source_captures(row.source_captures)?
     .with_result_copies(result_copies)?
     .with_settled_handoff(settled.as_ref())?;
+    for (reference, digest) in outputs {
+        inventory = inventory.with_settled_artifact(reference, digest)?;
+    }
     let inventory = if inventory.locations().is_empty() {
         inventory
     } else {

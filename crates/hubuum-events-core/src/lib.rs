@@ -1331,6 +1331,33 @@ impl EventEnvelope {
         self.schema_version
     }
 
+    /// Clone the visible event metadata without reading either snapshot.
+    #[must_use]
+    pub fn clone_without_payloads(&self) -> Self {
+        Self {
+            id: self.id,
+            event_id: self.event_id,
+            occurred_at: self.occurred_at,
+            entity_type: self.entity_type,
+            entity_id: self.entity_id,
+            entity_name: self.entity_name.clone(),
+            collection_id: self.collection_id,
+            action: self.action,
+            actor_user_id: self.actor_user_id,
+            actor_kind: self.actor_kind,
+            provenance: self.provenance.clone(),
+            request_id: self.request_id,
+            correlation_id: self.correlation_id.clone(),
+            trace_link: self.trace_link.clone(),
+            summary: self.summary.clone(),
+            before: None,
+            after: None,
+            metadata: self.metadata.clone(),
+            subject: self.subject.clone(),
+            schema_version: self.schema_version,
+        }
+    }
+
     #[must_use]
     pub fn without_payloads(mut self) -> Self {
         self.before = None;

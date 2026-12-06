@@ -1,4 +1,5 @@
 use super::*;
+use hubuum_storage_core::HistoryArchiveDispatchReceipt;
 use hubuum_storage_core::artifacts::{ArtifactReference, DestinationId};
 use hubuum_storage_core::history_archive_encoded_size;
 use hubuum_storage_core::{
@@ -19,16 +20,27 @@ use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveSettledPublication,
     HistoryArchiveSubmissionKey, HistoryReaderCutoff, HistoryWarmArchiveTask,
 };
+use hubuum_storage_core::{
+    HistoryArchiveMigratedCustody, HistoryWarmMigrationAttempt, HistoryWarmMigrationAttemptRequest,
+    HistoryWarmMigrationPublication,
+};
 use hubuum_storage_core::{HistoryArchiveMovementTransition, LifecycleAuditMembership};
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
     HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalRequest, HistoryArchiveTaskOutcome,
 };
+use hubuum_storage_core::{
+    HistoryExpiryTaskAdmission, HistoryWarmMigrationSubmission, HistoryWarmMigrationTask,
+};
 use serde_json::json;
 use std::num::NonZeroU64;
+mod migration;
 mod retrieval;
-use hubuum_storage_core::{HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview};
+use hubuum_storage_core::{
+    ArchiveDestinationReference, HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview,
+    HistoryArchiveDestinationReview,
+};
 pub(super) mod scheduled;
 
 #[derive(Clone)]
@@ -52,6 +64,7 @@ struct SettledHandoff {
 
 #[derive(Clone)]
 struct RetiredHotSource {
+    custody: Option<HistoryArchiveMigratedCustody>,
     publication: Uuid,
     source: HistoryArchiveRetiredSource,
     receipt: HistoryArchiveSourceRetirement,
@@ -64,6 +77,7 @@ pub(super) struct MemoryHistoryArchive {
     pub(super) claims: BTreeMap<Uuid, RetainedPublication>,
     pub(super) publication_claim_bytes: usize,
     handoff_records: BTreeMap<Uuid, SettledHandoff>,
+    migration_attempts: BTreeMap<TaskIdentity, migration::RetainedAttempt>,
     retired_sources: BTreeMap<(ResourceIdentity, VersionIdentity), RetiredHotSource>,
     pub(super) movement_membership: BTreeMap<Uuid, LifecycleAuditMembership>,
     movement_revisions: BTreeMap<TaskIdentity, NonZeroU64>,
@@ -75,6 +89,11 @@ pub(super) struct MemoryHistoryArchive {
     staging_bytes: usize,
     capture_reservations: BTreeMap<Uuid, usize>,
     retrievals: retrieval::Reservations,
+}
+
+pub(super) struct TaskContinuation {
+    pub(super) checkpoint: Option<StorageTaskCheckpoint>,
+    pub(super) deadline: DateTime<Utc>,
 }
 
 impl MemoryHistoryArchive {
@@ -108,12 +127,40 @@ impl MemoryHistoryArchive {
         &self,
         state: &MemoryState,
         id: TaskId,
-    ) -> Result<Option<(StorageTaskCheckpoint, DateTime<Utc>)>, StorageError> {
+    ) -> Result<Option<TaskContinuation>, StorageError> {
         let task = &state.tasks[&id.id()];
-        if task.kind != StorageTaskKind::HistoryExpiry || task.checkpoint.is_some() {
+        if task.kind != StorageTaskKind::HistoryExpiry {
             return Ok(None);
         }
         let run = state.task_identity(id)?;
+        if let Some(attempt) = self.migration_attempts.get(&run) {
+            let evidence = state
+                .logical_identities
+                .record(StorageIdentityTarget::Task(id))?;
+            let stored = task.projection()?;
+            let work =
+                HistoryWarmMigrationTask::from_task(&stored, &evidence)?.ok_or_else(|| {
+                    StorageError::conflict("Retained migration differs from the claimed task")
+                })?;
+            let saved = attempt.continuation(&work, stored.checkpoint())?;
+            if stored.checkpoint() == saved.checkpoint.as_ref()
+                && stored
+                    .control()
+                    .deadline()
+                    .is_some_and(|end| end <= saved.deadline)
+            {
+                return Ok(None);
+            }
+            return Ok(Some(saved));
+        }
+        if let Some(queued) = &task.checkpoint {
+            if queued.format() == HistoryWarmMigrationTask::PUBLICATION_CHECKPOINT_FORMAT {
+                return Err(StorageError::conflict(
+                    "Migration checkpoint has no protected publication",
+                ));
+            }
+            return Ok(None);
+        }
         let Some(publications) = self.task_handoffs.get(&run) else {
             return Ok(None);
         };
@@ -130,7 +177,12 @@ impl MemoryHistoryArchive {
             .map(HistoryArchivePublicationManifest::movement_resume_cutoff)
             .min();
         deadline
-            .map(|at| Ok((work.publication_checkpoint()?, at)))
+            .map(|at| {
+                Ok(TaskContinuation {
+                    checkpoint: Some(work.publication_checkpoint()?),
+                    deadline: at,
+                })
+            })
             .transpose()
     }
 
@@ -194,7 +246,8 @@ impl MemoryHistoryArchive {
         let receipt = self.handoff_records[&retired.publication]
             .record
             .publication()
-            .source_receipt()?;
+            .source_receipt()?
+            .with_migrated_custody(retired.custody.clone());
         retired
             .source
             .observe(&receipt, catalog, request.selection(), permit.application())
@@ -855,19 +908,34 @@ fn copy_history_in_snapshot(
         .catalog
         .as_ref()
         .expect("catalog loaded for this resource");
+    let migrations: Vec<_> = state
+        .history_archive
+        .migration_attempts
+        .values()
+        .filter_map(|attempt| attempt.inventory_for(target))
+        .collect();
     let pending = state
         .history_archive
         .claims
         .values()
         .filter(|claim| claim.manifest().identity() == target)
-        .map(|claim| claim.request.inventory_commitment());
+        .map(|claim| claim.request.inventory_commitment())
+        .chain(migrations.iter().map(|(digest, _)| *digest));
     let settled = state
         .history_archive
         .latest_handoff
         .get(&(target.resource(), target.version()))
         .map(|(_, id)| &state.history_archive.handoff_records[id].record);
-    let copies = HistoryArchiveCopyHistory::from_copy_catalog(
-        target, fence, catalog, pins, reclaimed, pending,
+    let published = migrations
+        .iter()
+        .filter_map(|(digest, reference)| reference.map(|reference| (reference, *digest)));
+    let mut copies = HistoryArchiveCopyHistory::from_copy_catalog(
+        target,
+        fence,
+        catalog,
+        pins,
+        reclaimed.chain(published.clone().map(|(reference, _)| reference.clone())),
+        pending,
     )?
     .with_source_captures(
         state
@@ -883,6 +951,9 @@ fn copy_history_in_snapshot(
     )?
     .with_result_copies(state.artifacts.result_copies_for(target))?
     .with_settled_handoff(settled)?;
+    for (reference, digest) in published {
+        copies = copies.with_settled_artifact(reference.clone(), digest)?;
+    }
     let copies = if copies.locations().is_empty() {
         copies
     } else {
@@ -1253,6 +1324,29 @@ impl MemoryState {
 
 #[async_trait]
 impl HistoryArchiveStorage for MemoryStorage {
+    async fn handoff_history_warm_migration(
+        &self,
+        publication: &HistoryWarmMigrationPublication,
+    ) -> Result<HistoryArchiveCatalogGeneration, StorageError> {
+        migration::handoff(self, publication).await
+    }
+
+    async fn reserve_history_warm_migration_attempt(
+        &self,
+        request: HistoryWarmMigrationAttemptRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryWarmMigrationAttempt, StorageError> {
+        migration::reserve(self, request, permit).await
+    }
+
+    async fn submit_history_warm_migration_task(
+        &self,
+        request: HistoryWarmMigrationSubmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
+        migration::submit(self, request, permit).await
+    }
+
     async fn lookup_history_archive_submission(
         &self,
         key: &HistoryArchiveSubmissionKey,
@@ -1417,6 +1511,7 @@ impl HistoryArchiveStorage for MemoryStorage {
         state.history_archive.retired_sources.insert(
             key,
             RetiredHotSource {
+                custody: None,
                 publication: manifest.publication_id(),
                 source,
                 receipt,
@@ -1449,10 +1544,8 @@ impl HistoryArchiveStorage for MemoryStorage {
                         ));
                     }
                     for request in plan.into_requests(capture, permit, Utc::now())? {
-                        if let HistoryArchiveRetrievalAdmission::New(attempt) = state
-                            .history_archive
-                            .retrievals
-                            .reserve(&request, permit.application().fence())?
+                        if let HistoryArchiveRetrievalAdmission::New(attempt) =
+                            state.history_archive.retrievals.reserve(&request, permit)?
                         {
                             dispatch.push(attempt);
                         }
@@ -1471,6 +1564,96 @@ impl HistoryArchiveStorage for MemoryStorage {
             }
         }
     }
+    async fn review_history_archive_destination(
+        &self,
+        destination: DestinationId,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveDestinationReview, StorageError> {
+        let state = self.state.read_control().await;
+        if state.application_control.fence() != fence {
+            return Err(StorageError::conflict(
+                "Application changed during archive destination review",
+            ));
+        }
+        let archive = &state.history_archive;
+        let mut review = HistoryArchiveDestinationReview::new(destination);
+        review.observe_policies(&state.history_lifecycle);
+        for payload in state
+            .tasks
+            .values()
+            .filter(|task| {
+                task.kind == StorageTaskKind::HistoryExpiry
+                    && !task.status.is_terminal()
+                    && task.deleted_at.is_none()
+            })
+            .filter_map(|task| task.request_payload.as_ref())
+        {
+            if HistoryWarmArchiveTask::decode(payload)?
+                .is_some_and(|task| task.location().destination() == destination)
+                || HistoryWarmMigrationTask::decode(payload)?.is_some_and(|task| {
+                    [task.selection().source(), task.selection().replacement()]
+                        .contains(&destination)
+                })
+            {
+                review.record(ArchiveDestinationReference::MovementTask);
+                break;
+            }
+        }
+        for reference in archive
+            .migration_attempts
+            .values()
+            .filter_map(|attempt| attempt.reference_at(destination))
+        {
+            review.record(reference);
+        }
+        let mut remaining = HistoryArchiveDestinationReview::MAX_CATALOG_BYTES;
+        for (index, catalog) in archive.catalogs.values().enumerate() {
+            if index >= HistoryArchiveDestinationReview::MAX_CATALOGS {
+                return Err(StorageError::input_too_large(
+                    "Archive destination review exceeds catalog limit",
+                ));
+            }
+            review.observe_catalog(catalog, &mut remaining)?;
+            if review.contains(ArchiveDestinationReference::CurrentCatalog) {
+                break;
+            }
+        }
+        for (reference, present) in [
+            (
+                ArchiveDestinationReference::CapturedReader,
+                archive
+                    .captures
+                    .values()
+                    .filter_map(HistoryArchiveCapture::archive)
+                    .any(|entry| entry.location().identity().destination() == destination),
+            ),
+            (
+                ArchiveDestinationReference::HistoricalLocation,
+                archive
+                    .historical
+                    .values()
+                    .flatten()
+                    .any(|location| location.identity().destination() == destination),
+            ),
+            (
+                ArchiveDestinationReference::PendingPublication,
+                archive
+                    .claims
+                    .values()
+                    .any(|claim| claim.manifest().location().destination() == destination),
+            ),
+            (
+                ArchiveDestinationReference::ProviderRetrieval,
+                archive.retrievals.references_destination(destination),
+            ),
+        ] {
+            if present {
+                review.record(reference);
+            }
+        }
+        Ok(review)
+    }
+
     async fn review_history_archive_catalog_window(
         &self,
         window: HistoryArchiveCatalogWindow,
@@ -1533,6 +1716,19 @@ impl HistoryArchiveStorage for MemoryStorage {
             .retrievals
             .claim(destination, permit, Utc::now())
     }
+    async fn confirm_history_archive_dispatch(
+        &self,
+        receipt: &HistoryArchiveDispatchReceipt,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        state
+            .history_archive
+            .retrievals
+            .confirm(receipt, permit, Utc::now())
+    }
+
     async fn record_history_archive_retrieval_observation(
         &self,
         poll: &HistoryArchiveRetrievalPoll,
@@ -1584,10 +1780,7 @@ impl HistoryArchiveStorage for MemoryStorage {
                 "Archive retrieval admission changed",
             ));
         }
-        state
-            .history_archive
-            .retrievals
-            .reserve(request, permit.application().fence())
+        state.history_archive.retrievals.reserve(request, permit)
     }
 
     async fn history_archive_copy_history(

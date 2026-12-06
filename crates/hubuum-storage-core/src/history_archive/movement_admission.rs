@@ -203,6 +203,7 @@ impl HistoryWarmArchiveSubmission {
 pub enum HistoryLifecycleQueuePayload<'a> {
     Expiry(&'a HistoryExpiryTaskPayload),
     WarmArchive(&'a HistoryWarmArchiveTask),
+    WarmMigration(&'a super::HistoryWarmMigrationTask),
 }
 impl HistoryLifecycleQueuePayload<'_> {
     pub fn metadata(&self) -> Result<StorageTaskMetadata, StorageValidationError> {
@@ -211,7 +212,7 @@ impl HistoryLifecycleQueuePayload<'_> {
                 recovery_batch: work.recovery_batch(),
                 admission_scope: Some(work.scan().key()),
             }),
-            Self::WarmArchive(_) => {
+            Self::WarmArchive(_) | Self::WarmMigration(_) => {
                 Ok(StorageTaskMetadata::unknown(StorageTaskKind::HistoryExpiry))
             }
         }
@@ -219,6 +220,8 @@ impl HistoryLifecycleQueuePayload<'_> {
     pub fn admission_event(&self) -> StorageTaskEventInput {
         match self {
             Self::Expiry(work) => work.admission_event(),
+            Self::WarmMigration(work) => StorageTaskEventInput::new("queued", "Reviewed warm archive migration queued")
+                .with_data(Some(serde_json::json!({"source": work.selection().source(), "replacement": work.selection().replacement(), "member_count":work.sources().len()}))),
             Self::WarmArchive(work) => StorageTaskEventInput::new("queued", "Policy-selected collection version queued for archive publication")
                 .with_data(Some(serde_json::json!({"target":work.sample().target(), "policy":work.sample().policy(), "destination":work.location().destination()}))),
         }

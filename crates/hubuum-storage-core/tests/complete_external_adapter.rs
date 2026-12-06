@@ -7,11 +7,13 @@
 #![allow(unused_variables)]
 
 use hubuum_domain::PrincipalIdentity;
+use hubuum_storage_core::HistoryWarmMigrationSubmission;
 use hubuum_storage_core::artifacts::{DestinationId, TaskArtifactCleanup};
 use hubuum_storage_core::{
     ArchiveCatalogWithdrawal, ArchiveCatalogWithdrawalOutcome, ArchiveErasureInspection,
     ArchiveSegmentRetirementOutcome, ArchiveSegmentRetirementRequest, ArchiveSurvivorCatalogBatch,
     ArchiveSurvivorHandoff, HistoryArchiveCatalogGeneration, HistoryArchiveDescriptor,
+    HistoryWarmMigrationPublication,
 };
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
@@ -2891,6 +2893,29 @@ impl TaskArtifactStore for CompleteExternalAdapter {
 
 #[async_trait]
 impl HistoryArchiveStorage for CompleteExternalAdapter {
+    async fn handoff_history_warm_migration(
+        &self,
+        _publication: &HistoryWarmMigrationPublication,
+    ) -> Result<HistoryArchiveCatalogGeneration, StorageError> {
+        fixture_result()
+    }
+
+    async fn reserve_history_warm_migration_attempt(
+        &self,
+        request: HistoryWarmMigrationAttemptRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryWarmMigrationAttempt, StorageError> {
+        fixture_result()
+    }
+
+    async fn submit_history_warm_migration_task(
+        &self,
+        request: HistoryWarmMigrationSubmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
+        fixture_result()
+    }
+
     async fn lookup_history_archive_submission(
         &self,
         key: &HistoryArchiveSubmissionKey,
@@ -2927,6 +2952,14 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<hubuum_storage_core::HistoryArchiveTaskOutcome, StorageError> {
+        fixture_result()
+    }
+
+    async fn review_history_archive_destination(
+        &self,
+        destination: DestinationId,
+        fence: ApplicationFence,
+    ) -> Result<hubuum_storage_core::HistoryArchiveDestinationReview, StorageError> {
         fixture_result()
     }
 
@@ -2970,6 +3003,14 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         destination: DestinationId,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
+        fixture_result()
+    }
+
+    async fn confirm_history_archive_dispatch(
+        &self,
+        receipt: &HistoryArchiveDispatchReceipt,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
         fixture_result()
     }
 

@@ -125,6 +125,8 @@ use utoipa::{Modify, OpenApi};
         history_lifecycle::operation,
         lifecycle_receipts::get_receipt,
         history_lifecycle::archive_catalog_preview,
+        history_lifecycle::warm_migration_preview,
+        history_lifecycle::warm_migration_run,
         runtime_config::get_running_config,
         runtime_config::get_task_capacity,
         runtime_config::set_task_capacity,
@@ -779,8 +781,40 @@ impl Modify for OperationDefaults {
                                 "The captured request body and saved run settings exceed 64 MiB (api_capacity_source_bytes), or input or output exceeds its admitted byte allowance. Reduce the body or saved settings before trying again. Cache-Control: no-store. No Retry-After."
                             } else if path.ends_with("/object-aggregates") {
                                 "The requested class contains more than 10,000 source candidates in the token scope (api_capacity_candidates), cumulative candidate captures exceed 64 MiB (api_capacity_source_bytes), or input/output exceeds its admitted byte allowance. Result filters and page limits do not reduce the source count. Cache-Control: no-store; no Retry-After."
+                            } else if matches!(
+                                path.as_str(),
+                                "/api/v1/classes/{class_id}/history"
+                                    | "/api/v1/classes/{class_id}/objects/history"
+                                    | "/api/v1/classes/{class_id}/objects/history/as-of"
+                                    | "/api/v1/classes/{class_id}/{object_id}/history"
+                                    | "/api/v1/collections/{collection_id}/history"
+                                    | "/api/v1/export-templates/{template_id}/history"
+                                    | "/api/v1/remote-targets/{remote_target_id}/history"
+                            ) {
+                                "The history request exceeds 10,000 fetched candidates or exact matches (api_capacity_candidates), 64 MiB of cumulative page source (api_capacity_source_bytes), or its input/output byte allowance. Reduce the page size, narrow the filter, or omit the exact total. Cache-Control: no-store. No Retry-After."
+                            } else if matches!(
+                                path.as_str(),
+                                "/api/v1/classes/{class_id}/history/as-of"
+                                    | "/api/v1/classes/{class_id}/{object_id}/history/as-of"
+                                    | "/api/v1/collections/{collection_id}/history/as-of"
+                                    | "/api/v1/export-templates/{template_id}/history/as-of"
+                                    | "/api/v1/remote-targets/{remote_target_id}/history/as-of"
+                            ) {
+                                "The selected version exceeds the remaining 64 MiB history source allowance (api_capacity_source_bytes), or input or output exceeds its byte allowance. Cache-Control: no-store. No Retry-After."
+                            } else if matches!(
+                                path.as_str(),
+                                "/api/v1/classes/{class_id}/history/timeline"
+                                    | "/api/v1/classes/{class_id}/{object_id}/history/timeline"
+                                    | "/api/v1/classes/{class_id}/relations/history"
+                                    | "/api/v1/classes/{class_id}/relations/history/as-of"
+                                    | "/api/v1/classes/{class_id}/{object_id}/relations/history"
+                                    | "/api/v1/classes/{class_id}/{object_id}/relations/history/as-of"
+                            ) {
+                                "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After."
                             } else if path.ends_with("/events") {
-                                "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After."
+                                "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After."
+                            } else if path == "/api/v1/events/{event_uuid}" {
+                                "The event exceeds 64 MiB of visible source data (api_capacity_source_bytes) or the response exceeds its byte allowance (api_capacity_output_bytes). Cache-Control: no-store. No Retry-After."
                             } else {
                                 "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After."
                             },

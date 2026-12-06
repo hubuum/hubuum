@@ -7,7 +7,7 @@ use diesel::dsl::{exists, not, sql};
 use diesel::expression::SqlLiteral;
 use diesel::prelude::{BoolExpressionMethods, ExpressionMethods, OptionalExtension, QueryDsl};
 use diesel::sql_types::{
-    Array, Bool, Jsonb, Nullable, Text, Timestamp, Timestamptz, Uuid as SqlUuid,
+    Array, BigInt, Bool, Jsonb, Nullable, Text, Timestamp, Timestamptz, Uuid as SqlUuid,
 };
 use diesel::{
     IntoSql, NullableExpressionMethods, PgAnyJsonExpressionMethods, PgExpressionMethods,
@@ -20,7 +20,7 @@ use hubuum_domain::{
 };
 use hubuum_query::{FilterField, QueryOptions};
 use hubuum_storage_core::{
-    StorageClass, StorageClassHistoryRecord, StorageClassObjectsAsOfQuery,
+    ApiRequestExactTotal, StorageClass, StorageClassHistoryRecord, StorageClassObjectsAsOfQuery,
     StorageClassSchemaPolicy, StorageCollection, StorageCollectionHistoryRecord,
     StorageExportTemplate, StorageExportTemplateDefinition, StorageExportTemplateHistoryRecord,
     StorageHistoryAsOfQuery, StorageHistoryCollectionScope, StorageHistoryListQuery,
@@ -32,8 +32,10 @@ use hubuum_storage_core::{
     StorageRemoteTargetSubjectType, StorageRemoteTargetTransport,
 };
 use serde_json::Value;
+use std::collections::HashMap;
 use uuid::Uuid;
 
+use super::bounded_count::count_matches;
 use crate::cursor::{CursorSqlField, CursorSqlType};
 use crate::revision::record_metadata;
 use crate::{PostgresRevision, PostgresRuntime, PostgresStorageError};
@@ -569,6 +571,116 @@ fn visible_collection_ids(scope: &StorageHistoryCollectionScope) -> Option<Vec<i
     }
 }
 
+// The scalar and field allowance is common to these ordinary history tables.
+macro_rules! history_source_bytes {
+    ($extra:literal) => {
+        concat!(
+            "256::bigint + octet_length(name) + octet_length(description) + octet_length(op)
+             + coalesce(octet_length(actor_kind),0) + coalesce(octet_length(logical_identity::text),0)",
+            $extra
+        )
+    };
+}
+
+const OBJECT_HISTORY_SOURCE_BYTES: &str = history_source_bytes!(" + octet_length(data::text)");
+
+// First select ordered IDs and logical byte counts in the same snapshot as the
+// payload fetch. Fetching by ID avoids buffering a large page in the driver
+// before checking the allowance. Reconstruct the exact original order.
+macro_rules! load_history_page {
+    ($records:ident, $connection:ident, $options:expr, $table:ident, $row:ty, $size:expr) => {{
+        if let Some(budget) = crate::runtime::current_execution_scope().history_page_budget() {
+            use crate::schema::$table::dsl as source;
+            let maximum = ApiRequestExactTotal::MAX_MATCHES as usize + 1;
+            let limit = $options.limit().unwrap_or(maximum).min(maximum) as i64;
+            let candidates = $records
+                .select((source::history_id, sql::<BigInt>($size)))
+                .limit(limit)
+                .load::<(i64, i64)>($connection)
+                .await?;
+            let mut ids = Vec::with_capacity(candidates.len());
+            let mut source_bytes = 0u64;
+            for (entry_key, bytes) in candidates {
+                let bytes = u64::try_from(bytes).map_err(|_| {
+                    PostgresStorageError::database("Invalid history source measurement")
+                })?;
+                source_bytes = source_bytes.checked_add(bytes).ok_or_else(|| {
+                    PostgresStorageError::database("Invalid history source measurement")
+                })?;
+                ids.push(entry_key);
+            }
+            budget.charge(ids.len() as i64, source_bytes)?;
+            let mut selected = HashMap::with_capacity(ids.len());
+            if !ids.is_empty() {
+                let rows = source::$table
+                    .filter(source::history_id.eq_any(&ids))
+                    .select(<$row>::as_select())
+                    .load::<$row>($connection)
+                    .await?;
+                selected.extend(rows.into_iter().map(|row| (row.history_id, row)));
+            }
+            ids.into_iter()
+                .map(|entry_key| {
+                    selected.remove(&entry_key).ok_or_else(|| {
+                        PostgresStorageError::database(
+                            "Admitted history row is missing from its snapshot",
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            $records
+                .select(<$row>::as_select())
+                .load::<$row>($connection)
+                .await?
+        }
+    }};
+}
+
+// Preserve the distinction between an absent, invisible and visible version.
+// Measure variable fields only after the original visibility check succeeds.
+macro_rules! load_history_at {
+    ($records:ident, $visible:ident, $connection:ident, $table:ident, $row:ty, $size:expr, $hidden:literal) => {{
+        use crate::schema::$table::dsl as source;
+        if let Some(budget) = crate::runtime::current_execution_scope().history_page_budget() {
+            let size_if_visible = diesel::dsl::case_when($visible, sql::<BigInt>($size));
+            let measured = $records
+                .select((source::history_id, size_if_visible))
+                .first::<(i64, Option<i64>)>($connection)
+                .await
+                .optional()?;
+            match measured {
+                None => None,
+                Some((_, None)) => return Err(PostgresStorageError::not_found($hidden)),
+                Some((entry_key, Some(bytes))) => {
+                    let bytes = u64::try_from(bytes).map_err(|_| {
+                        PostgresStorageError::database("Invalid history source measurement")
+                    })?;
+                    budget.charge(1, bytes)?;
+                    Some(
+                        source::$table
+                            .filter(source::history_id.eq(entry_key))
+                            .select(<$row>::as_select())
+                            .get_result::<$row>($connection)
+                            .await?,
+                    )
+                }
+            }
+        } else {
+            match $records
+                .select((<$row>::as_select(), $visible))
+                .first::<($row, bool)>($connection)
+                .await
+                .optional()?
+            {
+                None => None,
+                Some((_, false)) => return Err(PostgresStorageError::not_found($hidden)),
+                Some((row, true)) => Some(row),
+            }
+        }
+    }};
+}
+
 macro_rules! history_operations {
     (
         $list_fn:ident,
@@ -578,7 +690,8 @@ macro_rules! history_operations {
         $family:literal,
         $row:ty,
         $record:ty,
-        $visibility_column:ident
+        $visibility_column:ident,
+        $source_size:expr
     ) => {
         pub async fn $list_fn(
             runtime: &PostgresRuntime,
@@ -603,7 +716,7 @@ macro_rules! history_operations {
                         crate::postgres_revision_filter!(count_query, parameter, revision);
                     }
                     let total = if options.include_total() {
-                        Some(count_query.count().get_result::<i64>(connection).await?)
+                        Some(count_matches(connection, count_query.select(history_id)).await?)
                     } else {
                         None
                     };
@@ -628,13 +741,17 @@ macro_rules! history_operations {
                             history_cursor_field(&FilterField::HistoryId, $table_name)?,
                         )
                     );
-                    let rows = records
-                        .select(<$row>::as_select())
-                        .load::<$row>(connection)
-                        .await?
-                        .into_iter()
-                        .map(<$record>::try_from)
-                        .collect::<Result<Vec<_>, _>>()?;
+                    let rows = load_history_page!(
+                        records,
+                        connection,
+                        options,
+                        $table,
+                        $row,
+                        $source_size
+                    )
+                    .into_iter()
+                    .map(<$record>::try_from)
+                    .collect::<Result<Vec<_>, _>>()?;
                     crate::persisted_page(rows, total)
                 })
                 .await
@@ -656,7 +773,7 @@ macro_rules! history_operations {
             }
             let (entity_id, at) = query.into_parts();
             runtime
-                .with_connection(async |connection| {
+                .with_read_only_snapshot(async |connection| {
                     use crate::schema::$table::dsl::*;
 
                     let expected = expected_resource.map(|identity| identity.to_string());
@@ -666,17 +783,20 @@ macro_rules! history_operations {
                                 .retrieve_by_path_as_text(resource_identity_path())
                                 .is_not_distinct_from(expected)),
                         );
-                    let selected = crate::schema::$table::table
+                    let records = crate::schema::$table::table
                         .filter(id.eq(entity_id.id()))
                         .filter(valid_from.le(at))
                         .filter(valid_to.is_null().or(valid_to.gt(at)))
-                        .order(history_id.desc())
-                        .select((<$row>::as_select(), visible))
-                        .first::<($row, bool)>(connection)
-                        .await
-                        .optional()
-                        .map_err(PostgresStorageError::from)?;
-                    let Some((row, visible)) = selected else {
+                        .order(history_id.desc());
+                    let Some(row) = load_history_at!(
+                        records,
+                        visible,
+                        connection,
+                        $table,
+                        $row,
+                        $source_size,
+                        "Historical version is expired or differs from the original resource"
+                    ) else {
                         if let Some(resource) = expected_resource {
                             require_unrestricted_history_absence(
                                 connection, $family, resource, entity_id, at,
@@ -685,11 +805,6 @@ macro_rules! history_operations {
                         }
                         return Ok(None);
                     };
-                    if !visible {
-                        return Err(PostgresStorageError::not_found(
-                            "Historical version is expired or differs from the original resource",
-                        ));
-                    }
                     <$record>::try_from(row).map(Some)
                 })
                 .await
@@ -705,7 +820,8 @@ history_operations!(
     "collection",
     CollectionHistoryRow,
     StorageCollectionHistoryRecord,
-    id
+    id,
+    history_source_bytes!("")
 );
 
 history_operations!(
@@ -716,7 +832,8 @@ history_operations!(
     "class",
     ClassHistoryRow,
     StorageClassHistoryRecord,
-    collection_id
+    collection_id,
+    history_source_bytes!(" + coalesce(octet_length(json_schema::text),0)")
 );
 
 history_operations!(
@@ -727,7 +844,10 @@ history_operations!(
     "export_template",
     ExportTemplateHistoryRow,
     StorageExportTemplateHistoryRecord,
-    collection_id
+    collection_id,
+    history_source_bytes!(
+        " + octet_length(content_type) + octet_length(template) + octet_length(kind) + coalesce(octet_length(scope_kind),0) + coalesce(octet_length(default_query),0) + coalesce(octet_length(include::text),0) + coalesce(octet_length(relation_context::text),0) + coalesce(octet_length(default_missing_data_policy),0) + coalesce(octet_length(default_limits::text),0)"
+    )
 );
 
 history_operations!(
@@ -738,7 +858,10 @@ history_operations!(
     "remote_target",
     RemoteTargetHistoryRow,
     StorageRemoteTargetHistoryRecord,
-    collection_id
+    collection_id,
+    history_source_bytes!(
+        " + octet_length(method) + octet_length(url_template) + octet_length(headers_template::text) + coalesce(octet_length(body_template),0) + octet_length(auth_config::text) + octet_length(allowed_subject_types::text)"
+    )
 );
 
 pub async fn list_object_history(
@@ -765,7 +888,7 @@ pub async fn list_object_history(
                 crate::postgres_revision_filter!(count_query, parameter, history::revision);
             }
             let total = if options.include_total() {
-                Some(count_query.count().get_result::<i64>(connection).await?)
+                Some(count_matches(connection, count_query.select(history::history_id)).await?)
             } else {
                 None
             };
@@ -791,13 +914,17 @@ pub async fn list_object_history(
                     history_cursor_field(&FilterField::HistoryId, "hubuumobject_history")?,
                 )
             );
-            let rows = records
-                .select(ObjectHistoryRow::as_select())
-                .load::<ObjectHistoryRow>(connection)
-                .await?
-                .into_iter()
-                .map(StorageObjectHistoryRecord::try_from)
-                .collect::<Result<Vec<_>, _>>()?;
+            let rows = load_history_page!(
+                records,
+                connection,
+                options,
+                hubuumobject_history,
+                ObjectHistoryRow,
+                OBJECT_HISTORY_SOURCE_BYTES
+            )
+            .into_iter()
+            .map(StorageObjectHistoryRecord::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
             crate::persisted_page(rows, total)
         })
         .await
@@ -846,10 +973,12 @@ pub async fn list_object_history_by_name(
         .with_read_only_snapshot(async |connection| {
             let total = if options.include_total() {
                 Some(
-                    object_name_history_query(&query)?
-                        .count()
-                        .get_result::<i64>(connection)
-                        .await?,
+                    count_matches(
+                        connection,
+                        object_name_history_query(&query)?
+                            .select(crate::schema::hubuumobject_history::history_id),
+                    )
+                    .await?,
                 )
             } else {
                 None
@@ -865,13 +994,17 @@ pub async fn list_object_history_by_name(
                     history_cursor_field(&FilterField::HistoryId, "hubuumobject_history")?,
                 )
             );
-            let rows = records
-                .select(ObjectHistoryRow::as_select())
-                .load::<ObjectHistoryRow>(connection)
-                .await?
-                .into_iter()
-                .map(StorageObjectHistoryRecord::try_from)
-                .collect::<Result<Vec<_>, _>>()?;
+            let rows = load_history_page!(
+                records,
+                connection,
+                options,
+                hubuumobject_history,
+                ObjectHistoryRow,
+                OBJECT_HISTORY_SOURCE_BYTES
+            )
+            .into_iter()
+            .map(StorageObjectHistoryRecord::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
             crate::persisted_page(rows, total)
         })
         .await
@@ -1173,10 +1306,11 @@ pub async fn list_class_objects_as_of(
             }
             let total = if options.include_total() {
                 Some(
-                    class_objects_as_of_query(&query)?
-                        .count()
-                        .get_result::<i64>(connection)
-                        .await?,
+                    count_matches(
+                        connection,
+                        class_objects_as_of_query(&query)?.select(history::history_id),
+                    )
+                    .await?,
                 )
             } else {
                 None
@@ -1192,13 +1326,17 @@ pub async fn list_class_objects_as_of(
                     history_cursor_field(&FilterField::HistoryId, "hubuumobject_history")?,
                 )
             );
-            let rows = records
-                .select(ObjectHistoryRow::as_select())
-                .load::<ObjectHistoryRow>(connection)
-                .await?
-                .into_iter()
-                .map(StorageObjectHistoryRecord::try_from)
-                .collect::<Result<Vec<_>, _>>()?;
+            let rows = load_history_page!(
+                records,
+                connection,
+                options,
+                hubuumobject_history,
+                ObjectHistoryRow,
+                OBJECT_HISTORY_SOURCE_BYTES
+            )
+            .into_iter()
+            .map(StorageObjectHistoryRecord::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
             crate::persisted_page(rows, total)
         })
         .await
@@ -1220,7 +1358,7 @@ pub async fn get_object_history_as_of(
     }
     let (object_id, class_id, at) = query.into_parts();
     runtime
-        .with_connection(async |connection| {
+        .with_read_only_snapshot(async |connection| {
             use crate::schema::hubuumobject_history::dsl as history;
 
             let expected = expected_resource.map(|identity| identity.to_string());
@@ -1234,18 +1372,21 @@ pub async fn get_object_history_as_of(
                                 .retrieve_by_path_as_text(resource_identity_path())
                                 .is_not_distinct_from(expected)),
                     );
-            let selected = history::hubuumobject_history
+            let records = history::hubuumobject_history
                 .filter(history::id.eq(object_id.id()))
                 .filter(history::hubuum_class_id.eq(class_id.id()))
                 .filter(history::valid_from.le(at))
                 .filter(history::valid_to.is_null().or(history::valid_to.gt(at)))
-                .order(history::history_id.desc())
-                .select((ObjectHistoryRow::as_select(), visible))
-                .first::<(ObjectHistoryRow, bool)>(connection)
-                .await
-                .optional()
-                .map_err(PostgresStorageError::from)?;
-            let Some((row, visible)) = selected else {
+                .order(history::history_id.desc());
+            let Some(row) = load_history_at!(
+                records,
+                visible,
+                connection,
+                hubuumobject_history,
+                ObjectHistoryRow,
+                OBJECT_HISTORY_SOURCE_BYTES,
+                "Historical version is expired or differs from the original object"
+            ) else {
                 if let Some(resource) = expected_resource {
                     require_unrestricted_history_absence(
                         connection,
@@ -1258,11 +1399,6 @@ pub async fn get_object_history_as_of(
                 }
                 return Ok(None);
             };
-            if !visible {
-                return Err(PostgresStorageError::not_found(
-                    "Historical version is expired or differs from the original object",
-                ));
-            }
             StorageObjectHistoryRecord::try_from(row).map(Some)
         })
         .await

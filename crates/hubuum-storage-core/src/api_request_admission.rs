@@ -6,8 +6,31 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    StorageError, StorageValidationError, TaskByteLimit, TaskCapacityLimit, TaskPolicyRevision,
+    StorageError, StorageHistoryPageBudget, StorageValidationError, TaskByteLimit,
+    TaskCapacityLimit, TaskPolicyRevision,
 };
+
+/// A visible match count that fits the synchronous exact-total budget.
+#[derive(Clone, Copy, Debug)]
+pub struct ApiRequestExactTotal(i64);
+
+impl ApiRequestExactTotal {
+    pub const MAX_MATCHES: i64 = 10_000;
+
+    pub fn new(matches: i64) -> Result<Self, StorageError> {
+        if matches < 0 {
+            return Err(StorageError::internal("Invalid negative match count"));
+        }
+        if matches > Self::MAX_MATCHES {
+            return Err(StorageError::api_request(ApiRequestRejection::Candidates));
+        }
+        Ok(Self(matches))
+    }
+
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
 
 /// A server-selected operation class. Resource IDs, paths and client supplied
 /// priority values must never become admission classes or metric labels.
@@ -284,12 +307,22 @@ impl ApiRequestRejection {
 /// Validated admission proof. Adapters create this only after atomically
 /// charging shared capacity and capturing the principal's stable identity.
 /// Every execution boundary must fence this exact owner before doing work.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct StorageApiRequestPermit {
     owner: Uuid,
     revision: TaskPolicyRevision,
     policy: ApiRequestPolicy,
+    history_page: StorageHistoryPageBudget,
 }
+
+// Permit equality identifies the durable reservation. Measuring work under it
+// must not change a fence comparison against its original binding.
+impl PartialEq for StorageApiRequestPermit {
+    fn eq(&self, other: &Self) -> bool {
+        self.owner == other.owner && self.revision == other.revision && self.policy == other.policy
+    }
+}
+impl Eq for StorageApiRequestPermit {}
 
 impl StorageApiRequestPermit {
     pub fn try_new(
@@ -306,8 +339,13 @@ impl StorageApiRequestPermit {
             owner,
             revision,
             policy,
+            history_page: StorageHistoryPageBudget::default(),
         })
     }
+    pub(crate) fn history_page_budget(&self) -> StorageHistoryPageBudget {
+        self.history_page.clone()
+    }
+
     #[must_use]
     pub const fn owner(&self) -> Uuid {
         self.owner

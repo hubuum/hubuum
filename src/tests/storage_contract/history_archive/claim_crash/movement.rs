@@ -1,6 +1,8 @@
 //! Exercise normal lifecycle claim and publication under a protected runtime.
 use super::super::{http, task::process_archive_request};
 use super::*;
+mod measurement;
+mod migration;
 mod retirement_audit;
 
 #[rstest::rstest]
@@ -29,7 +31,7 @@ pub(super) async fn assert_native_worker_publishes(
     fixture: &Fixture,
     runtime: StorageHandle,
     admin: &PostgresPool,
-    observations: &Observations,
+    observations: &Arc<Observations>,
 ) {
     use diesel_async::SimpleAsyncConnection;
     #[derive(QueryableByName)]
@@ -37,6 +39,13 @@ pub(super) async fn assert_native_worker_publishes(
         #[diesel(sql_type = sql_types::Bool)]
         valid: bool,
     }
+    // This database and its independent repository stay paired for the entire
+    // crash test. Exercise clean first-lease retirement before injecting failures.
+    Box::pin(measurement::assert_unblocked_retirement(
+        fixture,
+        runtime.clone(),
+    ))
+    .await;
     with_connection(admin, async |c| {
         c.batch_execute(r#"
             CREATE TABLE public.archive_lease_probe(fault text PRIMARY KEY);
@@ -98,7 +107,7 @@ pub(super) async fn assert_native_worker_publishes(
         "#).await?;
         Ok::<_, PostgresStorageError>(())
     }).await.unwrap();
-    assert_worker_publishes(fixture, runtime, false, Some(admin), observations).await;
+    assert_worker_publishes(fixture, runtime.clone(), false, Some(admin), observations).await;
     with_connection(admin, async |c| {
         let coverage = sql_query("SELECT count(*)=6 AS valid FROM public.archive_lease_probe")
             .get_result::<ProbeCoverage>(c)
@@ -116,6 +125,16 @@ pub(super) async fn assert_native_worker_publishes(
     })
     .await
     .unwrap();
+    for retired in [false, true] {
+        Box::pin(migration::verify_durable_assignment(
+            fixture,
+            runtime.clone(),
+            retired,
+            Some(admin),
+            observations,
+        ))
+        .await;
+    }
 }
 
 async fn submit_over_http(
@@ -173,7 +192,7 @@ async fn assert_worker_publishes(
     runtime: StorageHandle,
     scheduled_first: bool,
     admin: Option<&PostgresPool>,
-    observations: &Observations,
+    observations: &Arc<Observations>,
 ) {
     // The persisted failure summary is intentionally sanitized. Capture worker
     // warnings in the test output so a failed lifecycle transition is diagnosable.
@@ -307,6 +326,16 @@ async fn assert_worker_publishes(
         .unwrap()
         .unwrap();
     assert_eq!(assignment.sample(), selected.sample());
+    let review = fixture
+        .storage
+        .review_history_archive_destination(
+            source.location.destination(),
+            source.permit.application().fence(),
+        )
+        .await
+        .unwrap();
+    assert!(review.contains(ArchiveDestinationReference::RetainedPolicy));
+    assert!(review.contains(ArchiveDestinationReference::MovementTask));
     let policy_record = snapshot
         .control()
         .authority()
@@ -572,10 +601,12 @@ async fn assert_worker_publishes(
         // Poll the returning client and archive worker independently of the lifecycle
         // worker's call stack, as they run after the original worker has settled.
         let observer = runtime.clone();
+        let observations = Arc::clone(observations);
         let name = user.name().to_owned();
         let row = row.clone();
         actix_web::rt::spawn(async move {
-            assert_retired_query_downloads(&observer, &reader_context, &name, &row).await;
+            assert_retired_query_downloads(&observer, &reader_context, &name, &row, &observations)
+                .await;
         })
         .await
         .unwrap();
@@ -593,7 +624,10 @@ async fn assert_retired_query_downloads(
     context: &AppContext,
     name: &str,
     row: &HistoryArchiveRow,
+    observations: &Observations,
 ) {
+    let admitted = observations.publication_admissions();
+    let settled = observations.settlements();
     let (origin, server) = http::listen(context.clone());
     let api = http::Api::new(origin);
     let handle = server.handle();
@@ -647,6 +681,12 @@ async fn assert_retired_query_downloads(
             })
         );
     }
+    // Receiving the final result can precede the server's release of the socket
+    // and its archive owner. Drain this scenario's admissions before shutdown.
+    let new_admissions = observations.publication_admissions() - admitted;
+    observations
+        .wait_for_settlements(settled + new_admissions)
+        .await;
     handle.stop(true).await;
     server.await.unwrap().unwrap();
 }
@@ -874,6 +914,7 @@ async fn assert_scheduled_backlog(
         }
     }
     let mut found = BTreeSet::new();
+    let mut scheduled_tasks = std::collections::BTreeMap::new();
     let initial = fixture_storage.task_policy().await.unwrap();
     let kind = initial.policy().for_kind(StorageTaskKind::HistoryExpiry);
     assert_eq!(kind.principal_outstanding().get(), 1);
@@ -914,6 +955,7 @@ async fn assert_scheduled_backlog(
                     }
                 );
                 found.insert(work.sample().target().version());
+                scheduled_tasks.insert(task.id(), task);
             }
         }
         assert!(found.len() - previous <= HistoryWarmArchiveSubmission::SCAN_ROWS);
@@ -952,6 +994,18 @@ async fn assert_scheduled_backlog(
         found, expected,
         "Scheduled admission must reach all eligible closed versions"
     );
+    // These queued jobs belong to this backlog fixture. Release their scheduled
+    // principal's slots before the next scenario uses the shared native database.
+    for task in scheduled_tasks.into_values() {
+        let cancelled = fixture_storage
+            .request_task_cancellation(StorageTaskCancellationRequest::new(
+                &task,
+                EventContext::system(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cancelled.into_task().status(), StorageTaskStatus::Cancelled);
+    }
 }
 
 async fn assert_overlapping_admissions_reuse_assignment(

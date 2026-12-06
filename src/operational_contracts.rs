@@ -1330,6 +1330,7 @@ fn cli_requirements(command: &str, argument: &str) -> &'static [&'static str] {
         ("hubuum-admin", "archive_copy_target" | "archive_catalog_window") => {
             &["archive_selection_action"]
         }
+        ("hubuum-admin", "archive_destination") => &["control_status"],
         ("hubuum-admin", "expect_archive_catalog_window") => &["archive_catalog_window"],
         ("hubuum-admin", "archive_declared_copy") => &["verify_archive_segments"],
         ("hubuum-admin", "expect_archive_declared_copies") => {

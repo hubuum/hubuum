@@ -609,6 +609,16 @@ the provider outcome, its actual readable-until bound and the next due time.
 A worker that loses its lease cannot overwrite a newer observation. The
 physical reservation survives withdrawal and polling-budget exhaustion.
 
+`HistoryArchiveStorage::confirm_history_archive_dispatch` accepts the original
+producer's consumed grant and a positive provider response for its exact
+physical block. Confirmation invalidates earlier observation leases. Under the
+same application fence, a destination worker can release up to sixteen
+confirmed, unreferenced attempts after a fresh direct observation or a fresh
+archived observation following a witnessed temporary-copy deadline. The
+capacity transaction adds the returned attempts and bytes to cumulative
+accounting. Lost replies, unavailable versions and retained consumers keep the
+physical reservation.
+
 `HistoryArchiveStorage::resume_history_archive_retrieval` selects the principal's
 attachment, retained withdrawal or task-bound source under a newly registered
 reader. The task row is locked before the capture. Task cancellation or account
@@ -871,6 +881,35 @@ manual and scheduled submissions share the active task and its original initiato
 bounded cursor for the destination under the calling runtime's history
 publication. Discovery reserves no capacity. A later pass revisits eligible
 versions when capacity becomes available.
+
+Reviewed warm migrations use `HistoryArchiveStorage::submit_history_warm_migration_task`.
+The filesystem reader verifies original frames before the storage transaction. Admission
+then locks the collection catalog and task capacity, checks the original human
+principal, and checks each version's current visibility, dependencies, governing
+destination, expiry and holds. One collection can have one active migration.
+Concurrent submissions by the same principal for the same reviewed window reuse
+the original task and replacement identity. The assignment binds the original
+filesystem issuer and application image. Reopening another root under the same
+destination UUID cannot issue the original publication receipt. A changed assignment
+requires a new review. Admission takes up to 1,000 members and 16 MiB of assignment data.
+Destination review identifies both filesystems while the task is active.
+
+Before writing an output, the worker calls
+`HistoryArchiveStorage::reserve_history_warm_migration_attempt`. Storage retains
+the exact encoded filesystem intent, the reviewed assignment and the original
+task deadline under a live task lease. Both destination reviews and each selected
+version's erasure inventory include the reservation even if the queue row expires.
+A retry uses the same output. A replacement producer must first observe that the
+previous producer has drained. The staging ledger accepts up to 256 reservations
+and 1 GiB of assignment and intent data.
+
+The worker reopens the published file and verifies every block before calling
+`HistoryArchiveStorage::handoff_history_warm_migration`. Under the original
+task lease, this transaction rechecks the source catalog, governing policies and
+deletion generation. It commits the replacement locations, old physical references,
+any successor to a retired hot row, and the task checkpoint together. Earlier
+captures retain their original locations. A repeated acknowledgement returns the
+committed generation. Physical cleanup of the displaced source proceeds separately.
 
 ### Complete logical-size pressure observation
 

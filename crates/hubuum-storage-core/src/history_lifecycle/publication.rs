@@ -564,6 +564,13 @@ impl HistoryPublicationRegistry {
         record.retired = true;
         Ok(())
     }
+    /// An independent replacement may adopt an immutable output only after the
+    /// preceding producer has retired or its publication was settled under isolation.
+    pub fn producer_pending(&self, publication: Uuid) -> bool {
+        self.producers
+            .get(&publication)
+            .is_some_and(|producer| !producer.retired)
+    }
     pub fn active_producers(&self) -> usize {
         self.producers
             .values()

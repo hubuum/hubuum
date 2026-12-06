@@ -179,6 +179,75 @@ The narrow
 qualify the seven-shape profile or the combined maximum-metadata and
 maximum-count authority envelopes.
 
+### Warm movement on the publication lease
+
+On 2026-12-06 the ordinary worker moved one closed collection version to a
+registered filesystem on macOS arm64 with split-role PostgreSQL 18.7. Each
+variant ran one warm-up and five measurements, each on a fresh database. The
+fixture released the earlier reader before admission. Each transfer accounted
+for 3,146,487 logical source bytes and published 3,148,647 artifact bytes.
+The timer and cluster WAL positions bracketed task admission through confirmed
+hot-source retirement. Each run then checked the removal receipt and reopened
+the original filesystem publication.
+
+| Worker behavior | Elapsed seconds, in run order | Median / p95 seconds | Median logical MiB/s | WAL bytes, median / p95 |
+| --- | --- | --- | --- | --- |
+| Wait for the retirement poll after every publication | 35.354, 35.777, 36.309, 36.011, 35.670 | 35.777 / 36.309 | 0.084 | 3,584,624 / 3,647,112 |
+| Retire on the publication lease when earlier readers have drained | 5.596, 5.412, 5.446, 5.359, 5.426 | 5.426 / 5.596 | 0.553 | 3,546,880 / 3,546,936 |
+
+The five first-lease WAL deltas were 3,546,872, 3,545,744, 3,546,880,
+3,546,936 and 3,546,896 bytes. Both variants stayed below the 64 MiB WAL
+ceiling for these single-row transfers. Logical throughput in this unoptimized
+test build was below the 4 MiB/s sustained P5 target. Artifact size counts
+stored bytes once. Measuring repeated verification traffic and sustained
+movement on the named Linux worker profiles remains open.
+
+The optimized test executable at `41ce4f37` used optimization level 3 and
+disabled LTO. The same fixture ran once for warm-up and five more times with
+fresh PostgreSQL instances. Every transfer finished on its first lease.
+Other builds were active on the host. Kernel peak RSS covers the test process,
+including fixture creation and post-transfer verification.
+
+| Run | Elapsed seconds | Logical MiB/s | WAL bytes | Process peak RSS (bytes) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 2.454 | 1.223 | 3,546,896 | 95,256,576 |
+| 2 | 3.779 | 0.794 | 3,545,712 | 95,961,088 |
+| 3 | 2.146 | 1.398 | 3,546,320 | 99,500,032 |
+| 4 | 1.863 | 1.611 | 3,545,768 | 102,514,688 |
+| 5 | 1.941 | 1.546 | 3,546,920 | 106,708,992 |
+
+Median elapsed time was 2.146 seconds and nearest-rank p95 was 3.779 seconds.
+Median logical throughput was 1.398 MiB/s. The p95 WAL delta was 3,546,920
+bytes and p95 process RSS was 106,708,992 bytes. All five used executable
+SHA-256 `03404da5304519285a0ae942295e740266e37e0642839059697cf30c6e06e367`.
+
+On the same host, the worker then reused the verified manifest from its own
+seal while reading and checking the sealed bytes again before publication.
+Recovery from a lost seal still reconstructs the expected manifest from the
+original capture. The same optimized fixture used a fresh database for each
+run. The native correctness suite was active on the host.
+
+| Run | Elapsed seconds | Logical MiB/s | WAL bytes | Process peak RSS (bytes) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.713 | 1.751 | 3,546,896 | 98,598,912 |
+| 2 | 1.697 | 1.768 | 3,546,296 | 98,516,992 |
+| 3 | 1.862 | 1.612 | 3,546,880 | 99,713,024 |
+| 4 | 3.876 | 0.774 | 3,546,896 | 100,253,696 |
+| 5 | 1.730 | 1.735 | 3,546,912 | 100,761,600 |
+
+Median elapsed time was 1.730 seconds and nearest-rank p95 was 3.876 seconds.
+The median transfer rate was 1.735 MiB/s. The lower median and higher p95
+than the preceding five runs leave sustained throughput unqualified. Median
+WAL was 3,546,896 bytes and p95 process RSS was 100,761,600 bytes.
+Executable SHA-256 was
+`d575141393cede286e5b59a98a6a6b0a6c1e9b38efe3452a74fd3135348a9d33`.
+
+This command reproduces one transfer on an isolated, idle PostgreSQL instance.
+
+```bash
+source .env && ./run_tests.sh warm_worker_wal_and_logical_throughput -- --ignored --test-threads=1 --nocapture
+```
+
 ## Performance targets
 
 Use five fresh runs after declared warm-up; report all samples and median/p95

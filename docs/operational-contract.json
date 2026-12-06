@@ -2104,6 +2104,7 @@
             "complete_event_retention_batch",
             "complete_history_archive_handoff",
             "complete_task",
+            "confirm_history_archive_dispatch",
             "confirm_missing_publication",
             "count_enabled_event_sinks",
             "create_auth_session",
@@ -2406,6 +2407,7 @@
             "resume_terminal_restore",
             "retire_warm_archive_source",
             "review_history_archive_catalog_window",
+            "review_history_archive_destination",
             "review_history_archive_task",
             "review_warm_archive_retirement",
             "revoke_all_local_collection_grants",
@@ -2651,6 +2653,7 @@
             "complete_event_retention_batch",
             "complete_history_archive_handoff",
             "complete_task",
+            "confirm_history_archive_dispatch",
             "confirm_missing_publication",
             "count_enabled_event_sinks",
             "create_auth_session",
@@ -2953,6 +2956,7 @@
             "resume_terminal_restore",
             "retire_warm_archive_source",
             "review_history_archive_catalog_window",
+            "review_history_archive_destination",
             "review_history_archive_task",
             "review_warm_archive_retirement",
             "revoke_all_local_collection_grants",
@@ -12646,6 +12650,28 @@
           "requires": [
             "withdraw_archive_catalog",
             "history_archive_filesystem"
+          ]
+        },
+        {
+          "id": "archive_destination",
+          "long": "archive-destination",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [
+            "archive_catalog_window",
+            "archive_copy_target"
+          ],
+          "requires": [
+            "control_status"
           ]
         },
         {

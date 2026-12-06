@@ -5,6 +5,7 @@ pub mod authorization;
 pub mod backup;
 mod backup_artifacts;
 pub mod bootstrap;
+mod bounded_count;
 pub mod catalog;
 pub mod class;
 pub mod collection;

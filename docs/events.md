@@ -66,6 +66,10 @@ Supported audit filters are:
 | ------ | ------- |
 | `entity_type` | Event entity type, such as `collection`, `class`, `object`, or `task` |
 | `entity_id` | Integer id of the affected entity |
+| `lifecycle_name` | Exact lifecycle transition name |
+| `operation_id` | Stable lifecycle operation UUID |
+| `resource_uuid` | Stable historical resource in committed lifecycle membership |
+| `version_uuid` | Stable historical version in committed lifecycle membership |
 | `include_relations` | Include direct relation events for a class or object selected by type and id; defaults to `false` |
 | `action` | Event action for the entity type, such as `created`, `updated`, or `deleted` |
 | `actor_kind` | Immediate actor class: `user`, `worker`, or `system` |
@@ -77,8 +81,33 @@ Supported audit filters are:
 | `before_revision` | Positive revision from the pre-mutation entity snapshot |
 | `after_revision` | Positive revision from the post-mutation entity snapshot |
 
+On the global event list, supply both historical UUIDs to match a single
+resource/version pair. They can identify a removed resource or a purged task's
+source. Results include visible canonical events still within ordinary event
+retention. The index covers collection warm movement, online expiry and
+offline erasure. Online expiry records the historical collection UUID in its
+evidence. Its canonical events retain system-only visibility. An unscoped
+administrator can filter them even after the collection disappears. A grant on
+the original collection alone does not expose them. An online removal with the older batch encoding
+matches the original scoped batch. A canonical v1 removal matches the one
+version it removed. Copies of unrelated members cannot satisfy a paired filter.
+
 Supported sorts are `id` and `occurred_at`, with `-` for descending order.
 For example, `sort=-occurred_at` returns the newest visible events first.
+
+Audit lists, event details and structured audit searches allow 64 MiB of
+authorized source data per page, including cursor lookahead. The allowance
+covers event fields, identity evidence, principal names and visible snapshots.
+A reader who reaches an event through a related collection sees redacted
+snapshots. The hidden snapshots consume none of that reader's allowance.
+HTTP 413 with `api_capacity_source_bytes` means the selected page exceeded the
+allowance. Request fewer events or narrow the filter. A single oversized
+visible event can exceed the allowance on its own.
+
+Stop all event writers before applying the audit lookup migration. PostgreSQL
+measures existing event fields and snapshots during the migration. Allow time
+for that backfill, reconcile runtime grants and then start the matching API
+and workers.
 
 Every audit response retains the compatibility fields `actor_user_id` and
 `actor_kind` and also includes shared mutation provenance:
@@ -911,6 +940,14 @@ Replace the example identifiers with real saved records. Both verify sink and
 event scope. Tests bypass filters and enabled flags for setup but respect
 throttling. Preview renders the same test context as delivery. Include
 `test_marker` in templates when a visible message label is wanted.
+
+For a collection's warm archive publication or hot-source retirement, the
+preview renders a fixed summary, the direct collection UUID, scoped operation
+and revision, outcome and counts. It requires the current collection grant and
+the protected member recorded when that transition committed. Removing the
+grant prevents another preview. The source event must still be retained.
+These two lifecycle events support preview only. The test route rejects
+lifecycle events and ordinary subscriptions exclude them.
 
 The test route returns `202` with an inspectable delivery and Location header.
 The request is audited as `event_sink.invoked`. Repeated tests create separate

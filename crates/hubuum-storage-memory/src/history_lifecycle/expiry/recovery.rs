@@ -130,7 +130,7 @@ pub(super) fn recover_on(
     Ok(Some(task))
 }
 
-pub(super) fn create_on(
+pub(crate) fn create_on(
     state: &mut MemoryState,
     payload: HistoryLifecycleQueuePayload<'_>,
     submitter: Option<PrincipalId>,

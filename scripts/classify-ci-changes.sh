@@ -73,7 +73,7 @@ for path in "$@"; do
       src/models/history_lifecycle.rs | src/api/v1/handlers/history_lifecycle.rs | \
       src/api/v1/handlers/archive_queries.rs | src/models/lifecycle_capabilities.rs | \
       src/services/history/archive/output.rs | src/services/history/archive/submission.rs | \
-      crates/hubuum-storage-core/src/history_archive.rs | crates/hubuum-storage-core/src/history_archive/task.rs | \
+      crates/hubuum-storage-core/src/history_archive.rs | crates/hubuum-storage-core/src/history_archive/task.rs | crates/hubuum-storage-core/src/history_archive/migration_preview.rs | \
       crates/hubuum-storage-core/src/backup_snapshot.rs | crates/hubuum-domain/src/logical_identity.rs | \
       crates/hubuum-storage-core/src/history_lifecycle.rs | crates/hubuum-storage-core/src/history_lifecycle/* | \
       crates/hubuum-storage-core/src/record_identity.rs | crates/hubuum-storage-core/src/logical_identity.rs | \

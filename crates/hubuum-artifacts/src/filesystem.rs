@@ -22,6 +22,8 @@ use crate::{
     OwnedArtifactStore, VerifiedArtifact,
 };
 
+mod inventory;
+pub use inventory::FilesystemDestinationInventory;
 mod retirement;
 pub use hubuum_storage_core::artifacts::ArtifactRetirementReceipt as FilesystemRetirementReceipt;
 use retirement::RetirementKey;

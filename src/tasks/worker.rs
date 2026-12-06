@@ -434,6 +434,13 @@ async fn process_admitted_task(
     )
     .with_kinds(kinds)
     .with_warm_archive_destination(context.history_archive_readers().filesystem_destination());
+    let request = if kinds.contains(TaskKind::HistoryExpiry)
+        && let Some(source) = context.history_archive_readers().next_migration_source()
+    {
+        request.with_warm_migration_source(source)
+    } else {
+        request
+    };
     let task = match super::history::retry_control(context.backend(), || {
         claim_next_task(context, request)
     })

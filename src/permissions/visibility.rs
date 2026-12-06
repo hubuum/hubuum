@@ -1,3 +1,4 @@
+use hubuum_storage_core::ApiRequestExactTotal;
 use std::future::Future;
 #[cfg(test)]
 use std::sync::{Arc, Mutex};
@@ -267,12 +268,12 @@ where
 /// Scalar storage ordering must follow `CursorValue` ordering, including
 /// bytewise strings. JSON boundaries are located by storage itself because
 /// nested strings and object keys can use a database-specific collation.
-pub async fn authorize_cursor_page_from_storage<T, Fetch, FetchFuture, ToResource>(
+pub async fn authorize_cursor_page_from_storage<'a, T, Fetch, FetchFuture, ToResource>(
     backend: &dyn PermissionBackend,
     principal: &PrincipalRef,
     scope: Option<&TokenScope>,
     permissions: Vec<Permissions>,
-    query_options: &QueryOptions,
+    query_options: impl Into<AuthorizedPageOptions<'a>>,
     fetch: Fetch,
     to_resource: ToResource,
 ) -> Result<AuthorizedPage<T>, ApiError>
@@ -295,11 +296,25 @@ where
     .await
 }
 
+/// History totals have the same visible-match ceiling for local and external policies.
+#[derive(Clone, Copy)]
+pub enum AuthorizedPageOptions<'a> {
+    Ordinary(&'a QueryOptions),
+    History(&'a QueryOptions),
+}
+
+impl<'a> From<&'a QueryOptions> for AuthorizedPageOptions<'a> {
+    fn from(options: &'a QueryOptions) -> Self {
+        Self::Ordinary(options)
+    }
+}
+
 /// Enumerate raw storage pages, then apply an order-preserving authorization
 /// filter. Filtering must happen here, after the storage continuation is captured:
 /// a page containing only denied rows must not be mistaken for storage exhaustion.
 /// The filter may resolve bounded relation metadata or evaluate related predicates.
 pub(crate) async fn filter_authorized_cursor_page_from_storage<
+    'a,
     T,
     Fetch,
     FetchFuture,
@@ -307,7 +322,7 @@ pub(crate) async fn filter_authorized_cursor_page_from_storage<
     FilterFuture,
 >(
     backend: &dyn PermissionBackend,
-    query_options: &QueryOptions,
+    options: impl Into<AuthorizedPageOptions<'a>>,
     mut fetch: Fetch,
     mut filter: Filter,
 ) -> Result<AuthorizedPage<T>, ApiError>
@@ -318,6 +333,11 @@ where
     Filter: FnMut(Vec<T>) -> FilterFuture,
     FilterFuture: Future<Output = Result<Vec<T>, ApiError>>,
 {
+    let options = options.into();
+    let (query_options, bounded_history_total) = match options {
+        AuthorizedPageOptions::Ordinary(query) => (query, false),
+        AuthorizedPageOptions::History(query) => (query, true),
+    };
     let prepared = prepare_db_pagination::<T>(query_options)?;
     let has_json_boundary = prepared
         .cursor()
@@ -339,6 +359,7 @@ where
         let total_count = scan_authorized_cursor_page_from_storage(
             backend,
             &count_query,
+            bounded_history_total,
             &mut fetch,
             &mut filter,
         )
@@ -349,6 +370,7 @@ where
         let mut page = scan_authorized_cursor_page_from_storage(
             backend,
             &response_query,
+            false,
             &mut fetch,
             &mut filter,
         )
@@ -357,12 +379,20 @@ where
         return Ok(page);
     }
 
-    scan_authorized_cursor_page_from_storage(backend, query_options, fetch, filter).await
+    scan_authorized_cursor_page_from_storage(
+        backend,
+        query_options,
+        bounded_history_total,
+        fetch,
+        filter,
+    )
+    .await
 }
 
 async fn scan_authorized_cursor_page_from_storage<T, Fetch, FetchFuture, Filter, FilterFuture>(
     backend: &dyn PermissionBackend,
     query_options: &QueryOptions,
+    bounded_history_total: bool,
     mut fetch: Fetch,
     mut filter: Filter,
 ) -> Result<AuthorizedPage<T>, ApiError>
@@ -420,6 +450,9 @@ where
 
         let authorized = filter(candidates).await?;
         authorized_count = authorized_count.saturating_add(authorized.len());
+        if bounded_history_total && query_options.include_total() {
+            ApiRequestExactTotal::new(authorized_count as i64)?;
+        }
         for candidate in authorized {
             // Without a global count, storage has already applied the caller's
             // cursor. Rechecking here can disagree with its JSON collation.

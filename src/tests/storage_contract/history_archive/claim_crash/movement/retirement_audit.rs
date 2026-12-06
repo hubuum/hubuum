@@ -1,3 +1,4 @@
+mod preview;
 use super::*;
 use crate::services::deletion_recovery::tests::lifecycle_http_context;
 use actix_web::{App, http::StatusCode, test, web};
@@ -5,7 +6,8 @@ use chrono::DateTime;
 use diesel_async::SimpleAsyncConnection;
 use hubuum_domain::{CollectionId, PrincipalId, TaskIdentity};
 use hubuum_storage_core::{
-    LifecycleAuditFilter, LifecycleAuditMembership, StorageHistoryCollectionScope,
+    LifecycleAuditFilter, LifecycleAuditMemberFilter, LifecycleAuditMembership,
+    StorageHistoryCollectionScope,
 };
 use hubuum_storage_core::{
     StorageAuthenticationResourceScope, StorageAuthenticationTokenScope,
@@ -30,7 +32,9 @@ pub(super) async fn check_published_phases(
         .list_audit_events(StorageAuditEventListQuery::new(
             vec![row.collection().id()],
             false,
-            StorageAuditEventFilters::new().lifecycle(filter),
+            StorageAuditEventFilters::new()
+                .lifecycle(filter)
+                .member(Some(LifecycleAuditMemberFilter::Exact(row.identity()))),
             QueryOptions::empty(),
         ))
         .await
@@ -192,6 +196,7 @@ pub(super) async fn check_committed_fact(
             .0
             .is_empty()
     );
+    Box::pin(preview::check(source, run)).await;
     if let Some(admin) = admin {
         let deleted = with_transaction(admin, async |c| {
             // Advance ordinary event retention in the isolated owner fixture.

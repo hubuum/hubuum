@@ -99,7 +99,7 @@ done
 
 for archive_input in src/api/v1/handlers/archive_queries.rs src/models/lifecycle_capabilities.rs \
   src/services/history/archive/output.rs src/services/history/archive/submission.rs \
-  crates/hubuum-storage-core/src/history_archive.rs crates/hubuum-storage-core/src/history_archive/task.rs \
+  crates/hubuum-storage-core/src/history_archive.rs crates/hubuum-storage-core/src/history_archive/task.rs crates/hubuum-storage-core/src/history_archive/migration_preview.rs \
   crates/hubuum-storage-core/src/backup_snapshot.rs crates/hubuum-domain/src/logical_identity.rs; do
   archive_output="$(bash "$classifier" "$archive_input")"
   assert_flag "$archive_output" openapi true
@@ -205,6 +205,12 @@ for artifact_input in crates/hubuum-artifacts/Cargo.toml \
   src/services/history/segments/tests/rewrite/whole.rs \
   src/services/history/segments/index.rs src/services/history/archive.rs \
   crates/hubuum-storage-core/src/history_archive.rs \
+  crates/hubuum-storage-core/src/history_archive/migration_sources.rs \
+  crates/hubuum-storage-core/src/history_archive/migration_task.rs \
+  crates/hubuum-storage-core/src/history_archive/tests/migration.rs \
+  crates/hubuum-storage-memory/src/history_archive/migration.rs \
+  src/services/history/archive/migration.rs \
+  crates/hubuum-storage-postgres/src/operations/history_expiry_task/admission/migration.rs \
   crates/hubuum-storage-core/src/history_archive/primary_observation.rs \
   crates/hubuum-storage-core/src/history_archive/primary_observation/tests.rs \
   crates/hubuum-storage-core/src/history_archive/tests.rs \
@@ -1336,8 +1342,13 @@ for scheduler_driver in tests/python/integration/scheduling_benchmark.py \
   assert_flag "$scheduler_driver_output" scale_benchmark true
 done
 
-archive_test_output="$(bash "$classifier" src/tests/storage_contract/history_archive.rs)"
-assert_flag "$archive_test_output" code true
-assert_flag "$archive_test_output" rust true
+for archive_test in src/tests/storage_contract/history_archive.rs \
+  src/tests/storage_contract/history_archive/filesystem/timeline.rs \
+  src/tests/storage_contract/history_archive/filesystem/warm_migration.rs \
+  src/tests/storage_contract/history_archive/claim_crash/movement/migration.rs; do
+  archive_test_output="$(bash "$classifier" "$archive_test")"
+  assert_flag "$archive_test_output" code true
+  assert_flag "$archive_test_output" rust true
+done
 
 echo "CI change classifier tests passed."

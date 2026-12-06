@@ -175,7 +175,7 @@ impl ApiError {
                 "This operation accepts up to 10,000 candidates. Narrow the request scope, reduce the import graph, or omit the exact audit total."
             }
             ApiError::ApiRequestAdmission(ApiRequestRejection::SourceBytes) => {
-                "Object aggregate candidate captures exceed 64 MiB. Narrow the source scope or use an export."
+                "The request exceeds 64 MiB of source data. Narrow the selection or reduce its size."
             }
             ApiError::ApiRequestAdmission(_) => {
                 "The request exceeds its execution or size allowance; reduce the request before retrying"

@@ -1,6 +1,10 @@
 use crate::StorageHistoryCollectionScope;
+mod lifecycle_preview;
+mod page_budget;
+pub use page_budget::StorageAuditPageBudget;
 pub(super) mod sink;
-use hubuum_domain::EventDeliveryPurpose;
+use crate::StorageRecordIdentity;
+use hubuum_domain::{EventDeliveryPurpose, ResourceIdentity, VersionIdentity};
 use hubuum_events_core::EventSubscriptionScope;
 use sink::{
     StorageAuthorizedEventSink, StorageEventSink, StorageEventSinkCreate, StorageEventSinkDelete,
@@ -23,7 +27,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    ApiRequestRejection, LifecycleAuditMembership, ProtectedErasureMembership, StorageError,
+    ApiRequestExactTotal, LifecycleAuditMembership, ProtectedErasureMembership, StorageError,
     StorageMutationOutcome, StoragePage, StorageValidationError,
 };
 
@@ -217,10 +221,58 @@ impl LifecycleAuditFilter {
     }
 }
 
+/// Select immutable versions from committed audit membership. When both IDs are
+/// supplied they must describe the same member of the manifest.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LifecycleAuditMemberFilter {
+    Resource(ResourceIdentity),
+    Version(VersionIdentity),
+    Exact(StorageRecordIdentity),
+}
+
+impl LifecycleAuditMemberFilter {
+    pub fn from_parts(
+        resource: Option<ResourceIdentity>,
+        version: Option<VersionIdentity>,
+    ) -> Option<Self> {
+        match (resource, version) {
+            (Some(r), Some(v)) => Some(Self::Exact(StorageRecordIdentity::new(r, v))),
+            (Some(r), None) => Some(Self::Resource(r)),
+            (None, Some(v)) => Some(Self::Version(v)),
+            (None, None) => None,
+        }
+    }
+
+    pub const fn resource(self) -> Option<ResourceIdentity> {
+        match self {
+            Self::Resource(resource) => Some(resource),
+            Self::Exact(target) => Some(target.resource()),
+            Self::Version(_) => None,
+        }
+    }
+
+    pub const fn version(self) -> Option<VersionIdentity> {
+        match self {
+            Self::Version(version) => Some(version),
+            Self::Exact(target) => Some(target.version()),
+            Self::Resource(_) => None,
+        }
+    }
+
+    pub fn matches(self, target: StorageRecordIdentity) -> bool {
+        match self {
+            Self::Resource(resource) => target.resource() == resource,
+            Self::Version(version) => target.version() == version,
+            Self::Exact(pair) => target == pair,
+        }
+    }
+}
+
 /// Typed audit filters interpreted by the selected backend.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct StorageAuditEventFilters {
     event_id: Option<EventId>,
+    member: Option<LifecycleAuditMemberFilter>,
     lifecycle: Option<LifecycleAuditFilter>,
     entity_type: Option<EntityType>,
     entity_id: Option<EventEntityId>,
@@ -239,6 +291,7 @@ impl StorageAuditEventFilters {
     pub const fn new() -> Self {
         Self {
             event_id: None,
+            member: None,
             lifecycle: None,
             entity_type: None,
             entity_id: None,
@@ -272,6 +325,16 @@ impl StorageAuditEventFilters {
 
     pub const fn lifecycle_value(&self) -> Option<&LifecycleAuditFilter> {
         self.lifecycle.as_ref()
+    }
+
+    #[must_use]
+    pub const fn member(mut self, member: Option<LifecycleAuditMemberFilter>) -> Self {
+        self.member = member;
+        self
+    }
+
+    pub const fn member_value(&self) -> Option<LifecycleAuditMemberFilter> {
+        self.member
     }
 
     #[must_use]
@@ -417,18 +480,20 @@ pub struct StorageAuditEventListQuery {
 
 impl StorageAuditEventListQuery {
     /// Exact totals may examine this many matching visible events before the cursor.
-    pub const MAX_TOTAL_CANDIDATES: i64 = 10_000;
+    pub const MAX_TOTAL_CANDIDATES: i64 = ApiRequestExactTotal::MAX_MATCHES;
+
+    /// Fetch at most one extra identifier to detect an over-budget unpaged request.
+    pub fn page_candidate_limit(&self) -> usize {
+        self.options
+            .limit()
+            .unwrap_or(usize::MAX)
+            .min(Self::MAX_TOTAL_CANDIDATES as usize + 1)
+    }
 
     /// An exact total must fit the request's candidate budget. Adapters stop
     /// counting on the first excess visible match.
     pub fn check_exact_total(total: i64) -> Result<i64, StorageError> {
-        if total > Self::MAX_TOTAL_CANDIDATES {
-            return Err(StorageError::api_request(ApiRequestRejection::Candidates));
-        }
-        if total < 0 {
-            return Err(StorageError::internal("Invalid negative audit event count"));
-        }
-        Ok(total)
+        ApiRequestExactTotal::new(total).map(ApiRequestExactTotal::get)
     }
 
     #[must_use]

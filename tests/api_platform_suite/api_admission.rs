@@ -66,6 +66,73 @@ struct DatabaseVersion {
     server_version: String,
 }
 
+/// Top-level statement counters for just the HTTP runtime login and its database.
+/// The separate migration login takes both observations outside the timed request.
+#[derive(QueryableByName)]
+struct StatementWork {
+    #[diesel(sql_type = Text)]
+    reset: String,
+    #[diesel(sql_type = BigInt)]
+    deallocations: i64,
+    #[diesel(sql_type = BigInt)]
+    calls: i64,
+    #[diesel(sql_type = BigInt)]
+    shared_hits: i64,
+    #[diesel(sql_type = BigInt)]
+    shared_reads: i64,
+    #[diesel(sql_type = BigInt)]
+    temp_reads: i64,
+    #[diesel(sql_type = BigInt)]
+    temp_writes: i64,
+    #[diesel(sql_type = Integer)]
+    block_bytes: i32,
+}
+
+impl StatementWork {
+    async fn observe(pool: &PostgresPool, runtime_role: &str) -> Self {
+        with_connection(pool, async |connection| {
+            diesel::sql_query(
+                "SELECT i.stats_reset::text AS reset, i.dealloc AS deallocations,
+                    current_setting('block_size')::integer AS block_bytes, s.*
+                 FROM public.pg_stat_statements_info i CROSS JOIN LATERAL (
+                    SELECT coalesce(sum(calls),0)::bigint AS calls,
+                        coalesce(sum(shared_blks_hit),0)::bigint AS shared_hits,
+                        coalesce(sum(shared_blks_read),0)::bigint AS shared_reads,
+                        coalesce(sum(temp_blks_read),0)::bigint AS temp_reads,
+                        coalesce(sum(temp_blks_written),0)::bigint AS temp_writes
+                    FROM public.pg_stat_statements(false)
+                    WHERE toplevel AND userid=$1::regrole
+                      AND dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+                 ) s WHERE session_user::text <> $1 AND current_setting('pg_stat_statements.track') <> 'none'",
+            )
+            .bind::<Text, _>(runtime_role)
+            .get_result(connection)
+            .await
+        })
+        .await
+        .expect("statement measurement needs pg_stat_statements and separate runtime and observer roles")
+    }
+
+    fn since(&self, before: &Self) -> Value {
+        assert_eq!(self.reset, before.reset, "statement statistics reset");
+        assert_eq!(
+            self.deallocations, before.deallocations,
+            "statement statistics evicted"
+        );
+        assert!(self.calls > before.calls, "no runtime statements measured");
+        let delta =
+            |end: i64, start: i64| u64::try_from(end - start).expect("statement counter decreased");
+        json!({
+            "calls": delta(self.calls, before.calls),
+            "block_bytes": self.block_bytes,
+            "shared_hits": delta(self.shared_hits, before.shared_hits),
+            "shared_reads": delta(self.shared_reads, before.shared_reads),
+            "temp_reads": delta(self.temp_reads, before.temp_reads),
+            "temp_writes": delta(self.temp_writes, before.temp_writes),
+        })
+    }
+}
+
 async fn assume_fixture_owner(
     connection: &mut PostgresConnection,
 ) -> Result<(), PostgresStorageError> {
@@ -272,12 +339,13 @@ impl Fixture {
 #[case::exact_boundary(10_000, true, StatusCode::OK)]
 #[case::page_without_total(10_001, false, StatusCode::OK)]
 #[actix_web::test]
-async fn audit_exact_total_limits_only_matching_visible_events(
+async fn exact_total_limits_only_matching_visible_records(
+    #[values(Operation::Audit, Operation::History)] operation: Operation,
     #[case] rows: i32,
     #[case] include_total: bool,
     #[case] expected: StatusCode,
 ) {
-    let fixture = Fixture::new(Operation::Audit, rows).await;
+    let fixture = Fixture::new(operation, rows).await;
     let app = test::init_service(
         App::new()
             .app_data(crate::tests::app_context(&fixture.context.pool))
@@ -309,6 +377,136 @@ async fn audit_exact_total_limits_only_matching_visible_events(
     }
 }
 
+/// Compressed JSON can be physically small while the grouped/filter input is large.
+#[rstest]
+#[case::filtered_empty(64, false, false, StatusCode::PAYLOAD_TOO_LARGE)]
+#[case::one_pass(33, false, true, StatusCode::OK)]
+#[case::counted_continuation(33, true, true, StatusCode::PAYLOAD_TOO_LARGE)]
+#[actix_web::test]
+async fn sql_aggregate_admits_all_logical_input_before_its_source_passes(
+    #[case] mib: i32,
+    #[case] include_total: bool,
+    #[case] continuation: bool,
+    #[case] expected: StatusCode,
+) {
+    let fixture = Fixture::new(Operation::Aggregate, 64).await;
+    with_transaction(&fixture.fixture_pool, async |connection| {
+        assume_fixture_owner(connection).await?;
+        diesel::sql_query(
+            "UPDATE hubuumobject SET data=jsonb_build_object('pad',repeat('x',$2*16384))
+             WHERE hubuum_class_id=$1",
+        )
+        .bind::<Integer, _>(fixture.resource_id)
+        .bind::<Integer, _>(mib)
+        .execute(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(())
+    })
+    .await
+    .unwrap();
+    let app = test::init_service(
+        App::new()
+            .app_data(crate::tests::app_context(&fixture.context.pool))
+            .wrap(from_fn(crate::middlewares::actor_context))
+            .configure(crate::api::config),
+    )
+    .await;
+    let request = |url: &str| {
+        test::TestRequest::get().uri(url).insert_header((
+            "Authorization",
+            format!("Bearer {}", fixture.context.normal_token),
+        ))
+    };
+    let mut url = fixture.endpoint(include_total);
+    if continuation {
+        let first = request(&url).send_request(&app).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let cursor = first
+            .headers()
+            .get("x-next-cursor")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        url.push_str("&cursor=");
+        url.push_str(cursor);
+    } else {
+        url.push_str("&name=absent");
+    }
+    let response = request(&url).send_request(&app).await;
+    let status = response.status();
+    let body: Value = test::read_body_json(response).await;
+    fixture.cleanup().await;
+    assert_eq!(status, expected, "{body}");
+    if expected == StatusCode::PAYLOAD_TOO_LARGE {
+        assert_eq!(body["reason"], "api_capacity_source_bytes");
+        assert_eq!(body["retryable"], false);
+    } else {
+        assert_eq!(body.as_array().unwrap().len(), PAGE_SIZE);
+    }
+}
+
+#[rstest]
+#[case::source_owner(true, StatusCode::PAYLOAD_TOO_LARGE)]
+#[case::related_reader(false, StatusCode::OK)]
+#[actix_web::test]
+async fn audit_page_only_charges_snapshots_visible_to_the_reader(
+    #[case] direct: bool,
+    #[case] expected: StatusCode,
+) {
+    let source = Fixture::new(Operation::Audit, 0).await;
+    let related = Fixture::new(Operation::Audit, 0).await;
+    with_transaction(&source.fixture_pool, async |connection| {
+        assume_fixture_owner(connection).await?;
+        // Keep the full JSON in PostgreSQL. Each snapshot fits individually.
+        diesel::sql_query(
+            "INSERT INTO events (event_id,entity_type,collection_id,action,actor_kind,summary,metadata,before)
+             SELECT gen_random_uuid(),'collection',$1,'updated','system','bounded relation snapshot',
+                    jsonb_build_object('related_collection_ids',jsonb_build_array($2::integer)),
+                    jsonb_build_object('padding',repeat('s',32*1024*1024)) FROM generate_series(1,2)",
+        )
+        .bind::<Integer, _>(source.resource_id)
+        .bind::<Integer, _>(related.resource_id)
+        .execute(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(())
+    })
+    .await
+    .unwrap();
+    let reader = if direct {
+        &source.context
+    } else {
+        &related.context
+    };
+    let app = test::init_service(
+        App::new()
+            .app_data(crate::tests::app_context(&reader.pool))
+            .wrap(from_fn(crate::middlewares::actor_context))
+            .configure(crate::api::config),
+    )
+    .await;
+    let response = test::TestRequest::get()
+        .uri(&source.endpoint(false))
+        .insert_header(("Authorization", format!("Bearer {}", reader.normal_token)))
+        .send_request(&app)
+        .await;
+    let status = response.status();
+    let body: Value = test::read_body_json(response).await;
+    source.cleanup().await;
+    related.cleanup().await;
+    assert_eq!(status, expected, "{body}");
+    if direct {
+        assert_eq!(body["reason"], "api_capacity_source_bytes");
+    } else {
+        let rows = body.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|row| row["before"].is_null() && row["after"].is_null())
+        );
+        assert!(rows[0]["id"].as_i64().unwrap() > rows[1]["id"].as_i64().unwrap());
+    }
+}
+
 #[rstest]
 #[case::aggregate(Operation::Aggregate)]
 #[case::history(Operation::History)]
@@ -320,6 +518,13 @@ async fn api_admission_measurement(
     #[values(1_000, 10_000)] source_rows: i32,
     #[values(false, true)] include_total: bool,
 ) {
+    let runtime_role = (std::env::var("HUBUUM_TEST_PG_STAT_STATEMENTS").as_deref() == Ok("true"))
+        .then(|| {
+            integration_test_database_roles()
+                .runtime()
+                .as_str()
+                .to_owned()
+        });
     for round in 0..ROUNDS {
         let fixture = Fixture::new(operation, source_rows).await;
         with_transaction(&fixture.fixture_pool, async |connection| {
@@ -357,6 +562,13 @@ async fn api_admission_measurement(
                     format!("Bearer {}", fixture.context.normal_token),
                 ))
                 .to_request();
+            let before = match &runtime_role {
+                Some(role) if sample >= WARMUPS => Some((
+                    role,
+                    StatementWork::observe(&fixture.fixture_pool, role).await,
+                )),
+                _ => None,
+            };
             let started = Instant::now();
             let ((status, total, body), queries) = capture_queries(async {
                 let response = test::call_service(&app, request).await;
@@ -369,6 +581,14 @@ async fn api_admission_measurement(
             })
             .await;
             let elapsed_us = started.elapsed().as_micros();
+            let statement_work = match before {
+                Some((role, before)) => Some(
+                    StatementWork::observe(&fixture.fixture_pool, role)
+                        .await
+                        .since(&before),
+                ),
+                None => None,
+            };
             assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
             let returned: Vec<Value> = serde_json::from_slice(&body).unwrap();
             assert_eq!(returned.len(), PAGE_SIZE);
@@ -389,6 +609,7 @@ async fn api_admission_measurement(
                     "domain_queries": queries.domain_queries(),
                     "control_queries": queries.control_queries(),
                     "connection_checkouts": queries.connection_checkouts(),
+                    "postgres_statement_work": statement_work,
                     "response_rows": returned.len(),
                     "response_body_bytes": body.len(),
                 }));
@@ -397,7 +618,7 @@ async fn api_admission_measurement(
         eprintln!(
             "API_ADMISSION_EVIDENCE {}",
             json!({
-                "format_version": 1,
+                "format_version": 2,
                 "recipe": "api-admission-v1",
                 "operation": operation.name(),
                 "round": round + 1,

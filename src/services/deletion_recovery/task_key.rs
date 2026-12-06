@@ -9,6 +9,7 @@ use hubuum_storage_core::{
 };
 use hubuum_task_core::IdempotencyKey;
 use serde::Serialize;
+use serde_json::Value;
 use sha2::Sha256;
 
 use super::{invalid_control, unavailable};
@@ -24,12 +25,43 @@ const LEGACY_DOMAIN: &[u8] = b"hubuum.task-legacy-request.v1\0";
 #[derive(Clone)]
 pub(super) struct TaskReceiptKey([u8; 32]);
 
+/// Serialize a typed request once or reuse its existing JSON while hashing the
+/// original receipt. Sorting recursively preserves the version-one encoding
+/// when serde_json's preserve_order feature is enabled elsewhere in the build.
+pub(crate) trait ReceiptInput {
+    fn with_sorted_json<R>(
+        self,
+        visit: impl FnOnce(&Value) -> serde_json::Result<R>,
+    ) -> serde_json::Result<R>;
+}
+
+impl ReceiptInput for &mut Value {
+    fn with_sorted_json<R>(
+        self,
+        visit: impl FnOnce(&Value) -> serde_json::Result<R>,
+    ) -> serde_json::Result<R> {
+        self.sort_all_objects();
+        visit(self)
+    }
+}
+
+impl<T: Serialize + ?Sized> ReceiptInput for &T {
+    fn with_sorted_json<R>(
+        self,
+        visit: impl FnOnce(&Value) -> serde_json::Result<R>,
+    ) -> serde_json::Result<R> {
+        let mut value = serde_json::to_value(self)?;
+        (&mut value).with_sorted_json(visit)
+    }
+}
+
+/// The field order is part of the version-one canonical encoding.
 #[derive(Serialize)]
-struct OriginalRequest<'a, T: ?Sized> {
+struct OriginalRequest<'a> {
     format: u8,
-    operation: &'a str,
+    input: &'a Value,
     kind: &'a str,
-    input: &'a T,
+    operation: &'a str,
 }
 
 struct MacWriter<'a>(&'a mut Hmac<Sha256>);
@@ -72,30 +104,35 @@ impl TaskReceiptKey {
         ProtectedTaskKey::new(finish(mac)).map_err(invalid_control)
     }
 
-    pub(super) fn request_fingerprint<T: Serialize + ?Sized>(
+    pub(super) fn request_fingerprint(
         &self,
         kind: StorageTaskKind,
         operation: &str,
-        original: &T,
+        original: impl ReceiptInput,
     ) -> Result<TaskRequestFingerprint, ApiError> {
         if operation.is_empty() || operation.len() > 128 {
             return Err(unavailable("Invalid task submission operation identity"));
         }
         let mut mac = self.mac(REQUEST_DOMAIN)?;
-        // Typed request models can contain HashMaps. Normalize every object
-        // before hashing, including when serde_json's preserve_order feature
-        // is enabled elsewhere in the dependency graph.
-        let mut canonical = serde_json::to_value(OriginalRequest {
-            format: 1,
-            operation,
-            kind: kind.as_str(),
-            input: original,
-        })
-        .map_err(|_| ApiError::BadRequest("Cannot fingerprint the task request".into()))?;
-        canonical.sort_all_objects();
-        // Stream the canonical encoding instead of also retaining encoded bytes.
-        serde_json::to_writer(MacWriter(&mut mac), &canonical)
-            .map_err(|_| ApiError::BadRequest("Cannot fingerprint the task request".into()))?;
+        {
+            let mut writer = io::BufWriter::new(MacWriter(&mut mac));
+            original
+                .with_sorted_json(|input| {
+                    serde_json::to_writer(
+                        &mut writer,
+                        &OriginalRequest {
+                            format: 1,
+                            input,
+                            kind: kind.as_str(),
+                            operation,
+                        },
+                    )
+                })
+                .map_err(|_| ApiError::BadRequest("Cannot fingerprint the task request".into()))?;
+            writer
+                .flush()
+                .map_err(|_| unavailable("Cannot finish the task request fingerprint"))?;
+        }
         TaskRequestFingerprint::new(finish(mac)).map_err(invalid_control)
     }
 
@@ -114,13 +151,13 @@ impl TaskReceiptKey {
         TaskRequestFingerprint::new(finish(mac)).map_err(invalid_control)
     }
 
-    pub(super) fn binding<T: Serialize + ?Sized>(
+    pub(super) fn binding(
         &self,
         principal: PrincipalIdentity,
         key: &IdempotencyKey,
         kind: StorageTaskKind,
         operation: &str,
-        original: &T,
+        original: impl ReceiptInput,
         legacy_digest: Option<&str>,
     ) -> Result<TaskReceiptBinding, ApiError> {
         let lookup = TaskSubmissionLookup::new(
@@ -223,6 +260,24 @@ mod tests {
         assert_ne!(
             TaskReceiptKey::new([42; 32]).fingerprint().unwrap(),
             TaskReceiptKey::new([43; 32]).fingerprint().unwrap(),
+        );
+    }
+
+    #[rstest]
+    #[case::typed(false)]
+    #[case::reuse_import_json(true)]
+    fn original_request_matches_persisted_version_one_fingerprint(#[case] reuse: bool) {
+        let key = TaskReceiptKey::new([42; 32]);
+        let mut request = json!({"z":[{"escaped":"quote\"","a":false}],"items":[1,2],"a":null});
+        let fingerprint = if reuse {
+            key.request_fingerprint(StorageTaskKind::Import, "imports.create", &mut request)
+        } else {
+            key.request_fingerprint(StorageTaskKind::Import, "imports.create", &request)
+        }
+        .unwrap();
+        assert_eq!(
+            fingerprint.as_str(),
+            "eaacfa9b3552dcda87f011bc86ec185f4ff1ffa6e580dda11c3d8aaddb8c5b7f"
         );
     }
 

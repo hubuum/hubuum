@@ -98,7 +98,12 @@ settling an earlier stop records its own actor kind.
 These events retain the original collection and submitting principal UUIDs.
 The ordinary audit retention policy applies. The ready event describes result
 availability. Download still requires current source and caller authorization.
-Lifecycle sink delivery is disabled for these events.
+Administrators can preview the accepted, ready, failed, cancelled and expired
+transitions using a granted webhook template for the original live collection.
+The preview includes the scoped request UUID and the original availability
+window for ready or expired results. It omits principal identities, provider
+diagnostics, result locations and access credentials. Preparation and provider
+wait are audit-only. Live delivery stays disabled.
 
 Filter by the warm movement task UUID to follow a closed collection version.
 The collection audit records four distinct transitions.
@@ -181,6 +186,29 @@ with the task and its original source pin. A conflict on any block rolls back
 the whole admission, leaving the original idempotency key available for retry.
 The provider receives a dispatch grant only for a newly reserved physical
 version. After a lost dispatch reply, workers inspect the saved ticket.
+
+After the provider acknowledges the original dispatch, a destination worker
+obtains a fresh observation. It releases the physical reservation once the last
+consumer leaves and the exact version is directly readable, or once a verified
+temporary copy has expired and the version is back in archive storage. An expired
+S3 restore header still present on the exact version retains the physical charge.
+Each pass releases up to sixteen attempts. The database moves their attempted
+block counts and bytes into cumulative counters. A missing publication, an
+unconfirmed dispatch, an expired poll lease or a local timeout keeps the
+charge. Earlier binaries leave their original dispatch owner unknown.
+
+A database operator can inspect outstanding and released work in one snapshot.
+
+```sql
+SELECT attempts, reserved_bytes, released_attempts, released_bytes
+FROM hubuum_control.archive_retrieval_capacity
+WHERE id = 1;
+```
+
+Stop archive API and worker processes before applying the retrieval settlement
+migration. Back up PostgreSQL, migrate, reconcile runtime grants and restart
+the matching binaries. Downgrade refuses after physical settlements have
+added to cumulative accounting.
 
 The standard worker processes directly readable sources in its first claim.
 When the provider is still preparing a copy, storage rechecks the original
@@ -327,6 +355,75 @@ holds the same bytes. References to other destination IDs continue to use the
 primary artifact store. An erasure plan reads each current and displaced copy
 from the store selected by that exact reference. A failure to verify any
 observed copy prevents admission of the rewrite batch.
+
+An unscoped human administrator can review a proposed warm filesystem migration
+with `POST /api/v1/admin/history-lifecycle/warm-migration-preview`. Supply the
+registered source and active replacement UUIDs and a window for one resource.
+
+```json
+{
+  "source": "d464fee3-c883-4e8e-a210-2df793d991c6",
+  "replacement": "0eb57c70-470e-4abf-832a-b60399522571",
+  "window": {
+    "resource": "6c4defb6-f696-471d-b6d6-dad4188ce54f",
+    "from": "2026-10-01T00:00:00Z",
+    "until": "2026-11-01T00:00:00Z"
+  }
+}
+```
+
+The response lists up to 1,000 closed versions intersecting the half-open
+interval, in stable version UUID order. Each member carries its original
+validity interval and current catalog assignment (`source`, `replacement` or
+`other`). The fingerprint binds the window, destination pair, application
+incarnation, deletion fence, catalog generation and selected assignments.
+An empty selection still has a fingerprint. A larger selection returns HTTP
+413. A missing source reader returns 404 and an inactive replacement returns
+409. To request the transfer, send the preview's `selection` and `fingerprint`
+fields to `POST /api/v1/admin/history-lifecycle/warm-migration-runs`. The server
+checks the current catalog and the effective policy for each source version.
+The operation requires protected online execution and both registered filesystems.
+A new task returns 202. Repeating the same active assignment as the original
+administrator returns 200 with the original task. A catalog or policy conflict
+requires another review. After the replacement is verified and becomes
+authoritative, the task can wait for source retirement. Keep the original
+filesystem registered during that wait.
+Both archive window previews report `catalog_intervals`. With
+`state=non_overlapping`, `gaps` lists the half-open `from` and `until`
+intervals where the catalog has no member. An empty selection returns the
+whole requested interval as one gap. With `state=overlapping`, the members
+have ambiguous validity intervals and remain visible for operator review.
+Hot-history availability and physical verification require independent checks.
+Before removing a reader, also account for displaced copies, pinned reads,
+provider retrievals, pending publications and erasure obligations across all
+resources.
+
+Run `hubuum-admin --control-status <repository> --control-checkpoint-key <key> --archive-destination <uuid>`
+for a destination-wide review under the independent recovery checkpoint.
+The `archive_destination_review.recorded_references` list reports current catalog
+assignments, retained readers, historical locations, pending publication claims,
+provider attempts (including detached attempts), unfinished movement tasks,
+retained policies naming the destination, outstanding erasure sources
+and recorded survivor replacements. Historical locations can represent copies
+that were already removed. Reconcile them against their physical removal receipts.
+After a migration switches the catalog, `migration_source_retirement` identifies
+the draining destination and `verified_migration_replacement` identifies the
+destination recorded by the committed handoff. Both references survive deletion
+of the ordinary task row.
+An earlier prospective policy can still apply to older closed versions.
+The catalog check reads at most 1,000 resources and 64 MiB of logical catalog
+metadata and stops at the first matching assignment. A limit or failed snapshot
+returns an error. An empty list still requires draining policy and worker writes,
+checking the filesystem and reconciling external copies before removing a reader.
+With a matching active or draining filesystem registration, the separate
+`archive_destination_filesystem` observation inspects its on-disk metadata under
+the root lock. It counts staged, sealed, published, cleanup and tombstone entries
+for this destination and its retained attempt and version indexes. The bound
+is 10,000 entries across all three namespaces of the root. An unattributed
+directory, unreadable state or exhausted budget fails the review. Without a
+matching local registration, the report says `unconfigured`. The filesystem
+observation follows the database snapshot. Stop all writers before relying on
+a drain, and preserve the issuer and fencing tombstones.
 
 After the lifecycle worker retires a closed collection version, submit the
 same exact-version or as-of query to read it from the warm segment. The
@@ -556,7 +653,15 @@ operator lookup returns the current catalog generation and the exact version’s
 active location, together with query pins and references retained after query
 reclamation or catalog replacement. A single snapshot covers all of these reads.
 A relocation appears either before or after its commit, with the corresponding
-set of immutable copies. Physical retirement requires independent evidence.
+set of immutable copies. In the offline status report, the `destinations` map
+groups those observed copies by destination UUID. For each destination it shows
+whether this version is authoritative there, how many recorded segments still
+have catalog members, and how many readers and physical retrievals depend on
+those segments. A displaced segment can still be in use by another version.
+Pending publications without a verified address, source captures, result copies
+and declared external copies stay in the wider review. An empty map covers
+only the selected version. Decommissioning requires evidence across the entire
+source, including residual bytes and incomplete writes.
 
 Rewrite planning observes all selected versions at the supplied application fence
 in one storage snapshot. A publication that commits during the scan appears in

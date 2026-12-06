@@ -1,5 +1,6 @@
 use super::*;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskIdentity};
+use hubuum_storage_core::HistoryWarmMigrationPublication;
 use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
     ApplicationFence, HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
@@ -16,14 +17,70 @@ use hubuum_storage_core::{
 use hubuum_storage_core::{
     HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview, HistoryWarmArchiveReadback,
 };
+use hubuum_storage_core::{HistoryArchiveDestinationReview, HistoryArchiveDispatchReceipt};
 use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveReadyResult, HistoryArchiveSubmissionKey,
 };
 use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalSnapshot};
+use hubuum_storage_core::{HistoryExpiryTaskAdmission, HistoryWarmMigrationSubmission};
+use hubuum_storage_core::{HistoryWarmMigrationAttempt, HistoryWarmMigrationAttemptRequest};
 use uuid::Uuid;
 
 #[async_trait]
 impl HistoryArchiveStorage for StorageHandle {
+    async fn handoff_history_warm_migration(
+        &self,
+        publication: &HistoryWarmMigrationPublication,
+    ) -> Result<HistoryArchiveCatalogGeneration, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "handoff_history_warm_migration",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .handoff_history_warm_migration(publication)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn reserve_history_warm_migration_attempt(
+        &self,
+        request: HistoryWarmMigrationAttemptRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryWarmMigrationAttempt, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "reserve_history_warm_migration_attempt",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .reserve_history_warm_migration_attempt(request, permit)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn submit_history_warm_migration_task(
+        &self,
+        request: HistoryWarmMigrationSubmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "submit_history_warm_migration_task",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .submit_history_warm_migration_task(request, permit)
+                    .await)
+            },
+        )
+        .await
+    }
+
     async fn lookup_history_archive_submission(
         &self,
         key: &HistoryArchiveSubmissionKey,
@@ -112,6 +169,24 @@ impl HistoryArchiveStorage for StorageHandle {
         )
         .await
     }
+    async fn review_history_archive_destination(
+        &self,
+        destination: DestinationId,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveDestinationReview, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "review_history_archive_destination",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .review_history_archive_destination(destination, fence)
+                    .await)
+            },
+        )
+        .await
+    }
+
     async fn review_history_archive_catalog_window(
         &self,
         window: HistoryArchiveCatalogWindow,
@@ -199,6 +274,24 @@ impl HistoryArchiveStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .claim_history_archive_retrieval_poll(destination, permit)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn confirm_history_archive_dispatch(
+        &self,
+        receipt: &HistoryArchiveDispatchReceipt,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "confirm_history_archive_dispatch",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .confirm_history_archive_dispatch(receipt, permit)
                     .await)
             },
         )

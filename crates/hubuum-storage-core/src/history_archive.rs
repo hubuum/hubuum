@@ -1561,9 +1561,27 @@ impl HistoryArchiveCapture {
 mod pins;
 pub use pins::{
     ArchiveInventoryFingerprint, ArchiveRewriteFingerprint, HistoryArchiveCopyCatalog,
-    HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory, HistoryArchiveSourceRetirement,
+    HistoryArchiveCopyHistory, HistoryArchiveDestinationUsage, HistoryArchiveRetrievalInventory,
+    HistoryArchiveSourceRetirement,
 };
 mod catalog_window;
+mod destination_review;
+pub use destination_review::{ArchiveDestinationReference, HistoryArchiveDestinationReview};
+mod migration_attempt;
+mod migration_preview;
+mod migration_publication;
+pub use migration_attempt::{HistoryWarmMigrationAttempt, HistoryWarmMigrationAttemptRequest};
+pub use migration_publication::HistoryWarmMigrationPublication;
+mod migration_sources;
+mod migration_task;
+pub use migration_preview::{
+    HistoryArchiveMigrationConfirmation, HistoryArchiveMigrationPlan,
+    HistoryArchiveMigrationPreview, HistoryArchiveMigrationSelection,
+};
+pub use migration_sources::{HistoryWarmMigrationSources, HistoryWarmMigrationSubmission};
+pub use migration_task::{
+    CurrentWarmMigration, HistoryWarmMigrationOutput, HistoryWarmMigrationTask,
+};
 mod declared_copies;
 pub use declared_copies::{
     DeclaredArchiveCopies, DeclaredArchiveCopy, DeclaredArchiveCopyFingerprint,
@@ -1572,15 +1590,16 @@ pub use declared_copies::{
 mod rewrite_inventory;
 pub use catalog_window::{
     ArchiveCatalogWindowConfirmation, ArchiveCatalogWindowFingerprint, HistoryArchiveCatalogWindow,
-    HistoryArchiveCatalogWindowReview,
+    HistoryArchiveCatalogWindowReview, HistoryArchiveWindowPlan,
 };
 pub use rewrite_inventory::{
     HistoryArchiveInventoryScan, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
 };
 mod retrieval;
 pub use retrieval::{
-    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
-    HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalBlock,
+    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveDispatchReceipt,
+    HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalAdmission,
+    HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalBlock,
     HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPlan, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalRequest, HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalSource,
     HistoryArchiveRetrievalState,
@@ -1588,6 +1607,29 @@ pub use retrieval::{
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {
+    /// Recheck original frame identities, the reviewed catalog and effective policy in
+    /// the admission transaction. Coalesce the same principal's active assignment.
+    async fn submit_history_warm_migration_task(
+        &self,
+        request: HistoryWarmMigrationSubmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<crate::HistoryExpiryTaskAdmission, StorageError>;
+
+    /// Reserve the original filesystem intent under the assigned task's current lease.
+    /// The durable physical obligation survives ordinary task retention.
+    async fn reserve_history_warm_migration_attempt(
+        &self,
+        request: HistoryWarmMigrationAttemptRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryWarmMigrationAttempt, StorageError>;
+
+    /// Transfer catalog authority and keep protected original locations and pending
+    /// source cleanup together under the original task, policy and producer fences.
+    async fn handoff_history_warm_migration(
+        &self,
+        publication: &HistoryWarmMigrationPublication,
+    ) -> Result<HistoryArchiveCatalogGeneration, StorageError>;
+
     /// Look up the original task before consulting the mutable catalog. Return only
     /// the candidate identity needed to check visibility or complete receipt processing.
     async fn lookup_history_archive_submission(
@@ -1652,6 +1694,13 @@ pub trait HistoryArchiveStorage: Send + Sync {
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError>;
 
+    /// Fence observations obtained before acknowledgement of the original provider dispatch.
+    async fn confirm_history_archive_dispatch(
+        &self,
+        receipt: &HistoryArchiveDispatchReceipt,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError>;
+
     /// Commit exact-version metadata only while this worker still owns the lease.
     async fn record_history_archive_retrieval_observation(
         &self,
@@ -1686,6 +1735,13 @@ pub trait HistoryArchiveStorage: Send + Sync {
         target: StorageRecordIdentity,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveCopyHistory, StorageError>;
+
+    /// Observe durable references across all resources in one fenced operator snapshot.
+    async fn review_history_archive_destination(
+        &self,
+        destination: DestinationId,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveDestinationReview, StorageError>;
 
     /// Enumerate exact closed versions intersecting a half-open interval in one
     /// resource's current archive catalog, in a fenced operator snapshot.
@@ -1811,8 +1867,8 @@ mod movement_admission;
 pub use movement_admission::{HistoryLifecycleQueuePayload, HistoryWarmArchiveSubmission};
 mod retirement;
 pub use retirement::{
-    HistoryArchiveRetiredPrimary, HistoryArchiveRetiredSource, HistoryArchiveSourceReceipt,
-    HistoryWarmArchiveReadback,
+    HistoryArchiveMigratedCustody, HistoryArchiveRetiredPrimary, HistoryArchiveRetiredSource,
+    HistoryArchiveSourceReceipt, HistoryWarmArchiveReadback,
 };
 
 mod receipt;

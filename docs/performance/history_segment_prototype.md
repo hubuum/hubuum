@@ -615,8 +615,8 @@ The same 1% selection ran against a registered Unix filesystem after one warm-up
 Each of five independent runs published the replacements, reopened the destination,
 compared every surviving record, and confirmed that every selected version was absent.
 The local host ran other qualification work concurrently. The table reports bytes
-requested from the artifact provider. OS disk-sector traffic, PostgreSQL/WAL,
-worker RSS and interruption recovery require separate measurements.
+requested from the artifact provider. OS disk-sector traffic, PostgreSQL/WAL
+and interruption recovery require separate measurements.
 
 ```bash
 cargo test --lib filesystem_subset_rewrite_traffic --locked -- --ignored --nocapture --test-threads=1
@@ -638,6 +638,25 @@ cargo test --lib filesystem_subset_rewrite_traffic --locked -- --ignored --nocap
 The maximum per-segment column uses source open, source scan and destination
 writes. Each touched segment stayed within the P8 allowance of 134,217,728 bytes
 in all five runs. Destination verification reads are reported separately.
+
+On 6 December 2026 the same test ran on macOS arm64 at `a17b7196`.
+Each profile used one warm-up and five fresh processes, each running one test.
+The process built the fixture, rewrote the selected 1% and verified every
+survivor on the registered filesystem. The table gives peak resident memory in
+bytes. Kernel high-water values include the process baseline and fixture setup.
+
+| Versions | Kernel peak, runs 1–5 | Median | p95 | Largest sampled peak |
+| ---: | --- | ---: | ---: | ---: |
+| 10,000 | 58,490,880, 57,868,288, 56,770,560, 58,507,264, 58,621,952 | 58,490,880 | 58,621,952 | 58,621,952 |
+| 100,000 | 276,545,536, 267,436,032, 257,359,872, 239,337,472, 269,418,496 | 267,436,032 | 276,545,536 | 276,545,536 |
+
+The observer sampled `ps -o rss=` at a nominal 20 ms interval and collected
+the child kernel high-water mark with `wait4`. The longest interval between
+samples was 184.2 ms across the ten measured runs. Other builds ran on the host.
+The measured test executable had SHA-256
+`ec4aa3593f6101f67ebd10ac2a57cea79e325ad668c3dfbc95e3c219aef7c667`.
+Production worker H1 qualification still requires maximum-size rows and concurrent
+work under the 512 MiB Linux profile.
 
 ### Segment-local timeline reads
 
@@ -671,3 +690,37 @@ four-byte length prefix.
 These counters measure one published segment. A task spanning hot and archived
 history still needs a durable capture, catalog membership, dependency coverage,
 authorization and a limit on the final encoded result.
+
+### Reading the selected catalog locations
+
+A catalog window covers one resource and at most 1,000 closed versions. The
+reader groups them by their original publication, opens each file once, and
+verifies the selected frames in physical offset order. It returns matching
+versions chronologically. The same cumulative allowances cover all locations
+and any repeated reads. The reader retains the original dependency identities
+even for excluded frames. An unavailable original publication, an overlapping
+interval, corrupt data or exhausted allowance stops the read.
+
+The diagnostic used one primary PostgreSQL segment holding 100 real collection
+versions, including 64 KiB and 3 MiB descriptions. It moved 50 alternating
+versions to one registered filesystem segment. Both predicates examined every
+original assignment at generation 2. Each run checked the complete version
+sequence and compared it with a predicate that excluded every row.
+
+| PostgreSQL 18.7 run | Canonical catalog bytes | Verified artifact bytes, either predicate | Retained bytes, all rows | Retained bytes, no rows |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 73,068 | 3,686,078 | 3,324,146 | 0 |
+| 2 | 72,791 | 3,686,184 | 3,324,146 | 0 |
+| 3 | 73,092 | 3,686,110 | 3,324,146 | 0 |
+| 4 | 73,120 | 3,686,540 | 3,324,146 | 0 |
+| 5 | 73,055 | 3,686,160 | 3,324,146 | 0 |
+
+Five fresh databases and filesystem roots followed one warm-up. Median verified
+traffic was 3,686,160 bytes and nearest-rank p95 was 3,686,540 bytes. The catalog
+column measures its JSON encoding. Artifact traffic includes verified manifests,
+indexes and data blocks. Physical database pages, dependency resolution, hot
+coverage and final result encoding have separate costs.
+
+```bash
+source .env && ./run_tests.sh postgres_catalog_timeline_read_traffic -- --ignored --nocapture --test-threads=1
+```

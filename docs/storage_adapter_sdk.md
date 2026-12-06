@@ -38,6 +38,39 @@ total, a page remains available even when more than 10,000 events match.
 Apply `StorageAuditEventFilters::event_id_value` before limiting or counting.
 The event detail route uses the same visibility checks and snapshot redaction
 as a list and reads at most one retained event.
+On ordinary resource history lists and object-name history, apply revision and
+visibility predicates before counting. Stop on the first visible candidate
+above `ApiRequestExactTotal::MAX_MATCHES` when exact totals are requested.
+Return the typed capacity rejection. A paginated request without an exact
+total may continue over more than 10,000 versions.
+
+Resolve `StorageAuditEventFilters::member_value` against committed protected
+membership in that same snapshot. Filter paired UUIDs on the same member,
+preserve historical batch encoding, and require direct scope for lifecycle
+facts. Reading the event list requires the canonical row to remain retained.
+Count at most 10,001 selected IDs even for storage queries without a page limit.
+Apply the 64 MiB source allowance to selected rows before fetching or copying
+their variable-width fields. Count visible snapshots, metadata, stable identity
+evidence, text labels and each use of a resolved principal name. Charge only
+directly visible snapshots. Return `api_capacity_source_bytes` if the page
+exceeds the allowance. Preserve cursor order and use the same snapshot for
+measurements, row contents and enriched names.
+
+For synchronous history reads, obtain the optional page budget from the current
+execution scope. Charge selected versions before returning variable-width data,
+including as-of lookups, class population, lookahead and repeated authorization
+batches. A lookup used to establish the historical class shares the subsequent
+object population's allowance. Retain the original visibility outcome for an
+expired or mismatched version. Measure and load each version in one snapshot.
+
+When loading a webhook preview for a lifecycle event, verify the sink grant
+and the direct collection's stable UUID against the protected movement
+membership. Use `StorageEventNotificationInput::for_movement_preview` to build
+the allowlisted movement template input. For archive data requests, resolve
+the subscription collection’s current stable UUID under the grant check and
+pass it to `StorageEventNotificationInput::for_archive_request_preview`. Test delivery admission continues to use
+`StorageEventNotificationInput::try_new` so privileged audit documents cannot
+reach the delivery queue.
 
 Recheck clock-dependent review protection while holding the policy commit lock
 after verifying the predecessor and fence. Use
@@ -428,6 +461,15 @@ manual and scheduled admission against the same task capacity and active
 version. Return the original compatible task on a retry. Its immutable attempt
 and initiator must survive coalescing. A worker may claim the task only when its
 registered filesystem destination matches the stored assignment.
+
+**Breaking destination-review capability.** Implement
+`HistoryArchiveStorage::review_history_archive_destination` on the protected
+operator snapshot. Require the supplied application fence, inspect all catalog
+encodings with the shared limits and include retained pins, displaced locations,
+publication claims, unfinished movement assignments, retained policies and
+provider attempts without requiring an attached consumer.
+The offline status service also checks the authenticated deletion repository.
+The result provides evidence for reconciling a draining destination.
 
 **Breaking warm archive retirement capability.** Implement
 `HistoryArchiveStorage::review_warm_archive_retirement` and
@@ -1442,6 +1484,13 @@ or fifteen minutes after an archived, restoring or unavailable response. A
 directly readable, missing or corrupt block ends polling. Exhausting the poll
 budget retains the physical obligation for reconciliation. Every consumer read
 still requires its own authorization and manifest verification.
+
+Implement `confirm_history_archive_dispatch` with the original producer,
+application fence and complete block binding. Fence earlier polls once on
+confirmation. Require a later positive version observation and zero attached
+consumers before releasing charged attempts and bytes. Count released work
+cumulatively. Preserve a confirmed temporary deadline through rearchival so
+an attached reader can still distinguish an expired copy.
 
 Use `HistoryArchiveStorage::lookup_history_archive_submission` before planning a
 fresh query. Select the current receipt namespace under the execution fence.

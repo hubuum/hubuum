@@ -638,7 +638,7 @@
           "admin"
         ],
         "summary": "Preview closed archive versions for one resource.",
-        "description": "Select versions whose validity overlaps the half-open interval from `from` to `until`.\nThe operator can confirm the returned fingerprint during offline erasure review.\nAn empty selection covers only the current archive catalog for this resource.",
+        "description": "Select versions whose validity overlaps the half-open interval from `from` to `until`.\nThe operator can confirm the returned fingerprint during offline erasure review.\nAn empty selection covers only the current archive catalog for this resource.\nThe interval summary lists gaps in that catalog or identifies overlapping versions.",
         "operationId": "postApiV1AdminHistoryLifecycleArchiveCatalogPreview",
         "requestBody": {
           "content": {
@@ -1536,6 +1536,299 @@
           },
           "403": {
             "description": "Unscoped human administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/history-lifecycle/warm-migration-preview": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Post Api V1 Admin History Lifecycle Warm Migration Preview",
+        "description": "Auto-generated documentation for POST /api/v1/admin/history-lifecycle/warm-migration-preview.",
+        "operationId": "postApiV1AdminHistoryLifecycleWarmMigrationPreview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryArchiveMigrationSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Current catalog locations, uncovered intervals and overlap status for the requested window. The source reader and active replacement must be registered on this replica.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryArchiveMigrationPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid window or matching source and replacement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unscoped human administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Source filesystem is not registered on this replica",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Replacement is not active or the archive fence changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "More than 1,000 versions intersect the window, or the request budget was exceeded Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Archive execution or transport unavailable Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/history-lifecycle/warm-migration-runs": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Post Api V1 Admin History Lifecycle Warm Migration Runs",
+        "description": "Auto-generated documentation for POST /api/v1/admin/history-lifecycle/warm-migration-runs.",
+        "operationId": "postApiV1AdminHistoryLifecycleWarmMigrationRuns",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryArchiveMigrationConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original active transfer for this administrator and exact assignment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Transfer admitted for the reviewed source versions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid selector or fingerprint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unscoped human administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Source filesystem is unregistered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The reviewed catalog, source frames, effective policy or destination no longer permits this transfer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Archive confirmation exceeded its bounded work allowance Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Admission capacity exhausted Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Protected online execution or archive transport unavailable Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7180,7 +7473,7 @@
             }
           },
           "413": {
-            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7488,7 +7781,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The history request exceeds 10,000 fetched candidates or exact matches (api_capacity_candidates), 64 MiB of cumulative page source (api_capacity_source_bytes), or its input/output byte allowance. Reduce the page size, narrow the filter, or omit the exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7644,7 +7937,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The selected version exceeds the remaining 64 MiB history source allowance (api_capacity_source_bytes), or input or output exceeds its byte allowance. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8047,7 +8340,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8431,7 +8724,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The history request exceeds 10,000 fetched candidates or exact matches (api_capacity_candidates), 64 MiB of cumulative page source (api_capacity_source_bytes), or its input/output byte allowance. Reduce the page size, narrow the filter, or omit the exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8656,7 +8949,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The history request exceeds 10,000 fetched candidates or exact matches (api_capacity_candidates), 64 MiB of cumulative page source (api_capacity_source_bytes), or its input/output byte allowance. Reduce the page size, narrow the filter, or omit the exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10202,7 +10495,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10417,7 +10710,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13015,7 +13308,7 @@
             }
           },
           "413": {
-            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13224,7 +13517,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The history request exceeds 10,000 fetched candidates or exact matches (api_capacity_candidates), 64 MiB of cumulative page source (api_capacity_source_bytes), or its input/output byte allowance. Reduce the page size, narrow the filter, or omit the exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13390,7 +13683,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The selected version exceeds the remaining 64 MiB history source allowance (api_capacity_source_bytes), or input or output exceeds its byte allowance. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13979,7 +14272,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14195,7 +14488,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14420,7 +14713,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16138,7 +16431,7 @@
             }
           },
           "413": {
-            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16467,7 +16760,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The history request exceeds 10,000 fetched candidates or exact matches (api_capacity_candidates), 64 MiB of cumulative page source (api_capacity_source_bytes), or its input/output byte allowance. Reduce the page size, narrow the filter, or omit the exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16623,7 +16916,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The selected version exceeds the remaining 64 MiB history source allowance (api_capacity_source_bytes), or input or output exceeds its byte allowance. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18981,7 +19274,7 @@
         },
         "responses": {
           "200": {
-            "description": "Rendered webhook test payload; no secret resolution or delivery",
+            "description": "Rendered webhook preview, including eligible warm archive movements and archive data requests in their original collection",
             "content": {
               "application/json": {
                 "schema": {
@@ -19128,6 +19421,26 @@
             "name": "operation_id",
             "in": "query",
             "description": "Stable operation UUID from a lifecycle audit event",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "resource_uuid",
+            "in": "query",
+            "description": "Historical resource UUID in a committed lifecycle membership manifest",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version_uuid",
+            "in": "query",
+            "description": "Historical version UUID in the same manifest member as resource_uuid, if supplied",
             "required": false,
             "schema": {
               "type": "string",
@@ -19323,7 +19636,7 @@
             }
           },
           "413": {
-            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19450,7 +19763,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The event exceeds 64 MiB of visible source data (api_capacity_source_bytes) or the response exceeds its byte allowance (api_capacity_output_bytes). Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20324,7 +20637,7 @@
             }
           },
           "413": {
-            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20702,7 +21015,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The history request exceeds 10,000 fetched candidates or exact matches (api_capacity_candidates), 64 MiB of cumulative page source (api_capacity_source_bytes), or its input/output byte allowance. Reduce the page size, narrow the filter, or omit the exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20858,7 +21171,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The selected version exceeds the remaining 64 MiB history source allowance (api_capacity_source_bytes), or input or output exceeds its byte allowance. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22049,7 +22362,7 @@
             }
           },
           "413": {
-            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26041,7 +26354,7 @@
             }
           },
           "413": {
-            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27691,7 +28004,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The history request exceeds 10,000 fetched candidates or exact matches (api_capacity_candidates), 64 MiB of cumulative page source (api_capacity_source_bytes), or its input/output byte allowance. Reduce the page size, narrow the filter, or omit the exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27847,7 +28160,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The selected version exceeds the remaining 64 MiB history source allowance (api_capacity_source_bytes), or input or output exceeds its byte allowance. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -28376,7 +28689,7 @@
             }
           },
           "413": {
-            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -29077,7 +29390,7 @@
             }
           },
           "413": {
-            "description": "Request body exceeds the structured-search size limit or the requested exact audit-event total exceeds 10,000 visible matches. Narrow the filter or set include_total to false.",
+            "description": "The request body exceeds its size limit, the selected audit page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the requested audit total exceeds 10,000 visible matches (api_capacity_candidates). Reduce the page size, narrow the filter or omit the exact total as appropriate.",
             "content": {
               "application/json": {
                 "schema": {
@@ -30751,6 +31064,64 @@
           "api_capacity_identity_unavailable",
           "api_capacity_reconciliation_required"
         ]
+      },
+      "ArchiveCatalogGap": {
+        "type": "object",
+        "required": [
+          "from",
+          "until"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ArchiveCatalogIntervals": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "gaps",
+              "state"
+            ],
+            "properties": {
+              "gaps": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ArchiveCatalogGap"
+                },
+                "maxItems": 1001
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "non_overlapping"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "overlapping"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Coverage of the selected catalog intervals. Hot-history coverage is independent."
       },
       "ArchiveColdRetrieval": {
         "type": "string",
@@ -35806,13 +36177,17 @@
           "window",
           "catalog_generation",
           "selection_fingerprint",
-          "targets"
+          "targets",
+          "catalog_intervals"
         ],
         "properties": {
           "catalog_generation": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "catalog_intervals": {
+            "$ref": "#/components/schemas/ArchiveCatalogIntervals"
           },
           "selection_fingerprint": {
             "type": "string",
@@ -35843,6 +36218,83 @@
           "budget_limited",
           "unsupported"
         ]
+      },
+      "HistoryArchiveMigrationConfirmation": {
+        "type": "object",
+        "description": "The original selector and the exact fingerprint returned by its catalog review.",
+        "required": [
+          "selection",
+          "fingerprint"
+        ],
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "maxLength": 43,
+            "minLength": 43
+          },
+          "selection": {
+            "$ref": "#/components/schemas/HistoryArchiveMigrationSelection"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoryArchiveMigrationPreview": {
+        "type": "object",
+        "description": "The catalog's authoritative assignment for every selected version at one generation.",
+        "required": [
+          "selection",
+          "catalog_generation",
+          "fingerprint",
+          "members",
+          "catalog_intervals"
+        ],
+        "properties": {
+          "catalog_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "catalog_intervals": {
+            "$ref": "#/components/schemas/ArchiveCatalogIntervals"
+          },
+          "fingerprint": {
+            "type": "string",
+            "maxLength": 43,
+            "minLength": 43
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WarmMigrationMember"
+            },
+            "maxItems": 1000
+          },
+          "selection": {
+            "$ref": "#/components/schemas/HistoryArchiveMigrationSelection"
+          }
+        }
+      },
+      "HistoryArchiveMigrationSelection": {
+        "type": "object",
+        "required": [
+          "window",
+          "source",
+          "replacement"
+        ],
+        "properties": {
+          "replacement": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "window": {
+            "$ref": "#/components/schemas/HistoryArchiveCatalogWindow"
+          }
+        },
+        "additionalProperties": false
       },
       "HistoryArchivePoint": {
         "oneOf": [
@@ -36656,6 +37108,8 @@
         "required": [
           "list_policies",
           "list_warm_filesystems",
+          "preview_warm_migration",
+          "run_warm_migration",
           "inspect",
           "preview_policy",
           "apply_policy",
@@ -36709,7 +37163,13 @@
           "preview_policy": {
             "$ref": "#/components/schemas/LifecycleAvailability"
           },
+          "preview_warm_migration": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
           "run_hot_expiry": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "run_warm_migration": {
             "$ref": "#/components/schemas/LifecycleAvailability"
           },
           "size_accounting": {
@@ -49686,7 +50146,8 @@
         "type": "string",
         "enum": [
           "archive_retrieval",
-          "warm_source_retirement"
+          "warm_source_retirement",
+          "warm_migration_source_retirement"
         ]
       },
       "TaskWaitReason": {
@@ -50808,6 +51269,39 @@
           "active",
           "read_only"
         ]
+      },
+      "WarmMigrationCatalogLocation": {
+        "type": "string",
+        "enum": [
+          "source",
+          "replacement",
+          "other"
+        ]
+      },
+      "WarmMigrationMember": {
+        "type": "object",
+        "required": [
+          "identity",
+          "valid_from",
+          "valid_to",
+          "location"
+        ],
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/StorageRecordIdentity"
+          },
+          "location": {
+            "$ref": "#/components/schemas/WarmMigrationCatalogLocation"
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "valid_to": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       }
     },
     "securitySchemes": {

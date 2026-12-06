@@ -1,6 +1,7 @@
 use super::*;
 use crate::regex_compiler::{MemoryRegex, MemoryRegexCompiler};
 use hubuum_regex::Compiler;
+use hubuum_storage_core::ApiRequestExactTotal;
 
 pub(super) fn ordered_ids<T: Ord>(first: T, second: T) -> (T, T) {
     if first < second {
@@ -34,14 +35,21 @@ pub(super) fn project_page<T, R>(
     options: &QueryOptions,
     project: impl FnMut(T) -> Result<R, StorageError>,
 ) -> Result<StoragePage<R>, StorageError> {
-    let rows = matches
-        .by_ref()
-        .take(options.limit().unwrap_or(usize::MAX))
-        .map(project)
-        .collect::<Result<Vec<_>, _>>()?;
-    let total = options
-        .include_total()
-        .then(|| i64::try_from(rows.len().saturating_add(matches.count())).unwrap_or(i64::MAX));
+    let page_limit = options.limit().unwrap_or(usize::MAX);
+    if !options.include_total() {
+        let rows = matches
+            .take(page_limit)
+            .map(project)
+            .collect::<Result<_, _>>()?;
+        return StoragePage::try_new(rows, None).map_err(invalid_contract_value);
+    }
+
+    // Count references before copying a potentially oversized page.
+    let lookahead = ApiRequestExactTotal::MAX_MATCHES as usize + 1;
+    let page: Vec<_> = matches.by_ref().take(page_limit.min(lookahead)).collect();
+    let count = page.len() + matches.take(lookahead - page.len()).count();
+    let total = Some(ApiRequestExactTotal::new(count as i64)?.get());
+    let rows = page.into_iter().map(project).collect::<Result<_, _>>()?;
     StoragePage::try_new(rows, total).map_err(invalid_contract_value)
 }
 
@@ -658,6 +666,21 @@ pub(super) fn empty_event_queue_snapshot() -> Result<StorageEventQueueSnapshot, 
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn excess_history_total_stops_before_projecting_the_page() {
+        let mut options = QueryOptions::empty();
+        options.set_include_total(true);
+        options.set_limit(Some(1)).unwrap();
+        let reads = Cell::new(0);
+        let matches = (0..).inspect(|_| reads.set(reads.get() + 1));
+        let result = project_page(matches, &options, |_| -> Result<(), StorageError> {
+            panic!("a rejected page copied a payload")
+        });
+        assert_eq!(reads.get(), ApiRequestExactTotal::MAX_MATCHES + 1);
+        assert!(result.is_err_and(|error| error.api_request_rejection()
+            == Some(hubuum_storage_core::ApiRequestRejection::Candidates)));
+    }
 
     #[rstest::rstest]
     #[case::page_only(false, 1, None)]
