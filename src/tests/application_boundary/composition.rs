@@ -1143,6 +1143,7 @@ fn export_template_lifecycle_is_owned_by_the_postgres_adapter() {
     );
     for method in [
         "get_export_template",
+        "get_export_template_run",
         "list_export_templates",
         "list_export_templates_in_collection",
         "create_export_template",

@@ -95,10 +95,23 @@ pub(super) fn get_config_from_env() -> Result<AppConfig, ApiError> {
     }
 
     let config = AppConfig {
+        control_recovery: ControlRecoveryOptions::from_environment(),
         validation: None,
         runtime_managed_groups: BTreeSet::new(),
         schema_validation: SchemaValidationOptions::from_environment()?,
         query_observations: QueryObservationOptions::from_environment()?,
+        artifacts: artifacts::ArtifactOptions::from_environment()?,
+        archive_filesystems: {
+            use clap::Parser;
+            #[derive(Parser)]
+            struct Environment {
+                #[command(flatten)]
+                options: artifacts::HistoryArchiveFilesystems,
+            }
+            Environment::try_parse_from(["hubuum-server"])
+                .map_err(|error| ApiError::BadRequest(error.to_string()))?
+                .options
+        },
         query_observation_settings: StorageQueryObservationSettings::default(),
         schema_limits: JsonSchemaLimits::default(),
         secrets: SecretSourceOptions::from_environment()

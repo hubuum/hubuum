@@ -17,9 +17,9 @@ use ipnet::IpNet;
 use regex::Regex;
 use serde_json::Value;
 
-pub(super) struct ObjectFilters(Vec<ObjectFilter>);
+pub(super) struct ObjectFilters(Vec<ValueFilter>);
 
-struct ObjectFilter {
+pub(super) struct ValueFilter {
     field: FilterField,
     path: Option<JsonFieldPath>,
     operator: Operator,
@@ -88,7 +88,7 @@ impl ObjectFilters {
                     && filter.field().related_query().is_none()
                     && *filter.field() != FilterField::Permissions
             })
-            .map(ObjectFilter::new)
+            .map(ValueFilter::new)
             .collect::<Result<_, _>>()
             .map(Self)
     }
@@ -98,8 +98,8 @@ impl ObjectFilters {
     }
 }
 
-impl ObjectFilter {
-    fn new(filter: &ParsedQueryParam) -> Result<Self, StorageError> {
+impl ValueFilter {
+    pub(super) fn new(filter: &ParsedQueryParam) -> Result<Self, StorageError> {
         let (mut operator, mut negated) = filter.operator().op_and_neg();
         if operator == Operator::IsNull && *filter.field() != FilterField::JsonData {
             negated ^= !parse_boolean_value(filter.value()).map_err(invalid)?;
@@ -275,35 +275,39 @@ impl ObjectFilter {
     }
 
     fn matches(&self, object: &StorageObject) -> bool {
-        let direct;
-        let value = match &self.path {
-            Some(path) => path
-                .segments()
-                .try_fold(object.data(), |value, segment| match value {
-                    Value::Array(values) => segment
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|index| values.get(index)),
-                    _ => value.get(segment),
-                }),
-            None => {
-                direct = match self.field {
-                    FilterField::Id => Value::from(object.id().id()),
-                    FilterField::ClassId | FilterField::Classes => {
-                        Value::from(object.class_id().id())
-                    }
-                    FilterField::CollectionId | FilterField::Collections => {
-                        Value::from(object.collection_id().id())
-                    }
-                    FilterField::Revision => Value::from(object.revision().get()),
-                    FilterField::Name => Value::from(object.name()),
-                    FilterField::Description => Value::from(object.description()),
-                    FilterField::CreatedAt => Value::from(object.created_at().to_rfc3339()),
-                    FilterField::UpdatedAt => Value::from(object.updated_at().to_rfc3339()),
-                    _ => return false,
-                };
-                Some(&direct)
+        if self.path.is_some() {
+            return self.matches_value(Some(object.data()));
+        }
+        let direct = match self.field {
+            FilterField::Id => Value::from(object.id().id()),
+            FilterField::ClassId | FilterField::Classes => Value::from(object.class_id().id()),
+            FilterField::CollectionId | FilterField::Collections => {
+                Value::from(object.collection_id().id())
             }
+            FilterField::Revision => Value::from(object.revision().get()),
+            FilterField::Name => Value::from(object.name()),
+            FilterField::Description => Value::from(object.description()),
+            FilterField::CreatedAt => Value::from(object.created_at().to_rfc3339()),
+            FilterField::UpdatedAt => Value::from(object.updated_at().to_rfc3339()),
+            _ => return false,
+        };
+        self.matches_value(Some(&direct))
+    }
+
+    pub(super) fn matches_value(&self, raw: Option<&Value>) -> bool {
+        let value = if let Some(path) = &self.path {
+            raw.and_then(|root| {
+                path.segments()
+                    .try_fold(root, |value, segment| match value {
+                        Value::Array(values) => segment
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|index| values.get(index)),
+                        _ => value.get(segment),
+                    })
+            })
+        } else {
+            raw
         };
         // Typed predicates need only scalar text. Render a container only for
         // text predicates, avoiding copies and serialization for structural tests.

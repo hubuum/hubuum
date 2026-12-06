@@ -1,112 +1,97 @@
+use crate::permissions::AppContext;
+use crate::services::tasks::TaskSubmissionAttempt;
+
 use super::*;
 
+/// The digest identifies the original, unnormalized queue payload, including
+/// the selected template ID on template submissions.
 pub(crate) struct ExportTaskSubmission {
-    export: ExportRequest,
-    template: Option<ExportTemplate>,
-    idempotency_key: Option<IdempotencyKey>,
-    scope_snapshot: StorageTaskScopeSnapshot,
+    payload: StoredExportTaskPayload,
+    legacy_digest: String,
 }
 
 impl ExportTaskSubmission {
-    pub(crate) fn for_token(
+    pub(crate) fn new(
         export: ExportRequest,
+        template: Option<ExportTemplateID>,
+    ) -> Result<Self, ApiError> {
+        let payload = StoredExportTaskPayload {
+            export,
+            template_id: template,
+        };
+        let legacy_digest = request_hash(&serde_json::to_value(&payload)?)?;
+        Ok(Self {
+            payload,
+            legacy_digest,
+        })
+    }
+
+    pub(crate) fn export(&self) -> &ExportRequest {
+        &self.payload.export
+    }
+
+    pub(crate) fn legacy_digest(&self) -> &str {
+        &self.legacy_digest
+    }
+
+    pub(crate) async fn submit<S: AuthzSubject>(
+        self,
+        context: &AppContext,
+        subject: &S,
+        attempt: TaskSubmissionAttempt,
         token_id: TokenID,
         scopes: Option<&TokenScope>,
-    ) -> Self {
-        Self {
-            export,
-            template: None,
-            idempotency_key: None,
-            scope_snapshot: task_scope_snapshot(Some(token_id), scopes),
-        }
-    }
-
-    pub(crate) fn template(mut self, template: ExportTemplate) -> Self {
-        self.template = Some(template);
-        self
-    }
-
-    pub(crate) fn idempotency_key(mut self, idempotency_key: Option<IdempotencyKey>) -> Self {
-        self.idempotency_key = idempotency_key;
-        self
+    ) -> Result<TaskRecord, ApiError> {
+        let runtime = prepare_export_runtime(self.payload.export, self.payload.template_id)?;
+        let payload = runtime_to_task_payload(runtime)?;
+        attempt
+            .submit(
+                context,
+                subject,
+                TaskSubmission::new(
+                    TaskKind::Export,
+                    PrincipalID::new(subject.principal_id())?,
+                    serde_json::to_value(payload)?,
+                    1,
+                )
+                .request_hash(Some(self.legacy_digest))
+                .scope_snapshot(task_scope_snapshot(Some(token_id), scopes)),
+            )
+            .await
     }
 }
 
-pub(crate) async fn submit_export_task<S: AuthzSubject>(
-    pool: &impl crate::storage::StorageContext,
-    subject: &S,
-    submission: ExportTaskSubmission,
-) -> Result<TaskRecord, ApiError> {
-    let ExportTaskSubmission {
-        export,
-        template,
-        idempotency_key,
-        scope_snapshot,
-    } = submission;
-    let task_payload = StoredExportTaskPayload {
-        export,
-        template_id: template.as_ref().map(|template| template.id),
-    };
-    let payload = serde_json::to_value(&task_payload)?;
-    let hash = request_hash(&payload)?;
-
-    let runtime = prepare_export_runtime(pool, task_payload.export.clone(), template).await?;
-    validate_export_submission(&runtime)?;
-    let task_payload = runtime_to_task_payload(&runtime)?;
-
-    find_or_create_export_task(
-        pool,
-        PrincipalID::new(subject.principal_id())?,
-        scope_snapshot,
-        idempotency_key,
-        serde_json::to_value(task_payload)?,
-        hash,
-    )
-    .await
-}
-
-pub(super) async fn prepare_export_runtime(
-    pool: &impl crate::storage::StorageContext,
+pub(super) fn prepare_export_runtime<T>(
     export: ExportRequest,
-    template: Option<ExportTemplate>,
-) -> Result<ExportRuntime, ApiError> {
+    template: Option<T>,
+) -> Result<ExportRuntime<T>, ApiError> {
     let scope = export.scope.validate()?;
     validate_export_include(&export, scope)?;
 
-    let collection_templates = match &template {
-        Some(template) => {
-            CollectionID::new(template.collection_id)?
-                .export_templates(pool, None)
-                .await?
-        }
-        None => Vec::new(),
-    };
     Ok(ExportRuntime {
         scope,
         missing_data_policy: export
             .missing_data_policy
             .unwrap_or(ExportMissingDataPolicy::Strict),
         template,
-        collection_templates,
         export,
     })
 }
 
 pub(super) async fn resolve_template(
-    pool: &impl crate::storage::StorageContext,
-    template_id: Option<i32>,
+    context: &impl crate::storage::StorageContext,
+    template_id: Option<ExportTemplateID>,
 ) -> Result<Option<ExportTemplate>, ApiError> {
     let Some(template_id) = template_id else {
         return Ok(None);
     };
 
-    ExportTemplateID::new(template_id)?
-        .instance(pool)
-        .await
-        .map(Some)
+    template_id.instance(context).await.map(Some)
 }
 
-pub(super) fn validate_export_submission(runtime: &ExportRuntime) -> Result<(), ApiError> {
+pub(super) fn validated_export_query_options<T>(
+    runtime: &ExportRuntime<T>,
+) -> Result<QueryOptions, ApiError> {
     if runtime.export.relation_context.is_some()
         && runtime
             .export
@@ -121,18 +106,17 @@ pub(super) fn validate_export_submission(runtime: &ExportRuntime) -> Result<(), 
     }
 
     let mut query_options = prepare_query_options(&runtime.export)?;
-    let _ = resolve_relation_hydration_plan(runtime, &mut query_options)?;
-    Ok(())
+    resolve_relation_hydration_plan(runtime, &mut query_options)?;
+    Ok(query_options)
 }
 
 pub(super) fn runtime_to_task_payload(
-    runtime: &ExportRuntime,
+    runtime: ExportRuntime<ExportTemplateID>,
 ) -> Result<StoredExportTaskPayload, ApiError> {
-    validate_export_submission(runtime)?;
-    let mut export = runtime.export.clone();
-    let max_items = prepare_query_options(&export)?
+    let max_items = validated_export_query_options(&runtime)?
         .limit()
         .map(|limit| limit.saturating_sub(1));
+    let mut export = runtime.export;
     let max_output_bytes = export
         .limits
         .as_ref()
@@ -145,30 +129,32 @@ pub(super) fn runtime_to_task_payload(
     export.missing_data_policy = Some(runtime.missing_data_policy);
     Ok(StoredExportTaskPayload {
         export,
-        template_id: runtime.template.as_ref().map(|template| template.id),
+        template_id: runtime.template,
     })
 }
 
-pub(super) async fn find_or_create_export_task(
-    pool: &impl crate::storage::StorageContext,
-    submitted_by: PrincipalID,
-    snapshot: StorageTaskScopeSnapshot,
-    idempotency_key: Option<IdempotencyKey>,
-    payload: serde_json::Value,
-    request_hash_value: String,
-) -> Result<TaskRecord, ApiError> {
-    submit_task(
-        pool,
-        TaskSubmission::new(
-            TaskKind::Export,
-            submitted_by,
-            payload,
-            1,
-            max_active_export_tasks_per_user(),
-        )
-        .idempotency_key(idempotency_key)
-        .request_hash(Some(request_hash_value))
-        .scope_snapshot(snapshot),
-    )
-    .await
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::direct(
+        None,
+        "659da2982990b2b7e6615d0d8d4c6a666b2f8351e3e5b29fa743430e1830658c"
+    )]
+    #[case::template(
+        Some(17),
+        "20a1363f5339e969c23c0875b35a0b854e85ab2b1e5281e032321f5fe1726ec1"
+    )]
+    fn export_reuses_the_legacy_digest_before_defaults_are_resolved(
+        #[case] template_id: Option<i32>,
+        #[case] expected: &str,
+    ) {
+        let export: ExportRequest =
+            serde_json::from_value(json!({"scope":{"kind":"collections"}})).unwrap();
+        let template = template_id.map(ExportTemplateID::new).transpose().unwrap();
+        let submitted = ExportTaskSubmission::new(export, template).unwrap();
+        assert_eq!(submitted.legacy_digest(), expected);
+    }
 }

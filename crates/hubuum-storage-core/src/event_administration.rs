@@ -1,3 +1,4 @@
+use crate::StorageHistoryCollectionScope;
 pub(super) mod sink;
 use hubuum_domain::EventDeliveryPurpose;
 use hubuum_events_core::EventSubscriptionScope;
@@ -14,13 +15,17 @@ use hubuum_domain::{
     ObjectId, PrincipalId, ResourceRevision,
 };
 use hubuum_events_core::{
-    Action, ActorKind, EntityType, EventContext, EventEntityId, EventSequence,
+    Action, ActorKind, EntityType, EventContext, EventEntityId, EventId, EventSequence,
     EventSubscriptionFilter, is_valid_pair,
 };
 use hubuum_query::QueryOptions;
 use serde_json::Value;
+use uuid::Uuid;
 
-use crate::{StorageError, StorageMutationOutcome, StoragePage, StorageValidationError};
+use crate::{
+    ApiRequestRejection, LifecycleAuditMembership, ProtectedErasureMembership, StorageError,
+    StorageMutationOutcome, StoragePage, StorageValidationError,
+};
 
 fn validate_non_empty(field: &str, value: &str) -> Result<(), StorageValidationError> {
     if value.trim().is_empty() {
@@ -80,6 +85,18 @@ where
     Ok(())
 }
 
+fn validate_subscription_entity_types(
+    entity_types: &[EntityType],
+) -> Result<(), StorageValidationError> {
+    validate_catalog_values("entity_types", entity_types)?;
+    if entity_types.contains(&EntityType::Lifecycle) {
+        return Err(StorageValidationError::invalid(
+            "Lifecycle sink delivery is not enabled; these events are audit-only",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_subscription_parts(
     name: &str,
     entity_types: &[EntityType],
@@ -88,7 +105,7 @@ fn validate_subscription_parts(
     routing: &Value,
 ) -> Result<(), StorageValidationError> {
     validate_non_empty("name", name)?;
-    validate_catalog_values("entity_types", entity_types)?;
+    validate_subscription_entity_types(entity_types)?;
     validate_catalog_values("actions", actions)?;
     for entity_type in entity_types {
         for action in actions {
@@ -115,9 +132,96 @@ pub enum StorageAuditSubject {
     Object(ObjectId),
 }
 
+/// Selection of canonical lifecycle audit facts. A filter always has a
+/// validated transition name, a stable operation UUID, or both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleAuditFilter {
+    name: Option<&'static str>,
+    operation: Option<Uuid>,
+}
+
+impl LifecycleAuditFilter {
+    pub const NAMES: &[&str] = &[
+        "lifecycle.archive.blocked",
+        "lifecycle.archive.cleanup_completed",
+        "lifecycle.archive.failed",
+        "lifecycle.archive.integrity_failed",
+        "lifecycle.archive.published",
+        "lifecycle.archive.source_retired",
+        "lifecycle.archive.transfer_started",
+        "lifecycle.archive.verified",
+        "lifecycle.cache.evicted",
+        "lifecycle.data_request.cancelled",
+        "lifecycle.data_request.failed",
+        "lifecycle.data_request.preparing",
+        "lifecycle.data_request.provider_wait",
+        "lifecycle.data_request.ready",
+        "lifecycle.data_request.requested",
+        "lifecycle.data_request.result_expired",
+        "lifecycle.delivery_gap.acknowledged",
+        "lifecycle.erasure.access_restricted",
+        "lifecycle.erasure.blocked",
+        "lifecycle.erasure.completed",
+        "lifecycle.erasure.copy_removed",
+        "lifecycle.erasure.recovery_protected",
+        "lifecycle.erasure.requested",
+        "lifecycle.evidence.expired",
+        "lifecycle.hold.created",
+        "lifecycle.hold.expired",
+        "lifecycle.hold.released",
+        "lifecycle.policy.changed",
+        "lifecycle.policy.created",
+        "lifecycle.policy.reviewed",
+        "lifecycle.policy.size_pressure_ended",
+        "lifecycle.policy.size_pressure_started",
+        "lifecycle.result.access_authorized",
+        "lifecycle.result.transfer_completed",
+        "lifecycle.result.transfer_failed",
+        "lifecycle.run.cancelled",
+        "lifecycle.run.completed",
+        "lifecycle.run.failed",
+        "lifecycle.run.requested",
+        "lifecycle.run.started",
+    ];
+
+    pub fn new(
+        name: Option<&str>,
+        operation: Option<Uuid>,
+    ) -> Result<Option<Self>, StorageValidationError> {
+        let name = name
+            .map(|name| {
+                Self::NAMES
+                    .iter()
+                    .copied()
+                    .find(|known| *known == name)
+                    .ok_or_else(|| {
+                        StorageValidationError::invalid("Unknown lifecycle audit transition name")
+                    })
+            })
+            .transpose()?;
+        if operation.is_some_and(|id| {
+            id.get_variant() != uuid::Variant::RFC4122 || !(1..=8).contains(&id.get_version_num())
+        }) {
+            return Err(StorageValidationError::invalid(
+                "Lifecycle operation_id must be an RFC UUID of version 1 through 8",
+            ));
+        }
+        Ok((name.is_some() || operation.is_some()).then_some(Self { name, operation }))
+    }
+
+    pub const fn name(&self) -> Option<&'static str> {
+        self.name
+    }
+    pub const fn operation(&self) -> Option<Uuid> {
+        self.operation
+    }
+}
+
 /// Typed audit filters interpreted by the selected backend.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct StorageAuditEventFilters {
+    event_id: Option<EventId>,
+    lifecycle: Option<LifecycleAuditFilter>,
     entity_type: Option<EntityType>,
     entity_id: Option<EventEntityId>,
     involving: Option<StorageAuditSubject>,
@@ -134,6 +238,8 @@ impl StorageAuditEventFilters {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            event_id: None,
+            lifecycle: None,
             entity_type: None,
             entity_id: None,
             involving: None,
@@ -145,6 +251,27 @@ impl StorageAuditEventFilters {
             occurred_after: None,
             occurred_before: None,
         }
+    }
+
+    /// Look up a canonical event with the same visibility and redaction rules as a list.
+    #[must_use]
+    pub const fn event_id(mut self, id: EventId) -> Self {
+        self.event_id = Some(id);
+        self
+    }
+
+    pub const fn event_id_value(&self) -> Option<EventId> {
+        self.event_id
+    }
+
+    #[must_use]
+    pub fn lifecycle(mut self, filter: Option<LifecycleAuditFilter>) -> Self {
+        self.lifecycle = filter;
+        self
+    }
+
+    pub const fn lifecycle_value(&self) -> Option<&LifecycleAuditFilter> {
+        self.lifecycle.as_ref()
     }
 
     #[must_use]
@@ -264,6 +391,7 @@ impl fmt::Debug for StorageAuditEventFilters {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("StorageAuditEventFilters")
+            .field("has_lifecycle", &self.lifecycle.is_some())
             .field("has_entity_type", &self.entity_type.is_some())
             .field("has_entity_id", &self.entity_id.is_some())
             .field("has_involving", &self.involving.is_some())
@@ -288,6 +416,21 @@ pub struct StorageAuditEventListQuery {
 }
 
 impl StorageAuditEventListQuery {
+    /// Exact totals may examine this many matching visible events before the cursor.
+    pub const MAX_TOTAL_CANDIDATES: i64 = 10_000;
+
+    /// An exact total must fit the request's candidate budget. Adapters stop
+    /// counting on the first excess visible match.
+    pub fn check_exact_total(total: i64) -> Result<i64, StorageError> {
+        if total > Self::MAX_TOTAL_CANDIDATES {
+            return Err(StorageError::api_request(ApiRequestRejection::Candidates));
+        }
+        if total < 0 {
+            return Err(StorageError::internal("Invalid negative audit event count"));
+        }
+        Ok(total)
+    }
+
     #[must_use]
     pub fn new(
         mut accessible_collection_ids: Vec<CollectionId>,
@@ -351,6 +494,22 @@ pub type StorageAuditEvent = crate::events::StorageRecordedEvent;
 /// Read-only audit stream behavior required from every selectable backend.
 #[async_trait]
 pub trait AuditEventStorage: Send + Sync {
+    /// Resolve a system-only erasure event in protected authority. Callers must
+    /// establish unscoped administrator access before invoking this operation.
+    async fn read_protected_erasure_membership(
+        &self,
+        event: Uuid,
+    ) -> Result<Option<ProtectedErasureMembership>, StorageError>;
+
+    /// Resolve the original warm-movement receipt after the ordinary audit event
+    /// or task expires. Restrict scoped reads to current authorized collections
+    /// whose stable identity matches the original receipt in the same snapshot.
+    async fn read_archive_movement_membership(
+        &self,
+        event: Uuid,
+        scope: StorageHistoryCollectionScope,
+    ) -> Result<Option<LifecycleAuditMembership>, StorageError>;
+
     /// Apply visibility before filtering, counting, and paging; enrich durable
     /// provenance; redact indirectly visible payloads; and return an optional
     /// exact total from the same predicate as the page.
@@ -936,7 +1095,7 @@ impl StorageEventSubscriptionUpdateBuilder {
         validate_optional_non_empty("name", self.name.as_deref())
             .map_err(StorageValidationError::into_request_error)?;
         if let Some(entity_types) = &self.entity_types {
-            validate_catalog_values("entity_types", entity_types)
+            validate_subscription_entity_types(entity_types)
                 .map_err(StorageValidationError::into_request_error)?;
         }
         if let Some(actions) = &self.actions {
@@ -1431,6 +1590,11 @@ impl StorageEventNotificationInput {
         subscription: StorageEventSubscription,
         event: hubuum_events_core::EventEnvelope,
     ) -> Result<Self, StorageError> {
+        if event.entity_type() == EntityType::Lifecycle {
+            return Err(StorageError::invalid_input(
+                "Lifecycle audit evidence cannot be sent to a notification sink",
+            ));
+        }
         if sink.id() != subscription.sink_id() || !subscription.scope().matches(&event) {
             return Err(StorageError::invalid_input(
                 "Event scope or sink does not match the subscription",
@@ -1499,7 +1663,91 @@ pub trait EventDeliveryAdministrationStorage: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    use hubuum_events_core::EventEnvelope;
+    use rstest::rstest;
+
     use super::*;
+
+    #[rstest]
+    #[case::create(false, true)]
+    #[case::replace_types_and_actions(true, true)]
+    #[case::replace_types(true, false)]
+    fn lifecycle_audit_cannot_be_selected_for_delivery(
+        #[case] update: bool,
+        #[case] actions: bool,
+    ) {
+        let result = if update {
+            StorageEventSubscriptionUpdate::builder(
+                EventSubscriptionScope::System,
+                EventSubscriptionId::new(1).unwrap(),
+                EventContext::system(),
+            )
+            .entity_types(Some(vec![EntityType::Lifecycle]))
+            .actions(actions.then_some(vec![Action::Queued]))
+            .try_build()
+            .map(|_| ())
+        } else {
+            StorageEventSubscriptionCreate::builder(
+                EventSubscriptionScope::System,
+                EventSinkId::new(1).unwrap(),
+                "audit subscription",
+                EventContext::system(),
+            )
+            .entity_types(vec![EntityType::Lifecycle])
+            .actions(vec![Action::Queued])
+            .try_build()
+            .map(|_| ())
+        };
+        assert_eq!(
+            result.unwrap_err().kind(),
+            crate::StorageErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn lifecycle_audit_cannot_bypass_subscription_filters_through_a_test_delivery() {
+        let now = Utc::now();
+        let sink = StorageEventSink::builder(
+            EventSinkId::new(1).unwrap(),
+            "sink",
+            "webhook",
+            now,
+            now,
+            ResourceRevision::INITIAL,
+        )
+        .try_build()
+        .unwrap();
+        let subscription = StorageEventSubscription::builder(
+            EventSubscriptionId::new(1).unwrap(),
+            EventSubscriptionScope::System,
+            sink.id(),
+            "subscription",
+            now,
+            now,
+            ResourceRevision::INITIAL,
+        )
+        .entity_types(vec![EntityType::Restore])
+        .actions(vec![Action::Succeeded])
+        .try_build()
+        .unwrap();
+        let event = EventEnvelope::builder()
+            .id(EventSequence::new(1).unwrap())
+            .event_id(uuid::Uuid::new_v4())
+            .occurred_at(now)
+            .entity_type(EntityType::Lifecycle)
+            .action(Action::Queued)
+            .actor_kind(ActorKind::System)
+            .summary("protected audit".to_owned())
+            .schema_version(1)
+            .try_build()
+            .unwrap();
+        assert!(subscription.scope().matches(&event));
+        let result = StorageEventNotificationInput::try_new(sink, subscription, event);
+        assert_eq!(
+            result.err().unwrap().kind(),
+            crate::StorageErrorKind::InvalidInput
+        );
+    }
 
     #[test]
     fn event_delivery_builder_rejects_negative_attempts_and_reversed_timestamps() {

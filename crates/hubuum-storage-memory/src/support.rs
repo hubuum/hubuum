@@ -27,6 +27,24 @@ pub(super) fn page<T>(
     StoragePage::try_new(rows, total).map_err(invalid_contract_value)
 }
 
+/// Materialize only the returned page. Computing an exact total consumes the
+/// remaining matches without constructing their payloads.
+pub(super) fn project_page<T, R>(
+    mut matches: impl Iterator<Item = T>,
+    options: &QueryOptions,
+    project: impl FnMut(T) -> Result<R, StorageError>,
+) -> Result<StoragePage<R>, StorageError> {
+    let rows = matches
+        .by_ref()
+        .take(options.limit().unwrap_or(usize::MAX))
+        .map(project)
+        .collect::<Result<Vec<_>, _>>()?;
+    let total = options
+        .include_total()
+        .then(|| i64::try_from(rows.len().saturating_add(matches.count())).unwrap_or(i64::MAX));
+    StoragePage::try_new(rows, total).map_err(invalid_contract_value)
+}
+
 pub(super) struct StringFilter<'a> {
     operator: &'a SearchOperator,
     expected: &'a str,
@@ -318,6 +336,7 @@ pub(super) fn transition_restore_record(
     let job = StorageRestoreArtifactJob::try_new(summary, document, capability_hash)
         .map_err(invalid_contract_value)?;
     Ok(MemoryRestoreRecord {
+        logical_identity: record.logical_identity.clone(),
         job,
         validation_summary: record.validation_summary.clone(),
     })
@@ -633,4 +652,35 @@ pub(super) fn empty_event_queue_snapshot() -> Result<StorageEventQueueSnapshot, 
         None,
     )
     .map_err(invalid_contract_value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[rstest::rstest]
+    #[case::page_only(false, 1, None)]
+    #[case::with_total(true, 4, Some(4))]
+    fn projecting_a_page_reads_only_the_matches_needed(
+        #[case] include_total: bool,
+        #[case] expected_reads: usize,
+        #[case] expected_total: Option<i64>,
+    ) {
+        let mut options = QueryOptions::empty();
+        options.set_limit(Some(1)).unwrap();
+        options.set_include_total(include_total);
+        let reads = Cell::new(0);
+        let matches = (0..4).inspect(|_| reads.set(reads.get() + 1));
+
+        let page = project_page(matches, &options, |index| {
+            assert_eq!(index, 0, "a row outside the page was materialized");
+            Ok(index)
+        })
+        .unwrap();
+
+        assert_eq!(page.rows(), &[0]);
+        assert_eq!(page.total(), expected_total);
+        assert_eq!(reads.get(), expected_reads);
+    }
 }

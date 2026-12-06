@@ -1,13 +1,25 @@
-use crate::config::SchemaValidationOptions;
+mod task_retention;
+
+use crate::config::artifacts::HistoryArchiveFilesystems;
+use crate::config::{ControlRecoveryOptions, SchemaValidationOptions};
+use crate::services::deletion_recovery::ArchiveErasureSelection;
+use chrono::DateTime;
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use hubuum_domain::ClassId;
-use hubuum_domain::JsonSchemaLimits;
-use hubuum_storage_core::{StorageBackupBudget, StorageRestoreArtifact};
+use hubuum_domain::{JsonSchemaLimits, ResourceIdentity, VersionIdentity};
+use hubuum_storage_core::{
+    ArchiveCatalogWindowFingerprint, ArchiveInventoryFingerprint, ArchiveRewriteFingerprint,
+    DeclaredArchiveCopies, DeclaredArchiveCopy, DeclaredArchiveCopyFingerprint,
+    DeletionControlStorage, ExecutionStorage, HistoryArchiveCatalogWindow,
+    HistoryArchiveRewriteTargets, StorageBackupBudget, StorageRecordIdentity,
+    StorageRestoreArtifact, StorageRestoreIdentityContext,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -27,16 +39,17 @@ use crate::models::{
     RestoreJobID, RestoreStageRequest,
 };
 use crate::restores::{
-    BackupVerificationReport, RestoreSettings, confirm_restore, execute_confirmed_restore,
-    restore_status, stage_restore,
+    BackupVerificationReport, RestoreSettings, confirm_restore,
+    execute_confirmed_restore_with_recovery, restore_status, stage_restore,
 };
 use crate::secrets::{self, DatabaseCredential};
+use crate::services::deletion_recovery::ArchiveCopyReview;
 use crate::services::identity as identity_service;
 use crate::services::operational_administration as operational_service;
 #[cfg(feature = "embedded-migrations")]
 use crate::storage::reset_disposable_restore_database;
 use crate::storage::{
-    OperationalStateStorage, StorageBackendKind, StorageDatabasePrivilegeReport,
+    OperationalStateStorage, RestoreStorage, StorageBackendKind, StorageDatabasePrivilegeReport,
     StorageDatabaseRole, StorageDatabaseRoleNames, StorageHandle, StorageSettings,
     StorageTokenKeyUsage, StorageTokenObservation, TokenStorage, initialize_storage,
     inspect_storage_database_privileges, storage_database_role_grants_sql,
@@ -59,14 +72,205 @@ fn parse_query_usage_class(value: &str) -> Result<ClassId, String> {
     ClassId::new(id).map_err(|error| error.to_string())
 }
 
+fn parse_non_nil_uuid(value: &str) -> Result<Uuid, String> {
+    let identity = value.parse::<Uuid>().map_err(|error| error.to_string())?;
+    if identity.is_nil() {
+        return Err("Expected a non-nil UUID".into());
+    }
+    Ok(identity)
+}
+
+fn parse_archive_copy_target(value: &str) -> Result<StorageRecordIdentity, String> {
+    let (resource, version) = value
+        .split_once('/')
+        .ok_or("Expected RESOURCE_UUID/VERSION_UUID")?;
+    let resource = resource
+        .parse::<ResourceIdentity>()
+        .map_err(|e| format!("Invalid resource identity: {e}"))?;
+    let version = version
+        .parse::<VersionIdentity>()
+        .map_err(|e| format!("Invalid version identity: {e}"))?;
+    Ok(StorageRecordIdentity::new(resource, version))
+}
+
+fn reviewed_archive_selection(
+    targets: Vec<StorageRecordIdentity>,
+    window: Option<HistoryArchiveCatalogWindow>,
+    expected: Option<ArchiveCatalogWindowFingerprint>,
+) -> Result<ArchiveErasureSelection, ApiError> {
+    match (window, expected) {
+        (None, None) => Ok(ArchiveErasureSelection::Exact(
+            HistoryArchiveRewriteTargets::try_new(targets)?,
+        )),
+        (Some(window), Some(expected)) if targets.is_empty() => {
+            Ok(ArchiveErasureSelection::Window { window, expected })
+        }
+        _ => Err(ApiError::BadRequest(
+            "Provide the exact targets or the window and its original selection fingerprint".into(),
+        )),
+    }
+}
+
+fn parse_archive_catalog_window(value: &str) -> Result<HistoryArchiveCatalogWindow, String> {
+    let format = "Expected RESOURCE_UUID/FROM/UNTIL with RFC 3339 timestamps";
+    let (resource, interval) = value.split_once('/').ok_or(format)?;
+    let (from, until) = interval.split_once('/').ok_or(format)?;
+    let resource = resource
+        .parse::<ResourceIdentity>()
+        .map_err(|e| format!("Invalid resource identity: {e}"))?;
+    let timestamp = |value| {
+        DateTime::parse_from_rfc3339(value)
+            .map(|at| at.to_utc())
+            .map_err(|e| format!("Invalid archive window timestamp: {e}"))
+    };
+    HistoryArchiveCatalogWindow::new(resource, timestamp(from)?, timestamp(until)?)
+        .map_err(|e| e.to_string())
+}
+
 #[derive(Parser)]
 #[command(
     author = "Terje Kvernes <terje@kvernes.no>",
     version = env!("CARGO_PKG_VERSION"),
     about = "Admin CLI for Hubuum",
-    long_about = None
+    long_about = None,
+    group(clap::ArgGroup::new("reviewed_archive_selection").args(["archive_copy_target", "expect_archive_catalog_window"])),
+    group(clap::ArgGroup::new("archive_selection_action").args(["control_status", "withdraw_archive_catalog"])),
+    group(clap::ArgGroup::new("offline_cleanup_action").args(["delete_object_history_version", "withdraw_archive_catalog"]))
 )]
 struct AdminCli {
+    #[command(flatten)]
+    task_retention: task_retention::TaskRetentionAdminOptions,
+
+    #[command(flatten)]
+    control_recovery: crate::config::ControlRecoveryOptions,
+
+    /// Publish independent deletion recovery evidence (does not execute deletion)
+    #[arg(
+        long,
+        value_name = "DIRECTORY",
+        requires = "control_checkpoint_key",
+        conflicts_with_all = ["verify_control_recovery", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"]
+    )]
+    #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
+    control_checkpoint: Option<PathBuf>,
+
+    /// Verify that local control covers the latest independently stored checkpoint
+    #[arg(long, value_name = "DIRECTORY", requires = "control_checkpoint_key", conflicts_with_all = ["control_checkpoint", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
+    #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
+    verify_control_recovery: Option<PathBuf>,
+
+    /// Read bounded deletion/recovery status as JSON without granting cleanup or exposure
+    #[arg(long, value_name = "DIRECTORY", requires = "control_checkpoint_key", conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "recover_control", "reapply_control", "delete_object_history_version", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
+    #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
+    control_status: Option<PathBuf>,
+
+    /// Withdraw exact reviewed archive descriptors while all runtimes are stopped
+    #[arg(long, value_name = "INTENT_UUID", value_parser = parse_non_nil_uuid,
+        requires_all = ["control_repository", "control_checkpoint_key", "reviewed_archive_selection", "verify_archive_segments"],
+        conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "recover_control", "reapply_control", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
+    #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
+    withdraw_archive_catalog: Option<Uuid>,
+
+    /// Retire one reviewed filesystem copy by its reported UUID, up to 16 blocks per invocation
+    #[arg(long, value_name = "COPY_UUID", value_parser = parse_non_nil_uuid,
+        requires_all = ["withdraw_archive_catalog", "history_archive_filesystem"])]
+    retire_archive_segment: Option<Uuid>,
+
+    /// Review recorded archive copies in control status. Repeat for a batch of up to 1,000 exact versions
+    #[arg(long, value_name = "RESOURCE_UUID/VERSION_UUID", requires = "archive_selection_action", value_parser = parse_archive_copy_target)]
+    archive_copy_target: Vec<StorageRecordIdentity>,
+    /// Review closed versions overlapping [FROM, UNTIL) in one current archive catalog
+    #[arg(long, value_name = "RESOURCE_UUID/FROM/UNTIL", requires = "archive_selection_action", conflicts_with = "archive_copy_target", value_parser = parse_archive_catalog_window)]
+    archive_catalog_window: Option<HistoryArchiveCatalogWindow>,
+    /// Require the window, catalog and deletion authority observed during the original preview
+    #[arg(long, value_name = "FINGERPRINT", requires = "archive_catalog_window")]
+    expect_archive_catalog_window: Option<ArchiveCatalogWindowFingerprint>,
+
+    /// Require the complete exact-version selection to match its earlier archive rewrite review
+    #[arg(
+        long,
+        value_name = "FINGERPRINT",
+        requires = "reviewed_archive_selection"
+    )]
+    expect_archive_rewrite: Option<ArchiveRewriteFingerprint>,
+
+    /// Declare a known backup or replica containing the selected versions. Repeat for each opaque copy UUID
+    #[arg(
+        long,
+        value_name = "backup:UUID|replica:UUID",
+        requires = "verify_archive_segments"
+    )]
+    archive_declared_copy: Vec<DeclaredArchiveCopy>,
+
+    /// Confirm the backup and replica declarations from the original verified review
+    #[arg(long, value_name = "FINGERPRINT", requires_all = ["withdraw_archive_catalog", "archive_declared_copy"])]
+    expect_archive_declared_copies: Option<DeclaredArchiveCopyFingerprint>,
+
+    /// Verify every frame in the reviewed segments within a cumulative byte budget
+    #[arg(
+        long,
+        value_name = "MAX_READ_BYTES",
+        requires = "expect_archive_rewrite"
+    )]
+    verify_archive_segments: Option<NonZeroUsize>,
+
+    #[command(flatten)]
+    archive_filesystems: HistoryArchiveFilesystems,
+
+    /// Recover the latest authenticated control checkpoint; all runtime replicas must be stopped
+    #[arg(long, value_name = "DIRECTORY", requires = "control_checkpoint_key", conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
+    #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
+    recover_control: Option<PathBuf>,
+
+    /// Reconcile this interrupted archive publication during isolated recovery
+    #[arg(long, value_name = "UUID", value_parser = parse_non_nil_uuid, requires_all = ["recover_control", "archive_cleanup_root"])]
+    archive_cleanup_publication: Option<Uuid>,
+
+    /// Original private filesystem artifact root of the interrupted publication
+    #[arg(long, value_name = "DIRECTORY", requires_all = ["recover_control", "archive_cleanup_publication"])]
+    archive_cleanup_root: Option<PathBuf>,
+
+    /// Reapply retained deletion decisions and protect completion before reopening access
+    #[arg(long, value_name = "DIRECTORY", requires = "control_checkpoint_key", conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "recover_control", "delete_object_history_version", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
+    #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
+    reapply_control: Option<PathBuf>,
+
+    /// Remove one closed object-history version while all runtimes are stopped; quarantine remains
+    #[arg(long, value_name = "VERSION_UUID", requires_all = ["history_resource", "deletion_intent", "control_repository", "control_checkpoint_key"], conflicts_with_all = ["control_checkpoint", "verify_control_recovery", "recover_control", "backup", "restore", "restore_executor", "verify_backup", "reconcile_query_usage", "database_ready", "reset_password", "audit_templates", "export_template_health", "token_key_status", "database_role_setup_sql", "database_role_grants_sql", "check_database_privileges"])]
+    #[cfg_attr(feature = "embedded-migrations", arg(conflicts_with_all = ["migrate", "migration_mode"]))]
+    delete_object_history_version: Option<VersionIdentity>,
+
+    /// Confirm the reviewed archive inventory before admitting a new hot-copy erasure intent
+    #[arg(
+        long,
+        value_name = "FINGERPRINT",
+        requires = "delete_object_history_version"
+    )]
+    reviewed_archive_inventory: Option<ArchiveInventoryFingerprint>,
+
+    /// Stable resource identity that owns the selected object-history version
+    #[arg(
+        long,
+        value_name = "RESOURCE_UUID",
+        requires = "delete_object_history_version"
+    )]
+    history_resource: Option<ResourceIdentity>,
+
+    /// Stable deletion intent identity; reuse the same value on every retry
+    #[arg(long, value_name = "UUID", requires = "delete_object_history_version", value_parser = parse_non_nil_uuid)]
+    deletion_intent: Option<Uuid>,
+
+    /// Initialized independent recovery repository for the managed-copy operation
+    #[arg(long, value_name = "DIRECTORY", requires = "offline_cleanup_action")]
+    control_repository: Option<PathBuf>,
+
+    /// Owner-only file containing exactly 32 random signing-key bytes
+    #[arg(long, value_name = "PATH", required_if_eq_any = [("initialize_control_checkpoint", "true")])]
+    control_checkpoint_key: Option<PathBuf>,
+
+    /// Bootstrap an empty independent repository from empty deletion authority
+    #[arg(long, requires = "control_checkpoint")]
+    initialize_control_checkpoint: bool,
     #[command(flatten)]
     schema_validation: SchemaValidationOptions,
     #[command(flatten)]
@@ -300,10 +504,22 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
     let matches = AdminCli::command().get_matches();
     let admin_cli = AdminCli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     let schema_limits = admin_cli.schema_validation.validate()?;
+    let task_retention_action = admin_cli.task_retention.action()?;
     let database_url_override = CommandLineDatabaseUrl::from_matches(&matches, "database_url");
     let migration_url_override =
         CommandLineDatabaseUrl::from_matches(&matches, "migration_database_url");
-    init_logging(&admin_cli.log_level, admin_cli.reconcile_query_usage);
+    init_logging(
+        &admin_cli.log_level,
+        admin_cli.task_retention.selected()
+            || admin_cli.reconcile_query_usage
+            || admin_cli.withdraw_archive_catalog.is_some()
+            || admin_cli.delete_object_history_version.is_some()
+            || admin_cli.control_checkpoint.is_some()
+            || admin_cli.reapply_control.is_some()
+            || admin_cli.recover_control.is_some()
+            || admin_cli.control_status.is_some()
+            || admin_cli.verify_control_recovery.is_some(),
+    );
 
     if let Some(path) = admin_cli.verify_backup.as_deref() {
         verify_backup_file(BackupVerificationOptions {
@@ -360,7 +576,15 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
             "Query usage reconciliation must run separately from migrations".into(),
         ));
     }
-    let privileged_database_operation = migration_requested
+    let privileged_database_operation = admin_cli.task_retention.selected()
+        || migration_requested
+        || admin_cli.withdraw_archive_catalog.is_some()
+        || admin_cli.delete_object_history_version.is_some()
+        || admin_cli.control_checkpoint.is_some()
+        || admin_cli.reapply_control.is_some()
+        || admin_cli.recover_control.is_some()
+        || admin_cli.control_status.is_some()
+        || admin_cli.verify_control_recovery.is_some()
         || admin_cli.restore.is_some()
         || admin_cli.restore_executor
         || admin_cli.reconcile_query_usage;
@@ -486,75 +710,425 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
     }
 
     let storage = initialize_storage(&storage_settings)?;
-    ensure_storage_schema_ready(&storage).await?;
 
     if admin_cli.reconcile_query_usage {
         let roles = database_role_mode
             .uses_split_roles()
             .then(|| configured_database_roles(&admin_cli))
             .transpose()?;
-        let report = crate::storage::reconcile_query_usage_resources(
-            &storage_settings,
-            roles.as_ref(),
-            admin_cli.query_usage_class,
+        // Native concurrent DDL cannot run inside the ordinary transaction
+        // wrapper. Its process registration excludes destructive cleanup until
+        // the complete executor pass and report have settled.
+        let recovery = crate::services::deletion_recovery::require_runtime_permit(
+            &storage,
+            &admin_cli.control_recovery,
         )
-        .await?;
+        .await?
+        .protect_renderers()?;
+        let registration = storage
+            .register_runtime_isolated(recovery.isolation_domain())
+            .await?;
+        let recovery = recovery.into_runtime_lifetime();
+        let storage = storage.with_runtime_owner(registration.owner());
+        let result = async {
+            let permit = storage.admit_application_work().await?;
+            let scope = storage
+                .current_execution_scope()
+                .with_application_access(permit);
+            let report = storage
+                .run_in_scope(
+                    scope,
+                    crate::storage::reconcile_query_usage_resources(
+                        &storage_settings,
+                        roles.as_ref(),
+                        admin_cli.query_usage_class,
+                    ),
+                )
+                .await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(
+                    |_| ApiError::InternalServerError(
+                        "Query usage executor report serialization failed".into()
+                    )
+                )?
+            );
+            Ok::<(), ApiError>(())
+        }
+        .await;
+        storage.unregister_runtime(registration).await?;
+        recovery.release();
+        return result;
+    }
+
+    if let Some(action) = task_retention_action {
+        let lifetime = crate::services::deletion_recovery::require_control_runtime_lifetime(
+            &storage,
+            &admin_cli.control_recovery,
+        )
+        .await?
+        .protect_renderers()?;
+        let registration = if action.requires_execution() {
+            Some(
+                storage
+                    .register_runtime_isolated(lifetime.isolation_domain())
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let storage = match &registration {
+            Some(registration) => storage.with_runtime_owner(registration.owner()),
+            None => storage,
+        };
+        let result = if registration.is_some() {
+            match storage.admit_application_work().await {
+                Ok(permit) => {
+                    let scope = storage
+                        .current_execution_scope()
+                        .with_application_access(permit);
+                    storage
+                        .run_in_scope(
+                            scope,
+                            crate::services::deletion_recovery::administer_task_retention(
+                                &storage,
+                                &admin_cli.control_recovery,
+                                action,
+                            ),
+                        )
+                        .await
+                }
+                Err(error) => Err(error.into()),
+            }
+        } else {
+            crate::services::deletion_recovery::administer_task_retention(
+                &storage,
+                &admin_cli.control_recovery,
+                action,
+            )
+            .await
+        };
+        if let Some(registration) = registration {
+            storage.unregister_runtime(registration).await?;
+        }
+        lifetime.release();
+        let report = result?;
         println!(
             "{}",
             serde_json::to_string_pretty(&report).map_err(|_| ApiError::InternalServerError(
-                "Query usage executor report serialization failed".into()
+                "Cannot encode task retention report".into()
             ))?
         );
         return Ok(());
     }
 
-    if admin_cli.restore_executor {
-        if !matches!(admin_cli.storage_backend, StorageBackendKind::Postgres) {
-            return Err(ApiError::BadRequest(
-                "The restore executor requires the PostgreSQL storage backend".to_string(),
-            ));
-        }
-        run_restore_executor(&storage).await?;
-    } else if let Some(path) = admin_cli.backup {
-        backup_database(
+    if let Some(intent) = admin_cli.withdraw_archive_catalog {
+        let options = crate::services::deletion_recovery::ArchiveWithdrawalOptions {
+            intent,
+            retire_copy: admin_cli.retire_archive_segment,
+            declared_copies: DeclaredArchiveCopies::try_from(admin_cli.archive_declared_copy)
+                .map_err(|error| ApiError::BadRequest(error.to_string()))?,
+            expected_declared_copies: admin_cli.expect_archive_declared_copies,
+            selection: reviewed_archive_selection(
+                admin_cli.archive_copy_target,
+                admin_cli.archive_catalog_window,
+                admin_cli.expect_archive_catalog_window,
+            )?,
+            review: admin_cli
+                .expect_archive_rewrite
+                .expect("Clap requires the reviewed fingerprint"),
+            max_read_bytes: admin_cli
+                .verify_archive_segments
+                .expect("Clap requires the read budget"),
+            filesystems: admin_cli.archive_filesystems,
+        };
+        let report = crate::services::deletion_recovery::withdraw_archive_catalogs(
             &storage,
-            &path,
-            !admin_cli.backup_without_history,
-            StorageBackupBudget::new(
-                admin_cli.backup_max_output_bytes,
-                admin_cli.backup_max_capture_rows,
-            )
-            .map_err(|error| ApiError::BadRequest(error.to_string()))?,
+            admin_cli
+                .control_repository
+                .as_deref()
+                .expect("Clap requires the control repository"),
+            admin_cli
+                .control_checkpoint_key
+                .as_deref()
+                .expect("Clap requires the checkpoint key"),
+            options,
         )
         .await?;
-    } else if let Some(path) = admin_cli.restore {
-        restore_database(
-            &storage,
-            &path,
-            admin_cli.restore_confirmation.as_deref(),
-            admin_cli.restore_max_upload_bytes,
-        )
-        .await?;
-    } else if let Some(username) = admin_cli.reset_password {
-        reset_password(&storage, &username).await?;
-    } else if admin_cli.audit_templates {
-        audit_templates(
-            &storage,
-            admin_cli.export_template_recursion_limit,
-            admin_cli.export_template_fuel,
-        )
-        .await?;
-    } else if admin_cli.export_template_health {
-        load_export_template_health(&storage).await?;
-    } else if admin_cli.database_ready {
-        storage_ready(&storage).await?;
-    } else if admin_cli.token_key_status {
-        print_token_key_status(&storage, admin_cli.token_lifetime_hours).await?;
-    } else {
-        println!("No command specified. Use --help for usage information.");
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|_| ApiError::InternalServerError(
+                "Cannot encode archive withdrawal report".into()
+            ))?
+        );
+        return Ok(());
     }
 
-    Ok(())
+    if let Some(version) = admin_cli.delete_object_history_version {
+        let report = crate::services::deletion_recovery::cleanup_object_history(
+            &storage,
+            admin_cli
+                .control_repository
+                .as_deref()
+                .expect("required by clap"),
+            admin_cli
+                .control_checkpoint_key
+                .as_deref()
+                .expect("required by clap"),
+            admin_cli.deletion_intent.expect("required by clap"),
+            StorageRecordIdentity::new(
+                admin_cli.history_resource.expect("required by clap"),
+                version,
+            ),
+            admin_cli.reviewed_archive_inventory,
+        )
+        .await?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|_| ApiError::InternalServerError(
+                "Cannot encode copy cleanup report".into()
+            ))?
+        );
+        return Ok(());
+    }
+
+    if let Some(directory) = admin_cli.control_status.as_deref() {
+        let key = admin_cli
+            .control_checkpoint_key
+            .as_deref()
+            .expect("Clap requires the status authentication key");
+        let review = if let Some(max_read_bytes) = admin_cli.verify_archive_segments {
+            Some(ArchiveCopyReview::VerifySegments {
+                declared_copies: DeclaredArchiveCopies::try_from(admin_cli.archive_declared_copy)
+                    .map_err(|error| ApiError::BadRequest(error.to_string()))?,
+                selection: reviewed_archive_selection(
+                    admin_cli.archive_copy_target,
+                    admin_cli.archive_catalog_window,
+                    admin_cli.expect_archive_catalog_window,
+                )?,
+                expected: admin_cli
+                    .expect_archive_rewrite
+                    .clone()
+                    .expect("Clap requires a reviewed selection"),
+                max_read_bytes,
+                filesystems: admin_cli.archive_filesystems,
+            })
+        } else if let Some(window) = admin_cli.archive_catalog_window {
+            Some(ArchiveCopyReview::CatalogWindow {
+                window,
+                expected: admin_cli.expect_archive_catalog_window,
+            })
+        } else {
+            ArchiveCopyReview::from_targets(admin_cli.archive_copy_target)?
+        };
+        let report =
+            crate::services::deletion_recovery::status(&storage, directory, key, review).await?;
+        if let Some(expected) = &admin_cli.expect_archive_rewrite {
+            report.confirm_archive_rewrite(expected)?;
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|_| {
+                ApiError::InternalServerError("Cannot encode deletion status".into())
+            })?
+        );
+        return Ok(());
+    }
+
+    if admin_cli.control_checkpoint.is_some()
+        || admin_cli.reapply_control.is_some()
+        || admin_cli.recover_control.is_some()
+        || admin_cli.verify_control_recovery.is_some()
+    {
+        let key = admin_cli.control_checkpoint_key.as_deref().ok_or_else(|| {
+            ApiError::BadRequest(
+                "--control-checkpoint-key is required for independent recovery evidence".into(),
+            )
+        })?;
+        let report = if let Some(directory) = admin_cli.control_checkpoint.as_deref() {
+            crate::services::deletion_recovery::checkpoint(
+                &storage,
+                directory,
+                key,
+                admin_cli.initialize_control_checkpoint,
+            )
+            .await?
+        } else if let Some(directory) = admin_cli.reapply_control.as_deref() {
+            crate::services::deletion_recovery::reapply(&storage, directory, key).await?
+        } else if let Some(directory) = admin_cli.recover_control.as_deref() {
+            if let Some(cleanup) = admin_cli
+                .archive_cleanup_publication
+                .zip(admin_cli.archive_cleanup_root.as_deref())
+            {
+                crate::services::deletion_recovery::recover_with_archive_cleanup(
+                    &storage,
+                    directory,
+                    key,
+                    Some(cleanup),
+                )
+                .await?
+            } else {
+                crate::services::deletion_recovery::recover(&storage, directory, key).await?
+            }
+        } else {
+            crate::services::deletion_recovery::verify(
+                &storage,
+                admin_cli
+                    .verify_control_recovery
+                    .as_deref()
+                    .expect("selected verification"),
+                key,
+            )
+            .await?
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|_| ApiError::InternalServerError(
+                "Cannot encode control recovery report".into()
+            ))?
+        );
+        return Ok(());
+    }
+
+    let control_lifetime = if admin_cli.restore_executor || admin_cli.restore.is_some() {
+        Some(
+            crate::services::deletion_recovery::require_control_runtime_lifetime(
+                &storage,
+                &admin_cli.control_recovery,
+            )
+            .await?
+            .protect_renderers()?,
+        )
+    } else {
+        None
+    };
+
+    // Ordinary administrator commands are producers too: hold registration
+    // until their output and child work settle, rather than recapturing access
+    // between database reads and writing a backup or printing a report.
+    let ordinary = admin_cli.backup.is_some()
+        || admin_cli.reset_password.is_some()
+        || admin_cli.audit_templates
+        || admin_cli.export_template_health
+        || admin_cli.token_key_status;
+    let recovery = if ordinary {
+        Some(
+            crate::services::deletion_recovery::require_runtime_permit(
+                &storage,
+                &admin_cli.control_recovery,
+            )
+            .await?
+            .protect_renderers()?,
+        )
+    } else {
+        None
+    };
+    let mut registration = if let Some(recovery) = &recovery {
+        Some(
+            storage
+                .register_runtime_isolated(recovery.isolation_domain())
+                .await?,
+        )
+    } else {
+        None
+    };
+    let recovery = recovery.map(|permit| permit.into_runtime_lifetime());
+    let storage = match &registration {
+        Some(registration) => storage.with_runtime_owner(registration.owner()),
+        None => storage,
+    };
+    let scope = if ordinary {
+        let permit = match storage.admit_application_work().await {
+            Ok(permit) => permit,
+            Err(error) => {
+                if let Some(registration) = registration.take() {
+                    storage.unregister_runtime(registration).await?;
+                }
+                if let Some(recovery) = recovery {
+                    recovery.release();
+                }
+                return Err(error.into());
+            }
+        };
+        Some(
+            storage
+                .current_execution_scope()
+                .with_application_access(permit),
+        )
+    } else {
+        None
+    };
+    let operation = async {
+        if admin_cli.restore_executor {
+            if !matches!(admin_cli.storage_backend, StorageBackendKind::Postgres) {
+                return Err(ApiError::BadRequest(
+                    "The restore executor requires the PostgreSQL storage backend".to_string(),
+                ));
+            }
+            run_restore_executor(&storage, &admin_cli.control_recovery).await?;
+        } else if let Some(path) = admin_cli.backup {
+            backup_database(
+                &storage,
+                &path,
+                !admin_cli.backup_without_history,
+                StorageBackupBudget::new(
+                    admin_cli.backup_max_output_bytes,
+                    admin_cli.backup_max_capture_rows,
+                )
+                .map_err(|error| ApiError::BadRequest(error.to_string()))?,
+            )
+            .await?;
+        } else if let Some(path) = admin_cli.restore {
+            restore_database(
+                &storage,
+                &path,
+                admin_cli.restore_confirmation.as_deref(),
+                admin_cli.restore_max_upload_bytes,
+                &admin_cli.control_recovery,
+            )
+            .await?;
+        } else if let Some(username) = admin_cli.reset_password {
+            reset_password(&storage, &username).await?;
+        } else if admin_cli.audit_templates {
+            audit_templates(
+                &storage,
+                admin_cli.export_template_recursion_limit,
+                admin_cli.export_template_fuel,
+            )
+            .await?;
+        } else if admin_cli.export_template_health {
+            load_export_template_health(&storage).await?;
+        } else if admin_cli.database_ready {
+            storage_ready(&storage).await?;
+        } else if admin_cli.token_key_status {
+            print_token_key_status(&storage, admin_cli.token_lifetime_hours).await?;
+        } else {
+            println!("No command specified. Use --help for usage information.");
+        }
+
+        Ok::<(), ApiError>(())
+    };
+    let result = match scope {
+        Some(scope) => storage.run_in_scope(scope, operation).await,
+        None => operation.await,
+    };
+    if let Some(registration) = registration {
+        // Any detached template child keeps the registration for offline
+        // recovery. A command error alone is not proof that its child stopped.
+        if crate::utilities::exporting::template_workers_idle() {
+            storage.unregister_runtime(registration).await?;
+        } else {
+            // The lifetime destructor retains OS exclusion until process exit.
+            return result;
+        }
+    }
+    if let Some(recovery) = recovery {
+        recovery.release();
+    }
+    if let Some(lifetime) = control_lifetime {
+        lifetime.release();
+    }
+    result
 }
 
 fn resolve_database_roles(
@@ -919,7 +1493,12 @@ async fn verify_backup_restore(
         let storage = initialize_storage(&target)?;
         let started_at = std::time::Instant::now();
         // The report, staging and comparison all read the same immutable artifact.
-        restore_database_artifact(&storage, artifact.clone()).await?;
+        let (_, context) = restore_database_artifact(
+            &storage,
+            artifact.clone(),
+            &ControlRecoveryOptions::default(),
+        )
+        .await?;
         let restore_duration = started_at.elapsed();
         let readiness = storage.get_readiness_snapshot().await?;
         if !readiness.storage_is_ready() {
@@ -933,12 +1512,8 @@ async fn verify_backup_restore(
             storage.schema_limits(),
         )?;
         drop(artifact);
-        let restored = crate::restores::replay::capture(
-            &storage,
-            source.snapshot.includes_history(),
-            capture_budget,
-        )
-        .await?;
+        let source = source.at_restore_boundary(context)?;
+        let restored = crate::restores::replay::capture(&storage, true, capture_budget).await?;
         crate::restores::replay::compare(&source, &restored)?;
         Ok::<_, ApiError>(restore_duration)
     }
@@ -1213,6 +1788,7 @@ async fn restore_database(
     path: &Path,
     confirmation: Option<&str>,
     max_bytes: usize,
+    recovery: &ControlRecoveryOptions,
 ) -> Result<(), ApiError> {
     if confirmation != Some(RESTORE_CONFIRMATION_PHRASE) {
         return Err(destructive_confirmation_error());
@@ -1226,7 +1802,7 @@ async fn restore_database(
         ))
     })?;
     let artifact = StorageRestoreArtifact::from_reader(file, max_bytes)?;
-    let restored = restore_database_artifact(storage, artifact).await?;
+    let (restored, _) = restore_database_artifact(storage, artifact, recovery).await?;
     println!(
         "Restore {} completed with status '{}'.",
         restored.id,
@@ -1238,7 +1814,14 @@ async fn restore_database(
 async fn restore_database_artifact(
     storage: &StorageHandle,
     artifact: StorageRestoreArtifact,
-) -> Result<crate::models::RestoreStageResponse, ApiError> {
+    recovery: &ControlRecoveryOptions,
+) -> Result<
+    (
+        crate::models::RestoreStageResponse,
+        StorageRestoreIdentityContext,
+    ),
+    ApiError,
+> {
     let settings = RestoreSettings::new(
         DEFAULT_RESTORE_STAGE_RETENTION_MINUTES,
         DEFAULT_RESTORE_MAX_UPLOAD_BYTES.max(artifact.summary().byte_size() as usize),
@@ -1260,20 +1843,28 @@ async fn restore_database_artifact(
         },
     )
     .await?;
-    if !execute_confirmed_restore(storage).await? {
+    let context = storage
+        .get_restore_artifact(RestoreJobID::new(confirmed.id)?)
+        .await?
+        .identity_context()
+        .map_err(|error| ApiError::Conflict(error.to_string()))?;
+    if !execute_confirmed_restore_with_recovery(storage, recovery).await? {
         return Err(ApiError::Conflict(format!(
             "Restore {} was confirmed but no longer owns draining maintenance",
             confirmed.id
         )));
     }
     let restored = restore_status(storage, RestoreJobID::new(confirmed.id)?, &capability).await?;
-    Ok(restored)
+    Ok((restored, context))
 }
 
-async fn run_restore_executor(storage: &StorageHandle) -> Result<(), ApiError> {
+async fn run_restore_executor(
+    storage: &StorageHandle,
+    recovery: &ControlRecoveryOptions,
+) -> Result<(), ApiError> {
     println!("Restore executor is ready for confirmed web restores.");
     loop {
-        match execute_confirmed_restore(storage).await {
+        match execute_confirmed_restore_with_recovery(storage, recovery).await {
             Ok(true) => tracing::info!(message = "Confirmed restore completed"),
             Ok(false) => {}
             Err(error) => {
@@ -1321,18 +1912,13 @@ fn destructive_confirmation_error() -> ApiError {
     ))
 }
 
-async fn ensure_storage_schema_ready(storage: &StorageHandle) -> Result<(), ApiError> {
+async fn storage_ready(storage: &StorageHandle) -> Result<(), ApiError> {
     let readiness = storage.get_readiness_snapshot().await?;
     if !readiness.storage_is_ready() {
         return Err(ApiError::ServiceUnavailable(
             "Storage backend schema is not ready".to_string(),
         ));
     }
-    Ok(())
-}
-
-async fn storage_ready(storage: &StorageHandle) -> Result<(), ApiError> {
-    ensure_storage_schema_ready(storage).await?;
     println!("Storage backend is ready and all required migrations are applied.");
     Ok(())
 }
@@ -1466,12 +2052,14 @@ fn init_logging(log_level: &str, report_on_stdout: bool) {
 #[cfg(test)]
 mod tests {
     use crate::models::{BackupDocument, BackupManifest, BackupState, CURRENT_BACKUP_VERSION};
+    use crate::services::deletion_recovery::ArchiveCopyReview;
     use crate::storage::StorageBackupBudget;
     use chrono::Utc;
     use clap::Parser;
     #[cfg(feature = "embedded-migrations")]
     use clap::{CommandFactory, FromArgMatches};
     use hubuum_domain::ClassId;
+    use rstest::rstest;
     use uuid::Uuid;
 
     #[cfg(feature = "embedded-migrations")]
@@ -1481,6 +2069,306 @@ mod tests {
         DEFAULT_DATABASE_RUNTIME_ROLE, DatabaseRoleMode, StorageBackendKind,
         StorageDatabaseRoleNames, resolve_database_roles,
     };
+
+    #[rstest]
+    #[case::exact_version(
+        "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+        true,
+        true
+    )]
+    #[case::outside_status(
+        "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+        false,
+        false
+    )]
+    #[case::missing_version("f92b92b2-db30-4501-9678-a14b9780a12f", true, false)]
+    #[case::invalid_resource("0/a1db7312-acb1-4a4e-8797-bf5bc55d47ec", true, false)]
+    #[case::invalid_version("f92b92b2-db30-4501-9678-a14b9780a12f/0", true, false)]
+    fn archive_copy_target_requires_status_and_two_logical_identities(
+        #[case] target: &str,
+        #[case] with_status: bool,
+        #[case] valid: bool,
+    ) {
+        let mut args = vec!["hubuum-admin", "--archive-copy-target", target];
+        if with_status {
+            args.extend([
+                "--control-status",
+                "/control",
+                "--control-checkpoint-key",
+                "/key",
+            ]);
+        }
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case::distinct("a1db7312-acb1-4a4e-8797-bf5bc55d47ed", true)]
+    #[case::duplicate("a1db7312-acb1-4a4e-8797-bf5bc55d47ec", false)]
+    fn repeated_archive_copy_targets_validate_the_entire_selection(
+        #[case] second_version: &str,
+        #[case] valid: bool,
+    ) {
+        let resource = "f92b92b2-db30-4501-9678-a14b9780a12f";
+        let second = format!("{resource}/{second_version}");
+        let cli = AdminCli::try_parse_from([
+            "hubuum-admin",
+            "--control-status",
+            "/control",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-copy-target",
+            "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            "--archive-copy-target",
+            &second,
+        ])
+        .unwrap();
+        assert_eq!(
+            matches!(
+                ArchiveCopyReview::from_targets(cli.archive_copy_target),
+                Ok(Some(ArchiveCopyReview::Batch(_)))
+            ),
+            valid
+        );
+    }
+
+    #[rstest]
+    #[case::offsets("2026-12-03T01:00:00+01:00/2026-12-03T00:01:00Z", true)]
+    #[case::reversed("2026-12-03T02:00:00Z/2026-12-03T01:00:00Z", false)]
+    #[case::empty_interval("2026-12-03T01:00:00Z/2026-12-03T01:00:00Z", false)]
+    #[case::missing_timezone("2026-12-03T01:00:00/2026-12-04T01:00:00Z", false)]
+    fn archive_catalog_window_requires_an_ordered_absolute_interval(
+        #[case] clocks: &str,
+        #[case] accepted: bool,
+    ) {
+        let selector = format!("f92b92b2-db30-4501-9678-a14b9780a12f/{clocks}");
+        let args = [
+            "hubuum-admin",
+            "--control-status",
+            "/control",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-catalog-window",
+            &selector,
+        ];
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), accepted);
+    }
+
+    #[rstest]
+    #[case::canonical_with_target(true, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", true)]
+    #[case::requires_target(false, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", false)]
+    #[case::malformed(true, "short", false)]
+    fn archive_rewrite_confirmation_requires_a_canonical_fingerprint_and_selection(
+        #[case] with_target: bool,
+        #[case] fingerprint: &str,
+        #[case] valid: bool,
+    ) {
+        let mut args = vec![
+            "hubuum-admin",
+            "--control-status",
+            "/control",
+            "--control-checkpoint-key",
+            "/key",
+            "--expect-archive-rewrite",
+            fingerprint,
+        ];
+        if with_target {
+            args.extend([
+                "--archive-copy-target",
+                "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            ]);
+        }
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case::positive_budget("1", true, true)]
+    #[case::empty_budget("0", true, false)]
+    #[case::missing_review("1", false, false)]
+    fn segment_verification_requires_a_budget_and_review(
+        #[case] bytes: &str,
+        #[case] with_review: bool,
+        #[case] valid: bool,
+    ) {
+        let mut args = vec![
+            "hubuum-admin",
+            "--control-status",
+            "/control",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-copy-target",
+            "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            "--verify-archive-segments",
+            bytes,
+        ];
+        if with_review {
+            args.extend([
+                "--expect-archive-rewrite",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            ]);
+        }
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case::confirmed(true, true)]
+    #[case::missing_window_confirmation(false, false)]
+    fn archive_withdrawal_by_window_requires_its_preview(
+        #[case] confirm: bool,
+        #[case] valid: bool,
+    ) {
+        let fingerprint = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let mut args = vec![
+            "hubuum-admin",
+            "--withdraw-archive-catalog",
+            "f92b92b2-db30-4501-9678-a14b9780a12f",
+            "--control-repository",
+            "/repo",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-catalog-window",
+            "f92b92b2-db30-4501-9678-a14b9780a12f/2026-12-03T00:00:00Z/2026-12-04T00:00:00Z",
+            "--expect-archive-rewrite",
+            fingerprint,
+            "--verify-archive-segments",
+            "1",
+        ];
+        if confirm {
+            args.extend(["--expect-archive-catalog-window", fingerprint]);
+        }
+        assert_eq!(AdminCli::try_parse_from(args).is_ok(), valid);
+    }
+
+    #[rstest]
+    #[case::complete(true, false, None, false, true)]
+    #[case::requires_bytes(false, false, None, false, false)]
+    #[case::conflicting_status(true, true, None, false, false)]
+    #[case::retire_without_store(
+        true,
+        false,
+        Some("2d2dccad-68bd-4ba1-b2cd-910d6cfed180"),
+        false,
+        false
+    )]
+    #[case::retire_copy(true, false, Some("2d2dccad-68bd-4ba1-b2cd-910d6cfed180"), true, true)]
+    #[case::nil_copy(true, false, Some("00000000-0000-0000-0000-000000000000"), true, false)]
+    fn archive_catalog_withdrawal_requires_explicit_offline_scope(
+        #[case] include_budget: bool,
+        #[case] status: bool,
+        #[case] copy: Option<&str>,
+        #[case] include_store: bool,
+        #[case] valid: bool,
+    ) {
+        let mut args = vec![
+            "hubuum-admin",
+            "--withdraw-archive-catalog",
+            "f92b92b2-db30-4501-9678-a14b9780a12f",
+            "--control-repository",
+            "/repo",
+            "--control-checkpoint-key",
+            "/key",
+            "--archive-copy-target",
+            "f92b92b2-db30-4501-9678-a14b9780a12f/a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            "--expect-archive-rewrite",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        ];
+        if include_budget {
+            args.extend(["--verify-archive-segments", "1"]);
+        }
+        if status {
+            args.extend(["--control-status", "/repo"]);
+        }
+        if let Some(copy) = copy {
+            args.extend(["--retire-archive-segment", copy]);
+        }
+        let filesystem = format!(
+            "f92b92b2-db30-4501-9678-a14b9780a12f={}",
+            std::env::temp_dir().join("provider").display()
+        );
+        if include_store {
+            args.extend(["--history-archive-filesystem", &filesystem]);
+        }
+        let parsed = AdminCli::try_parse_from(args);
+        assert_eq!(parsed.is_ok(), valid, "{:?}", parsed.err());
+    }
+
+    fn history_cleanup_arguments() -> Vec<String> {
+        vec![
+            "hubuum-admin",
+            "--delete-object-history-version",
+            "a1db7312-acb1-4a4e-8797-bf5bc55d47ec",
+            "--history-resource",
+            "f92b92b2-db30-4501-9678-a14b9780a12f",
+            "--deletion-intent",
+            "bcdf80ed-4ba2-435a-ab11-db89ead89a33",
+            "--control-repository",
+            "/independent/control",
+            "--control-checkpoint-key",
+            "/independent-secrets/control.key",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    #[rstest]
+    #[case("--history-resource")]
+    #[case("--deletion-intent")]
+    #[case("--control-repository")]
+    #[case("--control-checkpoint-key")]
+    fn history_cleanup_requires_exact_scope_and_recovery_configuration(#[case] missing: &str) {
+        let mut arguments = history_cleanup_arguments();
+        let position = arguments
+            .iter()
+            .position(|argument| *argument == missing)
+            .unwrap();
+        arguments.drain(position..=position + 1);
+        let error = AdminCli::try_parse_from(arguments)
+            .err()
+            .expect("required argument");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+    }
+
+    #[rstest]
+    #[case("--deletion-intent", "00000000-0000-0000-0000-000000000000")]
+    #[case("--history-resource", "1")]
+    #[case(
+        "--delete-object-history-version",
+        "00000000-0000-0000-0000-000000000000"
+    )]
+    fn history_cleanup_rejects_invalid_identities_before_database_access(
+        #[case] argument: &str,
+        #[case] invalid: &str,
+    ) {
+        let mut arguments = history_cleanup_arguments();
+        let position = arguments
+            .iter()
+            .position(|value| *value == argument)
+            .unwrap();
+        arguments[position + 1] = invalid.to_owned();
+        let error = AdminCli::try_parse_from(arguments)
+            .err()
+            .expect("invalid identity");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    #[rstest]
+    #[case("--backup", "backup.json")]
+    #[case("--recover-control", "/independent/control")]
+    #[case("--control-status", "/independent/control")]
+    fn history_cleanup_cannot_run_with_another_administrator_operation(
+        #[case] argument: &str,
+        #[case] value: &str,
+    ) {
+        let mut arguments = history_cleanup_arguments();
+        arguments.extend([argument.to_owned(), value.to_owned()]);
+        let error = AdminCli::try_parse_from(arguments)
+            .err()
+            .expect("conflicting operation");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
 
     #[test]
     fn failed_streaming_backup_preserves_the_destination_and_removes_partial_output() {

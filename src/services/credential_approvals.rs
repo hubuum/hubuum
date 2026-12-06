@@ -7,7 +7,7 @@ use crate::models::credential_approval::{
     CredentialOperation,
 };
 use crate::models::user::ValidatedLogin;
-use crate::models::{LoginUser, PrincipalID, User, configured_token_lifetime};
+use crate::models::{ImportRequest, LoginUser, PrincipalID, User, configured_token_lifetime};
 use crate::permissions::AppContext;
 use crate::services::identity;
 use crate::storage::{AuthenticationStorage, storage_handle};
@@ -179,6 +179,9 @@ pub async fn issue(
         return Err(ApiError::Unauthorized("Authentication failed".into()));
     }
     actor.authorize(context, &operation).await?;
+    if let CredentialOperation::ImportCredentials { import } = &operation {
+        import.admit_items()?;
+    }
     operation.resolve_defaults()?;
     if let CredentialOperation::CreateToken {
         principal_id,
@@ -377,10 +380,10 @@ fn observe_consumption<T>(
 pub(crate) fn approved_import(
     approved: ApprovedCredentialOperation,
     context: &EventContext,
-) -> Result<(crate::models::ImportRequest, StorageCredentialUse), ApiError> {
+) -> Result<(Box<ImportRequest>, StorageCredentialUse), ApiError> {
     match approved.operation {
         CredentialOperation::ImportCredentials { import } => Ok((
-            *import,
+            import,
             StorageCredentialUse::new(approved.claim, context.clone()),
         )),
         _ => Err(ApiError::InternalServerError(

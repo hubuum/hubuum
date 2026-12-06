@@ -1,102 +1,307 @@
+use hubuum_storage_core::StorageHistoryCollectionScope;
+mod audit_filters;
 use super::*;
 use crate::event_deliveries::{rebuild_event_delivery, with_deferred_reason};
+use audit_filters::AuditFilters;
 use hubuum_events_core::EventSubscriptionScope;
-use hubuum_storage_core::StorageEventDeliveryConfiguration;
+use hubuum_storage_core::LifecycleAuditMembership;
 use hubuum_storage_core::StorageEventDeliveryDisposition;
 use hubuum_storage_core::{
     EventSinkGrantAction, StorageAuditSubject, StorageAuthorizedEventSink,
     StorageEventSinkGrantChange,
 };
+use hubuum_storage_core::{ProtectedErasureMembership, StorageEventDeliveryConfiguration};
 use hubuum_storage_core::{StorageEventNotificationInput, StorageEventNotificationSelection};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::time::Instant;
 
 #[async_trait]
 impl AuditEventStorage for MemoryStorage {
+    async fn read_archive_movement_membership(
+        &self,
+        event: uuid::Uuid,
+        scope: StorageHistoryCollectionScope,
+    ) -> Result<Option<LifecycleAuditMembership>, StorageError> {
+        let state = match &scope {
+            StorageHistoryCollectionScope::All => self.state.read_control().await,
+            StorageHistoryCollectionScope::Visible(_) => self.state.read().await?,
+        };
+        let membership = state.history_archive.movement_membership.get(&event);
+        Ok(membership
+            .filter(|member| match scope {
+                StorageHistoryCollectionScope::All => true,
+                StorageHistoryCollectionScope::Visible(ref ids) => ids.iter().any(|id| {
+                    state.collections.contains_key(&id.id())
+                        && state
+                            .logical_identities
+                            .record_ref(StorageIdentityTarget::Resource {
+                                kind: StorageIdentityResourceKind::Collection,
+                                id: (*id).into(),
+                            })
+                            .ok()
+                            .and_then(|evidence| evidence.subject()?.record_identity())
+                            .is_some_and(|current| current.resource() == member.collection())
+                }),
+            })
+            .cloned())
+    }
+
+    async fn read_protected_erasure_membership(
+        &self,
+        event: uuid::Uuid,
+    ) -> Result<Option<ProtectedErasureMembership>, StorageError> {
+        self.state
+            .read_control()
+            .await
+            .deletion_control
+            .protected_erasure_membership(event)
+            .map_err(|_| StorageError::internal("Invalid retained erasure membership identity"))
+    }
+
     async fn list_audit_events(
         &self,
         query: StorageAuditEventListQuery,
     ) -> Result<StoragePage<StorageAuditEvent>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
+        let predicate = AuditFilters::for_query(query.options())?;
         let filters = query.filters();
-        let mut events = state
-            .events
-            .iter()
-            .filter(|recorded| {
-                let (event, _, _) = recorded.as_parts();
-                let visible = event
-                    .collection_id()
-                    .map_or(query.include_collection_less(), |id| {
-                        query.accessible_collection_ids().contains(&id)
-                    })
-                    || event
+        let operation = filters
+            .lifecycle_value()
+            .and_then(|filter| filter.operation())
+            .map(|id| id.to_string());
+        let can_read_collection =
+            |id: &CollectionId| query.accessible_collection_ids().binary_search(id).is_ok();
+        let directly_visible = |recorded: &StorageAuditEvent| {
+            let (event, _, _) = recorded.as_parts();
+            let lifecycle = event.entity_type() == EntityType::Lifecycle;
+            let Some(id) = event.collection_id() else {
+                return query.include_collection_less()
+                    && (!lifecycle
+                        || recorded.logical_identity().is_none_or(|evidence| {
+                            !evidence.references().contains_key("/collection_id")
+                        }));
+            };
+            if !can_read_collection(&id) {
+                return false;
+            }
+            if !lifecycle {
+                return true;
+            }
+            let kind = StorageIdentityResourceKind::Collection;
+            let captured = recorded
+                .logical_identity()
+                .and_then(|evidence| evidence.resource_reference("/collection_id", kind));
+            let current = state
+                .logical_identities
+                .record_ref(StorageIdentityTarget::Resource {
+                    kind,
+                    id: id.into(),
+                })
+                .ok()
+                .and_then(|evidence| evidence.subject()?.record_identity());
+            captured.is_some_and(|id| current.is_some_and(|identity| identity.resource() == id))
+        };
+        let matches = state.events.iter().enumerate().filter(|(_, recorded)| {
+            let (event, _, _) = recorded.as_parts();
+            if filters
+                .event_id_value()
+                .is_some_and(|id| id.as_uuid() != event.event_id())
+            {
+                return false;
+            }
+            let visible = directly_visible(recorded)
+                || (event.entity_type() != EntityType::Lifecycle
+                    && event
                         .related_collection_ids()
                         .iter()
-                        .any(|id| query.accessible_collection_ids().contains(id));
-                visible
-                    && filters
-                        .involving_value()
-                        .is_none_or(|subject| audit_subject_matches(subject, event))
-                    && filters
-                        .entity_type_value()
-                        .is_none_or(|value| event.entity_type() == value)
-                    && filters
-                        .entity_id_value()
-                        .is_none_or(|value| event.entity_id() == Some(value))
-                    && filters
-                        .action_value()
-                        .is_none_or(|value| event.action() == value)
-                    && filters
-                        .actor_kind_value()
-                        .is_none_or(|value| event.actor_kind() == value)
-                    && filters
-                        .actor_user_id_value()
-                        .is_none_or(|value| event.actor_user_id() == Some(value))
-                    && filters.initiator_user_id_value().is_none_or(|value| {
-                        event
-                            .provenance()
-                            .initiator
-                            .as_ref()
-                            .map(|principal| principal.principal_id)
-                            == Some(value)
-                    })
-                    && filters
-                        .collection_id_value()
-                        .is_none_or(|value| event.collection_id() == Some(value))
-                    && filters
-                        .occurred_after_value()
-                        .is_none_or(|value| event.occurred_at() > value)
-                    && filters
-                        .occurred_before_value()
-                        .is_none_or(|value| event.occurred_at() < value)
-            })
-            .map(|recorded| {
-                let (event, before_revision, after_revision) = recorded.clone().into_parts();
-                let directly_visible = event
-                    .collection_id()
-                    .map_or(query.include_collection_less(), |id| {
-                        query.accessible_collection_ids().contains(&id)
-                    });
-                let event = if directly_visible {
+                        .any(can_read_collection));
+            visible
+                && predicate.matches(recorded)
+                && filters.lifecycle_value().is_none_or(|filter| {
+                    let fact = &event.metadata()["lifecycle"];
+                    event.entity_type() == EntityType::Lifecycle
+                        && fact["projection"] == "audit"
+                        && filter.name().is_none_or(|name| fact["name"] == name)
+                        && operation
+                            .as_deref()
+                            .is_none_or(|id| fact["operation_id"] == id)
+                })
+                && filters
+                    .involving_value()
+                    .is_none_or(|subject| audit_subject_matches(subject, event))
+                && filters
+                    .entity_type_value()
+                    .is_none_or(|value| event.entity_type() == value)
+                && filters
+                    .entity_id_value()
+                    .is_none_or(|value| event.entity_id() == Some(value))
+                && filters
+                    .action_value()
+                    .is_none_or(|value| event.action() == value)
+                && filters
+                    .actor_kind_value()
+                    .is_none_or(|value| event.actor_kind() == value)
+                && filters
+                    .actor_user_id_value()
+                    .is_none_or(|value| event.actor_user_id() == Some(value))
+                && filters.initiator_user_id_value().is_none_or(|value| {
                     event
-                } else {
-                    event.without_payloads()
-                };
-                StorageAuditEvent::new(event, before_revision, after_revision)
-            })
-            .collect::<Vec<_>>();
-        events.sort_by_key(|recorded| {
-            let (event, _, _) = recorded.clone().into_parts();
-            std::cmp::Reverse(event.id().get())
+                        .provenance()
+                        .initiator
+                        .as_ref()
+                        .map(|principal| principal.principal_id)
+                        == Some(value)
+                })
+                && filters
+                    .collection_id_value()
+                    .is_none_or(|value| event.collection_id() == Some(value))
+                && filters
+                    .occurred_after_value()
+                    .is_none_or(|value| event.occurred_at() >= value)
+                && filters
+                    .occurred_before_value()
+                    .is_none_or(|value| event.occurred_at() <= value)
         });
-        let total = query
-            .options()
-            .include_total()
-            .then(|| i64::try_from(events.len()).unwrap_or(i64::MAX));
-        if let Some(limit) = query.options().limit() {
-            events.truncate(limit);
+        let mut sorts = query.options().sort().to_vec();
+        if !sorts.iter().any(|sort| sort.field == FilterField::Id) {
+            sorts.push(SortParam {
+                field: FilterField::Id,
+                descending: true,
+            });
         }
-        StoragePage::try_new(events, total)
-            .map_err(|error| StorageError::backend_failure(error.to_string()))
+        let ordering = sorts
+            .iter()
+            .map(AuditOrderField::from_sort)
+            .collect::<Result<Vec<_>, _>>()?;
+        // Audit ordering has at most two distinct fields. Keep each candidate's
+        // key inline while scanning, including the implicit ID tie-breaker.
+        let (first, second) = ordering
+            .split_first()
+            .expect("the ID tie-breaker is present");
+        let second = second.first();
+        let boundary = query
+            .options()
+            .cursor_values(&sorts)
+            .map_err(|error| StorageError::invalid_input(error.to_string()))?
+            .map(|values| -> Result<_, StorageError> {
+                let first_value = first.cursor(&values[0])?;
+                let second_value = second
+                    .zip(values.get(1))
+                    .map(|(field, value)| field.cursor(value))
+                    .transpose()?;
+                Ok((first_value, second_value))
+            })
+            .transpose()?;
+        let limit = query.options().limit().unwrap_or(usize::MAX);
+        let mut selected = BinaryHeap::new();
+        let mut total = 0_i64;
+        for (index, recorded) in matches {
+            if query.options().include_total() {
+                total = StorageAuditEventListQuery::check_exact_total(total + 1)?;
+            }
+            let event = recorded.as_parts().0;
+            let key = (
+                first.position(event),
+                second.map(|field| field.position(event)),
+            );
+            if boundary.as_ref().is_some_and(|cursor| &key <= cursor) {
+                continue;
+            }
+            selected.push((key, index));
+            if selected.len() > limit {
+                selected.pop();
+            }
+        }
+        let rows = selected
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(_, index)| {
+                let recorded = &state.events[index];
+                let (event, before_revision, after_revision) = recorded.as_parts();
+                if directly_visible(recorded) {
+                    return recorded.clone();
+                }
+                let evidence = recorded.logical_identity().expect("stored event identity");
+                StorageAuditEvent::new(
+                    event.clone().without_payloads(),
+                    before_revision,
+                    after_revision,
+                )
+                .with_logical_identity(evidence.clone())
+            })
+            .collect();
+        StoragePage::try_new(rows, query.options().include_total().then_some(total))
+            .map_err(invalid_contract_value)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AuditOrderField {
+    Id { descending: bool },
+    OccurredAt { descending: bool },
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum AuditOrderValue {
+    Id(i64),
+    ReverseId(Reverse<i64>),
+    Time(chrono::NaiveDateTime),
+    ReverseTime(Reverse<chrono::NaiveDateTime>),
+}
+
+impl AuditOrderField {
+    fn from_sort(sort: &SortParam) -> Result<Self, StorageError> {
+        let descending = sort.descending;
+        match sort.field {
+            FilterField::Id => Ok(Self::Id { descending }),
+            FilterField::OccurredAt => Ok(Self::OccurredAt { descending }),
+            _ => Err(StorageError::invalid_input(format!(
+                "Field '{}' is not orderable for events",
+                sort.field
+            ))),
+        }
+    }
+
+    fn position(self, event: &EventEnvelope) -> AuditOrderValue {
+        match self {
+            Self::Id { descending } => AuditOrderValue::id(event.id().get(), descending),
+            Self::OccurredAt { descending } => {
+                AuditOrderValue::time(event.occurred_at().naive_utc(), descending)
+            }
+        }
+    }
+
+    fn cursor(self, value: &CursorValue) -> Result<AuditOrderValue, StorageError> {
+        match (self, value) {
+            (Self::Id { descending }, CursorValue::Integer(id)) => {
+                Ok(AuditOrderValue::id(*id, descending))
+            }
+            (Self::OccurredAt { descending }, CursorValue::DateTime(at)) => {
+                Ok(AuditOrderValue::time(*at, descending))
+            }
+            _ => Err(StorageError::invalid_input(
+                "Invalid audit event cursor value",
+            )),
+        }
+    }
+}
+
+impl AuditOrderValue {
+    fn id(value: i64, descending: bool) -> Self {
+        if descending {
+            Self::ReverseId(Reverse(value))
+        } else {
+            Self::Id(value)
+        }
+    }
+
+    fn time(value: chrono::NaiveDateTime, descending: bool) -> Self {
+        if descending {
+            Self::ReverseTime(Reverse(value))
+        } else {
+            Self::Time(value)
+        }
     }
 }
 
@@ -133,7 +338,7 @@ impl EventConfigurationStorage for MemoryStorage {
         collection_id: CollectionId,
         sink_id: EventSinkId,
     ) -> Result<StorageAuthorizedEventSink, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let sink = state
             .event_sinks
             .get(&sink_id.id())
@@ -151,7 +356,7 @@ impl EventConfigurationStorage for MemoryStorage {
         &self,
         sink_id: EventSinkId,
     ) -> Result<Vec<CollectionId>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         if !state.event_sinks.contains_key(&sink_id.id()) {
             return Err(StorageError::not_found("Event sink was not found"));
         }
@@ -169,7 +374,7 @@ impl EventConfigurationStorage for MemoryStorage {
         &self,
         request: StorageEventSinkGrantChange,
     ) -> Result<StorageMutationOutcome<()>, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let sink = state
             .event_sinks
             .get(&request.sink_id().id())
@@ -214,7 +419,7 @@ impl EventConfigurationStorage for MemoryStorage {
             None,
         )?;
         if grant {
-            state.event_sink_grants.insert(key);
+            state.store_sink_grant(request.sink_id(), request.collection_id());
         } else {
             state.event_sink_grants.remove(&key);
         }
@@ -225,7 +430,7 @@ impl EventConfigurationStorage for MemoryStorage {
         i64::try_from(
             self.state
                 .read()
-                .await
+                .await?
                 .event_sinks
                 .values()
                 .filter(|sink| sink.enabled())
@@ -238,7 +443,7 @@ impl EventConfigurationStorage for MemoryStorage {
         &self,
         query: StorageEventSinkListQuery,
     ) -> Result<StoragePage<StorageEventSink>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         page(
             state
                 .event_sinks
@@ -257,7 +462,7 @@ impl EventConfigurationStorage for MemoryStorage {
     async fn get_event_sink(&self, sink_id: EventSinkId) -> Result<StorageEventSink, StorageError> {
         self.state
             .read()
-            .await
+            .await?
             .event_sinks
             .get(&sink_id.id())
             .cloned()
@@ -270,7 +475,7 @@ impl EventConfigurationStorage for MemoryStorage {
         &self,
         request: StorageEventSinkCreate,
     ) -> Result<StorageMutationOutcome<StorageEventSink>, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         if request
             .collection_id()
             .is_some_and(|id| !state.collections.contains_key(&id.id()))
@@ -317,7 +522,7 @@ impl EventConfigurationStorage for MemoryStorage {
             format!("Event sink '{}' created", sink.name()),
         )?;
         state.event_sink_ids.observe(id.id());
-        state.event_sinks.insert(id.id(), sink.clone());
+        state.store_event_sink(id.id(), sink.clone());
         Ok(StorageMutationOutcome::committed(sink, receipt))
     }
 
@@ -325,7 +530,7 @@ impl EventConfigurationStorage for MemoryStorage {
         &self,
         request: StorageEventSinkUpdate,
     ) -> Result<StorageMutationOutcome<StorageEventSink>, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let current = state
             .event_sinks
             .get(&request.id().id())
@@ -436,9 +641,9 @@ impl EventConfigurationStorage for MemoryStorage {
             state.event_sink_schedule.insert(sink.id().id(), schedule);
         }
         for delivery in deliveries {
-            state.event_deliveries.store_unclaimed(delivery);
+            state.store_event_delivery(delivery);
         }
-        state.event_sinks.insert(sink.id().id(), sink.clone());
+        state.store_event_sink(sink.id().id(), sink.clone());
         Ok(StorageMutationOutcome::committed(sink, receipt))
     }
 
@@ -446,7 +651,7 @@ impl EventConfigurationStorage for MemoryStorage {
         &self,
         request: StorageEventSinkDelete,
     ) -> Result<StorageMutationOutcome<()>, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         if state
             .event_subscriptions
             .values()
@@ -486,7 +691,7 @@ impl EventConfigurationStorage for MemoryStorage {
         let rows = self
             .state
             .read()
-            .await
+            .await?
             .event_subscriptions
             .values()
             .filter(|subscription| subscription.scope() == query.scope())
@@ -502,7 +707,7 @@ impl EventConfigurationStorage for MemoryStorage {
     ) -> Result<StorageEventSubscription, StorageError> {
         self.state
             .read()
-            .await
+            .await?
             .event_subscriptions
             .get(&subscription_id.id())
             .filter(|subscription| subscription.scope() == scope)
@@ -520,7 +725,7 @@ impl EventConfigurationStorage for MemoryStorage {
         &self,
         request: StorageEventSubscriptionCreate,
     ) -> Result<StorageMutationOutcome<StorageEventSubscription>, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         if let Some(id) = request.scope().collection_id()
             && !state.collections.contains_key(&id.id())
         {
@@ -572,9 +777,7 @@ impl EventConfigurationStorage for MemoryStorage {
             format!("Event subscription '{}' created", subscription.name()),
         )?;
         state.event_subscription_ids.observe(id.id());
-        state
-            .event_subscriptions
-            .insert(id.id(), subscription.clone());
+        state.store_event_subscription(id.id(), subscription.clone());
         Ok(StorageMutationOutcome::committed(subscription, receipt))
     }
 
@@ -582,7 +785,7 @@ impl EventConfigurationStorage for MemoryStorage {
         &self,
         request: StorageEventSubscriptionUpdate,
     ) -> Result<StorageMutationOutcome<StorageEventSubscription>, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let current = state
             .event_subscriptions
             .get(&request.id().id())
@@ -642,9 +845,7 @@ impl EventConfigurationStorage for MemoryStorage {
             request.event_context(),
             format!("Event subscription '{}' updated", subscription.name()),
         )?;
-        state
-            .event_subscriptions
-            .insert(subscription.id().id(), subscription.clone());
+        state.store_event_subscription(subscription.id().id(), subscription.clone());
         Ok(StorageMutationOutcome::committed(subscription, receipt))
     }
 
@@ -652,7 +853,7 @@ impl EventConfigurationStorage for MemoryStorage {
         &self,
         request: StorageEventSubscriptionDelete,
     ) -> Result<StorageMutationOutcome<()>, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let subscription = state
             .event_subscriptions
             .get(&request.id().id())
@@ -689,14 +890,14 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
         &self,
         selection: StorageEventNotificationSelection,
     ) -> Result<StorageEventNotificationInput, StorageError> {
-        memory_notification(&*self.state.read().await, selection)
+        memory_notification(&*self.state.read().await?, selection)
     }
     async fn enqueue_event_notification_test(
         &self,
         selection: StorageEventNotificationSelection,
         context: EventContext,
     ) -> Result<StorageMutationOutcome<StorageEventDelivery>, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let input = memory_notification(&state, selection)?;
         let id = EventDeliveryId::new(state.delivery_ids.next()?)
             .map_err(|e| StorageError::internal(e.to_string()))?;
@@ -738,7 +939,7 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
             None,
         )?;
         state.delivery_ids.observe(id.id());
-        state.event_deliveries.store_unclaimed(delivery.clone());
+        state.store_event_delivery(delivery.clone());
         Ok(StorageMutationOutcome::committed(delivery, receipt))
     }
 
@@ -746,7 +947,7 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
         &self,
         query: StorageEventDeliveryListQuery,
     ) -> Result<StoragePage<StorageEventDelivery>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let rows = state
             .event_deliveries
             .values()
@@ -766,7 +967,7 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
     ) -> Result<StorageEventDelivery, StorageError> {
         self.state
             .read()
-            .await
+            .await?
             .event_deliveries
             .get(delivery_id)
             .cloned()
@@ -782,7 +983,7 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
         &self,
         delivery_id: EventDeliveryId,
     ) -> Result<StorageEventDelivery, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let current = state
             .event_deliveries
             .get(delivery_id)
@@ -801,7 +1002,7 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
             None,
             None,
         )?;
-        state.event_deliveries.store_unclaimed(delivery.clone());
+        state.store_event_delivery(delivery.clone());
         Ok(delivery)
     }
 
@@ -809,7 +1010,7 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
         &self,
         delivery_id: EventDeliveryId,
     ) -> Result<StorageEventDelivery, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let current = state
             .event_deliveries
             .get(delivery_id)
@@ -833,7 +1034,7 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
             Some("Marked dead by an administrator".to_string()),
             None,
         )?;
-        state.event_deliveries.store_unclaimed(delivery.clone());
+        state.store_event_delivery(delivery.clone());
         Ok(delivery)
     }
 }
@@ -844,7 +1045,13 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
         &self,
         settings: hubuum_domain::EventDeliverySettings,
     ) -> Result<StorageEventDeliveryBatch, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
+        if !state
+            .application_control
+            .is_released_for(&state.deletion_control)
+        {
+            return Ok(StorageEventDeliveryBatch::new(Vec::new(), None));
+        }
         let now = Utc::now();
         let locked_until = settings
             .lock_deadline(now.naive_utc())
@@ -976,7 +1183,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
         claim: &StorageEventDeliveryClaim,
     ) -> Result<Option<StorageEventDeliveryLease>, StorageError> {
         let check_started = Instant::now();
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let Ok(delivery) = state.event_deliveries.claimed(claim).cloned() else {
             return Ok(None);
         };
@@ -1025,7 +1232,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
                 (!allowed).then(|| "Sink use revoked or destination disabled".to_string()),
                 None,
             )?;
-            state.event_deliveries.store_unclaimed(rejected);
+            state.store_event_delivery(rejected);
             return Ok(None);
         }
         let interval = state
@@ -1061,7 +1268,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
                     .to_string(),
                 ),
             )?;
-            state.event_deliveries.store_unclaimed(deferred);
+            state.store_event_delivery(deferred);
             return Ok(None);
         }
         state.event_sink_schedule.insert(
@@ -1085,7 +1292,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
         claim: &StorageEventDeliveryClaim,
         disposition: StorageEventDeliveryDisposition,
     ) -> Result<(), StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let now = Utc::now();
         let current = state.event_deliveries.claimed(claim)?.clone();
         if current
@@ -1132,7 +1339,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
                 with_deferred_reason(&updated, Some("provider_rate".to_string()))?
             }
         };
-        state.event_deliveries.store_unclaimed(updated);
+        state.store_event_delivery(updated);
         Ok(())
     }
 
@@ -1140,7 +1347,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
         &self,
         claim: &StorageEventDeliveryClaim,
     ) -> Result<(), StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let current = state.event_deliveries.claimed_attempt(claim)?;
         let delivery = rebuild_event_delivery(
             current,
@@ -1150,7 +1357,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
             None,
             None,
         )?;
-        state.event_deliveries.store_unclaimed(delivery);
+        state.store_event_delivery(delivery);
         Ok(())
     }
 
@@ -1160,7 +1367,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
         settings: hubuum_domain::EventDeliverySettings,
         error: &str,
     ) -> Result<(), StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let current = state.event_deliveries.claimed_attempt(claim)?;
         let attempts = current.attempts() + 1;
         let exhausted = attempts >= settings.max_attempts();
@@ -1181,7 +1388,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
             Some(error.to_string()),
             None,
         )?;
-        state.event_deliveries.store_unclaimed(delivery);
+        state.store_event_delivery(delivery);
         Ok(())
     }
 }
@@ -1192,7 +1399,13 @@ impl EventFanoutStorage for MemoryStorage {
         &self,
         settings: EventFanoutSettings,
     ) -> Result<StorageEventFanoutOutcome, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
+        if !state
+            .application_control
+            .is_released_for(&state.deletion_control)
+        {
+            return Ok(StorageEventFanoutOutcome::new(0, Vec::new()));
+        }
         let events = state
             .events
             .iter()
@@ -1251,7 +1464,7 @@ impl EventFanoutStorage for MemoryStorage {
         }
         state.delivery_ids = delivery_ids;
         for delivery in pending {
-            state.event_deliveries.store_unclaimed(delivery);
+            state.store_event_delivery(delivery);
         }
         state.fanout_event_cursor = events
             .last()
@@ -1270,7 +1483,7 @@ impl EventHealthStorage for MemoryStorage {
     async fn get_event_delivery_health(
         &self,
     ) -> Result<StorageEventDeliveryHealthSnapshot, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let pending_events = state
             .events
             .iter()
@@ -1357,7 +1570,13 @@ impl EventRetentionStorage for MemoryStorage {
             .event_cutoff(Utc::now().naive_utc())
             .map(|value| DateTime::from_naive_utc_and_offset(value, Utc))
             .ok_or_else(|| StorageError::internal("event retention cutoff overflowed"))?;
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
+        if !state
+            .application_control
+            .is_released_for(&state.deletion_control)
+        {
+            return Ok(None);
+        }
         let retained = state
             .events
             .iter()
@@ -1390,7 +1609,13 @@ impl EventRetentionStorage for MemoryStorage {
         &self,
         batch_id: StorageEventRetentionBatchId,
     ) -> Result<StorageEventRetentionSummary, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
+        if !state
+            .application_control
+            .is_released_for(&state.deletion_control)
+        {
+            return Ok(StorageEventRetentionSummary::default());
+        }
         let Some(event_ids) = state.event_retention_batches.remove(&batch_id.as_uuid()) else {
             return Ok(StorageEventRetentionSummary::default());
         };
@@ -1493,6 +1718,300 @@ mod tests {
             .block_on(future);
     }
 
+    #[rstest]
+    #[case::same_collection(false, 1)]
+    #[case::reused_integer(true, 0)]
+    fn lifecycle_audit_requires_its_captured_collection(
+        #[case] replaced: bool,
+        #[case] visible: usize,
+    ) {
+        run(async {
+            let storage = MemoryStorage::new();
+            let create =
+                StorageCollectionCreate::new("audit scope", "", GroupId::new(1).unwrap(), None);
+            let context = EventContext::system();
+            let collection = storage
+                .create_collection(create.clone(), &context)
+                .await
+                .unwrap()
+                .into_value()
+                .id();
+            let original = {
+                let mut state = storage.state.write().await.unwrap();
+                state
+                    .append_event_record(MemoryEventAppend {
+                        entity_type: EntityType::Lifecycle,
+                        entity_id: collection.id(),
+                        entity_name: None,
+                        collection_id: Some(collection),
+                        action: Action::Created,
+                        context: &context,
+                        document: AuditDocument::try_new(
+                            "policy created",
+                            None,
+                            None,
+                            serde_json::json!({}),
+                        )
+                        .unwrap(),
+                        before_revision: None,
+                        after_revision: None,
+                    })
+                    .unwrap();
+                state.events.last().unwrap().clone()
+            };
+            let storage = if replaced {
+                let replacement = MemoryStorage::new();
+                let restored = replacement
+                    .create_collection(create, &context)
+                    .await
+                    .unwrap()
+                    .into_value();
+                assert_eq!(restored.id(), collection);
+                replacement
+                    .state
+                    .write()
+                    .await
+                    .unwrap()
+                    .events
+                    .push(original);
+                replacement
+            } else {
+                storage
+            };
+            let query = StorageAuditEventListQuery::new(
+                vec![collection],
+                false,
+                StorageAuditEventFilters::new().entity_type(Some(EntityType::Lifecycle)),
+                QueryOptions::empty(),
+            );
+            assert_eq!(
+                storage.list_audit_events(query).await.unwrap().rows().len(),
+                visible
+            );
+        });
+    }
+
+    fn audit_fact(sequence: i64, at: DateTime<Utc>) -> StorageAuditEvent {
+        let envelope = EventEnvelope::builder()
+            .id(EventSequence::new(sequence).unwrap())
+            .event_id(Uuid::new_v4())
+            .occurred_at(at)
+            .entity_type(EntityType::Lifecycle)
+            .action(Action::Queued)
+            .actor_kind(ActorKind::System)
+            .summary("Archive request accepted".to_string())
+            .metadata(serde_json::json!({}))
+            .schema_version(CURRENT_EVENT_SCHEMA_VERSION)
+            .try_build()
+            .unwrap();
+        StorageAuditEvent::new(envelope, None, None)
+    }
+
+    #[rstest]
+    #[case::ascending_time_with_default_id(false, 3)]
+    #[case::descending_time_with_default_id(true, 1)]
+    fn audit_page_resumes_after_a_tied_timestamp(#[case] descending: bool, #[case] expected: i64) {
+        run(async {
+            let storage = MemoryStorage::new();
+            let tied = DateTime::from_timestamp(10, 123_456_000).unwrap();
+            let mut state = storage.state.write().await.unwrap();
+            state.events.extend([
+                audit_fact(1, tied - Duration::seconds(1)),
+                audit_fact(2, tied),
+                audit_fact(3, tied + Duration::seconds(1)),
+                audit_fact(4, tied),
+            ]);
+            drop(state);
+            let by_time = SortParam {
+                field: FilterField::OccurredAt,
+                descending,
+            };
+            let sorts = [
+                by_time.clone(),
+                SortParam {
+                    field: FilterField::Id,
+                    descending: true,
+                },
+            ];
+            let cursor = encode_cursor_values(
+                &sorts,
+                vec![
+                    CursorValue::DateTime(tied.naive_utc()),
+                    CursorValue::Integer(2),
+                ],
+            )
+            .unwrap();
+            let options =
+                QueryOptions::new(vec![], vec![by_time], Some(1), Some(cursor), true).unwrap();
+            let page = storage
+                .list_audit_events(StorageAuditEventListQuery::new(
+                    Vec::new(),
+                    true,
+                    StorageAuditEventFilters::new(),
+                    options,
+                ))
+                .await
+                .unwrap();
+            let ids = page
+                .rows()
+                .iter()
+                .map(|row| row.as_parts().0.id().get())
+                .collect::<Vec<_>>();
+            assert_eq!((ids, page.total()), (vec![expected], Some(4)));
+        });
+    }
+
+    #[rstest]
+    #[case::exact_limit(10_000, true, true)]
+    #[case::overflow(10_001, true, false)]
+    #[case::page_without_total(10_001, false, true)]
+    fn audit_exact_totals_bound_visible_matches(
+        #[case] entries: i64,
+        #[case] exact: bool,
+        #[case] accepted: bool,
+    ) {
+        run(async {
+            let storage = MemoryStorage::new();
+            let at = DateTime::from_timestamp(100, 0).unwrap();
+            storage
+                .state
+                .write()
+                .await
+                .unwrap()
+                .events
+                .extend((1..=entries).map(|id| audit_fact(id, at)));
+            let options = QueryOptions::new(vec![], vec![], Some(1), None, exact).unwrap();
+            let page = storage
+                .list_audit_events(StorageAuditEventListQuery::new(
+                    vec![],
+                    true,
+                    StorageAuditEventFilters::new(),
+                    options,
+                ))
+                .await;
+            if accepted {
+                let page = page.unwrap();
+                assert_eq!(
+                    (page.rows().len(), page.total()),
+                    (1, exact.then_some(entries))
+                );
+            } else {
+                assert!(
+                    matches!(page, Err(error) if error.api_request_rejection() == Some(hubuum_storage_core::ApiRequestRejection::Candidates))
+                );
+            }
+        });
+    }
+
+    #[rstest]
+    #[case::revision_exact("before_revision", "2", Some(2))]
+    #[case::revision_absent("after_revision", "2", None)]
+    fn audit_revision_filters_apply_before_count_and_page(
+        #[case] field: &str,
+        #[case] value: &str,
+        #[case] expected: Option<i64>,
+    ) {
+        run(async {
+            let storage = MemoryStorage::new();
+            let at = DateTime::from_timestamp(100, 0).unwrap();
+            let mut state = storage.state.write().await.unwrap();
+            for id in 1..=3 {
+                let (event, _, _) = audit_fact(id, at).into_parts();
+                state.events.push(StorageAuditEvent::new(
+                    event,
+                    Some(ResourceRevision::new(id).unwrap()),
+                    None,
+                ));
+            }
+            drop(state);
+            let filter = ParsedQueryParam::new(field, None, value).unwrap();
+            let options = QueryOptions::new(vec![filter], vec![], Some(1), None, true).unwrap();
+            let page = storage
+                .list_audit_events(StorageAuditEventListQuery::new(
+                    vec![],
+                    true,
+                    StorageAuditEventFilters::new(),
+                    options,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(page.total(), Some(i64::from(expected.is_some())));
+            assert_eq!(
+                page.rows().first().map(|row| row.as_parts().0.id().get()),
+                expected
+            );
+        });
+    }
+
+    #[test]
+    fn selective_structured_audit_query_counts_its_predicate_within_budget() {
+        run(async {
+            use hubuum_query::{StructuredQueryExpression as Expr, StructuredQueryField as Key};
+            let storage = MemoryStorage::new();
+            let at = DateTime::from_timestamp(100, 0).unwrap();
+            let last = StorageAuditEventListQuery::MAX_TOTAL_CANDIDATES + 1;
+            storage
+                .state
+                .write()
+                .await
+                .unwrap()
+                .events
+                .extend((1..=last).map(|id| audit_fact(id, at)));
+            let field = |field, name, value: &str| Expr::Field {
+                field,
+                parameter: ParsedQueryParam::new(name, None, value).unwrap(),
+            };
+            let mut options = QueryOptions::new(vec![], vec![], Some(1), None, true).unwrap();
+            options.set_structured_filter(Some(Expr::And(vec![
+                field(Key::Id, "id", &last.to_string()),
+                Expr::Or(vec![
+                    field(Key::Action, "name", "queued"),
+                    field(Key::Summary, "name", "never"),
+                ]),
+                Expr::Not(Box::new(field(Key::Metadata, "json_data", "secret=hidden"))),
+            ])));
+            let page = storage
+                .list_audit_events(StorageAuditEventListQuery::new(
+                    vec![],
+                    true,
+                    StorageAuditEventFilters::new(),
+                    options,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(page.total(), Some(1));
+            assert_eq!(page.rows()[0].as_parts().0.id().get(), last);
+        });
+    }
+
+    #[test]
+    fn audit_time_bounds_include_an_event_at_both_endpoints() {
+        run(async {
+            let storage = MemoryStorage::new();
+            let at = DateTime::from_timestamp(10, 123_456_000).unwrap();
+            storage
+                .state
+                .write()
+                .await
+                .unwrap()
+                .events
+                .push(audit_fact(1, at));
+            let filters = StorageAuditEventFilters::new()
+                .occurred_after(Some(at))
+                .occurred_before(Some(at));
+            let page = storage
+                .list_audit_events(StorageAuditEventListQuery::new(
+                    Vec::new(),
+                    true,
+                    filters,
+                    QueryOptions::empty(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(page.rows().len(), 1);
+        });
+    }
+
     fn sink_request() -> StorageEventSinkCreate {
         StorageEventSinkCreate::builder("test-sink", "webhook", EventContext::system())
             .try_build()
@@ -1504,12 +2023,12 @@ mod tests {
         run(async {
             let storage = MemoryStorage::new();
             {
-                let mut state = storage.state.write().await;
+                let mut state = storage.state.write().await.unwrap();
                 state.event_sink_ids.observe(i32::MAX - 1);
                 state.event_sequences.observe(i64::MAX);
             }
             assert!(storage.create_event_sink(sink_request()).await.is_err());
-            let state = storage.state.read().await;
+            let state = storage.state.read().await.unwrap();
             assert!(state.event_sinks.is_empty());
             assert_eq!(state.event_sink_ids.next().unwrap(), i32::MAX);
         });
@@ -1549,6 +2068,7 @@ mod tests {
                     .state
                     .write()
                     .await
+                    .unwrap()
                     .event_sequences
                     .observe(i64::MAX);
             }

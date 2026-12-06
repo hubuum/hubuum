@@ -18,7 +18,9 @@ mod tests {
         NewHubuumObjectRelation, Permissions, TaskEventResponse, TaskKind, TaskResponse,
         TaskStatus, TokenResourceScope, UpdateExportTemplate,
     };
-    use crate::tests::api_operations::{get_request, post_request_with_headers};
+    use crate::tests::api_operations::{
+        get_request, get_request_with_headers, post_request_with_headers,
+    };
     use crate::tests::asserts::{assert_response_status, header_value};
     use crate::tests::{
         TestContext, TestMutex, cleanup_test_classes as cleanup, create_test_classes,
@@ -28,7 +30,7 @@ mod tests {
     };
     use crate::traits::{CanSave, CanUpdate};
     use hubuum_storage_core::TaskExecutionStorage;
-    use hubuum_storage_postgres::PostgresStorage;
+    use hubuum_storage_postgres::{PostgresStorage, capture_queries};
     const EXPORTS_ENDPOINT: &str = "/api/v1/exports";
 
     /// Serializes only the two tests that contend over the process-wide set of expired export
@@ -412,7 +414,7 @@ mod tests {
         expected_terminal_statuses: &[TaskStatus],
     ) -> TaskResponse {
         let mut last_task = None;
-        for _ in 0..200 {
+        for _ in 0..crate::tests::task_poll_attempts() {
             let resp = get_request(pool, token, &format!("/api/v1/tasks/{task_id}")).await;
             let resp = assert_response_status(resp, StatusCode::OK).await;
             let task: TaskResponse = test::read_body_json(resp).await;
@@ -621,14 +623,20 @@ mod tests {
         assert_eq!(completed.status, TaskStatus::Succeeded);
         assert!(completed.request_redacted_at.is_some());
 
-        let resp = get_request(
+        let resp = get_request_with_headers(
             &context.pool,
             &context.admin_token,
             &format!("/api/v1/exports/{}/output", task.id),
+            vec![
+                (header::RANGE, "bytes=1-2".into()),
+                (header::ACCEPT_ENCODING, "gzip".into()),
+            ],
         )
         .await;
         let resp = assert_response_status(resp, StatusCode::OK).await;
-        let export: ExportJsonResponse = test::read_body_json(resp).await;
+        assert!(header_value(&resp, "Content-Range").is_none());
+        let bytes = super::super::read_verified_output(resp).await;
+        let export: ExportJsonResponse = serde_json::from_slice(&bytes).unwrap();
 
         assert_eq!(export.meta.count, created_objects.len());
         assert_eq!(export.meta.scope.kind, ExportScopeKind::ObjectsInClass);
@@ -737,6 +745,65 @@ mod tests {
         );
 
         collection.cleanup().await.unwrap();
+    }
+
+    #[rstest]
+    #[actix_web::test]
+    async fn template_export_worker_renders_a_same_collection_fragment(
+        #[future(awt)] test_context: TestContext,
+    ) {
+        let context = test_context;
+        let classes = create_test_classes(&context, "export_worker_fragment").await;
+        let class = &classes[0];
+        NewExportTemplate {
+            collection_id: class.collection_id,
+            name: "footer.txt".into(),
+            description: String::new(),
+            content_type: ExportContentType::TextPlain,
+            template: "from the collection fragment".into(),
+            kind: ExportTemplateKind::Fragment,
+            scope_kind: None,
+            class_id: None,
+            default_query: None,
+            include: None,
+            relation_context: None,
+            default_missing_data_policy: None,
+            default_limits: None,
+        }
+        .save_without_events(&context.pool)
+        .await
+        .unwrap();
+        let template = create_template(
+            &context.pool,
+            class.collection_id,
+            class.id,
+            ExportScopeKind::ObjectsInClass,
+            "with-footer",
+            ExportContentType::TextPlain,
+            r#"{% include "footer.txt" %}"#,
+        )
+        .await;
+        let accepted = post_request_with_headers(
+            &context.pool,
+            &context.admin_token,
+            &format!("/api/v1/export-templates/{template}/exports"),
+            &serde_json::json!({}),
+            vec![],
+        )
+        .await;
+        let task: TaskResponse =
+            test::read_body_json(assert_response_status(accepted, StatusCode::ACCEPTED).await)
+                .await;
+        wait_for_task(&context, task.id, &[TaskStatus::Succeeded]).await;
+        let output = get_request(
+            &context.pool,
+            &context.admin_token,
+            &format!("/api/v1/exports/{}/output", task.id),
+        )
+        .await;
+        let bytes = test::read_body(assert_response_status(output, StatusCode::OK).await).await;
+        assert_eq!(&bytes[..], b"from the collection fragment");
+        cleanup(&classes).await;
     }
 
     #[rstest]
@@ -884,6 +951,58 @@ mod tests {
         assert_response_status(resp, StatusCode::BAD_REQUEST).await;
 
         cleanup(&classes).await;
+    }
+
+    #[rstest]
+    #[actix_web::test]
+    async fn template_submission_reads_only_the_run_projection(
+        #[future(awt)] test_context: TestContext,
+    ) {
+        let context = test_context;
+        let classes = create_test_classes(&context, "export_run_projection").await;
+        let class = &classes[0];
+        let template_id = create_template(
+            &context.pool,
+            class.collection_id,
+            class.id,
+            ExportScopeKind::ObjectsInClass,
+            "projection",
+            ExportContentType::TextPlain,
+            "rendered by the worker",
+        )
+        .await;
+        let (resp, queries) = capture_queries(post_request_with_headers(
+            &context.pool,
+            &context.admin_token,
+            &format!("/api/v1/export-templates/{template_id}/exports"),
+            &serde_json::json!({}),
+            vec![],
+        ))
+        .await;
+        let resp = assert_response_status(resp, StatusCode::ACCEPTED).await;
+        let task: TaskResponse = test::read_body_json(resp).await;
+        let _ = wait_for_task(&context, task.id, &[TaskStatus::Succeeded]).await;
+        cleanup(&classes).await;
+
+        // Task evidence can fetch the template's identity separately. Inspect every
+        // template query issued by the request, including that evidence read.
+        assert_eq!(
+            queries.queries_matching("hubuum_export_template_run_source_bytes"),
+            1
+        );
+        for query in queries.query_counts().keys() {
+            if query.contains("hubuum_export_template_run_source_bytes") {
+                assert!(query.contains("t.default_query"), "{query}");
+                for excluded in ["t.template", "t.description", "t.content_type", "t.*"] {
+                    assert!(!query.contains(excluded), "{query}");
+                }
+            } else if let Some((columns, _)) = query.split_once(r#" FROM "export_templates""#) {
+                assert!(!columns.contains('*'), "{columns}");
+                for column in ["template", "description", "content_type", "default_query"] {
+                    assert!(!columns.contains(&format!(r#""{column}""#)), "{columns}");
+                }
+            }
+        }
     }
 
     #[rstest]
@@ -1260,7 +1379,8 @@ mod tests {
             header_value(&output, "X-Hubuum-Export-Warnings"),
             Some("1".to_string())
         );
-        let body = String::from_utf8(test::read_body(output).await.to_vec()).unwrap();
+        let body =
+            String::from_utf8(super::super::read_verified_output(output).await.to_vec()).unwrap();
         assert_eq!(body, "export-app-01=\nexport-db-01=\n");
 
         let projection = get_request(
@@ -1544,15 +1664,19 @@ mod tests {
         )
         .await;
 
-        let resp = post_request_with_headers(
+        let (resp, queries) = capture_queries(post_request_with_headers(
             &context.pool,
             &context.normal_token,
             &format!("/api/v1/export-templates/{template_id}/exports"),
             &serde_json::json!({}),
             vec![],
-        )
+        ))
         .await;
         assert_response_status(resp, StatusCode::FORBIDDEN).await;
+        assert_eq!(
+            queries.queries_matching("hubuum_export_template_run_source_bytes"),
+            0
+        );
 
         cleanup(&classes).await;
     }
@@ -1722,7 +1846,8 @@ mod tests {
         .await;
 
         let body = serde_json::json!({
-            "object_id": host.id
+            "object_id": host.id,
+            "query": "sort=depth"
         });
 
         let resp = post_request_with_headers(

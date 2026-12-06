@@ -1,10 +1,16 @@
+use crate::extractors::UnscopedRuntimeAdmin;
 use crate::models::SystemEventSubscription;
 use crate::models::event_subscription::validate_webhook_templates;
 use hubuum_domain::{ClassId, CollectionId, ObjectId, PrincipalId};
 use hubuum_events_core::EventSubscriptionScope;
 use hubuum_storage_core::{EventSinkGrantAction, StorageAuditSubject, StorageEventSinkGrantChange};
+use hubuum_storage_core::{
+    HistoryLifecycleStorage, LifecycleAuditFilter, LifecycleAuditMembership,
+    StorageHistoryCollectionScope,
+};
 use std::collections::HashMap;
 use std::str::FromStr;
+use uuid::Uuid;
 
 use crate::errors::ApiError;
 use crate::events::{Action, ActorKind, EntityType, EventContext, EventResponse};
@@ -72,6 +78,51 @@ fn audit_event_from_storage(event: StorageAuditEvent) -> Result<EventResponse, A
     })
 }
 
+pub(crate) async fn protected_lifecycle_membership(
+    backend: &impl StorageContext,
+    _administrator: &UnscopedRuntimeAdmin,
+    event: Uuid,
+) -> Result<Option<LifecycleAuditMembership>, ApiError> {
+    let storage = storage_handle(backend);
+    if let Some(evidence) = storage.read_protected_erasure_membership(event).await? {
+        return Ok(Some(evidence.into()));
+    }
+    // Online expiry and warm movement use deterministic UUIDv8 event identities.
+    if event.get_version_num() != 8 {
+        return Ok(None);
+    }
+    if let Some(evidence) = storage
+        .read_archive_movement_membership(event, StorageHistoryCollectionScope::All)
+        .await?
+    {
+        return Ok(Some(evidence));
+    }
+    let snapshot = storage.capture_history_lifecycle().await?;
+    Ok(snapshot
+        .control()
+        .authority()
+        .expiry()
+        .audit_membership(event))
+}
+
+/// A scoped reader may resolve the single collection bound to a warm movement.
+pub(crate) async fn scoped_movement_membership(
+    backend: &impl StorageContext,
+    visible: Vec<i32>,
+    event: Uuid,
+) -> Result<Option<LifecycleAuditMembership>, ApiError> {
+    if visible.is_empty() || event.get_version_num() != 8 {
+        return Ok(None);
+    }
+    let ids = visible
+        .into_iter()
+        .map(CollectionId::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(storage_handle(backend)
+        .read_archive_movement_membership(event, StorageHistoryCollectionScope::Visible(ids))
+        .await?)
+}
+
 pub(crate) async fn list_audit_events(
     backend: &impl StorageContext,
     accessible_collection_ids: Vec<i32>,
@@ -104,6 +155,15 @@ pub(crate) fn parse_audit_event_filters(
     passthrough: &mut HashMap<String, Vec<String>>,
     entity_filter: Option<(EntityType, i32)>,
 ) -> Result<StorageAuditEventFilters, ApiError> {
+    let lifecycle_name = take_single(passthrough, "lifecycle_name")?;
+    let operation = take_single(passthrough, "operation_id")?
+        .map(|value| {
+            Uuid::parse_str(&value)
+                .map_err(|_| ApiError::BadRequest("operation_id must be a UUID".into()))
+        })
+        .transpose()?;
+    let lifecycle = LifecycleAuditFilter::new(lifecycle_name.as_deref(), operation)
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let entity_type = parse_optional_catalog_filter(passthrough, "entity_type", EntityType::parse)?;
     let entity_id = parse_optional_i32_filter(passthrough, "entity_id")?;
     let include_relations = take_single(passthrough, "include_relations")?
@@ -157,6 +217,7 @@ pub(crate) fn parse_audit_event_filters(
             }))
     };
     Ok(filters
+        .lifecycle(lifecycle)
         .action(action)
         .actor_kind(actor_kind)
         .actor_user_id(actor_user_id.map(PrincipalId::new).transpose()?)

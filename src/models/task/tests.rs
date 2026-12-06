@@ -46,7 +46,7 @@ fn terminal_task_statuses_are_stable() {
     );
     assert_eq!(
         TaskStatus::ALL.map(TaskStatus::is_terminal),
-        [false, false, false, true, true, true, true]
+        [false, false, false, false, true, true, true, true]
     );
 }
 
@@ -58,7 +58,7 @@ fn active_task_statuses_are_stable() {
     );
     assert_eq!(
         TaskStatus::NON_TERMINAL.map(TaskStatus::as_str),
-        ["queued", "validating", "running"]
+        ["queued", "validating", "running", "waiting"]
     );
 }
 
@@ -137,9 +137,11 @@ fn task_id_deserialize_routes_through_new() {
 fn task_record_debug_redacts_request_and_scope_material() {
     let timestamp = test_timestamp();
     let task = TaskRecord {
+        identity: None,
         discovery_metadata: None,
         discovery_state: Default::default(),
         discovery_authorized: true,
+        checkpoint: None,
         control: hubuum_storage_core::StorageTaskControl::new(
             hubuum_storage_core::StorageTaskKind::Import,
         ),
@@ -189,9 +191,11 @@ fn task_record_debug_redacts_request_and_scope_material() {
 fn export_task_details_include_persisted_phase_timings() {
     let timestamp = test_timestamp();
     let task = TaskRecord {
+        identity: None,
         discovery_metadata: None,
         discovery_state: Default::default(),
         discovery_authorized: true,
+        checkpoint: None,
         control: hubuum_storage_core::StorageTaskControl::new(
             hubuum_storage_core::StorageTaskKind::Import,
         ),

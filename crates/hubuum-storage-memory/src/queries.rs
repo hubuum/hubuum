@@ -1,5 +1,6 @@
 use super::*;
 use crate::object_filters::ObjectFilters;
+use hubuum_storage_core::{ApiRequestRejection, StorageObjectAggregateSourceBudget};
 
 #[async_trait]
 impl CatalogStorage for MemoryStorage {
@@ -9,7 +10,7 @@ impl CatalogStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageCollection>, StorageError> {
         let (options, visibility) = query.into_parts();
         let filters = ResourceFilters::new(&options)?;
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let rows = state
             .collections
             .values()
@@ -34,7 +35,7 @@ impl CatalogStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageClassWithCollection>, StorageError> {
         let (options, visibility) = query.into_parts();
         let filters = ResourceFilters::new(&options)?;
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let rows = state
             .classes
             .values()
@@ -55,7 +56,7 @@ impl CatalogStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageObject>, StorageError> {
         let (options, visibility) = query.into_parts();
         let filters = ObjectFilters::new(options.filters())?;
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let rows = state
             .objects
             .values()
@@ -78,7 +79,7 @@ impl ComputedFieldStorage for MemoryStorage {
         &self,
         class_id: ClassId,
     ) -> Result<StorageClassComputationState, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         if let Some(computation_state) = state.computation_states.get(&class_id.id()) {
             return Ok(computation_state.clone());
         }
@@ -95,7 +96,7 @@ impl ComputedFieldStorage for MemoryStorage {
         Ok(self
             .state
             .read()
-            .await
+            .await?
             .computed_fields
             .values()
             .filter(|definition| {
@@ -114,7 +115,7 @@ impl ComputedFieldStorage for MemoryStorage {
         let rows = self
             .state
             .read()
-            .await
+            .await?
             .computed_fields
             .values()
             .filter(|definition| {
@@ -132,7 +133,7 @@ impl ComputedFieldStorage for MemoryStorage {
     ) -> Result<StorageComputedFieldDefinition, StorageError> {
         self.state
             .read()
-            .await
+            .await?
             .computed_fields
             .get(&definition_id.id())
             .cloned()
@@ -149,7 +150,7 @@ impl ComputedFieldStorage for MemoryStorage {
         request: StorageSharedComputedFieldCreate,
     ) -> Result<StorageMutationOutcome<StorageComputedFieldMutation>, StorageError> {
         let (class_id, collection_id, actor_id, input, context) = request.into_parts();
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let class = state.classes.get(&class_id.id()).cloned().ok_or_else(|| {
             StorageError::not_found(format!("Class {} was not found", class_id.id()))
         })?;
@@ -204,7 +205,7 @@ impl ComputedFieldStorage for MemoryStorage {
             .get(&class_id.id())
             .map_or(0, |value| value.evaluation_revision().get());
         let computation_state = advance_computation_state(class_id, previous_revision, now)?;
-        state.computed_fields.insert(id, definition.clone());
+        state.store_computed_field(id, definition.clone());
         state
             .computation_states
             .insert(class_id.id(), computation_state.clone());
@@ -229,7 +230,7 @@ impl ComputedFieldStorage for MemoryStorage {
     ) -> Result<StorageMutationOutcome<StorageComputedFieldMutation>, StorageError> {
         let (class_id, collection_id, definition_id, actor_id, patch, context) =
             request.into_parts();
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let class = state.classes.get(&class_id.id()).ok_or_else(|| {
             StorageError::not_found(format!("Class {} was not found", class_id.id()))
         })?;
@@ -262,9 +263,7 @@ impl ComputedFieldStorage for MemoryStorage {
             previous.created_at(),
         )?;
         state.ensure_audited_history_capacity(1)?;
-        state
-            .computed_fields
-            .insert(definition_id.id(), definition.clone());
+        state.store_computed_field(definition_id.id(), definition.clone());
         state
             .computation_states
             .insert(class_id.id(), computation_state.clone());
@@ -288,7 +287,7 @@ impl ComputedFieldStorage for MemoryStorage {
         request: StorageSharedComputedFieldDelete,
     ) -> Result<StorageMutationOutcome<StorageClassComputationState>, StorageError> {
         let (class_id, collection_id, definition_id, _, context) = request.into_parts();
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let class = state.classes.get(&class_id.id()).cloned().ok_or_else(|| {
             StorageError::not_found(format!("Class {} was not found", class_id.id()))
         })?;
@@ -344,7 +343,7 @@ impl ComputedFieldStorage for MemoryStorage {
         request: StoragePersonalComputedFieldCreate,
     ) -> Result<StorageMutationOutcome<StorageComputedFieldDefinition>, StorageError> {
         let (class_id, owner_id, input, context) = request.into_parts();
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         if !state.classes.contains_key(&class_id.id()) {
             return Err(StorageError::not_found(format!(
                 "Class {} was not found",
@@ -391,7 +390,7 @@ impl ComputedFieldStorage for MemoryStorage {
             &context,
             format!("Computed field '{}' created", definition.key()),
         )?;
-        state.computed_fields.insert(id, definition.clone());
+        state.store_computed_field(id, definition.clone());
 
         Ok(StorageMutationOutcome::committed(definition, receipt))
     }
@@ -401,7 +400,7 @@ impl ComputedFieldStorage for MemoryStorage {
         request: StoragePersonalComputedFieldUpdate,
     ) -> Result<StorageMutationOutcome<StorageComputedFieldDefinition>, StorageError> {
         let (owner_id, definition_id, patch, context) = request.into_parts();
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let current = state
             .computed_fields
             .get(&definition_id.id())
@@ -421,9 +420,7 @@ impl ComputedFieldStorage for MemoryStorage {
             &context,
             format!("Computed field '{}' updated", definition.key()),
         )?;
-        state
-            .computed_fields
-            .insert(definition_id.id(), definition.clone());
+        state.store_computed_field(definition_id.id(), definition.clone());
 
         Ok(StorageMutationOutcome::committed(definition, receipt))
     }
@@ -433,7 +430,7 @@ impl ComputedFieldStorage for MemoryStorage {
         request: StoragePersonalComputedFieldDelete,
     ) -> Result<StorageMutationOutcome<()>, StorageError> {
         let (owner_id, definition_id, context) = request.into_parts();
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let Some(definition) = state.computed_fields.get(&definition_id.id()).cloned() else {
             return Ok(StorageMutationOutcome::unchanged(()));
         };
@@ -461,7 +458,7 @@ impl ComputedFieldStorage for MemoryStorage {
     ) -> Result<StorageClassComputationState, StorageError> {
         let (class_id, collection_id, actor_id) = request.into_parts();
         let actor_id = actor_id.unwrap_or_else(|| PrincipalId::new(1).expect("admin id is valid"));
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let class = state.classes.get(&class_id.id()).cloned().ok_or_else(|| {
             StorageError::not_found(format!("Class {} was not found", class_id.id()))
         })?;
@@ -475,11 +472,13 @@ impl ComputedFieldStorage for MemoryStorage {
             .get(&class_id.id())
             .cloned()
             .unwrap_or(ready_computation_state(class_id, 0, class.created_at())?);
-        state.ensure_task_capacity(actor_id, StorageTaskKind::Reindex, 100)?;
         let now = Utc::now();
         let task_id = TaskId::new(state.task_ids.allocate()?)
             .map_err(|error| StorageError::internal(error.to_string()))?;
         let record = MemoryTaskRecord {
+            checkpoint: None,
+            wait_token: None,
+            archive_wait: None,
             id: task_id,
             kind: StorageTaskKind::Reindex,
             status: StorageTaskStatus::Queued,
@@ -510,9 +509,15 @@ impl ComputedFieldStorage for MemoryStorage {
             initiator_principal_id: Some(actor_id),
             trace_link: None,
             claim_token: None,
+            execution_fence: None,
+            receipt_admission: None,
+            retention_policy: None,
+            details_expires_at: None,
+            recovery_unavailable: false,
+            invocation: None,
         };
-        let task = record.projection()?;
-        state.tasks.insert(task_id.id(), record);
+        state.store_task(task_id.id(), record)?;
+        let task = state.projected_task(task_id)?;
         state.append_task_event_record(
             task_id,
             StorageTaskEventInput::new("queued", "Computation rebuild queued"),
@@ -540,7 +545,8 @@ impl ComputedFieldStorage for MemoryStorage {
         &self,
         lease: StorageTaskLease,
     ) -> Result<StorageTask, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
+        state.ensure_task_lease_current(&lease)?;
         let class_id = state
             .computed_rebuild_tasks
             .get(&lease.task_id().id())
@@ -562,7 +568,7 @@ impl ComputedFieldStorage for MemoryStorage {
         task.claim_token = None;
         task.request_payload = None;
         task.request_redacted_at = Some(now);
-        let completed = task.projection()?;
+        let completed = state.projected_task(lease.task_id())?;
         let previous = state
             .computation_states
             .get(&class_id.id())
@@ -605,7 +611,7 @@ impl ComputedObjectStorage for MemoryStorage {
             })
             .map(|(computed, filter)| Ok((computed, StringFilter::new(filter)?)))
             .collect::<Result<Vec<_>, StorageError>>()?;
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut rows = state
             .objects
             .values()
@@ -675,7 +681,7 @@ impl ComputedObjectStorage for MemoryStorage {
         query: StorageComputedObjectEnrichmentQuery,
     ) -> Result<Vec<StorageComputedObject>, StorageError> {
         let (objects, personal_owner_id) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         objects
             .into_iter()
             .map(|object| computed_object(&state, object, personal_owner_id))
@@ -691,41 +697,90 @@ impl ObjectAggregateStorage for MemoryStorage {
         authorization: StorageObjectAggregateAuthorization<'_>,
     ) -> Result<StorageObjectAggregatePage, StorageError> {
         let filters = ObjectFilters::new(query.options().filters())?;
-        let (collection_name, mut objects) = {
-            let state = self.state.read().await;
-            let collection = state
-                .collections
-                .get(&query.target().collection_id().id())
-                .ok_or_else(|| StorageError::not_found("Aggregate collection was not found"))?;
-            let objects = state
-                .objects
-                .values()
-                .filter(|object| object.class_id() == query.target().class_id())
-                .filter(|object| filters.matches(object))
-                .cloned()
-                .collect::<Vec<_>>();
-            (collection.name().to_string(), objects)
+        let visibility = query.visibility();
+        let target = query.target();
+        let empty = || {
+            StorageObjectAggregatePage::try_new(
+                Vec::new(),
+                query.options().include_total().then_some(0),
+                None,
+            )
+            .map_err(invalid_contract_value)
         };
+        if !visibility.allows_permissions(query.required_permissions()) {
+            return empty();
+        }
         if let StorageObjectAggregateAuthorization::Delegated(authorizer) = authorization {
+            let collection_name = self
+                .state
+                .read()
+                .await?
+                .collections
+                .get(&target.collection_id().id())
+                .ok_or_else(|| StorageError::not_found("Aggregate collection was not found"))?
+                .name()
+                .to_owned();
             let target_allowed = authorizer
                 .authorize_target(
                     StorageObjectAggregateAuthorizationTarget::new(
-                        query.target().class_id(),
-                        query.target().class_name().to_string(),
-                        query.target().collection_id(),
+                        target.class_id(),
+                        target.class_name().to_owned(),
+                        target.collection_id(),
                         collection_name,
                     ),
                     query.required_permissions().to_vec(),
                 )
                 .await?;
             if !target_allowed {
-                return StorageObjectAggregatePage::try_new(
-                    Vec::new(),
-                    query.options().include_total().then_some(0),
-                    None,
-                )
-                .map_err(invalid_contract_value);
+                return empty();
             }
+        }
+
+        let mut objects = {
+            let state = self.state.read().await?;
+            if !state.collections.contains_key(&target.collection_id().id()) {
+                return Err(StorageError::not_found(
+                    "Aggregate collection was not found",
+                ));
+            }
+            if matches!(authorization, StorageObjectAggregateAuthorization::Storage)
+                && !visibility.is_admin()
+                && !principal_has_collection_permissions(
+                    &state,
+                    visibility.principal_id(),
+                    target.collection_id(),
+                    query.required_permissions(),
+                )
+            {
+                return empty();
+            }
+            let sources = state.objects.values().filter(|object| {
+                object.class_id() == target.class_id()
+                    && object.collection_id() == target.collection_id()
+                    && visibility.resources().is_none_or(|scope| {
+                        scope.collection_ids().contains(&object.collection_id())
+                            || scope.class_ids().contains(&object.class_id())
+                            || scope.object_ids().binary_search(&object.id()).is_ok()
+                    })
+            });
+            if sources
+                .clone()
+                .nth(StorageObjectAggregateQuery::MAX_SOURCE_CANDIDATES)
+                .is_some()
+            {
+                return Err(StorageError::api_request(ApiRequestRejection::Candidates));
+            }
+            let mut budget = StorageObjectAggregateSourceBudget::default();
+            let mut objects = Vec::new();
+            for object in sources {
+                budget.charge_object(object)?;
+                if filters.matches(object) {
+                    objects.push(object.clone());
+                }
+            }
+            objects
+        };
+        if let StorageObjectAggregateAuthorization::Delegated(authorizer) = authorization {
             let decisions = authorizer
                 .authorize_objects(
                     objects
@@ -760,7 +815,7 @@ impl ObjectAggregateStorage for MemoryStorage {
             measures: Vec<Vec<f64>>,
         }
 
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let dimension_value = |object: &StorageObject,
                                dimension: &StorageObjectAggregateDimension|
          -> serde_json::Value {
@@ -1012,7 +1067,7 @@ impl RelationQueryStorage for MemoryStorage {
         let rows = self
             .state
             .read()
-            .await
+            .await?
             .class_relations
             .values()
             .filter(|relation| filters.matches(relation.metadata().id().id(), "", ""))
@@ -1029,7 +1084,7 @@ impl RelationQueryStorage for MemoryStorage {
         let rows = self
             .state
             .read()
-            .await
+            .await?
             .object_relations
             .values()
             .cloned()
@@ -1046,7 +1101,7 @@ impl RelationQueryStorage for MemoryStorage {
         let rows = self
             .state
             .read()
-            .await
+            .await?
             .class_relations
             .values()
             .filter(|relation| {
@@ -1066,7 +1121,7 @@ impl RelationQueryStorage for MemoryStorage {
         let rows = self
             .state
             .read()
-            .await
+            .await?
             .object_relations
             .values()
             .filter(|relation| {
@@ -1087,7 +1142,7 @@ impl RelationQueryStorage for MemoryStorage {
         Ok(self
             .state
             .read()
-            .await
+            .await?
             .class_relations
             .values()
             .filter(|relation| {
@@ -1108,7 +1163,7 @@ impl RelationQueryStorage for MemoryStorage {
         Ok(self
             .state
             .read()
-            .await
+            .await?
             .class_relations
             .values()
             .filter(|relation| {
@@ -1129,7 +1184,7 @@ impl RelationQueryStorage for MemoryStorage {
         Ok(self
             .state
             .read()
-            .await
+            .await?
             .object_relations
             .values()
             .filter(|relation| {
@@ -1153,7 +1208,7 @@ impl RelationQueryStorage for MemoryStorage {
         Ok(self
             .state
             .read()
-            .await
+            .await?
             .object_relations
             .values()
             .filter(|relation| {
@@ -1173,7 +1228,7 @@ impl RelationQueryStorage for MemoryStorage {
         let from_filters = ResourceFilters::new(&regex_options.from)?;
         let to_filters = ResourceFilters::new(&regex_options.to)?;
         let root_id = ClassId::from(root_id);
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let root = state
             .classes
             .get(&root_id.id())
@@ -1232,7 +1287,7 @@ impl RelationQueryStorage for MemoryStorage {
         let from_filters = ObjectFilters::new(regex_options.from.filters())?;
         let to_filters = ObjectFilters::new(regex_options.to.filters())?;
         let root_id = ObjectId::from(root_id);
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let root = state
             .objects
             .get(&root_id.id())
@@ -1285,7 +1340,7 @@ impl RelationQueryStorage for MemoryStorage {
         if limit <= 0 {
             return Ok(Vec::new());
         }
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut rows = Vec::new();
         for root_id in root_ids {
             let Some(root) = state.objects.get(&root_id.id()) else {
@@ -1345,7 +1400,7 @@ impl RelationQueryStorage for MemoryStorage {
         if per_root_cap <= 0 {
             return Ok(Vec::new());
         }
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut rows = Vec::new();
         for root_id in root_ids {
             let mut root_count = 0_i32;
@@ -1390,7 +1445,7 @@ impl UnifiedSearchStorage for MemoryStorage {
         query: StorageUnifiedSearchQuery,
     ) -> Result<StorageCandidatePage<StorageUnifiedSearchCandidate<StorageCollection>>, StorageError>
     {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut ranked = state
             .collections
             .values()
@@ -1440,7 +1495,7 @@ impl UnifiedSearchStorage for MemoryStorage {
         StorageCandidatePage<StorageUnifiedSearchCandidate<StorageClassWithCollection>>,
         StorageError,
     > {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut ranked = state
             .classes
             .values()
@@ -1495,7 +1550,7 @@ impl UnifiedSearchStorage for MemoryStorage {
         query: StorageUnifiedSearchQuery,
     ) -> Result<StorageCandidatePage<StorageUnifiedSearchCandidate<StorageObject>>, StorageError>
     {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut ranked = state
             .objects
             .values()

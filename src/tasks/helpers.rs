@@ -1,6 +1,6 @@
 use actix_web::http::header::HeaderMap;
+use hubuum_domain::canonical_json_sha256;
 use hubuum_task_core::{IdempotencyKey, IdempotencyKeyError};
-use sha2::{Digest, Sha256};
 use tracing::debug;
 
 use crate::errors::ApiError;
@@ -16,19 +16,17 @@ use super::types::{
 };
 
 pub fn request_hash(payload: &serde_json::Value) -> Result<String, ApiError> {
-    let bytes = serde_json::to_vec(&canonicalize_json(payload))?;
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(canonical_json_sha256(payload)?)
 }
 
 pub fn idempotency_key_from_headers(
     headers: &HeaderMap,
 ) -> Result<Option<IdempotencyKey>, ApiError> {
+    if headers.get_all("Idempotency-Key").count() > 1 {
+        return Err(ApiError::BadRequest(
+            "Idempotency-Key must occur exactly once".into(),
+        ));
+    }
     headers
         .get("Idempotency-Key")
         .map(|value| {
@@ -46,31 +44,18 @@ fn idempotency_key_error(error: IdempotencyKeyError) -> ApiError {
     ApiError::BadRequest(format!("Invalid Idempotency-Key: {error}"))
 }
 
-fn canonicalize_json(value: &serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(canonicalize_json).collect())
-        }
-        serde_json::Value::Object(map) => {
-            let mut keys = map.keys().cloned().collect::<Vec<_>>();
-            keys.sort();
-
-            let mut canonical = serde_json::Map::with_capacity(map.len());
-            for key in keys {
-                canonical.insert(key.clone(), canonicalize_json(&map[&key]));
-            }
-
-            serde_json::Value::Object(canonical)
-        }
-        _ => value.clone(),
-    }
-}
-
 pub(super) fn sanitize_error_for_storage(err: &ApiError) -> String {
     debug!(message = "Detailed error for import execution", error = %err);
 
     match err {
-        ApiError::ReauthenticationRequired => err.public_message().to_string(),
+        ApiError::HistoryPolicyReview(_) => err.public_message().to_owned(),
+        ApiError::ReauthenticationRequired
+        | ApiError::ApiRequestAdmission(_)
+        | ApiError::TaskCapacity(_)
+        | ApiError::TaskDetailsExpired(_)
+        | ApiError::IdempotencyKeyReserved
+        | ApiError::IdempotencyConflict
+        | ApiError::LegacyTaskRequestUnverifiable => err.public_message().to_string(),
         ApiError::TaskStopped(reason) => reason.to_string(),
         ApiError::Conflict(msg) => format!("Conflict: {}", msg),
         ApiError::PreconditionFailed(msg, _) | ApiError::RevisionConflict(msg, _) => {
@@ -248,6 +233,18 @@ mod tests {
     use hubuum_task_core::MAX_IDEMPOTENCY_KEY_BYTES;
 
     use super::idempotency_key_from_headers;
+
+    #[test]
+    fn repeated_idempotency_keys_cannot_select_different_receipts() {
+        let mut headers = HeaderMap::new();
+        for key in ["first", "second"] {
+            headers.append(
+                HeaderName::from_static("idempotency-key"),
+                HeaderValue::from_static(key),
+            );
+        }
+        assert!(idempotency_key_from_headers(&headers).is_err());
+    }
 
     #[test]
     fn idempotency_key_from_headers_rejects_non_ascii_values() {

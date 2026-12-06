@@ -2,14 +2,13 @@ use hubuum_storage_core::TaskOutputMetadata;
 use std::fmt;
 
 use async_trait::async_trait;
-use chrono::NaiveDateTime;
+use chrono::{DateTime, NaiveDateTime, Utc};
+use hubuum_storage_core::{StorageIdentityEvidence, StorageTaskCheckpoint};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use utoipa::{PartialSchema, ToSchema};
 
 use crate::errors::ApiError;
-use crate::events::{
-    Event, MutationProvenance, PrincipalNames, Provenance, StoredProvenance, TraceLink,
-};
+use crate::events::{Event, MutationProvenance, Provenance, StoredProvenance, TraceLink};
 use crate::models::search::{FilterField, SortParam};
 use crate::models::{
     BackupOutputLookup, REDACTED_DEBUG_VALUE, ResourceRevision, redacted_debug_option,
@@ -19,11 +18,49 @@ use crate::traits::SelfAccessors;
 use crate::traits::accessors::{IdAccessor, InstanceAdapter};
 use crate::traits::{CursorPaginated, CursorValue};
 
+use hubuum_domain::TaskIdentity;
 pub use hubuum_domain::TaskKind;
 
 pub(crate) fn task_kind_from_db(value: &str) -> Result<TaskKind, ApiError> {
     TaskKind::from_persisted(value)
         .ok_or_else(|| ApiError::InternalServerError(format!("Unknown task kind '{value}'")))
+}
+
+/// Minimal recognized submission response after its task details have expired.
+/// Construction is restricted to the authorized receipt application path.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, ToSchema)]
+pub struct TaskDetailsExpiredResponse {
+    error: &'static str,
+    message: &'static str,
+    reason: &'static str,
+    #[schema(value_type = String, format = Uuid)]
+    task_identity: hubuum_domain::TaskIdentity,
+    kind: TaskKind,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl TaskDetailsExpiredResponse {
+    pub(crate) fn authorized(
+        proof: &crate::services::tasks::AuthorizedExpiredTaskSubmission,
+    ) -> Self {
+        let receipt = proof.receipt();
+        Self {
+            error: "Gone",
+            message: "Task details have expired; the original submission is still recognized; no new work was created",
+            reason: "task_details_expired",
+            task_identity: receipt.task(),
+            kind: receipt.kind(),
+            expires_at: receipt.expires_at(),
+        }
+    }
+
+    pub(crate) const fn task_identity(&self) -> hubuum_domain::TaskIdentity {
+        self.task_identity
+    }
+
+    pub(crate) const fn public_message(&self) -> &'static str {
+        self.message
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, ToSchema)]
@@ -32,6 +69,7 @@ pub enum TaskStatus {
     Queued,
     Validating,
     Running,
+    Waiting,
     Succeeded,
     Failed,
     PartiallySucceeded,
@@ -39,10 +77,11 @@ pub enum TaskStatus {
 }
 
 impl TaskStatus {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Queued,
         Self::Validating,
         Self::Running,
+        Self::Waiting,
         Self::Succeeded,
         Self::Failed,
         Self::PartiallySucceeded,
@@ -50,7 +89,8 @@ impl TaskStatus {
     ];
 
     pub const ACTIVE: [Self; 2] = [Self::Validating, Self::Running];
-    pub const NON_TERMINAL: [Self; 3] = [Self::Queued, Self::Validating, Self::Running];
+    pub const NON_TERMINAL: [Self; 4] =
+        [Self::Queued, Self::Validating, Self::Running, Self::Waiting];
 
     pub const TERMINAL: [Self; 4] = [
         Self::Succeeded,
@@ -61,7 +101,7 @@ impl TaskStatus {
 
     pub const fn is_terminal(self) -> bool {
         match self {
-            Self::Queued | Self::Validating | Self::Running => false,
+            Self::Queued | Self::Validating | Self::Running | Self::Waiting => false,
             Self::Succeeded | Self::Failed | Self::PartiallySucceeded | Self::Cancelled => true,
         }
     }
@@ -71,6 +111,7 @@ impl TaskStatus {
             TaskStatus::Queued => "queued",
             TaskStatus::Validating => "validating",
             TaskStatus::Running => "running",
+            TaskStatus::Waiting => "waiting",
             TaskStatus::Succeeded => "succeeded",
             TaskStatus::Failed => "failed",
             TaskStatus::PartiallySucceeded => "partially_succeeded",
@@ -83,6 +124,7 @@ impl TaskStatus {
             "queued" => Ok(TaskStatus::Queued),
             "validating" => Ok(TaskStatus::Validating),
             "running" => Ok(TaskStatus::Running),
+            "waiting" => Ok(TaskStatus::Waiting),
             "succeeded" => Ok(TaskStatus::Succeeded),
             "failed" => Ok(TaskStatus::Failed),
             "partially_succeeded" => Ok(TaskStatus::PartiallySucceeded),
@@ -174,10 +216,12 @@ pub use hubuum_domain::TaskId as TaskID;
 
 #[derive(Clone)]
 pub struct TaskRecord {
+    pub(crate) identity: Option<TaskIdentity>,
     pub(crate) discovery_metadata: Option<hubuum_storage_core::StorageTaskMetadata>,
     pub(crate) discovery_state: hubuum_storage_core::StorageTaskDiscoveryState,
     pub(crate) discovery_authorized: bool,
     pub(crate) control: hubuum_storage_core::StorageTaskControl,
+    pub(crate) checkpoint: Option<StorageTaskCheckpoint>,
     pub id: i32,
     pub kind: String,
     pub status: String,
@@ -263,6 +307,7 @@ impl TaskRecord {
 
 #[derive(Clone)]
 pub struct TaskEventRecord {
+    pub(crate) logical_identity: Option<StorageIdentityEvidence>,
     pub id: i64,
     pub task_id: i32,
     pub event_type: String,
@@ -302,6 +347,75 @@ pub struct TaskProgress {
     pub processed_items: i32,
     pub success_items: i32,
     pub failed_items: i32,
+    /// Present on current servers. Older task responses contain only the item counters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<TaskProgressObservation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct TaskProgressObservation {
+    /// UTC time of the most recent persisted task-row update.
+    updated_at: DateTime<Utc>,
+    #[serde(flatten)]
+    activity: TaskActivity,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum TaskActivity {
+    Waiting {
+        wait_reason: TaskWaitReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        wait_operation: Option<TaskWaitOperation>,
+    },
+    Validating,
+    Processing,
+    /// A stop was requested and the task still holds an active status.
+    CancellationPending,
+    Finished,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskWaitReason {
+    AwaitingClaim,
+    /// The executor released its lease and a fenced continuation must resume it.
+    AwaitingResume,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskWaitOperation {
+    ArchiveRetrieval,
+    WarmSourceRetirement,
+}
+
+impl TaskActivity {
+    fn from_status(
+        status: TaskStatus,
+        cancellation_requested: bool,
+        wait_operation: Option<TaskWaitOperation>,
+    ) -> Self {
+        match status {
+            TaskStatus::Queued => Self::Waiting {
+                wait_reason: TaskWaitReason::AwaitingClaim,
+                wait_operation: None,
+            },
+            TaskStatus::Waiting => Self::Waiting {
+                wait_reason: TaskWaitReason::AwaitingResume,
+                wait_operation,
+            },
+            TaskStatus::Validating | TaskStatus::Running if cancellation_requested => {
+                Self::CancellationPending
+            }
+            TaskStatus::Validating => Self::Validating,
+            TaskStatus::Running => Self::Processing,
+            TaskStatus::Succeeded
+            | TaskStatus::PartiallySucceeded
+            | TaskStatus::Failed
+            | TaskStatus::Cancelled => Self::Finished,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -312,8 +426,17 @@ pub struct TaskLinks {
     pub import_results: Option<String>,
     pub export: Option<String>,
     pub export_output: Option<String>,
+    /// Stable result URL for a visible archive query. Download rechecks source authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_output: Option<String>,
     pub backup: Option<String>,
     pub backup_output: Option<String>,
+}
+
+impl TaskLinks {
+    pub(crate) fn archive_output(identity: TaskIdentity) -> String {
+        format!("/api/v1/archive-queries/{identity}/output")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -1088,8 +1211,25 @@ pub enum TaskRemoteSideEffectState {
     LegacyUnknown,
 }
 
+/// Retained output status at task discovery time. Downloads recheck source access.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ArchiveResultAvailability {
+    Unknown,
+    NotProduced,
+    Available { expires_at: DateTime<Utc> },
+    Expired { expires_at: DateTime<Utc> },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub struct TaskResponse {
+    /// Stable UUID captured for this task. Omitted when the correspondence is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = Uuid)]
+    pub task_identity: Option<TaskIdentity>,
+    /// Present when the archive query's discovery metadata is visible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_result: Option<ArchiveResultAvailability>,
     pub remote_side_effect_state: Option<TaskRemoteSideEffectState>,
     pub cancel_requested_at: Option<NaiveDateTime>,
     pub cancel_requested_by: Option<i32>,
@@ -1141,6 +1281,7 @@ pub struct ImportTaskResultResponse {
 
 /// Backend-neutral application projection of a retained export output.
 pub struct ExportTaskOutput {
+    pub artifact_reference: Option<hubuum_storage_core::artifacts::ArtifactReference>,
     pub content_type: String,
     pub json_output: Option<serde_json::Value>,
     pub text_output: Option<String>,
@@ -1197,7 +1338,9 @@ pub struct BackupTaskOutputSummary {
 }
 
 pub struct BackupTaskOutput {
-    pub document: Vec<u8>,
+    pub artifact_reference: Option<hubuum_storage_core::artifacts::ArtifactReference>,
+    pub byte_size: i64,
+    pub document: Option<Vec<u8>>,
     pub sha256: String,
 }
 
@@ -1283,6 +1426,8 @@ impl TaskRecord {
             }
         });
         Ok(TaskResponse {
+            task_identity: self.identity,
+            archive_result: self.archive_result_availability(now),
             remote_side_effect_state,
             cancel_requested_at: self
                 .control
@@ -1316,6 +1461,14 @@ impl TaskRecord {
                 processed_items: self.processed_items,
                 success_items: self.success_items,
                 failed_items: self.failed_items,
+                observation: Some(TaskProgressObservation {
+                    updated_at: self.updated_at.and_utc(),
+                    activity: TaskActivity::from_status(
+                        status,
+                        self.control.cancellation().is_some(),
+                        self.wait_operation(kind, status),
+                    ),
+                }),
             },
             summary: self.summary.clone(),
             request_redacted_at: self.request_redacted_at,
@@ -1326,6 +1479,10 @@ impl TaskRecord {
                 import_results: import_results.clone(),
                 export: export_url,
                 export_output: export_output_url.filter(|_| self.discovery_authorized),
+                archive_output: self
+                    .identity
+                    .filter(|_| kind == TaskKind::ArchiveQuery && self.discovery_authorized)
+                    .map(TaskLinks::archive_output),
                 backup: (kind == TaskKind::Backup).then(|| format!("/api/v1/backups/{}", self.id)),
                 backup_output: (kind == TaskKind::Backup)
                     .then(|| format!("/api/v1/backups/{}/output", self.id)),
@@ -1337,20 +1494,11 @@ impl TaskRecord {
 
 impl From<TaskEventRecord> for TaskEventResponse {
     fn from(value: TaskEventRecord) -> Self {
-        Self::from_record_with_names(value, &PrincipalNames::default())
-    }
-}
-
-impl TaskEventResponse {
-    pub(crate) fn from_record_with_names(
-        value: TaskEventRecord,
-        principal_names: &PrincipalNames,
-    ) -> Self {
         let provenance = StoredProvenance::from_actor_kind(Some(&value.actor_kind))
             .with_actor_user_id(value.actor_user_id)
             .with_initiator_user_id(value.initiator_user_id)
             .with_task_id(value.provenance_task_id)
-            .resolve(principal_names);
+            .without_names();
         Self {
             id: value.id,
             task_id: value.task_id,
@@ -1378,6 +1526,7 @@ impl TryFrom<Event> for TaskEventRecord {
         };
 
         Ok(Self {
+            logical_identity: None,
             id: value.id,
             task_id,
             event_type: value.action,
@@ -1649,6 +1798,56 @@ fn deserialize_cancel_reason<'de, D: serde::Deserializer<'de>>(
 mod tests;
 
 impl TaskRecord {
+    fn wait_operation(&self, kind: TaskKind, status: TaskStatus) -> Option<TaskWaitOperation> {
+        use hubuum_storage_core::HistoryWarmArchiveTask;
+
+        if !self.discovery_authorized || status != TaskStatus::Waiting {
+            return None;
+        }
+        let checkpoint = self.checkpoint.as_ref()?;
+        match kind {
+            TaskKind::ArchiveQuery => {
+                checkpoint.validate_archive_retrieval(self.identity?).ok()?;
+                Some(TaskWaitOperation::ArchiveRetrieval)
+            }
+            TaskKind::HistoryExpiry => {
+                let assignment =
+                    HistoryWarmArchiveTask::decode(self.request_payload.as_ref()?).ok()??;
+                let published = assignment.publication_checkpoint().ok()?;
+                (&published == checkpoint).then_some(TaskWaitOperation::WarmSourceRetirement)
+            }
+            _ => None,
+        }
+    }
+
+    fn archive_result_availability(&self, now: DateTime<Utc>) -> Option<ArchiveResultAvailability> {
+        use hubuum_storage_core::{TaskMetadataDetails, TaskOutputState};
+
+        let TaskMetadataDetails::ArchiveQuery {
+            target: Some(_),
+            output,
+        } = self.discovery_metadata.as_ref()?.details()
+        else {
+            return None;
+        };
+        if !self.discovery_authorized {
+            return None;
+        }
+        Some(match *output {
+            TaskOutputMetadata::Unknown => ArchiveResultAvailability::Unknown,
+            TaskOutputMetadata::NotProduced => ArchiveResultAvailability::NotProduced,
+            TaskOutputMetadata::Produced { expires_at } => {
+                if output.state(now, self.discovery_state.output_present())
+                    == TaskOutputState::Available
+                {
+                    ArchiveResultAvailability::Available { expires_at }
+                } else {
+                    ArchiveResultAvailability::Expired { expires_at }
+                }
+            }
+        })
+    }
+
     fn enrich_discovery_details(
         &self,
         details: &mut Option<TaskDetails>,
@@ -1747,6 +1946,7 @@ impl TaskRecord {
                     }),
                 }));
             }
+            D::HistoryExpiry { .. } | D::ArchiveQuery { .. } => *details = None,
             D::Reindex {
                 class_id,
                 computation_revision,
@@ -1776,6 +1976,85 @@ mod discovery_tests {
         StorageTask, StorageTaskKind, StorageTaskMetadata, StorageTaskStatus,
     };
     use rstest::rstest;
+
+    #[rstest]
+    #[case(TaskStatus::Queued, false, serde_json::json!({"phase":"waiting","wait_reason":"awaiting_claim"}))]
+    #[case(TaskStatus::Waiting, false, serde_json::json!({"phase":"waiting","wait_reason":"awaiting_resume"}))]
+    #[case(TaskStatus::Validating, false, serde_json::json!({"phase":"validating"}))]
+    #[case(TaskStatus::Running, false, serde_json::json!({"phase":"processing"}))]
+    #[case(TaskStatus::Validating, true, serde_json::json!({"phase":"cancellation_pending"}))]
+    #[case(TaskStatus::Running, true, serde_json::json!({"phase":"cancellation_pending"}))]
+    #[case(TaskStatus::Cancelled, true, serde_json::json!({"phase":"finished"}))]
+    #[case(TaskStatus::Succeeded, false, serde_json::json!({"phase":"finished"}))]
+    fn public_progress_activity_matches_persisted_state(
+        #[case] status: TaskStatus,
+        #[case] cancellation: bool,
+        #[case] expected: serde_json::Value,
+    ) {
+        assert_eq!(
+            serde_json::to_value(TaskActivity::from_status(status, cancellation, None)).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn item_only_progress_from_an_older_server_roundtrips() {
+        let original = serde_json::json!({
+            "total_items": 0, "processed_items": 1, "success_items": 0, "failed_items": 1
+        });
+        let progress: TaskProgress = serde_json::from_value(original.clone()).unwrap();
+        assert_eq!(serde_json::to_value(progress).unwrap(), original);
+    }
+
+    #[rstest]
+    #[case::available(-1, true, "available")]
+    #[case::exact_expiry(0, true, "expired")]
+    #[case::removed_before_expiry(-1, false, "expired")]
+    fn archive_discovery_preserves_publication_deadline(
+        #[case] seconds_from_expiry: i64,
+        #[case] present: bool,
+        #[case] state: &str,
+    ) {
+        use hubuum_storage_core::{
+            StorageTaskDiscoveryState, TaskExplicitTarget, TaskMetadataDetails,
+        };
+
+        let ready_at = Utc::now();
+        let expires_at = ready_at + chrono::TimeDelta::hours(48);
+        let metadata = StorageTaskMetadata::new(TaskMetadataDetails::ArchiveQuery {
+            target: Some(TaskExplicitTarget::Collection {
+                collection_id: hubuum_domain::CollectionId::new(1).unwrap(),
+            }),
+            output: TaskOutputMetadata::Produced { expires_at },
+        })
+        .unwrap();
+        let mut task = StorageTask::builder(
+            TaskID::new(42).unwrap(),
+            StorageTaskKind::ArchiveQuery,
+            StorageTaskStatus::Succeeded,
+            ready_at,
+            ready_at,
+        )
+        .started_at(Some(ready_at))
+        .finished_at(Some(ready_at))
+        .metadata(Some(metadata))
+        .try_build()
+        .unwrap();
+        task.set_discovery_state(StorageTaskDiscoveryState::new(None, present));
+        let record = crate::services::tasks::task_from_storage(task).unwrap();
+        let observed_at = expires_at + chrono::TimeDelta::seconds(seconds_from_expiry);
+        let response = record
+            .to_response_with_outputs_at(
+                ExportOutputLookup::Missing,
+                BackupOutputLookup::Missing,
+                observed_at,
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(response.archive_result).unwrap(),
+            serde_json::json!({"state":state,"expires_at":expires_at})
+        );
+    }
 
     #[rstest]
     #[case(StorageTaskKind::Import, "import")]

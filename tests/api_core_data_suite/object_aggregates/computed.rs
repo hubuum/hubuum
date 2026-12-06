@@ -117,6 +117,53 @@ async fn shared_computed_filters_apply_before_scalar_aggregation(
 
 #[cfg(feature = "integration-test-support")]
 #[rstest::rstest]
+#[case::first_source(0)]
+#[case::lookahead_source(1)]
+#[tokio::test]
+async fn computed_filter_visibility_check_skips_unused_source_payloads(
+    #[future(awt)] test_context: TestContext,
+    #[case] large_source: usize,
+) {
+    let fixture = fixture(&test_context, "computed filter with large source").await;
+    UpdateHubuumObject {
+        name: None,
+        collection_id: None,
+        hubuum_class_id: None,
+        description: None,
+        data: Some(serde_json::json!({"status": "active", "padding": "x".repeat(8192)})),
+    }
+    .update_without_events(
+        &test_context.pool,
+        HubuumObjectID::new(fixture.objects[large_source].id).unwrap(),
+    )
+    .await
+    .unwrap();
+    create_shared_definition(
+        &test_context.pool,
+        typed_class_id(fixture.class.id),
+        typed_collection_id(fixture.class.collection_id),
+        typed_principal_id(test_context.admin_user.id),
+        computed_definition("filter_status", "/status", true),
+        &EventContext::system(),
+    )
+    .await
+    .unwrap();
+
+    let page = aggregate_rows(
+        &test_context,
+        &fixture,
+        &test_context.admin_token,
+        "computed.shared.filter_status__equals=inactive&group_by=json_data.status",
+    )
+    .await;
+    assert_eq!(summed_count(&page.rows), 1);
+
+    finish_active_rebuild(&test_context, fixture.class.id).await;
+    fixture.cleanup().await.unwrap();
+}
+
+#[cfg(feature = "integration-test-support")]
+#[rstest::rstest]
 #[tokio::test]
 async fn computed_grouping_paginates_byte_bounded_candidate_batches(
     #[future(awt)] test_context: TestContext,

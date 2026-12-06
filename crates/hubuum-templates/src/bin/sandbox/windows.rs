@@ -95,11 +95,21 @@ pub(crate) fn enter() -> Result<Worker, Box<dyn Error>> {
     // Only forward bytes once the OS has placed the child into the kill-on-close
     // job. Cancelling the broker also ends the rendering process.
     let mut input = child.stdin.take().ok_or("missing isolated input pipe")?;
-    let sent = io::copy(&mut io::stdin().lock(), &mut input);
-    drop(input);
+    let sent = std::thread::spawn(move || io::copy(&mut io::stdin().lock(), &mut input));
     let output = child.stdout.take().ok_or("missing isolated output pipe")?;
     let mut output = PipeReader::from(OwnedHandle::from(output));
-    let received = io::copy(&mut output, &mut io::stdout().lock());
+    // Row requests must reach the supervisor before the renderer can continue.
+    let mut stdout = io::stdout().lock();
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        let count = output.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        io::Write::write_all(&mut stdout, &buffer[..count])?;
+        io::Write::flush(&mut stdout)?;
+    }
+    drop(stdout);
     let diagnostics = child.stderr.take();
     let status = child.wait(None)?;
     if status != 0 {
@@ -113,7 +123,6 @@ pub(crate) fn enter() -> Result<Worker, Box<dyn Error>> {
         }
         return Err(format!("isolated template worker exited with status 0x{status:08x}").into());
     }
-    sent?;
-    received?;
+    sent.join().map_err(|_| "template input relay failed")??;
     Ok(Worker::BrokerFinished)
 }

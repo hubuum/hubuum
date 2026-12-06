@@ -6,7 +6,10 @@ use hubuum_events_core::EventContext;
 use hubuum_query::QueryOptions;
 use serde_json::Value;
 
-use crate::{StorageError, StorageMutationOutcome, StoragePage, StorageRecordMetadata};
+use crate::{
+    ApiRequestRejection, StorageError, StorageMutationOutcome, StoragePage, StorageRecordMetadata,
+};
+use hubuum_budget::ByteLimit;
 
 /// Backend-neutral definition of an export template.
 ///
@@ -18,6 +21,13 @@ pub struct StorageExportTemplateDefinition {
     description: String,
     content_type: String,
     template: String,
+    run: StorageExportTemplateRunDefaults,
+}
+
+/// Execution defaults read when admitting a templated export. Rendering text
+/// and the template description are only needed by other operations.
+#[derive(Clone, PartialEq)]
+pub struct StorageExportTemplateRunDefaults {
     kind: String,
     scope_kind: Option<String>,
     class_id: Option<ClassId>,
@@ -32,14 +42,7 @@ pub struct StorageExportTemplateDefinitionParts {
     description: String,
     content_type: String,
     template: String,
-    kind: String,
-    scope_kind: Option<String>,
-    class_id: Option<ClassId>,
-    default_query: Option<String>,
-    include: Option<Value>,
-    relation_context: Option<Value>,
-    default_missing_data_policy: Option<String>,
-    default_limits: Option<Value>,
+    run: StorageExportTemplateRunDefaults,
 }
 
 impl StorageExportTemplateDefinitionParts {
@@ -57,50 +60,88 @@ impl StorageExportTemplateDefinitionParts {
     }
     #[must_use]
     pub fn kind(&self) -> &str {
-        &self.kind
+        &self.run.kind
     }
     #[must_use]
     pub fn scope_kind(&self) -> Option<&str> {
-        self.scope_kind.as_deref()
+        self.run.scope_kind.as_deref()
     }
     #[must_use]
     pub const fn class_id(&self) -> Option<ClassId> {
-        self.class_id
+        self.run.class_id
     }
     #[must_use]
     pub fn default_query(&self) -> Option<&str> {
-        self.default_query.as_deref()
+        self.run.default_query.as_deref()
     }
     #[must_use]
     pub const fn include(&self) -> Option<&Value> {
-        self.include.as_ref()
+        self.run.include.as_ref()
     }
     #[must_use]
     pub const fn relation_context(&self) -> Option<&Value> {
-        self.relation_context.as_ref()
+        self.run.relation_context.as_ref()
     }
     #[must_use]
     pub fn default_missing_data_policy(&self) -> Option<&str> {
-        self.default_missing_data_policy.as_deref()
+        self.run.default_missing_data_policy.as_deref()
     }
     #[must_use]
     pub const fn default_limits(&self) -> Option<&Value> {
-        self.default_limits.as_ref()
+        self.run.default_limits.as_ref()
+    }
+    #[must_use]
+    pub fn defaults(&self) -> &StorageExportTemplateRunDefaults {
+        &self.run
     }
 }
 
-impl StorageExportTemplateDefinition {
+impl StorageExportTemplateRunDefaults {
+    /// Source allowance for the template settings captured by one saved export submission.
+    pub const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+
+    fn measure_source(&self, limit: ByteLimit) -> Result<(), StorageError> {
+        let exceeded = || StorageError::api_request(ApiRequestRejection::SourceBytes);
+        let mut budget = limit.start();
+        for text in [
+            Some(self.kind.as_str()),
+            self.scope_kind(),
+            self.default_query(),
+            self.default_missing_data_policy(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            budget.consume(text.len()).map_err(|_| exceeded())?;
+        }
+        if self.class_id.is_some() {
+            budget.consume(size_of::<i32>()).map_err(|_| exceeded())?;
+        }
+        for json in [
+            self.include(),
+            self.relation_context(),
+            self.default_limits(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let mut writer = budget.writer(std::io::sink(), limit);
+            serde_json::to_writer(&mut writer, json).map_err(|error| {
+                if writer.budget().exceeded() {
+                    exceeded()
+                } else {
+                    StorageError::internal(format!(
+                        "Failed to measure saved export settings: {error}"
+                    ))
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     #[must_use]
-    pub fn new(
-        description: impl Into<String>,
-        content_type: impl Into<String>,
-        template: impl Into<String>,
-        kind: impl Into<String>,
-    ) -> Self {
+    pub fn new(kind: impl Into<String>) -> Self {
         Self {
-            description: description.into(),
-            content_type: content_type.into(),
-            template: template.into(),
             kind: kind.into(),
             scope_kind: None,
             class_id: None,
@@ -150,19 +191,172 @@ impl StorageExportTemplateDefinition {
     }
 
     #[must_use]
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+    #[must_use]
+    pub fn scope_kind(&self) -> Option<&str> {
+        self.scope_kind.as_deref()
+    }
+    #[must_use]
+    pub const fn class_id(&self) -> Option<ClassId> {
+        self.class_id
+    }
+    #[must_use]
+    pub fn default_query(&self) -> Option<&str> {
+        self.default_query.as_deref()
+    }
+    #[must_use]
+    pub const fn include(&self) -> Option<&Value> {
+        self.include.as_ref()
+    }
+    #[must_use]
+    pub const fn relation_context(&self) -> Option<&Value> {
+        self.relation_context.as_ref()
+    }
+    #[must_use]
+    pub fn default_missing_data_policy(&self) -> Option<&str> {
+        self.default_missing_data_policy.as_deref()
+    }
+    #[must_use]
+    pub const fn default_limits(&self) -> Option<&Value> {
+        self.default_limits.as_ref()
+    }
+}
+
+/// The identity and attributes checked by the template authorization policy.
+pub struct StorageExportTemplateRunTarget {
+    id: ExportTemplateId,
+    collection: CollectionId,
+    name: String,
+    remaining: ByteLimit,
+}
+
+impl StorageExportTemplateRunTarget {
+    pub fn new(id: ExportTemplateId, collection: CollectionId, name: String) -> Self {
+        Self {
+            id,
+            collection,
+            name,
+            remaining: ByteLimit::new(StorageExportTemplateRunDefaults::MAX_SOURCE_BYTES),
+        }
+    }
+
+    /// Debit wire bytes already consumed while decoding this physical request.
+    pub fn after_request_input(mut self, captured: u64) -> Result<Self, StorageError> {
+        let remaining = (self.remaining.bytes() as u64)
+            .checked_sub(captured)
+            .ok_or_else(|| StorageError::api_request(ApiRequestRejection::SourceBytes))?;
+        self.remaining = ByteLimit::new(remaining as usize);
+        Ok(self)
+    }
+
+    pub const fn remaining_source_bytes(&self) -> ByteLimit {
+        self.remaining
+    }
+
+    pub const fn id(&self) -> ExportTemplateId {
+        self.id
+    }
+    pub const fn collection(&self) -> CollectionId {
+        self.collection
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// The authorization target and run defaults from one storage snapshot.
+pub struct StorageExportTemplateRun {
+    collection: CollectionId,
+    name: String,
+    defaults: StorageExportTemplateRunDefaults,
+}
+
+impl StorageExportTemplateRun {
+    pub fn new(
+        collection: CollectionId,
+        name: String,
+        defaults: StorageExportTemplateRunDefaults,
+    ) -> Self {
+        Self {
+            collection,
+            name,
+            defaults,
+        }
+    }
+
+    pub const fn collection(&self) -> CollectionId {
+        self.collection
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn defaults(&self) -> &StorageExportTemplateRunDefaults {
+        &self.defaults
+    }
+}
+
+impl StorageExportTemplateDefinition {
+    #[must_use]
+    pub fn new(
+        description: impl Into<String>,
+        content_type: impl Into<String>,
+        template: impl Into<String>,
+        kind: impl Into<String>,
+    ) -> Self {
+        Self {
+            description: description.into(),
+            content_type: content_type.into(),
+            template: template.into(),
+            run: StorageExportTemplateRunDefaults::new(kind),
+        }
+    }
+
+    #[must_use]
+    pub fn with_scope(mut self, scope_kind: Option<String>, class_id: Option<ClassId>) -> Self {
+        self.run.scope_kind = scope_kind;
+        self.run.class_id = class_id;
+        self
+    }
+
+    #[must_use]
+    pub fn with_default_query(mut self, value: Option<String>) -> Self {
+        self.run.default_query = value;
+        self
+    }
+
+    #[must_use]
+    pub fn with_include(mut self, value: Option<Value>) -> Self {
+        self.run.include = value;
+        self
+    }
+
+    #[must_use]
+    pub fn with_relation_context(mut self, value: Option<Value>) -> Self {
+        self.run.relation_context = value;
+        self
+    }
+
+    #[must_use]
+    pub fn with_default_missing_data_policy(mut self, value: Option<String>) -> Self {
+        self.run.default_missing_data_policy = value;
+        self
+    }
+
+    #[must_use]
+    pub fn with_default_limits(mut self, value: Option<Value>) -> Self {
+        self.run.default_limits = value;
+        self
+    }
+
+    #[must_use]
     pub fn into_parts(self) -> StorageExportTemplateDefinitionParts {
         StorageExportTemplateDefinitionParts {
             description: self.description,
             content_type: self.content_type,
             template: self.template,
-            kind: self.kind,
-            scope_kind: self.scope_kind,
-            class_id: self.class_id,
-            default_query: self.default_query,
-            include: self.include,
-            relation_context: self.relation_context,
-            default_missing_data_policy: self.default_missing_data_policy,
-            default_limits: self.default_limits,
+            run: self.run,
         }
     }
 }
@@ -172,17 +366,17 @@ impl fmt::Debug for StorageExportTemplateDefinition {
         formatter
             .debug_struct("StorageExportTemplateDefinition")
             .field("content_type", &self.content_type)
-            .field("kind", &self.kind)
-            .field("scope_kind", &self.scope_kind)
-            .field("has_class_binding", &self.class_id.is_some())
-            .field("has_default_query", &self.default_query.is_some())
-            .field("has_include", &self.include.is_some())
-            .field("has_relation_context", &self.relation_context.is_some())
+            .field("kind", &self.run.kind)
+            .field("scope_kind", &self.run.scope_kind)
+            .field("has_class_binding", &self.run.class_id.is_some())
+            .field("has_default_query", &self.run.default_query.is_some())
+            .field("has_include", &self.run.include.is_some())
+            .field("has_relation_context", &self.run.relation_context.is_some())
             .field(
                 "has_default_missing_data_policy",
-                &self.default_missing_data_policy.is_some(),
+                &self.run.default_missing_data_policy.is_some(),
             )
-            .field("has_default_limits", &self.default_limits.is_some())
+            .field("has_default_limits", &self.run.default_limits.is_some())
             .field("content", &"[redacted]")
             .finish()
     }
@@ -198,6 +392,34 @@ pub struct StorageExportTemplate {
 }
 
 impl StorageExportTemplate {
+    /// Check the source allowance before copying stored run settings into a submission.
+    pub fn bounded_run(
+        &self,
+        target: &StorageExportTemplateRunTarget,
+    ) -> Result<StorageExportTemplateRun, StorageError> {
+        self.definition
+            .run
+            .measure_source(target.remaining_source_bytes())?;
+        Ok(self.run())
+    }
+
+    pub fn run(&self) -> StorageExportTemplateRun {
+        StorageExportTemplateRun::new(
+            self.collection_id,
+            self.name.clone(),
+            self.definition.run.clone(),
+        )
+    }
+
+    #[must_use]
+    pub const fn include(&self) -> Option<&Value> {
+        self.definition.run.include.as_ref()
+    }
+
+    #[must_use]
+    pub const fn class_id(&self) -> Option<ClassId> {
+        self.definition.run.class_id
+    }
     #[must_use]
     pub const fn collection_id(&self) -> CollectionId {
         self.collection_id
@@ -463,6 +685,12 @@ pub trait ExportTemplateStorage: Send + Sync {
         template_id: ExportTemplateId,
     ) -> Result<StorageExportTemplate, StorageError>;
 
+    /// Read run defaults while the previously authorized template attributes still match.
+    async fn get_export_template_run(
+        &self,
+        target: &StorageExportTemplateRunTarget,
+    ) -> Result<StorageExportTemplateRun, StorageError>;
+
     async fn list_export_templates(
         &self,
         query: StorageExportTemplateListQuery,
@@ -493,6 +721,30 @@ pub trait ExportTemplateStorage: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[rstest::rstest]
+    #[case::exact(19, true)]
+    #[case::one_byte_short(18, false)]
+    fn source_allowance_charges_text_class_and_json_together(
+        #[case] limit: usize,
+        #[case] fits: bool,
+    ) {
+        let settings = StorageExportTemplateRunDefaults::new("run")
+            .with_scope(None, Some(ClassId::new(1).unwrap()))
+            .with_default_query(Some("ø".to_owned()))
+            .with_include(Some(serde_json::json!([1, 2])))
+            .with_relation_context(Some(serde_json::json!("a")))
+            .with_default_limits(Some(serde_json::json!({})));
+        let result = settings.measure_source(ByteLimit::new(limit));
+        if fits {
+            result.unwrap();
+        } else {
+            assert_eq!(
+                result.unwrap_err().api_request_rejection(),
+                Some(ApiRequestRejection::SourceBytes)
+            );
+        }
+    }
 
     #[test]
     fn debug_output_redacts_template_content() {

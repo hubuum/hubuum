@@ -264,13 +264,70 @@ mod tests {
     }
 
     #[rstest]
+    #[case::direct(true, Some(0), StatusCode::OK)]
+    #[case::related_redacted(true, Some(1), StatusCode::OK)]
+    #[case::denied(false, Some(1), StatusCode::NOT_FOUND)]
+    #[case::unknown(true, None, StatusCode::NOT_FOUND)]
+    #[actix_web::test]
+    async fn audit_detail_uses_the_same_projection_as_the_visible_event_list(
+        #[case] granted: bool,
+        #[case] index: Option<usize>,
+        #[case] status: StatusCode,
+    ) {
+        let context = TestContext::new().await;
+        let fixture = RelationAuditFixture::new(&context, true, false).await;
+        if granted {
+            fixture
+                .resources
+                .collection
+                .owner_group
+                .add_member_without_events(&context.pool, &context.normal_user)
+                .await
+                .unwrap();
+        }
+        let id = index.map_or_else(uuid::Uuid::new_v4, |i| fixture.events[i].event_id);
+        let response = get_request(
+            &context.pool,
+            &context.normal_token,
+            &format!("{EVENTS_ENDPOINT}/{id}"),
+        )
+        .await;
+        let response = assert_response_status(response, status).await;
+        if status == StatusCode::OK {
+            assert_eq!(
+                header_value(&response, "Cache-Control").as_deref(),
+                Some("no-store")
+            );
+            let detail: serde_json::Value = test::read_body_json(response).await;
+            let list = get_request(
+                &context.pool,
+                &context.normal_token,
+                &format!("{}?include_relations=true", fixture.route),
+            )
+            .await;
+            let list: Vec<serde_json::Value> = test::read_body_json(list).await;
+            assert_eq!(
+                list.iter().find(|row| row["event_id"] == json!(id)),
+                Some(&detail)
+            );
+        }
+        fixture.resources.cleanup().await.unwrap();
+    }
+
+    #[rstest]
+    #[case::invalid_lifecycle_name("lifecycle_name=unknown")]
+    #[case::ambiguous_lifecycle_name(
+        "lifecycle_name=lifecycle.policy.created&lifecycle_name=lifecycle.policy.changed"
+    )]
+    #[case::invalid_operation("operation_id=broken")]
+    #[case::nil_operation("operation_id=00000000-0000-0000-0000-000000000000")]
     #[case::invalid_boolean("include_relations=yes")]
     #[case::duplicate("include_relations=true&include_relations=false")]
     #[case::missing_subject("include_relations=true")]
     #[case::missing_id("include_relations=true&entity_type=object")]
     #[case::unsupported_subject("include_relations=true&entity_type=collection&entity_id=1")]
     #[actix_web::test]
-    async fn relation_audit_rejects_invalid_selection(#[case] query: &str) {
+    async fn audit_list_rejects_invalid_selection(#[case] query: &str) {
         let context = TestContext::new().await;
         let response = get_request(
             &context.pool,
@@ -327,6 +384,84 @@ mod tests {
         let resp = assert_response_status(resp, StatusCode::OK).await;
         let rows: Vec<EventResponse> = test::read_body_json(resp).await;
         assert!(rows.iter().any(|row| row.id == event.id));
+    }
+
+    #[rstest]
+    #[case::transition_and_operation(true)]
+    #[case::ordinary_event_list(false)]
+    #[actix_web::test]
+    async fn lifecycle_audit_filters_count_only_directly_authorized_matches(
+        #[case] match_operation: bool,
+    ) {
+        use uuid::Uuid;
+        let context = TestContext::new().await;
+        let fixture = context.collection_fixture("lifecycle_audit_filters").await;
+        let collection = fixture.collection.id;
+        fixture
+            .owner_group
+            .add_member_without_events(&context.pool, &context.normal_user)
+            .await
+            .unwrap();
+        let operation = Uuid::new_v4();
+        let name = "lifecycle.policy.created";
+        let mut emitted_ids = Vec::new();
+        for (entity, transition, id, projection, direct) in [
+            (EntityType::Lifecycle, name, operation, "audit", true),
+            (EntityType::Lifecycle, name, operation, "audit", false),
+            (
+                EntityType::Lifecycle,
+                "lifecycle.policy.reviewed",
+                operation,
+                "audit",
+                true,
+            ),
+            (EntityType::Lifecycle, name, Uuid::new_v4(), "audit", true),
+            (EntityType::Lifecycle, name, operation, "sink", true),
+            (EntityType::Collection, name, operation, "audit", true),
+        ] {
+            let metadata = json!({"lifecycle": {"name": transition, "operation_id": id,
+                "projection": projection}, "related_collection_ids": [collection]});
+            let document =
+                AuditDocument::try_new("policy filter fixture", None, None, metadata).unwrap();
+            let mut event =
+                NewEvent::from_document(entity, Action::Created, ActorKind::System, document)
+                    .unwrap()
+                    .with_entity_id(event_entity_id(collection));
+            if direct {
+                event = event.with_collection_id(collection_id(collection));
+            }
+            let emitted = emit_test_event(context.pool.get_ref(), &event).await;
+            emitted_ids.push(emitted.id);
+        }
+        let endpoint = if match_operation {
+            format!("{EVENTS_ENDPOINT}?operation_id={operation}&lifecycle_name={name}")
+        } else {
+            format!("{EVENTS_ENDPOINT}?entity_type=lifecycle&entity_id={collection}")
+        };
+        let response = get_request(&context.pool, &context.normal_token, &endpoint).await;
+        let response = assert_response_status(response, StatusCode::OK).await;
+        let count = header_value(&response, "X-Total-Count");
+        let rows: Vec<EventResponse> = test::read_body_json(response).await;
+        assert_eq!(
+            (
+                rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+                count.as_deref()
+            ),
+            if match_operation {
+                (vec![emitted_ids[0]], Some("1"))
+            } else {
+                (
+                    vec![
+                        emitted_ids[4],
+                        emitted_ids[3],
+                        emitted_ids[2],
+                        emitted_ids[0],
+                    ],
+                    Some("4"),
+                )
+            }
+        );
+        fixture.cleanup().await.unwrap();
     }
 
     #[actix_web::test]

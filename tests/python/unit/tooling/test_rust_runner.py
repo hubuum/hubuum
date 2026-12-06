@@ -18,6 +18,8 @@ class RustRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             shutil.copy(ROOT / "run_tests.sh", root / "run_tests.sh")
+            (root / "scripts").mkdir()
+            shutil.copy(ROOT / "scripts/build-template-worker.sh", root / "scripts")
             binaries = root / "bin"
             binaries.mkdir()
             stub = binaries / "stub"
@@ -32,6 +34,12 @@ args = sys.argv[1:]
 call = {"tool": name, "args": args}
 for key in ("HUBUUM_DATABASE_URL", "HUBUUM_MIGRATION_DATABASE_URL",
             "HUBUUM_RESTORE_TEST_DATABASE_URL", "HUBUUM_RESTORE_TEST_MIGRATION_DATABASE_URL",
+            "HUBUUM_ARCHIVE_TEST_DATABASE_URL", "HUBUUM_ARCHIVE_TEST_MIGRATION_DATABASE_URL",
+            "HUBUUM_CRASH_TEST_DATABASE_URL", "HUBUUM_CRASH_TEST_MIGRATION_DATABASE_URL",
+            "HUBUUM_CLAIM_TEST_DATABASE_URL", "HUBUUM_CLAIM_TEST_MIGRATION_DATABASE_URL",
+            "HUBUUM_ERASURE_TEST_DATABASE_URL", "HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL",
+            "HUBUUM_RETENTION_TEST_DATABASE_URL", "HUBUUM_RETENTION_TEST_MIGRATION_DATABASE_URL",
+            "HUBUUM_RECEIPT_TEST_DATABASE_URL", "HUBUUM_RECEIPT_TEST_MIGRATION_DATABASE_URL",
             "HUBUUM_DATABASE_ROLE_TESTS", "HUBUUM_DATABASE_ROLE_MODE",
             "HUBUUM_DATABASE_OWNER_ROLE", "HUBUUM_DATABASE_MIGRATOR_ROLE",
             "HUBUUM_DATABASE_RUNTIME_ROLE", "PGOPTIONS", "CARGO_BIN_EXE_hubuum-template-worker"):
@@ -45,8 +53,14 @@ if name == "cargo":
             print(json.dumps({"reason": "compiler-artifact", "target": {"name": "hubuum-template-worker"},
                               "executable": "/separate build directory/template worker"}))
     restore_migration = "--migrate" in args and (call["HUBUUM_DATABASE_URL"] or "").endswith("_restore")
+    archive_migration = "--migrate" in args and (call["HUBUUM_DATABASE_URL"] or "").endswith("_archive")
+    crash_migration = "--migrate" in args and (call["HUBUUM_DATABASE_URL"] or "").endswith("_crash")
+    claim_migration = "--migrate" in args and (call["HUBUUM_DATABASE_URL"] or "").endswith("_claim")
     application_tests = args == ["test", "--features", "integration-test-support,embedded-migrations"]
     if (os.environ["RUNNER_FAILURE"] == "migration" and restore_migration
+            or os.environ["RUNNER_FAILURE"] == "archive_migration" and archive_migration
+            or os.environ["RUNNER_FAILURE"] == "crash_migration" and crash_migration
+            or os.environ["RUNNER_FAILURE"] == "claim_migration" and claim_migration
             or os.environ["RUNNER_FAILURE"] == "tests" and application_tests):
         sys.exit(17)
 if name == "diesel" and os.environ["RUNNER_FAILURE"] == "diesel":
@@ -137,14 +151,25 @@ if name == "python3" and args[:1] == ["-c"]:
             self.assertEqual(call["HUBUUM_DATABASE_ROLE_MODE"], "single")
             application = urlsplit(call["HUBUUM_DATABASE_URL"])
             restore = urlsplit(call["HUBUUM_RESTORE_TEST_DATABASE_URL"])
+            archive = urlsplit(call["HUBUUM_ARCHIVE_TEST_DATABASE_URL"])
+            crash = urlsplit(call["HUBUUM_CRASH_TEST_DATABASE_URL"])
             self.assertEqual(application.username, "postgres")
             self.assertEqual(restore.username, application.username)
             self.assertNotEqual(application.path, restore.path)
+            self.assertEqual(archive.username, application.username)
+            self.assertEqual(crash.username, application.username)
+            self.assertEqual(len({application.path, restore.path, archive.path, crash.path}), 4)
             self.assertEqual(call["HUBUUM_DATABASE_URL"], call["HUBUUM_MIGRATION_DATABASE_URL"])
             self.assertEqual(call["HUBUUM_RESTORE_TEST_DATABASE_URL"],
                              call["HUBUUM_RESTORE_TEST_MIGRATION_DATABASE_URL"])
+            self.assertEqual(call["HUBUUM_ARCHIVE_TEST_DATABASE_URL"],
+                             call["HUBUUM_ARCHIVE_TEST_MIGRATION_DATABASE_URL"])
+            self.assertEqual(call["HUBUUM_CRASH_TEST_DATABASE_URL"],
+                             call["HUBUUM_CRASH_TEST_MIGRATION_DATABASE_URL"])
         first_test = calls.index(tests[0])
-        for key in ("HUBUUM_DATABASE_URL", "HUBUUM_RESTORE_TEST_DATABASE_URL"):
+        for key in ("HUBUUM_DATABASE_URL", "HUBUUM_RESTORE_TEST_DATABASE_URL",
+                    "HUBUUM_ARCHIVE_TEST_DATABASE_URL", "HUBUUM_CRASH_TEST_DATABASE_URL",
+                    "HUBUUM_CLAIM_TEST_DATABASE_URL"):
             database_url = tests[0][key]
             self.assertTrue(any(
                 call["tool"] == "cargo" and "--migrate" in call["args"]
@@ -178,13 +203,14 @@ if name == "python3" and args[:1] == ["-c"]:
         self.assertNotIn(" OWNER ", sql)
 
     def test_single_login_failure_removes_every_created_database_without_roles(self):
-        for failure in ("diesel", "migration", "tests"):
+        for failure in ("diesel", "migration", "archive_migration", "crash_migration",
+                        "claim_migration", "tests"):
             with self.subTest(failure=failure):
                 result, calls = self.run_fixture(failure, role_tests="false")
                 self.assertNotEqual(result.returncode, 0)
                 sql = [call["args"][call["args"].index("-c") + 1] for call in calls
                        if call["tool"] == "psql" and "-c" in call["args"]]
-                created = [statement.removeprefix("CREATE DATABASE ").removesuffix(";")
+                created = [statement.removesuffix(";").split()[2]
                            for statement in sql if statement.startswith("CREATE DATABASE ")]
                 self.assertTrue(created)
                 for name in created:
@@ -192,6 +218,32 @@ if name == "python3" and args[:1] == ["-c"]:
                                     or f"DROP DATABASE IF EXISTS {name};" in sql,
                                     f"database {name} was not cleaned up after {failure}")
                 self.assertFalse(any("DROP ROLE" in statement for statement in sql))
+
+    def test_control_databases_clone_the_migrated_claim_fixture_before_tests(self):
+        for roles in ("false", "true"):
+            with self.subTest(roles=roles):
+                result, calls = self.run_fixture(role_tests=roles)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                first_test = next(i for i, call in enumerate(calls)
+                                  if call["tool"] == "cargo" and call["args"][0] == "test")
+                for fixture in ("ERASURE", "RETENTION", "RECEIPT"):
+                    runtime = urlsplit(calls[first_test][f"HUBUUM_{fixture}_TEST_DATABASE_URL"])
+                    migrator = urlsplit(calls[first_test][f"HUBUUM_{fixture}_TEST_MIGRATION_DATABASE_URL"])
+                    claim = urlsplit(calls[first_test]["HUBUUM_CLAIM_TEST_DATABASE_URL"])
+                    self.assertNotEqual(runtime.path, claim.path)
+                    self.assertEqual(runtime.path, migrator.path)
+                    self.assertEqual(runtime.username, claim.username)
+                    self.assertEqual(runtime.username == migrator.username, roles == "false")
+                    migration = next(i for i, call in enumerate(calls[:first_test])
+                                     if call["tool"] == "cargo" and "--migrate" in call["args"]
+                                     and call["HUBUUM_DATABASE_URL"] == claim.geturl())
+                    create = f"CREATE DATABASE {runtime.path[1:]} TEMPLATE {claim.path[1:]}"
+                    if roles == "true":
+                        create += " OWNER " + calls[first_test]["HUBUUM_DATABASE_OWNER_ROLE"]
+                    self.assertTrue(any(
+                        call["tool"] == "psql" and create + ";" in call["args"]
+                        for call in calls[migration + 1:first_test]
+                    ))
 
     def test_targeted_arguments_are_forwarded_to_each_general_suite(self):
         arguments = ["some::test", "--", "--exact", "--nocapture"]
@@ -226,8 +278,33 @@ if name == "python3" and args[:1] == ["-c"]:
             for call in calls
         ))
 
-    def test_failure_removes_both_databases_before_removing_shared_roles(self):
-        for failure in ("migration", "tests"):
+    def test_archive_and_crash_have_distinct_migrated_storage_with_split_roles(self):
+        result, calls = self.run_fixture()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tests = next(call for call in calls if call["tool"] == "cargo" and call["args"] == [
+            "test", "--features", "integration-test-support,embedded-migrations",
+        ])
+        targets = {urlsplit(tests[key]).path for key in (
+            "HUBUUM_DATABASE_URL", "HUBUUM_RESTORE_TEST_DATABASE_URL",
+            "HUBUUM_ARCHIVE_TEST_DATABASE_URL", "HUBUUM_CRASH_TEST_DATABASE_URL",
+            "HUBUUM_CLAIM_TEST_DATABASE_URL",
+        )}
+        self.assertEqual(len(targets), 5)
+        for fixture in ("ARCHIVE", "CRASH", "CLAIM"):
+            with self.subTest(fixture=fixture):
+                runtime = urlsplit(tests[f"HUBUUM_{fixture}_TEST_DATABASE_URL"])
+                migrator = urlsplit(tests[f"HUBUUM_{fixture}_TEST_MIGRATION_DATABASE_URL"])
+                self.assertEqual(runtime.path, migrator.path)
+                self.assertNotEqual(runtime.username, migrator.username)
+                self.assertTrue(any(
+                    call["tool"] == "cargo" and "--migrate" in call["args"]
+                    and call["HUBUUM_DATABASE_URL"] == runtime.geturl()
+                    and call["HUBUUM_MIGRATION_DATABASE_URL"] == migrator.geturl()
+                    for call in calls
+                ))
+
+    def test_failure_removes_all_databases_before_removing_shared_roles(self):
+        for failure in ("migration", "archive_migration", "crash_migration", "claim_migration", "tests"):
             with self.subTest(failure=failure):
                 result, calls = self.run_fixture(failure)
                 self.assertNotEqual(result.returncode, 0)
@@ -237,6 +314,9 @@ if name == "python3" and args[:1] == ["-c"]:
                 application_name = restore_name.removesuffix("_restore")
                 sql = [call["args"][-1] for call in calls
                        if call["tool"] == "psql" and "-c" in call["args"]]
-                for name in (restore_name, application_name):
+                for name in (restore_name, application_name, application_name + "_archive",
+                             application_name + "_crash", application_name + "_claim",
+                             application_name + "_erasure", application_name + "_retention",
+                             application_name + "_receipt"):
                     self.assertIn(f"DROP DATABASE IF EXISTS {name};", sql)
                 self.assertIn("DROP ROLE IF EXISTS", sql[-1])

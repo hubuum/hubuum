@@ -26,6 +26,11 @@ anonymous memory allocation. macOS uses a deny-by-default Seatbelt profile
 after the dynamic loader finishes. A host policy that prevents installation of
 the worker profile also prevents rendering.
 
+For spooled exports, the supervisor owns the row index, input and output files.
+The renderer requests individual rows by ordinal over its pipes and returns
+bounded chunks of rendered output. The supervisor checks each ordinal and
+enforces the job's output byte limit before writing to disk.
+
 On Windows the service account needs a local profile and a writable
 `LOCALAPPDATA` directory. Brokers lock `Hubuum.TemplateWorker.lock` in that
 directory while setting up the shared AppContainer profile and starting a
@@ -75,8 +80,8 @@ template size or execution work if an existing email or remote target exceeds
 them. Remote targets with more than 128 headers are rejected during validation.
 
 The protocol accepts at most 16 MiB of serialized input. Ordinary template
-outputs default to 1 MiB; exports keep their configured output limit up to a
-hard 32 MiB ceiling. Remote URLs and individual headers have 8 KiB limits,
+outputs default to 1 MiB. In-memory rendering has a 32 MiB ceiling. Spooled
+exports use their configured output and staging limits. Remote URLs and individual headers have 8 KiB limits,
 with at most 128 headers and 64 KiB of rendered header content in aggregate.
 Email subjects have a 4 KiB limit. Fuel and recursion limits still apply. Macros, captures,
 includes and normal expressions remain supported. Compilation is isolated too.

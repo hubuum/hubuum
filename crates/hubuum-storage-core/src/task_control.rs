@@ -50,6 +50,9 @@ impl StorageTaskCancellation {
 pub enum StorageTaskExecutionPhase {
     #[default]
     Uncommitted,
+    /// Expiry effects belong to retained history authority, independently of
+    /// task cancellation, detail retention and physical cleanup completion.
+    HistoryAuthority,
     ImportCommitted {
         at: DateTime<Utc>,
     },
@@ -75,7 +78,11 @@ impl StorageTaskControl {
             kind,
             cancellation: None,
             deadline: None,
-            phase: StorageTaskExecutionPhase::Uncommitted,
+            phase: if matches!(kind, StorageTaskKind::HistoryExpiry) {
+                StorageTaskExecutionPhase::HistoryAuthority
+            } else {
+                StorageTaskExecutionPhase::Uncommitted
+            },
             terminal_reason: None,
         }
     }
@@ -101,6 +108,11 @@ impl StorageTaskControl {
 
     pub fn admit_deadline(&mut self, deadline: DateTime<Utc>) {
         self.deadline.get_or_insert(deadline);
+    }
+
+    /// Recover an earlier execution cutoff without extending a deadline already stored.
+    pub fn cap_deadline(&mut self, cutoff: DateTime<Utc>) {
+        self.deadline = Some(self.deadline.map_or(cutoff, |current| current.min(cutoff)));
     }
 
     pub fn record_import_commit(
@@ -149,6 +161,13 @@ impl StorageTaskControl {
         phase: StorageTaskExecutionPhase,
         terminal_reason: Option<TaskStopReason>,
     ) -> Result<Self, StorageValidationError> {
+        if (kind == StorageTaskKind::HistoryExpiry)
+            != (phase == StorageTaskExecutionPhase::HistoryAuthority)
+        {
+            return Err(StorageValidationError::invalid(
+                "History expiry effects must retain their separate authority",
+            ));
+        }
         match phase {
             StorageTaskExecutionPhase::ImportCommitted { .. }
                 if kind != StorageTaskKind::Import =>
@@ -265,6 +284,7 @@ pub enum StorageTaskStatus {
     Queued,
     Validating,
     Running,
+    Waiting,
     Succeeded,
     Failed,
     PartiallySucceeded,
@@ -272,10 +292,11 @@ pub enum StorageTaskStatus {
 }
 
 impl StorageTaskStatus {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Queued,
         Self::Validating,
         Self::Running,
+        Self::Waiting,
         Self::Succeeded,
         Self::Failed,
         Self::PartiallySucceeded,
@@ -295,6 +316,7 @@ impl StorageTaskStatus {
             Self::Queued => "queued",
             Self::Validating => "validating",
             Self::Running => "running",
+            Self::Waiting => "waiting",
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::PartiallySucceeded => "partially_succeeded",
@@ -308,6 +330,7 @@ impl StorageTaskStatus {
             "queued" => Some(Self::Queued),
             "validating" => Some(Self::Validating),
             "running" => Some(Self::Running),
+            "waiting" => Some(Self::Waiting),
             "succeeded" => Some(Self::Succeeded),
             "failed" => Some(Self::Failed),
             "partially_succeeded" => Some(Self::PartiallySucceeded),

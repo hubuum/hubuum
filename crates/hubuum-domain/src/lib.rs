@@ -8,9 +8,11 @@ mod event_delivery;
 mod event_policy;
 mod identifier;
 mod identity;
+mod json_digest;
 mod json_patch;
 mod json_schema;
 mod json_value;
+mod logical_identity;
 mod maintenance;
 mod operational_constraint;
 mod password;
@@ -29,14 +31,16 @@ pub use event_policy::{
 pub use identifier::{
     AuthorizationGrantId, ClassId, ClassRelationId, CollectionId, ComputedFieldDefinitionId,
     EventDeliveryId, EventSinkId, EventSubscriptionId, ExportTemplateId, GroupId, HistoryRecordId,
-    IdentityScopeId, ImportTaskResultId, ObjectId, ObjectRelationId, PositiveIdError, PrincipalId,
-    RemoteTargetId, ResourceId, RestoreJobId, ServiceAccountId, TaskId, TokenId, UserId,
+    IdentityScopeId, ImportTaskResultId, LegacyRecordId, ObjectId, ObjectRelationId,
+    PositiveIdError, PrincipalId, RemoteTargetId, ResourceId, RestoreJobId, ServiceAccountId,
+    TaskId, TokenId, UserId,
 };
 pub use identity::{
     EXTERNAL_MEMBERSHIP_SOURCE, IdentityScopeName, IdentityScopeNameError, LDAP_PROVIDER_KIND,
     LOCAL_IDENTITY_SCOPE, LOCAL_PROVIDER_KIND, MANUAL_MEMBERSHIP_SOURCE, PrincipalKind,
     PrincipalKindParseError,
 };
+pub use json_digest::canonical_json_sha256;
 pub use json_patch::{
     BoundedJsonPatch, JsonPatchError, JsonPatchErrorKind, MAX_JSON_PATCH_BYTES,
     MAX_JSON_PATCH_OPERATIONS, MAX_JSON_PATCH_POINTER_DEPTH, MAX_JSON_PATCH_RESULT_NESTING_DEPTH,
@@ -79,4 +83,8 @@ mod event_delivery_policy;
 pub use event_delivery_policy::{EventDeliveryPolicy, EventDeliveryPurpose};
 
 mod relation_limit;
+pub use logical_identity::{
+    IdentityParseError, IdentityReference, LegacyIdentityCohort, PrincipalIdentity,
+    ResourceIdentity, TaskIdentity, UnresolvedIdentity, VersionIdentity,
+};
 pub use relation_limit::{ObjectRelationLimit, RelationLimitError};

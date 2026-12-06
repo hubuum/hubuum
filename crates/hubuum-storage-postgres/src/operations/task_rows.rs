@@ -1,12 +1,16 @@
 //! Shared PostgreSQL task projections used by queue and worker operations.
 
 use chrono::NaiveDateTime;
+use diesel::dsl::sql;
+use diesel::expression::SqlLiteral;
+use diesel::sql_types::{Nullable, Text};
 use diesel::{Queryable, Selectable};
 use hubuum_domain::{PrincipalId, TaskId, TokenId};
 use hubuum_events_core::TraceLink;
 use hubuum_storage_core::{
-    StorageTask, StorageTaskCancellation, StorageTaskControl, StorageTaskExecutionPhase,
-    StorageTaskKind, StorageTaskProgress, StorageTaskScopeSnapshot, StorageTaskStatus,
+    StorageTask, StorageTaskCancellation, StorageTaskCheckpoint, StorageTaskControl,
+    StorageTaskExecutionPhase, StorageTaskKind, StorageTaskProgress, StorageTaskScopeSnapshot,
+    StorageTaskStatus,
 };
 use hubuum_task_core::{TaskCancellationReason, TaskStopReason};
 use serde_json::Value;
@@ -14,10 +18,16 @@ use uuid::Uuid;
 
 use crate::PostgresStorageError;
 
-#[derive(Clone, Queryable, Selectable)]
+pub(super) fn identity_expression() -> SqlLiteral<Nullable<Text>> {
+    sql("tasks.logical_identity #>> '{subject,identity,identity}'")
+}
+
+#[derive(Clone, Queryable, Selectable, diesel::QueryableByName)]
 #[diesel(table_name = crate::schema::tasks)]
 pub(crate) struct TaskRow {
     pub(super) id: i32,
+    #[diesel(select_expression = identity_expression(), select_expression_type = SqlLiteral<Nullable<Text>>, sql_type = Nullable<Text>)]
+    stable_identity: Option<String>,
     pub(super) kind: String,
     pub(super) status: String,
     pub(super) submitted_by: Option<i32>,
@@ -55,6 +65,8 @@ pub(crate) struct TaskRow {
     pub(super) remote_dispatched_at: Option<NaiveDateTime>,
     pub(super) terminal_reason: Option<String>,
     pub(super) discovery_metadata: Option<Value>,
+    pub(super) task_checkpoint: Option<String>,
+    pub(super) wait_token: Option<Uuid>,
 }
 
 impl TaskRow {
@@ -65,6 +77,21 @@ impl TaskRow {
         let status = StorageTaskStatus::from_persisted(&self.status).ok_or_else(|| {
             PostgresStorageError::database(format!("Unknown stored task status '{}'", self.status))
         })?;
+        if (status == StorageTaskStatus::Waiting) != self.wait_token.is_some() {
+            return Err(PostgresStorageError::database(
+                "A task wait token must be present exactly while waiting",
+            ));
+        }
+        let checkpoint = self
+            .task_checkpoint
+            .as_deref()
+            .map(|encoded| {
+                crate::validate_persisted(
+                    "task checkpoint",
+                    StorageTaskCheckpoint::from_persisted(encoded),
+                )
+            })
+            .transpose()?;
         let lease_expires_at = projected_lease_expiry(self.lease_token, self.lease_expires_at)?;
         let progress = crate::validate_persisted(
             "task progress",
@@ -95,6 +122,7 @@ impl TaskRow {
         )
         .submitted_by(self.submitted_by.map(PrincipalId::new).transpose()?)
         .control(control)
+        .checkpoint(checkpoint)
         .idempotency_key(self.idempotency_key)
         .request_hash(self.request_hash)
         .request_payload(self.request_payload)
@@ -120,7 +148,15 @@ impl TaskRow {
         .attempt_count(self.attempt_count)
         .initiator_principal_id(self.initiator_user_id.map(PrincipalId::new).transpose()?)
         .trace_link(trace_link);
-        crate::validate_persisted("task projection", task.try_build())
+        let identity = self
+            .stable_identity
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|error| {
+                PostgresStorageError::invalid_persisted_value("task identity", error)
+            })?;
+        Ok(crate::validate_persisted("task projection", task.try_build())?.with_identity(identity))
     }
 
     pub(crate) fn trace_link(&self) -> Result<Option<TraceLink>, PostgresStorageError> {
@@ -159,6 +195,9 @@ impl TaskRow {
             }
         };
         let phase = match (self.import_effects_committed_at, self.remote_dispatched_at) {
+            (None, None) if kind == StorageTaskKind::HistoryExpiry => {
+                StorageTaskExecutionPhase::HistoryAuthority
+            }
             (None, None) => StorageTaskExecutionPhase::Uncommitted,
             (Some(at), None) => StorageTaskExecutionPhase::ImportCommitted { at: at.and_utc() },
             (None, Some(at)) => StorageTaskExecutionPhase::RemoteDispatched { at: at.and_utc() },
@@ -240,6 +279,7 @@ mod tests {
         let now = chrono::Utc::now().naive_utc();
         TaskRow {
             id: 1,
+            stable_identity: None,
             kind: StorageTaskKind::Import.as_str().to_string(),
             status: StorageTaskStatus::Queued.as_str().to_string(),
             submitted_by: None,
@@ -277,6 +317,8 @@ mod tests {
             remote_dispatched_at: None,
             terminal_reason: None,
             discovery_metadata: None,
+            task_checkpoint: None,
+            wait_token: None,
         }
     }
 
