@@ -16,6 +16,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
+mod class_move;
 mod image;
 mod race;
 mod worker;

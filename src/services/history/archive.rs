@@ -192,6 +192,10 @@ impl HistoryArchiveReaders {
             .map(|(destination, _)| *destination)
     }
 
+    pub(crate) fn serves_filesystem(&self, destination: DestinationId) -> bool {
+        self.read_filesystems.contains_key(&destination)
+    }
+
     /// Registered destinations on this replica in stable UUID order.
     pub(crate) fn filesystem_destinations_after(
         &self,

@@ -71,41 +71,54 @@ impl HistoryStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageHistoryMarker>, StorageError> {
         let state = self.state.read().await?;
         let options = query.options();
-        let mut entries = state
-            .history
-            .iter()
-            .filter(|entry| state.history_entry_visible(entry))
-            .filter(|entry| {
-                history_matches_resource(entry, query.resource())
-                    && history_scope_allows(query.scope(), entry.value.collection_id())
-                    && query.time_window().contains(entry.valid_from)
-                    && query
-                        .selected()
-                        .contains(StorageHistoryPosition::new(entry.valid_from, entry.id))
-            })
-            .collect::<Vec<_>>();
-        entries.sort_by_key(|entry| (entry.valid_from, entry.id.id()));
-        if options.sort()[0].descending {
-            entries.reverse();
-        }
-        let total = options.include_total().then_some(entries.len() as i64);
-        if let Some(values) = options
+        let boundary = options
             .cursor_values(options.sort())
             .map_err(|error| StorageError::invalid_input(error.to_string()))?
-        {
-            let [CursorValue::DateTime(at), CursorValue::Integer(id)] = values.as_ref() else {
-                return Err(StorageError::invalid_input("invalid history cursor values"));
-            };
-            entries.retain(|entry| {
-                let key = (entry.valid_from.naive_utc(), entry.id.id());
-                if options.sort()[0].descending {
-                    key < (*at, *id)
+            .map(|values| match values.as_ref() {
+                [CursorValue::DateTime(at), CursorValue::Integer(id)] => Ok((*at, *id)),
+                _ => Err(StorageError::invalid_input("invalid history cursor values")),
+            })
+            .transpose()?;
+        let descending = options.sort()[0].descending;
+        let limit = options.limit().expect("bounded navigation query");
+        let mut selected = BTreeMap::new();
+        let mut total = 0;
+        for entry in state.history.iter().filter(|entry| {
+            state.history_entry_visible(entry)
+                && history_matches_resource(entry, query.resource())
+                && history_scope_allows(query.scope(), entry.value.collection_id())
+                && query.time_window().contains(entry.valid_from)
+                && query
+                    .selected()
+                    .contains(StorageHistoryPosition::new(entry.valid_from, entry.id))
+        }) {
+            if options.include_total() {
+                total = ApiRequestExactTotal::new(total + 1)?.get();
+            }
+            let key = (entry.valid_from.naive_utc(), entry.id.id());
+            if boundary.is_some_and(|after| {
+                if descending {
+                    key >= after
                 } else {
-                    key > (*at, *id)
+                    key <= after
                 }
-            });
+            }) {
+                continue;
+            }
+            selected.insert(key, entry);
+            if selected.len() > limit {
+                if descending {
+                    selected.pop_first();
+                } else {
+                    selected.pop_last();
+                }
+            }
         }
-        entries.truncate(options.limit().expect("bounded navigation query"));
+        let mut entries: Vec<_> = selected.into_values().collect();
+        if descending {
+            entries.reverse();
+        }
+        let total = options.include_total().then_some(total);
         let rows = entries
             .into_iter()
             .map(|entry| {
@@ -554,6 +567,11 @@ impl HistoryStorage for MemoryStorage {
                 selected.pop();
             }
         }
+        let total = options
+            .include_total()
+            .then(|| ApiRequestExactTotal::new(total))
+            .transpose()?
+            .map(ApiRequestExactTotal::get);
         let rows = selected
             .into_sorted_vec()
             .into_iter()
@@ -566,8 +584,7 @@ impl HistoryStorage for MemoryStorage {
                     .map_err(invalid_contract_value)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        StoragePage::try_new(rows, options.include_total().then_some(total))
-            .map_err(invalid_contract_value)
+        StoragePage::try_new(rows, total).map_err(invalid_contract_value)
     }
 
     async fn get_object_history_as_of(

@@ -1,3 +1,4 @@
+use hubuum_storage_core::ApiRequestExactTotal;
 use std::collections::BinaryHeap;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
@@ -113,6 +114,11 @@ pub(crate) fn list_relation_history(
             selected.pop();
         }
     }
+    let total = options
+        .include_total()
+        .then(|| ApiRequestExactTotal::new(total))
+        .transpose()?
+        .map(ApiRequestExactTotal::get);
     let records = selected
         .into_sorted_vec()
         .into_iter()
@@ -203,8 +209,7 @@ pub(crate) fn list_relation_history(
             .map_err(invalid_contract_value)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    StoragePage::try_new(rows, options.include_total().then_some(total))
-        .map_err(invalid_contract_value)
+    StoragePage::try_new(rows, total).map_err(invalid_contract_value)
 }
 
 fn endpoint_snapshot(

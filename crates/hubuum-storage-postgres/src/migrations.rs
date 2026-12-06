@@ -33,6 +33,7 @@ const OFFLINE_MIGRATIONS: &[&str] = &[
     "20261203000003",
     "20261206000001",
     "20261206000002",
+    "20261206000003",
 ];
 
 /// Whether pending migrations permit the previous API to remain online.
@@ -360,6 +361,7 @@ mod tests {
     #[case::segment_readers("20261203000003")]
     #[case::result_expiry("20261206000001")]
     #[case::receipt_erasure("20261206000002")]
+    #[case::audit_and_retrieval_accounting("20261206000003")]
     fn pending_lifecycle_migration_requires_an_offline_upgrade(#[case] pending: &str) {
         let known = embedded_migration_versions().unwrap();
         let applied = known

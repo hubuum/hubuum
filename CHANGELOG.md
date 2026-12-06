@@ -9,6 +9,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Administrators can review the current catalog assignments for a warm
+  filesystem migration window. The review identifies versions still on the
+  draining source, already on the configured replacement or held elsewhere.
+  Each response includes the original intervals and a fingerprint for the
+  selected route and catalog generation. Offline exact-version reviews also
+  group observed copies, catalog references, readers and outstanding retrievals
+  by destination UUID.
+
 - Administrators can preview a committed warm archive publication or hot-source
   retirement through a webhook template for the original collection. The
   payload includes the scoped operation and counts. Preview checks the
@@ -707,7 +715,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Breaking for clients that request large history totals.** An exact count
   above 10,000 visible matching collection, class, object, export template
   or remote target versions returns HTTP 413 with `api_capacity_candidates`.
-  Page with `include_total=false` or narrow the revision filter.
+  Page with `include_total=false` or narrow the revision filter. This includes class and object
+  timelines, historical relationships and as-of class object populations.
+  External policy decisions and token restrictions are applied before counting.
 
 - **Breaking for clients that request large audit totals.** Exact counts return
   HTTP 413 with `api_capacity_candidates` above 10,000 visible matching events.

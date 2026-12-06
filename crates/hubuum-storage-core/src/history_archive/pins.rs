@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::str::FromStr;
 use uuid::Uuid;
 
-use crate::artifacts::{ArtifactId, ArtifactIdentity};
+use crate::artifacts::{ArtifactId, ArtifactIdentity, DestinationId};
 use crate::{HistoryPublicationRegistry, StorageValidationError};
 
 /// Canonical unpadded base64url SHA-256 commitment to one version's observed inventory.
@@ -233,6 +233,16 @@ impl HistoryArchiveCopyCatalog {
     }
 }
 
+/// Dependencies on a destination among this version's observed physical copies.
+#[derive(Debug, Default, Serialize)]
+pub struct HistoryArchiveDestinationUsage {
+    authoritative: bool,
+    recorded_locations: usize,
+    catalogued_locations: usize,
+    retained_segment_readers: usize,
+    retained_provider_attempts: usize,
+}
+
 /// Current and historical immutable locations observed in one catalog and application snapshot.
 /// A pin may outlive its query or original image. The observation grants no retirement authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -250,6 +260,7 @@ pub struct HistoryArchiveCopyHistory {
     catalog_membership: Option<[u8; 32]>,
     result_copies: Vec<ArtifactId>,
     retrieval_attempts: Vec<Uuid>,
+    retrieval_counts_by_destination: BTreeMap<DestinationId, usize>,
     settled_handoff: Option<HistoryArchiveHandoffAudit>,
     settled_artifact: Option<(ArtifactReference, [u8; 32])>,
     source_retirement: Option<HistoryArchiveSourceRetirement>,
@@ -383,6 +394,7 @@ impl HistoryArchiveCopyHistory {
                 .then(|| membership.finalize().into()),
             result_copies: Vec::new(),
             retrieval_attempts: Vec::new(),
+            retrieval_counts_by_destination: BTreeMap::new(),
             settled_handoff: None,
             settled_artifact: None,
             source_retirement: None,
@@ -579,19 +591,51 @@ impl HistoryArchiveCopyHistory {
         mut self,
         inventory: &HistoryArchiveRetrievalInventory,
     ) -> Self {
-        self.retrieval_attempts = self
-            .locations
-            .iter()
-            .filter_map(|location| inventory.0.get(location.identity()))
-            .flatten()
-            .copied()
-            .collect();
+        self.retrieval_attempts.clear();
+        self.retrieval_counts_by_destination.clear();
+        for location in &self.locations {
+            if let Some(attempts) = inventory.0.get(location.identity()) {
+                self.retrieval_attempts.extend_from_slice(attempts);
+                *self
+                    .retrieval_counts_by_destination
+                    .entry(location.identity().destination())
+                    .or_default() += attempts.len();
+            }
+        }
         self.retrieval_attempts.sort_unstable();
         self
     }
 
     pub fn retrieval_attempts(&self) -> &[Uuid] {
         &self.retrieval_attempts
+    }
+
+    /// Group references, current catalog use, pinned readers and retrievals by
+    /// destination. Pending writes with no verified location remain version-wide.
+    pub fn destination_usage(&self) -> BTreeMap<DestinationId, HistoryArchiveDestinationUsage> {
+        let mut destinations = BTreeMap::<_, HistoryArchiveDestinationUsage>::new();
+        for (position, location) in self.locations.iter().enumerate() {
+            let destination = location.identity().destination();
+            let usage = destinations.entry(destination).or_default();
+            usage.recorded_locations += 1;
+            usage.authoritative |= self.current.as_ref() == Some(location);
+            usage.catalogued_locations +=
+                usize::from(self.catalogued_locations.contains(&(position as u32)));
+        }
+        for &position in self.segment_readers.values() {
+            let destination = self.locations[position as usize].identity().destination();
+            destinations
+                .entry(destination)
+                .or_default()
+                .retained_segment_readers += 1;
+        }
+        for (&destination, &count) in &self.retrieval_counts_by_destination {
+            destinations
+                .entry(destination)
+                .or_default()
+                .retained_provider_attempts = count;
+        }
+        destinations
     }
 
     /// Commit a one-version operator review using the same encoding as the batch scan.
@@ -756,6 +800,39 @@ mod tests {
         assert_eq!(observed.retirement_intent_digest(&location), Some([9; 32]));
         observed.settled_artifact = Some((location, [8; 32]));
         assert_ne!(observed.rewrite_fingerprint(), reviewed);
+    }
+
+    #[test]
+    fn destination_review_counts_only_obligations_for_observed_segments() {
+        let source = DestinationId::generate();
+        let replacement = DestinationId::generate();
+        let old = ArtifactIdentity::new(source);
+        let current = ArtifactIdentity::new(replacement);
+        let unrelated = ArtifactIdentity::new(source);
+        let observation = observe(
+            [old.clone(), current.clone()]
+                .map(|identity| ArtifactReference::from_catalog(identity, [1; 32])),
+        )
+        .unwrap()
+        .with_segment_readers([(Uuid::new_v4(), old.clone())])
+        .unwrap();
+        let attempts = HistoryArchiveRetrievalInventory::from_attempts(
+            [current.clone(), unrelated, current].map(|identity| (identity, Uuid::new_v4())),
+        )
+        .unwrap();
+        let observation = observation.with_retrieval_inventory(&attempts);
+        let usage = observation.destination_usage();
+        assert_eq!(usage[&source].retained_segment_readers, 1);
+        assert_eq!(usage[&source].retained_provider_attempts, 0);
+        assert_eq!(usage[&replacement].retained_segment_readers, 0);
+        assert_eq!(usage[&replacement].retained_provider_attempts, 2);
+        let settled = observation.with_retrieval_inventory(
+            &HistoryArchiveRetrievalInventory::from_attempts([]).unwrap(),
+        );
+        assert_eq!(
+            settled.destination_usage()[&replacement].retained_provider_attempts,
+            0
+        );
     }
 
     #[test]

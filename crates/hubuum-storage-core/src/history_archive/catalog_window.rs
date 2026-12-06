@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::str::FromStr;
 
-use super::{ArchiveInventoryFingerprint, HistoryArchiveCatalog, HistoryArchiveCatalogGeneration};
+use super::{
+    ArchiveInventoryFingerprint, HistoryArchiveCatalog, HistoryArchiveCatalogGeneration,
+    HistoryArchiveDescriptor,
+};
 use crate::{
     ApplicationFence, HistoryExpiryManifest, StorageError, StorageRecordIdentity,
     StorageValidationError,
@@ -99,23 +102,11 @@ impl HistoryArchiveCatalogWindow {
         catalog: &HistoryArchiveCatalog,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveCatalogWindowReview, StorageError> {
-        if catalog.resource() != self.resource {
-            return Err(StorageError::conflict(
-                "Archive catalog belongs to a different resource",
-            ));
-        }
-        let mut targets = Vec::new();
-        for descriptor in catalog.versions() {
-            if descriptor.valid_from() < self.until && self.from < descriptor.valid_to() {
-                if targets.len() == HistoryExpiryManifest::MAX_MEMBERS {
-                    return Err(StorageError::input_too_large(
-                        "Archive catalog window exceeds 1000 versions; narrow the interval",
-                    ));
-                }
-                targets.push(descriptor.identity());
-            }
-        }
-        targets.sort_unstable_by_key(|target| target.version());
+        let targets: Vec<_> = self
+            .selected(catalog)?
+            .into_iter()
+            .map(HistoryArchiveDescriptor::identity)
+            .collect();
         let selection_fingerprint = self.fingerprint(catalog.generation(), fence, &targets);
         Ok(HistoryArchiveCatalogWindowReview {
             fence,
@@ -126,14 +117,36 @@ impl HistoryArchiveCatalogWindow {
         })
     }
 
-    fn fingerprint(
+    pub(super) fn selected(
         self,
+        catalog: &HistoryArchiveCatalog,
+    ) -> Result<Vec<&HistoryArchiveDescriptor>, StorageError> {
+        if catalog.resource() != self.resource {
+            return Err(StorageError::conflict(
+                "Archive catalog belongs to a different resource",
+            ));
+        }
+        let mut selected = Vec::new();
+        for descriptor in catalog.versions() {
+            if descriptor.valid_from() < self.until && self.from < descriptor.valid_to() {
+                if selected.len() == HistoryExpiryManifest::MAX_MEMBERS {
+                    return Err(StorageError::input_too_large(
+                        "Archive catalog window exceeds 1000 versions; narrow the interval",
+                    ));
+                }
+                selected.push(descriptor);
+            }
+        }
+        selected.sort_unstable_by_key(|descriptor| descriptor.identity().version());
+        Ok(selected)
+    }
+
+    pub(super) fn hash_scope(
+        self,
+        digest: &mut Sha256,
         generation: HistoryArchiveCatalogGeneration,
         fence: ApplicationFence,
-        targets: &[StorageRecordIdentity],
-    ) -> ArchiveCatalogWindowFingerprint {
-        let mut digest = Sha256::new();
-        digest.update(b"hubuum/archive-catalog-window/v1\0");
+    ) {
         digest.update(fence.incarnation().as_bytes());
         digest.update(fence.revision().to_be_bytes());
         digest.update(self.resource.as_bytes());
@@ -142,6 +155,17 @@ impl HistoryArchiveCatalogWindow {
             digest.update(boundary.timestamp_subsec_nanos().to_be_bytes());
         }
         digest.update(generation.value().to_be_bytes());
+    }
+
+    fn fingerprint(
+        self,
+        generation: HistoryArchiveCatalogGeneration,
+        fence: ApplicationFence,
+        targets: &[StorageRecordIdentity],
+    ) -> ArchiveCatalogWindowFingerprint {
+        let mut digest = Sha256::new();
+        digest.update(b"hubuum/archive-catalog-window/v1\0");
+        self.hash_scope(&mut digest, generation, fence);
         for target in targets {
             digest.update(target.version().as_bytes());
         }

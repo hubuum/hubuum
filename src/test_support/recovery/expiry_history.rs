@@ -3,6 +3,32 @@ use super::*;
 use hubuum_domain::RelationLabel;
 
 impl RestoreContractFixture {
+    pub async fn move_class(&self, id: ClassId, destination: CollectionId) -> Result<(), ApiError> {
+        let classes = self.storage.class_store();
+        let class = classes.resolve_class(StorageClassSelector::Id(id)).await?;
+        classes
+            .update_class(
+                &class,
+                StorageClassUpdate::builder()
+                    .collection_id(Some(destination))
+                    .build(),
+                &EventContext::system(),
+            )
+            .await?
+            .into_value();
+        Ok(())
+    }
+
+    pub async fn delete_class(&self, id: ClassId) -> Result<(), ApiError> {
+        let classes = self.storage.class_store();
+        let class = classes.resolve_class(StorageClassSelector::Id(id)).await?;
+        classes
+            .delete_class(&class, &EventContext::system())
+            .await?
+            .into_value();
+        Ok(())
+    }
+
     pub async fn close_class_relation_versions(
         &self,
         class: &StorageClass,

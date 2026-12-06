@@ -82,6 +82,16 @@ impl LifecycleCapabilities {
             self.history_management = Some(HistoryManagementCapabilities {
                 list_policies: LifecycleAvailability::Available,
                 list_warm_filesystems: LifecycleAvailability::Available,
+                preview_warm_migration: match self.archive_queries.exact_version {
+                    LifecycleAvailability::Available
+                        if config.history_archive_filesystem_configured
+                            && config.history_archive_filesystem_readers > 0 =>
+                    {
+                        LifecycleAvailability::Available
+                    }
+                    LifecycleAvailability::Available => LifecycleAvailability::Unconfigured,
+                    state => state,
+                },
                 inspect: LifecycleAvailability::Available,
                 preview_policy: LifecycleAvailability::Available,
                 apply_policy: protected,
@@ -109,6 +119,7 @@ impl LifecycleCapabilities {
 pub(crate) struct HistoryManagementCapabilities {
     list_policies: LifecycleAvailability,
     list_warm_filesystems: LifecycleAvailability,
+    preview_warm_migration: LifecycleAvailability,
     inspect: LifecycleAvailability,
     preview_policy: LifecycleAvailability,
     apply_policy: LifecycleAvailability,

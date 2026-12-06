@@ -351,6 +351,34 @@ primary artifact store. An erasure plan reads each current and displaced copy
 from the store selected by that exact reference. A failure to verify any
 observed copy prevents admission of the rewrite batch.
 
+An unscoped human administrator can review a proposed warm filesystem migration
+with `POST /api/v1/admin/history-lifecycle/warm-migration-preview`. Supply the
+registered source and active replacement UUIDs and a window for one resource.
+
+```json
+{
+  "source": "d464fee3-c883-4e8e-a210-2df793d991c6",
+  "replacement": "0eb57c70-470e-4abf-832a-b60399522571",
+  "window": {
+    "resource": "6c4defb6-f696-471d-b6d6-dad4188ce54f",
+    "from": "2026-10-01T00:00:00Z",
+    "until": "2026-11-01T00:00:00Z"
+  }
+}
+```
+
+The response lists up to 1,000 closed versions intersecting the half-open
+interval, in stable version UUID order. Each member carries its original
+validity interval and current catalog assignment (`source`, `replacement` or
+`other`). The fingerprint binds the window, destination pair, application
+incarnation, deletion fence, catalog generation and selected assignments.
+An empty selection still has a fingerprint. A larger selection returns HTTP
+413. A missing source reader returns 404 and an inactive replacement returns
+409. The preview reads the catalog. Moving data requires a separate transfer.
+Before removing a reader, also account for displaced copies, pinned reads,
+provider retrievals, pending publications and erasure obligations across all
+resources.
+
 After the lifecycle worker retires a closed collection version, submit the
 same exact-version or as-of query to read it from the warm segment. The
 retirement record supplies the original authorization facts and content
@@ -579,7 +607,15 @@ operator lookup returns the current catalog generation and the exact version’s
 active location, together with query pins and references retained after query
 reclamation or catalog replacement. A single snapshot covers all of these reads.
 A relocation appears either before or after its commit, with the corresponding
-set of immutable copies. Physical retirement requires independent evidence.
+set of immutable copies. In the offline status report, the `destinations` map
+groups those observed copies by destination UUID. For each destination it shows
+whether this version is authoritative there, how many recorded segments still
+have catalog members, and how many readers and physical retrievals depend on
+those segments. A displaced segment can still be in use by another version.
+Pending publications without a verified address, source captures, result copies
+and declared external copies stay in the wider review. An empty map covers
+only the selected version. Decommissioning requires evidence across the entire
+source, including residual bytes and incomplete writes.
 
 Rewrite planning observes all selected versions at the supplied application fence
 in one storage snapshot. A publication that commits during the scan appears in

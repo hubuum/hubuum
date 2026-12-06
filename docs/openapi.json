@@ -1552,6 +1552,155 @@
         ]
       }
     },
+    "/api/v1/admin/history-lifecycle/warm-migration-preview": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Post Api V1 Admin History Lifecycle Warm Migration Preview",
+        "description": "Auto-generated documentation for POST /api/v1/admin/history-lifecycle/warm-migration-preview.",
+        "operationId": "postApiV1AdminHistoryLifecycleWarmMigrationPreview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryArchiveMigrationSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Current catalog location for each closed version intersecting the requested window. Read-only review using the source reader and active replacement registered on this replica.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryArchiveMigrationPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid window or matching source and replacement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unscoped human administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Source filesystem is not registered on this replica",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Replacement is not active or the archive fence changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "More than 1,000 versions intersect the window, or the request budget was exceeded Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Archive execution or transport unavailable Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/runtime-settings": {
       "get": {
         "tags": [
@@ -7488,7 +7637,7 @@
             }
           },
           "413": {
-            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8047,7 +8196,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8431,7 +8580,7 @@
             }
           },
           "413": {
-            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8656,7 +8805,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10202,7 +10351,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10417,7 +10566,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13224,7 +13373,7 @@
             }
           },
           "413": {
-            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13979,7 +14128,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14195,7 +14344,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14420,7 +14569,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16467,7 +16616,7 @@
             }
           },
           "413": {
-            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20722,7 +20871,7 @@
             }
           },
           "413": {
-            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27711,7 +27860,7 @@
             }
           },
           "413": {
-            "description": "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
+            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -35864,6 +36013,60 @@
           "unsupported"
         ]
       },
+      "HistoryArchiveMigrationPreview": {
+        "type": "object",
+        "description": "The catalog's authoritative assignment for every selected version at one generation.",
+        "required": [
+          "selection",
+          "catalog_generation",
+          "fingerprint",
+          "members"
+        ],
+        "properties": {
+          "catalog_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "fingerprint": {
+            "type": "string",
+            "maxLength": 43,
+            "minLength": 43
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WarmMigrationMember"
+            },
+            "maxItems": 1000
+          },
+          "selection": {
+            "$ref": "#/components/schemas/HistoryArchiveMigrationSelection"
+          }
+        }
+      },
+      "HistoryArchiveMigrationSelection": {
+        "type": "object",
+        "required": [
+          "window",
+          "source",
+          "replacement"
+        ],
+        "properties": {
+          "replacement": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "window": {
+            "$ref": "#/components/schemas/HistoryArchiveCatalogWindow"
+          }
+        },
+        "additionalProperties": false
+      },
       "HistoryArchivePoint": {
         "oneOf": [
           {
@@ -36676,6 +36879,7 @@
         "required": [
           "list_policies",
           "list_warm_filesystems",
+          "preview_warm_migration",
           "inspect",
           "preview_policy",
           "apply_policy",
@@ -36727,6 +36931,9 @@
             "format": "int64"
           },
           "preview_policy": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "preview_warm_migration": {
             "$ref": "#/components/schemas/LifecycleAvailability"
           },
           "run_hot_expiry": {
@@ -50828,6 +51035,39 @@
           "active",
           "read_only"
         ]
+      },
+      "WarmMigrationCatalogLocation": {
+        "type": "string",
+        "enum": [
+          "source",
+          "replacement",
+          "other"
+        ]
+      },
+      "WarmMigrationMember": {
+        "type": "object",
+        "required": [
+          "identity",
+          "valid_from",
+          "valid_to",
+          "location"
+        ],
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/StorageRecordIdentity"
+          },
+          "location": {
+            "$ref": "#/components/schemas/WarmMigrationCatalogLocation"
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "valid_to": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       }
     },
     "securitySchemes": {

@@ -125,6 +125,7 @@ use utoipa::{Modify, OpenApi};
         history_lifecycle::operation,
         lifecycle_receipts::get_receipt,
         history_lifecycle::archive_catalog_preview,
+        history_lifecycle::warm_migration_preview,
         runtime_config::get_running_config,
         runtime_config::get_task_capacity,
         runtime_config::set_task_capacity,
@@ -784,11 +785,18 @@ impl Modify for OperationDefaults {
                                 "/api/v1/classes/{class_id}/history"
                                     | "/api/v1/classes/{class_id}/objects/history"
                                     | "/api/v1/classes/{class_id}/{object_id}/history"
+                                    | "/api/v1/classes/{class_id}/history/timeline"
+                                    | "/api/v1/classes/{class_id}/{object_id}/history/timeline"
+                                    | "/api/v1/classes/{class_id}/objects/history/as-of"
+                                    | "/api/v1/classes/{class_id}/relations/history"
+                                    | "/api/v1/classes/{class_id}/relations/history/as-of"
+                                    | "/api/v1/classes/{class_id}/{object_id}/relations/history"
+                                    | "/api/v1/classes/{class_id}/{object_id}/relations/history/as-of"
                                     | "/api/v1/collections/{collection_id}/history"
                                     | "/api/v1/export-templates/{template_id}/history"
                                     | "/api/v1/remote-targets/{remote_target_id}/history"
                             ) {
-                                "The exact history total exceeds 10,000 visible matching versions (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After."
+                                "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After."
                             } else if path.ends_with("/events") {
                                 "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After."
                             } else if path == "/api/v1/events/{event_uuid}" {

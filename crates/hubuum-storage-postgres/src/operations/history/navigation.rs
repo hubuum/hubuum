@@ -146,7 +146,7 @@ macro_rules! marker_page {
                     records
                 };
                 let total = if options.include_total() {
-                    Some(base_query().count().get_result::<i64>(connection).await?)
+                    Some(count_matches(connection, base_query().select(h::history_id)).await?)
                 } else {
                     None
                 };

@@ -238,11 +238,13 @@ envelope keeps its original reason even when the configured result allowance
 is smaller than the error message. Storage queries may
 already have allocated their input rows before serialization. The memory adapter
 constructs ordinary history rows and audit envelopes only for the returned page.
-Collection, class, object, export template and remote target history lists count
-at most 10,001 matching visible versions when an exact total is requested.
-Object history lookup by name has the same ceiling. Above
-10,000 matches, the client receives HTTP 413 with `api_capacity_candidates`.
-It can page through the result with `include_total=false`.
+Resource history lists, class and object timeline markers, relationship history
+and the as-of class object population share a ceiling of 10,000 visible matches
+when an exact total is requested. Local PostgreSQL counts at most 10,001 matches
+in its page snapshot. Delegated readers apply the permission and token checks
+to each batch before counting. An excess match returns HTTP 413 with
+`api_capacity_candidates`. Continue with `include_total=false` or narrow the
+query. Retention gaps remain subject to the route's regular availability checks.
 Time occupancy is charged against the configured execution allowance.
 Scanned-byte qualification is still open.
 

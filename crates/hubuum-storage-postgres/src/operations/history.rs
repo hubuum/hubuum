@@ -1176,10 +1176,11 @@ pub async fn list_class_objects_as_of(
             }
             let total = if options.include_total() {
                 Some(
-                    class_objects_as_of_query(&query)?
-                        .count()
-                        .get_result::<i64>(connection)
-                        .await?,
+                    count_matches(
+                        connection,
+                        class_objects_as_of_query(&query)?.select(history::history_id),
+                    )
+                    .await?,
                 )
             } else {
                 None

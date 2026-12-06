@@ -40,6 +40,98 @@ async fn configure(
     store
 }
 
+#[cfg(feature = "integration-test-support")]
+#[rstest::rstest]
+#[case::original_source("source", reqwest::StatusCode::OK)]
+#[case::unregistered_source("missing", reqwest::StatusCode::NOT_FOUND)]
+#[case::inactive_replacement("inactive", reqwest::StatusCode::CONFLICT)]
+#[case::identical_destinations("equal", reqwest::StatusCode::BAD_REQUEST)]
+#[case::unprivileged("denied", reqwest::StatusCode::FORBIDDEN)]
+#[actix_web::test]
+async fn warm_migration_review_uses_the_current_replica_assignment(
+    #[case] scenario: &str,
+    #[case] expected: reqwest::StatusCode,
+) {
+    with_overflow_backend(async |ctx| {
+        let source = Destination::new(DestinationId::generate(), "private-draining-fs").unwrap();
+        let replacement =
+            Destination::new(DestinationId::generate(), "private-writable-fs").unwrap();
+        let source_root = ArchiveRoot::create();
+        let replacement_root = ArchiveRoot::create();
+        let store = configure(ctx, &source_root, &source).await;
+        let row = ctx.closed().await;
+        let (_, generation) =
+            publish_shared_segment_to(ctx, std::slice::from_ref(&row), &store, &source).await;
+        let writable = FilesystemArtifactStore::open(&replacement_root.0)
+            .await
+            .unwrap();
+        writable.register_destination(&replacement).await.unwrap();
+        let binding = |destination: &Destination, root: &ArchiveRoot| {
+            format!("{}={}", String::from(destination.id()), root.0.display())
+                .parse()
+                .unwrap()
+        };
+        let policy = Arc::new(MockTreetopBackend::new());
+        if scenario != "denied" {
+            policy.add_admin_rule(ctx.fixture.owned_group.as_ref().unwrap().id().id());
+        }
+        let context = AppContext::new(storage_handle(&ctx.context), policy)
+            .with_history_archive_filesystems(
+                Some(&binding(&replacement, &replacement_root)),
+                &[binding(&source, &source_root)],
+            )
+            .await
+            .unwrap();
+        let (origin, server) = super::http::listen(context);
+        let handle = server.handle();
+        let server = actix_web::rt::spawn(server);
+        let (from, to) = match scenario {
+            "missing" => (DestinationId::generate(), replacement.id()),
+            "inactive" => (replacement.id(), source.id()),
+            "equal" => (source.id(), source.id()),
+            _ => (source.id(), replacement.id()),
+        };
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .unwrap();
+        let window = json!({
+            "resource": ctx.resource,
+            "from": row.valid_from(),
+            "until": row.valid_to().unwrap()
+        });
+        let response = client
+            .post(format!(
+                "{origin}/api/v1/admin/history-lifecycle/warm-migration-preview"
+            ))
+            .bearer_auth(&ctx.user.raw_token)
+            .json(&json!({"source": from, "replacement": to, "window": window}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body: serde_json::Value = response.json().await.unwrap();
+        handle.stop(true).await;
+        server.await.unwrap().unwrap();
+        assert_eq!(status, expected, "{body}");
+        if status.is_success() {
+            assert_eq!(body["catalog_generation"], json!(generation));
+            let member = json!({
+                "identity": row.identity(),
+                "valid_from": row.valid_from(),
+                "valid_to": row.valid_to().unwrap(),
+                "location": "source"
+            });
+            assert_eq!(body["members"], json!([member]));
+            let wire = body.to_string();
+            assert!(!wire.contains("private-draining-fs"));
+            assert!(!wire.contains(source_root.0.to_str().unwrap()));
+        }
+    })
+    .await;
+}
+
 #[actix_web::test]
 async fn warm_filesystem_discovery_pages_only_registered_ids_and_roles() {
     use crate::permissions::LocalPermissionBackend;

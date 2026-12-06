@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
+use hubuum_artifacts::DestinationId;
 use hubuum_budget::ByteLimit;
 use hubuum_storage_core::{
     ApplicationControlState, ApplicationFence, ArchiveCatalogWindowFingerprint,
@@ -8,9 +10,10 @@ use hubuum_storage_core::{
     DeclaredArchiveCopies, DeclaredArchiveCopyFingerprint, DeletionAudit, DeletionControlState,
     DeletionControlStorage, DeletionCopyState, ExecutionStorage, HistoryArchiveCatalogGeneration,
     HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview, HistoryArchiveCopyHistory,
-    HistoryArchiveExecutionPermit, HistoryArchiveHandoffAudit, HistoryArchiveRewriteInventory,
-    HistoryArchiveRewriteTargets, HistoryArchiveSourceRetirement, HistoryArchiveStorage,
-    StorageError, StorageRecordIdentity, TaskRetentionStorage,
+    HistoryArchiveDestinationUsage, HistoryArchiveExecutionPermit, HistoryArchiveHandoffAudit,
+    HistoryArchiveMigrationPreview, HistoryArchiveMigrationSelection,
+    HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets, HistoryArchiveSourceRetirement,
+    HistoryArchiveStorage, StorageError, StorageRecordIdentity, TaskRetentionStorage,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -18,7 +21,7 @@ use uuid::Uuid;
 use super::{ArchiveErasureSelection, RecoveryEvidence, evidence};
 use crate::config::artifacts::HistoryArchiveFilesystems;
 use crate::errors::ApiError;
-use crate::extractors::UnscopedRuntimeAdmin;
+use crate::extractors::{AdminAccess, UnscopedRuntimeAdmin};
 use crate::models::lifecycle_receipt::{
     ErasureReceipt, ErasureReceiptArchiveSelection, ErasureReceiptMembership, ErasureReceiptScope,
     NextAction, RecoveryProtection,
@@ -153,6 +156,7 @@ struct ArchiveCopyInventory {
     catalog_generation: HistoryArchiveCatalogGeneration,
     currently_catalogued: bool,
     recorded_locations: usize,
+    destinations: BTreeMap<DestinationId, HistoryArchiveDestinationUsage>,
     pending_publications: usize,
     retained_source_captures: usize,
     retained_segment_readers: usize,
@@ -174,6 +178,7 @@ impl From<HistoryArchiveCopyHistory> for ArchiveCopyInventory {
             catalog_generation: history.catalog_generation(),
             currently_catalogued: history.current_location().is_some(),
             recorded_locations: history.locations().len(),
+            destinations: history.destination_usage(),
             pending_publications: history.pending_publications().len(),
             retained_source_captures: history.retained_source_captures(),
             retained_segment_readers: history.retained_segment_readers(),
@@ -386,6 +391,35 @@ pub(crate) async fn preview_archive_catalog_window(
                 .history_archive_catalog(window.resource(), permit)
                 .await?;
             Ok(window.review(&catalog, permit.application().fence())?)
+        })
+        .await
+}
+
+pub(crate) async fn preview_archive_migration(
+    context: &AppContext,
+    _administrator: &AdminAccess,
+    selection: HistoryArchiveMigrationSelection,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<HistoryArchiveMigrationPreview, ApiError> {
+    let readers = context.history_archive_readers();
+    if !readers.serves_filesystem(selection.source()) {
+        return Err(ApiError::NotFound(
+            "Warm migration source is not registered on this replica".into(),
+        ));
+    }
+    if readers.filesystem_destination() != Some(selection.replacement()) {
+        return Err(ApiError::Conflict(
+            "Warm migration replacement must be the active filesystem on this replica".into(),
+        ));
+    }
+    let storage = storage_handle(context);
+    let scope = permit.reenter_scope(&storage.current_execution_scope())?;
+    storage
+        .run_in_scope(scope, async {
+            let catalog = storage
+                .history_archive_catalog(selection.window().resource(), permit)
+                .await?;
+            Ok(selection.preview(&catalog, permit.application().fence())?)
         })
         .await
 }

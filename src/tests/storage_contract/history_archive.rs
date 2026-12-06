@@ -793,8 +793,21 @@ async fn operator_archive_copy_review_exposes_only_the_selected_version_inventor
             serde_json::to_value(report).unwrap()["archive_copy_inventory"].clone()
         };
         let mut prior = review().await;
-        for _ in 0..publications {
+        let mut destinations = serde_json::Map::new();
+        for index in 0..publications {
             let descriptor = ctx.descriptor(&row, false, vec![]).await;
+            let destination = descriptor.location().identity().destination();
+            let current = index + 1 == publications;
+            destinations.insert(
+                String::from(destination),
+                json!({
+                    "authoritative": current,
+                    "recorded_locations": 1,
+                    "catalogued_locations": usize::from(current),
+                    "retained_segment_readers": 0,
+                    "retained_provider_attempts": 0,
+                }),
+            );
             ctx.publish(descriptor).await;
             let next = review().await;
             assert_ne!(
@@ -812,6 +825,7 @@ async fn operator_archive_copy_review_exposes_only_the_selected_version_inventor
                 "catalog_generation": publications,
                 "currently_catalogued": publications > 0,
                 "recorded_locations": publications,
+                "destinations": destinations,
                 "pending_publications": 0,
                 // closed() captured the same version before and after closure.
                 "retained_source_captures": 2,

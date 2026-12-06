@@ -1561,9 +1561,12 @@ impl HistoryArchiveCapture {
 mod pins;
 pub use pins::{
     ArchiveInventoryFingerprint, ArchiveRewriteFingerprint, HistoryArchiveCopyCatalog,
-    HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory, HistoryArchiveSourceRetirement,
+    HistoryArchiveCopyHistory, HistoryArchiveDestinationUsage, HistoryArchiveRetrievalInventory,
+    HistoryArchiveSourceRetirement,
 };
 mod catalog_window;
+mod migration_preview;
+pub use migration_preview::{HistoryArchiveMigrationPreview, HistoryArchiveMigrationSelection};
 mod declared_copies;
 pub use declared_copies::{
     DeclaredArchiveCopies, DeclaredArchiveCopy, DeclaredArchiveCopyFingerprint,

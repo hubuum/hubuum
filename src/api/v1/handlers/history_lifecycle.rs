@@ -22,6 +22,7 @@ use crate::permissions::AppContext;
 use crate::services::deletion_recovery::history_policy;
 use hubuum_storage_core::{
     HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview, HistoryArchiveExecutionPermit,
+    HistoryArchiveMigrationPreview, HistoryArchiveMigrationSelection,
 };
 
 #[utoipa::path(get, path = "/api/v1/admin/history-lifecycle/warm-filesystems", tag = "admin", security(("bearer_auth" = [])),
@@ -256,6 +257,33 @@ pub async fn archive_catalog_preview(
     Ok(ApiResponse::new_no_store(selection, StatusCode::OK))
 }
 
+#[utoipa::path(post, path = "/api/v1/admin/history-lifecycle/warm-migration-preview", tag = "admin", security(("bearer_auth" = [])),
+    request_body = HistoryArchiveMigrationSelection,
+    responses((status = 200, description = "Current catalog location for each closed version intersecting the requested window. Read-only review using the source reader and active replacement registered on this replica.", body = HistoryArchiveMigrationPreview, headers(("Cache-Control" = String, description = "no-store"))),
+              (status = 400, description = "Invalid window or matching source and replacement", body = ApiErrorResponse),
+              (status = 401, description = "Authentication required", body = ApiErrorResponse),
+              (status = 403, description = "Unscoped human administrator required", body = ApiErrorResponse),
+              (status = 404, description = "Source filesystem is not registered on this replica", body = ApiErrorResponse),
+              (status = 409, description = "Replacement is not active or the archive fence changed", body = ApiErrorResponse),
+              (status = 413, description = "More than 1,000 versions intersect the window, or the request budget was exceeded", body = ApiErrorResponse),
+              (status = 503, description = "Archive execution or transport unavailable", body = ApiErrorResponse)))]
+#[post("/warm-migration-preview")]
+pub async fn warm_migration_preview(
+    context: AppContext,
+    administrator: AdminAccess,
+    permit: web::ReqData<HistoryArchiveExecutionPermit>,
+    selection: web::Json<HistoryArchiveMigrationSelection>,
+) -> Result<impl Responder, ApiError> {
+    let review = crate::services::deletion_recovery::preview_archive_migration(
+        &context,
+        &administrator,
+        selection.into_inner(),
+        &permit,
+    )
+    .await?;
+    Ok(ApiResponse::new_no_store(review, StatusCode::OK))
+}
+
 pub fn config(config: &mut web::ServiceConfig) {
     config.app_data(
         web::JsonConfig::default()
@@ -278,6 +306,7 @@ pub fn config(config: &mut web::ServiceConfig) {
         .service(run)
         .service(archive_run)
         .service(archive_catalog_preview)
+        .service(warm_migration_preview)
         .service(preview)
         .service(apply)
         .service(create_hold)
