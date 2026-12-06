@@ -13,7 +13,7 @@ use crate::models::{
 };
 use crate::permissions::AppContext;
 use crate::services::artifacts::{OutputDownload, download};
-use crate::services::exports::{ExportTaskSubmission, submit_export_task};
+use crate::services::exports::ExportTaskSubmission;
 use crate::services::tasks::{export_output, export_output_summary, load_authorized_export};
 use crate::storage::StorageContext;
 use crate::tasks::{ensure_task_worker_running, idempotency_key_from_headers};
@@ -98,29 +98,29 @@ pub async fn run_export(
     req: HttpRequest,
     export: web::Json<ExportRequest>,
 ) -> Result<impl Responder, ApiError> {
-    let export = export.into_inner();
-    let hash =
-        crate::tasks::request_hash(&serde_json::json!({ "export": &export, "template_id": null }))?;
+    let submission = ExportTaskSubmission::new(export.into_inner(), None)?;
     let attempt = TaskSubmissionAttempt::prepare(
         &context,
         &requestor.principal,
         idempotency_key_from_headers(req.headers())?,
         TaskSubmissionOperation::Export,
-        &export,
-        Some(&hash),
+        submission.export(),
+        Some(submission.legacy_digest()),
         requestor.scopes().is_some(),
     )
     .await?;
     let mut task = if let Some(task) = attempt.lookup(&context, &requestor.principal).await? {
         task
     } else {
-        let submission = ExportTaskSubmission::for_token(
-            export,
-            TokenID::new(requestor.token_meta.id().id())?,
-            requestor.scopes(),
-            attempt,
-        );
-        submit_export_task(&context, &requestor.principal, submission).await?
+        submission
+            .submit(
+                &context,
+                &requestor.principal,
+                attempt,
+                TokenID::new(requestor.token_meta.id().id())?,
+                requestor.scopes(),
+            )
+            .await?
     };
     super::tasks::discovery::redact(&context, &requestor, std::slice::from_mut(&mut task)).await?;
 

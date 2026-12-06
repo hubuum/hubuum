@@ -1,4 +1,5 @@
 use super::*;
+use crate::operations::{event_record::append_archive_request_event, task_execution::database_now};
 use diesel::OptionalExtension;
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalRequest, HistoryArchiveRetrievalState,
@@ -297,10 +298,20 @@ pub(crate) async fn resume_on(
     access: HistoryArchiveRetrievalAccess,
     permit: &HistoryArchiveExecutionPermit,
 ) -> Result<Option<HistoryArchiveRetrievalSnapshot>, PostgresStorageError> {
+    // Publication and waiting take the task row before the capture lock.
+    let preparation_lease = if access == HistoryArchiveRetrievalAccess::PrepareTask {
+        let lease = permit.execution_scope().task_lease().ok_or_else(|| {
+            PostgresStorageError::conflict("Archive preparation requires an active worker lease")
+        })?;
+        require_archive_task_lease(connection, Some(lease)).await?;
+        Some(lease)
+    } else {
+        None
+    };
     let row = archive_execution!(sql_query("SELECT * FROM public.hubuum_history_archive_resume_retrieval($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13,$14)"), permit)
             .bind::<SqlUuid,_>(id).bind::<SqlUuid,_>(Uuid::from_bytes(*principal.as_bytes()))
             .bind::<Text,_>(match access {
-                HistoryArchiveRetrievalAccess::Inspect => "inspect",
+                HistoryArchiveRetrievalAccess::Inspect | HistoryArchiveRetrievalAccess::PrepareTask => "inspect",
                 HistoryArchiveRetrievalAccess::ReserveRead => "reserve_read",
                 HistoryArchiveRetrievalAccess::Withdraw => "withdraw",
             })
@@ -358,5 +369,38 @@ pub(crate) async fn resume_on(
             row.observed_at,
         )?,
     };
+    if let Some(lease) = preparation_lease {
+        let at = database_now(connection).await?.and_utc();
+        if let Some(event) = snapshot.preparing_audit_event(lease.task_id(), at)? {
+            let token = Uuid::parse_str(lease.token().adapter_value())
+                .map_err(|_| PostgresStorageError::invalid_input("Invalid archive worker lease"))?;
+            let recorded = |fact: Option<Uuid>| {
+                sql_query(
+                    "SELECT public.hubuum_archive_preparation_recorded($1,$2,$3,$4) AS allowed",
+                )
+                .bind::<SqlUuid, _>(id)
+                .bind::<SqlUuid, _>(Uuid::from_bytes(*principal.as_bytes()))
+                .bind::<SqlUuid, _>(token)
+                .bind::<Nullable<SqlUuid>, _>(fact)
+            };
+            if !recorded(None)
+                .get_result::<Allowed>(connection)
+                .await?
+                .allowed
+            {
+                let fact = append_archive_request_event(connection, event).await?;
+                if !recorded(Some(fact))
+                    .get_result::<Allowed>(connection)
+                    .await?
+                    .allowed
+                {
+                    return Err(PostgresStorageError::conflict(
+                        "Archive preparation acknowledgement changed",
+                    ));
+                }
+            }
+        }
+        require_archive_task_lease(connection, Some(lease)).await?;
+    }
     Ok(Some(snapshot))
 }

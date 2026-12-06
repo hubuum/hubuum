@@ -162,13 +162,9 @@ async fn expiry_publication_wait_preserves_original_execution_and_authentication
 #[cfg(feature = "integration-test-support")]
 #[actix_web::test]
 async fn expiry_worker_protects_membership_once_and_receipts_before_completion() {
-    use hubuum_domain::GroupId;
-    use hubuum_events_core::EventContext;
     use hubuum_storage_core::{
-        DeletionControlStorage, ExecutionStorage, HistoryExpiryTrigger, HistoryRetentionSeconds,
-        LogicalIdentityStorage, StorageCollectionCreate, StorageCollectionUpdate,
-        StorageExecutionScope, StorageIdentityResourceKind, StorageIdentityTarget,
-        StorageObservation, StorageObserver, StorageTaskStatus, TaskQueueStorage,
+        DeletionControlStorage, ExecutionStorage, StorageExecutionScope, StorageObservation,
+        StorageObserver, StorageTaskStatus, TaskQueueStorage,
     };
     use std::sync::Mutex;
     #[derive(Default)]
@@ -208,73 +204,7 @@ async fn expiry_worker_protects_membership_once_and_receipts_before_completion()
         observer.clone(),
     );
     let mut fixture = Fixture::with_storage(storage.clone()).await;
-    let event = EventContext::system();
-    let collection = storage
-        .collection_store()
-        .create_collection(
-            StorageCollectionCreate::new(
-                format!("expiry_protection_{}", Uuid::new_v4().simple()),
-                "before",
-                GroupId::new(1).unwrap(),
-                None,
-            ),
-            &event,
-        )
-        .await
-        .unwrap()
-        .into_value();
-    let identity = storage
-        .resolve_logical_identity(StorageIdentityTarget::Resource {
-            kind: StorageIdentityResourceKind::Collection,
-            id: collection.id().into(),
-        })
-        .await
-        .unwrap()
-        .subject()
-        .unwrap()
-        .record_identity()
-        .unwrap()
-        .resource();
-    let key = HistoryPolicyKey::new(
-        StorageIdentityHistoryKind::Collection,
-        HistoryPolicyScope::Collection { identity },
-    )
-    .unwrap();
-    apply(
-        &fixture.context,
-        &fixture.admin,
-        &fixture.options,
-        HistoryPolicyApplyRequest::new(
-            HistoryPolicyChange::new(
-                key,
-                HistoryPolicyRevision::new(0).unwrap(),
-                HistoryPolicyBinding::Expire {
-                    trigger: HistoryExpiryTrigger::Age {
-                        age_seconds: HistoryRetentionSeconds::new(0).unwrap(),
-                        deleted_age_seconds: None,
-                    },
-                    minimum_age_seconds: HistoryRetentionSeconds::new(0).unwrap(),
-                },
-                HistoryPolicyApplication::Prospective,
-            )
-            .unwrap(),
-            None,
-        ),
-    )
-    .await
-    .unwrap();
-    for description in ["first", "second", "third"] {
-        storage
-            .collection_store()
-            .update_collection(
-                collection.id(),
-                StorageCollectionUpdate::new(None, Some(description.into())),
-                &event,
-            )
-            .await
-            .unwrap()
-            .into_value();
-    }
+    let key = fixture.closed_collection_versions().await;
     let registration = storage.register_history_runtime(None).await.unwrap();
     let bound = storage.clone().with_runtime_owner(registration.owner());
     fixture.context = AppContext::new(
@@ -356,6 +286,118 @@ async fn expiry_worker_protects_membership_once_and_receipts_before_completion()
     storage.unregister_runtime(registration).await.unwrap();
 }
 
+#[cfg(feature = "integration-test-support")]
+#[rstest::rstest]
+#[case::continued_page("same", 200)]
+#[case::other_credential("credential", 400)]
+#[case::other_event("event", 400)]
+#[case::scoped_token("scoped", 404)]
+#[actix_web::test]
+async fn expiry_membership_continuation_rechecks_the_committed_scope(
+    #[case] change: &str,
+    #[case] expected: u16,
+) {
+    use actix_web::{App, test, web};
+    use hubuum_storage_core::{
+        DeletionControlStorage, ExecutionStorage, HistoryExpiryAdmissionRequest,
+        HistoryExpiryJournal, HistoryExpiryOrigin, StorageExecutionScope,
+    };
+    let storage =
+        StorageHandle::from_registered_backend(hubuum_storage_memory::MemoryStorage::new());
+    let fixture = Fixture::with_storage(storage.clone()).await;
+    let key = fixture.closed_collection_versions().await;
+    let token = fixture.bearer(false).await;
+    let second_token = match change {
+        "credential" => fixture.bearer(false).await,
+        "scoped" => fixture.bearer(true).await,
+        _ => token.clone(),
+    };
+    let registration = storage.register_history_runtime(None).await.unwrap();
+    let application = storage
+        .capture_application_execution(Some(registration.owner()))
+        .await
+        .unwrap();
+    let snapshot = storage.capture_history_lifecycle().await.unwrap();
+    let request = HistoryExpiryAdmissionRequest::new(
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        HistoryExpiryOrigin::Scheduled {
+            initiator: None,
+            policy: None,
+        },
+        HistoryLifecycleScan::new(key, 1000).unwrap(),
+        snapshot.fence(),
+    )
+    .unwrap();
+    let manifest = storage
+        .run_in_scope(
+            StorageExecutionScope::default().with_application_access(application),
+            storage.admit_history_expiry(request),
+        )
+        .await
+        .unwrap()
+        .into_manifest()
+        .unwrap();
+    storage.unregister_runtime(registration).await.unwrap();
+    let journal = HistoryExpiryJournal::default()
+        .admit(manifest.clone())
+        .unwrap();
+    let events = journal
+        .audit_events_since(&HistoryExpiryJournal::default())
+        .unwrap();
+    let event_for = |name| {
+        events
+            .iter()
+            .find(|event| event.metadata()["lifecycle"]["name"] == name)
+            .unwrap()
+            .event_id()
+            .as_uuid()
+    };
+    let original = event_for("lifecycle.erasure.requested");
+    let second = if change == "event" {
+        event_for("lifecycle.erasure.access_restricted")
+    } else {
+        original
+    };
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(fixture.context.clone()))
+            .configure(crate::api::config),
+    )
+    .await;
+    let get = |event, query: &str, token: &str| {
+        test::TestRequest::get()
+            .uri(&format!("/api/v1/events/{event}/members?{query}"))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request()
+    };
+    let first = test::call_service(&app, get(original, "limit=1", &token)).await;
+    assert_eq!(first.status().as_u16(), 200);
+    let first: serde_json::Value = test::read_body_json(first).await;
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let result = test::call_service(
+        &app,
+        get(second, &format!("cursor={cursor}"), &second_token),
+    )
+    .await;
+    assert_eq!(result.status().as_u16(), expected);
+    if expected == 200 {
+        assert_eq!(result.headers().get("cache-control").unwrap(), "no-store");
+        let rest: serde_json::Value = test::read_body_json(result).await;
+        let mut targets: Vec<_> = manifest
+            .members()
+            .iter()
+            .map(|member| member.target())
+            .collect();
+        targets.sort_by_key(|target| (target.resource(), target.version()));
+        let rows: Vec<_> = targets.iter().map(|target|
+            serde_json::json!({"resource_uuid":target.resource(),"version_uuid":target.version()})).collect();
+        assert_eq!(first["members"].as_array().unwrap(), &rows[..1]);
+        assert_eq!(rest["members"].as_array().unwrap(), &rows[1..]);
+        assert!(rest["next_cursor"].is_null());
+    }
+}
+
 struct Fixture {
     root: PathBuf,
     context: AppContext,
@@ -396,6 +438,86 @@ impl Fixture {
             options,
         }
     }
+    #[cfg(feature = "integration-test-support")]
+    async fn closed_collection_versions(&self) -> HistoryPolicyKey {
+        use hubuum_domain::GroupId;
+        use hubuum_events_core::EventContext;
+        use hubuum_storage_core::{
+            HistoryExpiryTrigger, HistoryRetentionSeconds, LogicalIdentityStorage,
+            StorageCollectionCreate, StorageCollectionUpdate, StorageIdentityResourceKind,
+            StorageIdentityTarget,
+        };
+        let storage = storage_handle(&self.context);
+        let event = EventContext::system();
+        let collection = storage
+            .collection_store()
+            .create_collection(
+                StorageCollectionCreate::new(
+                    format!("expiry_protection_{}", Uuid::new_v4().simple()),
+                    "before",
+                    GroupId::new(1).unwrap(),
+                    None,
+                ),
+                &event,
+            )
+            .await
+            .unwrap()
+            .into_value();
+        let identity = storage
+            .resolve_logical_identity(StorageIdentityTarget::Resource {
+                kind: StorageIdentityResourceKind::Collection,
+                id: collection.id().into(),
+            })
+            .await
+            .unwrap()
+            .subject()
+            .unwrap()
+            .record_identity()
+            .unwrap()
+            .resource();
+        let key = HistoryPolicyKey::new(
+            StorageIdentityHistoryKind::Collection,
+            HistoryPolicyScope::Collection { identity },
+        )
+        .unwrap();
+        apply(
+            &self.context,
+            &self.admin,
+            &self.options,
+            HistoryPolicyApplyRequest::new(
+                HistoryPolicyChange::new(
+                    key,
+                    HistoryPolicyRevision::new(0).unwrap(),
+                    HistoryPolicyBinding::Expire {
+                        trigger: HistoryExpiryTrigger::Age {
+                            age_seconds: HistoryRetentionSeconds::new(0).unwrap(),
+                            deleted_age_seconds: None,
+                        },
+                        minimum_age_seconds: HistoryRetentionSeconds::new(0).unwrap(),
+                    },
+                    HistoryPolicyApplication::Prospective,
+                )
+                .unwrap(),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        for description in ["first", "second", "third"] {
+            storage
+                .collection_store()
+                .update_collection(
+                    collection.id(),
+                    StorageCollectionUpdate::new(None, Some(description.into())),
+                    &event,
+                )
+                .await
+                .unwrap()
+                .into_value();
+        }
+        key
+    }
+
     async fn bearer(&self, scoped: bool) -> String {
         use hubuum_storage_core::{
             StorageAuthenticationTokenScope, StorageTokenCreate, StorageTokenDigest,
@@ -867,6 +989,72 @@ async fn a_review_without_current_independent_protection_cannot_acknowledge_appl
             .revision()
             .value(),
         0
+    );
+}
+
+#[test]
+fn lifecycle_audit_filter_names_match_the_published_catalog() {
+    use hubuum_storage_core::LifecycleAuditFilter;
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../docs/contracts/lifecycle-audit/audit-event.schema.json"
+    ))
+    .unwrap();
+    let names = schema
+        .pointer("/properties/metadata/properties/lifecycle/properties/name/enum")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let mut expected = names
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect::<Vec<_>>();
+    expected.sort_unstable();
+    assert_eq!(LifecycleAuditFilter::NAMES, expected);
+}
+
+#[actix_web::test]
+async fn audit_list_finds_the_original_hot_policy_operation() {
+    use actix_web::{App, http::StatusCode, test, web};
+    let fixture = Fixture::new().await;
+    let issued = preview(&fixture.context, &fixture.admin, fixture.proposal())
+        .await
+        .unwrap();
+    let record = apply(
+        &fixture.context,
+        &fixture.admin,
+        &fixture.options,
+        HistoryPolicyApplyRequest::new(issued.proposal().clone(), Some(issued.reference().clone())),
+    )
+    .await
+    .unwrap();
+    let bearer = fixture.bearer(false).await;
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(fixture.context.clone()))
+            .configure(crate::api::config),
+    )
+    .await;
+    let response = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&format!(
+                "/api/v1/events?operation_id={}&lifecycle_name=lifecycle.policy.created",
+                record.operation()
+            ))
+            .insert_header(("Authorization", format!("Bearer {bearer}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let rows: Vec<crate::events::EventResponse> = test::read_body_json(response).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].metadata["lifecycle"]["operation_id"],
+        record.operation().to_string()
+    );
+    assert_eq!(
+        rows[0].metadata["lifecycle"]["name"],
+        "lifecycle.policy.created"
     );
 }
 

@@ -45,6 +45,7 @@ impl ArchiveSegmentRetirement {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ArchiveSegmentRetirementBlocker {
     PriorRemovalReadbackRequired,
@@ -109,7 +110,9 @@ impl DeletionIntent {
 
     pub fn effective_copy_state(&self, copy: Uuid) -> Option<DeletionCopyState> {
         let recorded = *self.copies().get(&copy)?;
-        if recorded == DeletionCopyState::Pending && self.archive_retirement_blocker(copy).is_some()
+        let independent = matches!(self.subject(), DeletionSubject::ArchiveCatalog { decision } if decision.declared_copies().contains(copy));
+        if recorded == DeletionCopyState::Pending
+            && (independent || self.archive_retirement_blocker(copy).is_some())
         {
             Some(DeletionCopyState::Blocked)
         } else {

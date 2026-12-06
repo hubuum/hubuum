@@ -53,6 +53,7 @@
             "api_capacity_principal",
             "api_capacity_input_bytes",
             "api_capacity_candidates",
+            "api_capacity_source_bytes",
             "api_capacity_output_bytes",
             "api_capacity_deadline_exceeded",
             "api_capacity_identity_unavailable",
@@ -2099,6 +2100,7 @@
             "complete_event_retention_batch",
             "complete_history_archive_handoff",
             "complete_task",
+            "confirm_missing_publication",
             "count_enabled_event_sinks",
             "create_auth_session",
             "create_class",
@@ -2168,6 +2170,7 @@
             "get_export_output_summary",
             "get_export_template",
             "get_export_template_history_as_of",
+            "get_export_template_run",
             "get_external_principal_state",
             "get_group",
             "get_history_entry",
@@ -2397,6 +2400,7 @@
             "resume_task",
             "resume_terminal_restore",
             "retire_warm_archive_source",
+            "review_history_archive_catalog_window",
             "review_history_archive_task",
             "review_warm_archive_retirement",
             "revoke_all_local_collection_grants",
@@ -2640,6 +2644,7 @@
             "complete_event_retention_batch",
             "complete_history_archive_handoff",
             "complete_task",
+            "confirm_missing_publication",
             "count_enabled_event_sinks",
             "create_auth_session",
             "create_class",
@@ -2709,6 +2714,7 @@
             "get_export_output_summary",
             "get_export_template",
             "get_export_template_history_as_of",
+            "get_export_template_run",
             "get_external_principal_state",
             "get_group",
             "get_history_entry",
@@ -2938,6 +2944,7 @@
             "resume_task",
             "resume_terminal_restore",
             "retire_warm_archive_source",
+            "review_history_archive_catalog_window",
             "review_history_archive_task",
             "review_warm_archive_retirement",
             "revoke_all_local_collection_grants",
@@ -5559,6 +5566,27 @@
       "dynamic_prefix": false
     },
     {
+      "name": "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM_READERS",
+      "owner": "operations",
+      "exposure": "sensitive_metadata",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "all",
+        "api",
+        "worker",
+        "admin"
+      ],
+      "appears_in_running_configuration": true,
+      "source": "server",
+      "dynamic_prefix": false
+    },
+    {
       "name": "HUBUUM_IMPORT_MAX_ACTIVE_TASKS_PER_USER",
       "owner": "tasks",
       "exposure": "public",
@@ -6651,6 +6679,42 @@
     },
     {
       "name": "HUBUUM_RESTORE_TEST_MIGRATION_DATABASE_URL",
+      "owner": "operations",
+      "exposure": "secret",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "test"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "process",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_RETENTION_TEST_DATABASE_URL",
+      "owner": "operations",
+      "exposure": "secret",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "test"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "process",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_RETENTION_TEST_MIGRATION_DATABASE_URL",
       "owner": "operations",
       "exposure": "secret",
       "value_kind": "string",
@@ -8879,8 +8943,11 @@
         "actions": [
           "created",
           "queued",
+          "running",
           "updated",
-          "succeeded"
+          "succeeded",
+          "failed",
+          "cancelled"
         ]
       }
     ],
@@ -9114,6 +9181,23 @@
           "long": "history-archive-filesystem",
           "short": null,
           "environment": "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM",
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": []
+        },
+        {
+          "id": "history_archive_filesystem_readers",
+          "long": "history-archive-filesystem-reader",
+          "short": null,
+          "environment": "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM_READERS",
           "value_kind": "string",
           "value_count": {
             "minimum": 1,
@@ -12449,8 +12533,13 @@
           "requires": [
             "control_repository",
             "control_checkpoint_key",
-            "archive_copy_target",
             "verify_archive_segments"
+          ],
+          "requires_one_of": [
+            [
+              "archive_copy_target",
+              "expect_archive_catalog_window"
+            ]
           ]
         },
         {
@@ -12497,6 +12586,50 @@
           ]
         },
         {
+          "id": "archive_catalog_window",
+          "long": "archive-catalog-window",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [
+            "archive_copy_target"
+          ],
+          "requires": [],
+          "requires_one_of": [
+            [
+              "control_status",
+              "withdraw_archive_catalog"
+            ]
+          ]
+        },
+        {
+          "id": "expect_archive_catalog_window",
+          "long": "expect-archive-catalog-window",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "archive_catalog_window"
+          ]
+        },
+        {
           "id": "expect_archive_rewrite",
           "long": "expect-archive-rewrite",
           "short": null,
@@ -12511,8 +12644,51 @@
           "allowed_values": [],
           "required": false,
           "conflicts_with": [],
+          "requires": [],
+          "requires_one_of": [
+            [
+              "archive_copy_target",
+              "expect_archive_catalog_window"
+            ]
+          ]
+        },
+        {
+          "id": "archive_declared_copy",
+          "long": "archive-declared-copy",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
           "requires": [
-            "archive_copy_target"
+            "verify_archive_segments"
+          ]
+        },
+        {
+          "id": "expect_archive_declared_copies",
+          "long": "expect-archive-declared-copies",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "withdraw_archive_catalog",
+            "archive_declared_copy"
           ]
         },
         {
@@ -12539,6 +12715,23 @@
           "long": "history-archive-filesystem",
           "short": null,
           "environment": "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM",
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": []
+        },
+        {
+          "id": "history_archive_filesystem_readers",
+          "long": "history-archive-filesystem-reader",
+          "short": null,
+          "environment": "HUBUUM_HISTORY_ARCHIVE_FILESYSTEM_READERS",
           "value_kind": "string",
           "value_count": {
             "minimum": 1,

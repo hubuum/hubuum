@@ -12,6 +12,8 @@ use super::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HistoryArchiveRetrievalAccess {
     Inspect,
+    /// An authorized worker may enter preparation under the original task lease.
+    PrepareTask,
     ReserveRead,
     /// Detach this consumer and retain its cancellation until capture reclamation.
     Withdraw,

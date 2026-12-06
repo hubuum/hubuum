@@ -3,8 +3,10 @@ use crate::models::SystemEventSubscription;
 use crate::models::event_subscription::validate_webhook_templates;
 use hubuum_domain::{ClassId, CollectionId, ObjectId, PrincipalId};
 use hubuum_events_core::EventSubscriptionScope;
-use hubuum_storage_core::ProtectedErasureMembership;
 use hubuum_storage_core::{EventSinkGrantAction, StorageAuditSubject, StorageEventSinkGrantChange};
+use hubuum_storage_core::{
+    HistoryLifecycleStorage, LifecycleAuditFilter, LifecycleAuditMembership,
+};
 use std::collections::HashMap;
 use std::str::FromStr;
 use uuid::Uuid;
@@ -75,14 +77,26 @@ fn audit_event_from_storage(event: StorageAuditEvent) -> Result<EventResponse, A
     })
 }
 
-pub(crate) async fn protected_erasure_membership(
+pub(crate) async fn protected_lifecycle_membership(
     backend: &impl StorageContext,
     _administrator: &UnscopedRuntimeAdmin,
     event: Uuid,
-) -> Result<Option<ProtectedErasureMembership>, ApiError> {
-    Ok(storage_handle(backend)
-        .read_protected_erasure_membership(event)
-        .await?)
+) -> Result<Option<LifecycleAuditMembership>, ApiError> {
+    let storage = storage_handle(backend);
+    if let Some(evidence) = storage.read_protected_erasure_membership(event).await? {
+        return Ok(Some(evidence.into()));
+    }
+    // Online expiry uses deterministic UUIDv8 event identities. Other misses
+    // need no access to the retained history authority.
+    if event.get_version_num() != 8 {
+        return Ok(None);
+    }
+    let snapshot = storage.capture_history_lifecycle().await?;
+    Ok(snapshot
+        .control()
+        .authority()
+        .expiry()
+        .audit_membership(event))
 }
 
 pub(crate) async fn list_audit_events(
@@ -117,6 +131,15 @@ pub(crate) fn parse_audit_event_filters(
     passthrough: &mut HashMap<String, Vec<String>>,
     entity_filter: Option<(EntityType, i32)>,
 ) -> Result<StorageAuditEventFilters, ApiError> {
+    let lifecycle_name = take_single(passthrough, "lifecycle_name")?;
+    let operation = take_single(passthrough, "operation_id")?
+        .map(|value| {
+            Uuid::parse_str(&value)
+                .map_err(|_| ApiError::BadRequest("operation_id must be a UUID".into()))
+        })
+        .transpose()?;
+    let lifecycle = LifecycleAuditFilter::new(lifecycle_name.as_deref(), operation)
+        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
     let entity_type = parse_optional_catalog_filter(passthrough, "entity_type", EntityType::parse)?;
     let entity_id = parse_optional_i32_filter(passthrough, "entity_id")?;
     let include_relations = take_single(passthrough, "include_relations")?
@@ -170,6 +193,7 @@ pub(crate) fn parse_audit_event_filters(
             }))
     };
     Ok(filters
+        .lifecycle(lifecycle)
         .action(action)
         .actor_kind(actor_kind)
         .actor_user_id(actor_user_id.map(PrincipalId::new).transpose()?)

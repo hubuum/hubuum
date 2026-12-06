@@ -14,6 +14,7 @@ use hubuum_storage_core::{ApiRequestAdmissionStorage, ApiRequestClass, ApiReques
 use hubuum_task_core::{TaskExecutionContext, TaskStopHandle, TaskStopReason};
 use tracing::{Instrument, instrument::WithSubscriber};
 
+use crate::api::response::AdmittedResponseLimit;
 use crate::errors::ApiError;
 use crate::permissions::AppContext;
 use crate::storage::ExecutionStorage;
@@ -52,7 +53,9 @@ pub(crate) fn operation(method: &Method, path: &str) -> Option<ApiRequestClass> 
     let suffix = match &parts[2..] {
         // A receipt authenticates the independent checkpoint and reads protected
         // task and deletion authority even though the response names one intent.
-        ["lifecycle-receipts", _] => return Some(ApiRequestClass::Audit),
+        ["lifecycle-receipts", _] | ["events", _, "members"] => {
+            return Some(ApiRequestClass::Audit);
+        }
         ["classes", "by-name", _, "object-aggregates"] => {
             return Some(ApiRequestClass::Aggregate);
         }
@@ -211,8 +214,8 @@ pub(super) async fn run(
                     execution.clone(),
                 );
                 let active = execution.clone();
-                let output_limit =
-                    usize::try_from(permit.policy().output_bytes().bytes()).unwrap_or(usize::MAX);
+                let output_limit = AdmittedResponseLimit::from_policy(permit.policy());
+                req.extensions_mut().insert(output_limit);
                 let scope = work_storage
                     .current_execution_scope()
                     .with_api_request(permit.clone())
@@ -237,9 +240,10 @@ pub(super) async fn run(
                         )
                         .into());
                     }
+                    let body_limit = output_limit.body_limit(response.response());
                     let (request, response) = response.into_parts();
                     let (head, body) = response.into_parts();
-                    let bytes = to_bytes_limited(body, output_limit)
+                    let bytes = to_bytes_limited(body, body_limit)
                         .await
                         .map_err(|_| {
                             ApiError::ApiRequestAdmission(ApiRequestRejection::OutputBytes)
@@ -345,6 +349,10 @@ mod tests {
     )]
     #[case("/api/v1/events", ApiRequestClass::Audit)]
     #[case(
+        "/api/v1/events/11000000-0000-4000-8000-000000000001/members",
+        ApiRequestClass::Audit
+    )]
+    #[case(
         "/api/v1/lifecycle-receipts/700a3d35-6c71-41b3-87d5-a691cd0774b7",
         ApiRequestClass::Audit
     )]
@@ -353,10 +361,12 @@ mod tests {
         assert_eq!(operation(&Method::GET, path), Some(class));
     }
 
-    #[test]
-    fn archive_submission_uses_the_history_budget() {
+    #[rstest]
+    #[case("/api/v1/archive-queries")]
+    #[case("/api/v1/admin/history-lifecycle/archive-catalog-preview")]
+    fn archive_request_uses_the_history_budget(#[case] path: &str) {
         assert_eq!(
-            operation(&Method::POST, "/api/v1/archive-queries"),
+            operation(&Method::POST, path),
             Some(ApiRequestClass::History)
         );
     }

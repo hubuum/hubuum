@@ -26,6 +26,7 @@ use hubuum_storage_core::{
 };
 use serde_json::json;
 mod retrieval;
+use hubuum_storage_core::{HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview};
 pub(super) mod scheduled;
 
 #[derive(Clone)]
@@ -65,6 +66,7 @@ pub(super) struct MemoryHistoryArchive {
     task_handoffs: BTreeMap<TaskIdentity, BTreeSet<Uuid>>,
     latest_handoff: BTreeMap<(ResourceIdentity, VersionIdentity), (i64, Uuid)>,
     captures: BTreeMap<Uuid, HistoryArchiveCapture>,
+    preparing_tasks: BTreeSet<Uuid>,
     historical: BTreeMap<(ResourceIdentity, VersionIdentity), BTreeSet<ArtifactReference>>,
     staging_bytes: usize,
     capture_reservations: BTreeMap<Uuid, usize>,
@@ -344,6 +346,7 @@ impl MemoryHistoryArchive {
         for id in expired {
             if let Some(old) = self.captures.remove(&id) {
                 self.retrievals.reclaim(id);
+                self.preparing_tasks.remove(&id);
                 if let Some(descriptor) = old.archive() {
                     let identity = descriptor.identity();
                     self.historical
@@ -406,8 +409,7 @@ pub(super) fn capture_on_admission(
     let now = Utc::now();
     let capture =
         HistoryArchiveCapture::capture_for_execution(request, &catalog, permit, input, now, task)?;
-    let capture_bytes =
-        history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
+    let capture_bytes = history_archive_encoded_size(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)? + 64;
     state.require_archive_task_lease(permit.execution_scope().task_lease())?;
     state.history_archive.reclaim_expired_inputs(now, |_| true);
     let bytes = state.history_archive.staging_bytes;
@@ -1156,6 +1158,18 @@ impl MemoryState {
             capture.reserve(HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as u64, now)?;
             return Ok(Some(snapshot(capture)?));
         }
+        if access == HistoryArchiveRetrievalAccess::PrepareTask {
+            let lease = permit.execution_scope().task_lease().ok_or_else(|| {
+                StorageError::conflict("Archive preparation requires an active worker lease")
+            })?;
+            self.require_archive_task_lease(Some(lease))?;
+            if let Some(event) = observed.preparing_audit_event(lease.task_id(), now)?
+                && !self.history_archive.preparing_tasks.contains(&id)
+            {
+                self.append_archive_request_event(event)?;
+                self.history_archive.preparing_tasks.insert(id);
+            }
+        }
         Ok(Some(observed))
     }
 
@@ -1414,6 +1428,23 @@ impl HistoryArchiveStorage for MemoryStorage {
             }
         }
     }
+    async fn review_history_archive_catalog_window(
+        &self,
+        window: HistoryArchiveCatalogWindow,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveCatalogWindowReview, StorageError> {
+        let state = self.state.read_control().await;
+        if state.application_control.fence() != fence {
+            return Err(StorageError::conflict(
+                "Application changed during archive catalog review",
+            ));
+        }
+        match state.history_archive.protected_catalog(window.resource()) {
+            Some(catalog) => window.review(catalog, fence),
+            None => window.review(&HistoryArchiveCatalog::empty(window.resource()), fence),
+        }
+    }
+
     async fn history_archive_rewrite_inventory(
         &self,
         targets: &HistoryArchiveRewriteTargets,

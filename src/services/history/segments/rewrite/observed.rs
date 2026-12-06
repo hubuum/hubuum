@@ -312,8 +312,7 @@ impl RetainedHistorySegment {
         if survivor_count == 0 {
             return Ok((Vec::new(), 0));
         }
-        let mut reader = SegmentBlockReader::new(store, &self.manifest, budget);
-        reader.sequential = true;
+        let mut reader = SegmentBlockReader::sequential(store, &self.manifest, budget);
         let row_limit = row_limit.get().min(HISTORY_ARCHIVE_BATCH_ROWS);
         let mut additions = Vec::with_capacity(survivor_count.min(row_limit));
         let mut publication = HistoryArchivePublicationBudget::default();

@@ -5,6 +5,34 @@ use super::*;
 use crate::services::archive::HistoryArchiveResumption;
 use hubuum_domain::TaskIdentity;
 
+pub(super) async fn process_archive_request(
+    storage: &StorageHandle,
+    context: &AppContext,
+    before: &StorageTask,
+) -> StorageTask {
+    let worker = TaskWorkerId::generate();
+    for _ in 0..32 {
+        assert!(
+            crate::tasks::run_standard_iteration_for_test(context, worker)
+                .await
+                .unwrap(),
+            "the queued archive task should be claimable"
+        );
+        let (stored, _) = storage
+            .get_task_access(before.id())
+            .await
+            .unwrap()
+            .into_parts();
+        if stored.status() != StorageTaskStatus::Queued
+            && (stored.status() != StorageTaskStatus::Waiting
+                || stored.attempt_count() > before.attempt_count())
+        {
+            return stored;
+        }
+    }
+    panic!("the standard scheduler did not reach the fixture's archive task");
+}
+
 fn submission(
     ctx: &TestContext,
     key: &str,

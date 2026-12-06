@@ -12,7 +12,7 @@ pub(crate) use execution::execute_export_task;
 mod submission;
 use hubuum_domain::ClassId;
 use hubuum_storage_core::StorageOutputAvailability;
-pub(crate) use submission::{ExportTaskSubmission, submit_export_task};
+pub(crate) use submission::ExportTaskSubmission;
 use submission::{prepare_export_runtime, resolve_template, validated_export_query_options};
 mod pagination;
 use pagination::{CandidateBudget, authorized_storage_page};
@@ -64,7 +64,7 @@ use crate::services::tasks::{
 use crate::storage::{
     ExecutionStorage, StorageExecutionScope, StorageExportTaskArtifact,
     StorageExportTaskArtifactContent, StorageQueryBudget, StorageTaskCompletionPayload,
-    StorageTaskDurations, StorageTaskScopeSnapshot, storage_handle,
+    StorageTaskDurations, storage_handle,
 };
 use crate::tasks::request_hash;
 use crate::traits::{
@@ -77,7 +77,7 @@ use crate::models::traits::check_if_object_in_class;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredExportTaskPayload {
     export: ExportRequest,
-    template_id: Option<i32>,
+    template_id: Option<ExportTemplateID>,
 }
 
 struct ExportArtifact {
@@ -90,11 +90,11 @@ struct ExportArtifact {
     availability: StorageOutputAvailability,
 }
 
-struct ExportRuntime {
+struct ExportRuntime<T = ExportTemplate> {
     export: ExportRequest,
     scope: ValidatedExportScope,
     missing_data_policy: ExportMissingDataPolicy,
-    template: Option<ExportTemplate>,
+    template: Option<T>,
 }
 
 impl ExportRuntime {

@@ -4,9 +4,11 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::*;
-use crate::lifecycle_membership::{canonical_membership, protected_evidence};
+use crate::lifecycle_membership::protected_evidence;
+use crate::{LifecycleAuditMembership, StorageRecordIdentity};
+use std::collections::BTreeMap;
 
-fn event_identity(operation: Uuid, name: &str) -> EventId {
+pub(crate) fn event_identity(operation: Uuid, name: &str) -> EventId {
     let mut digest = Sha256::new();
     digest.update(b"hubuum.history-policy.audit.v1\0");
     digest.update(operation.as_bytes());
@@ -269,70 +271,168 @@ impl HistoryExpiryJournal {
         let mut events = Vec::new();
         for intent in self.intents() {
             let old = previous.intent(intent.identity());
-            let mut collections = std::collections::BTreeMap::new();
-            for member in intent.manifest().members() {
-                for attribution in member.attributions() {
-                    collections.insert(
-                        *attribution.collection().as_bytes(),
-                        attribution.collection(),
-                    );
-                }
-            }
-            for collection in collections.into_values() {
-                if old.is_none() {
-                    for transition in [
-                        ExpiryAuditTransition::Requested,
-                        ExpiryAuditTransition::Restricted,
-                    ] {
-                        events.push(expiry_event(intent, collection, transition)?);
-                    }
-                }
-                if let Some(cancellation) = intent
-                    .cancellation()
-                    .filter(|_| old.is_none_or(|old| old.cancellation().is_none()))
-                {
-                    events.push(expiry_event(
-                        intent,
-                        collection,
-                        ExpiryAuditTransition::Cancelled(cancellation),
-                    )?);
-                }
-                for receipt in intent.removals().iter().filter(|receipt| {
-                    old.is_none_or(|old| old.receipt(receipt.target()) != Some(receipt))
-                }) {
-                    if intent.manifest().members().iter().any(|member| {
-                        member.target() == receipt.target()
-                            && member
-                                .attributions()
-                                .iter()
-                                .any(|attribution| attribution.collection() == collection)
-                    }) {
-                        events.push(expiry_event(
-                            intent,
-                            collection,
-                            ExpiryAuditTransition::Removed(receipt),
-                        )?);
-                    }
+            if old != Some(intent) {
+                for (scope, transition) in intent.audit_transitions(old) {
+                    events.push(expiry_event(intent, scope, transition)?);
                 }
             }
         }
         Ok(events)
     }
+
+    /// Resolve only transitions that the retained intent actually committed.
+    /// Lookup needs no ordinary event, task, resource or principal row.
+    pub fn audit_membership(&self, event: Uuid) -> Option<LifecycleAuditMembership> {
+        self.intents().iter().find_map(|intent| {
+            intent
+                .audit_transitions(None)
+                .find_map(|(scope, transition)| {
+                    let target = transition.removed_target();
+                    let operation = scope.operation_for(target);
+                    (event_identity(operation, transition.name()).as_uuid() == event)
+                        .then(|| scope.membership(intent, target))
+                })
+        })
+    }
 }
+
+impl HistoryExpiryIntent {
+    // Preserve the original event order (collection, batch transitions, ordered
+    // receipts), including for a relationship with two ends in one collection.
+    fn audit_transitions<'a>(
+        &'a self,
+        old: Option<&'a Self>,
+    ) -> impl Iterator<Item = (ExpiryAuditScope, ExpiryAuditTransition<'a>)> {
+        let mut collections = BTreeMap::new();
+        for member in self.manifest().members() {
+            let receipt = self.receipt(member.target()).filter(|receipt| {
+                old.is_none_or(|old| old.receipt(member.target()) != Some(*receipt))
+            });
+            for attribution in member.attributions() {
+                let receipts = collections
+                    .entry(attribution.collection())
+                    .or_insert_with(BTreeMap::new);
+                if let Some(receipt) = receipt {
+                    receipts.insert(
+                        (member.target().resource(), member.target().version()),
+                        receipt,
+                    );
+                }
+            }
+        }
+        let cancelled = self
+            .cancellation()
+            .filter(|_| old.is_none_or(|old| old.cancellation().is_none()));
+        collections
+            .into_iter()
+            .flat_map(move |(collection, receipts)| {
+                let scope = ExpiryAuditScope::new(self.identity(), collection);
+                [
+                    old.is_none().then_some(ExpiryAuditTransition::Requested),
+                    old.is_none().then_some(ExpiryAuditTransition::Restricted),
+                    cancelled.map(ExpiryAuditTransition::Cancelled),
+                ]
+                .into_iter()
+                .flatten()
+                .chain(receipts.into_values().map(ExpiryAuditTransition::Removed))
+                .map(move |transition| (scope, transition))
+            })
+    }
+}
+/// Scope and stable identity derivation shared by audit emission and lookup.
+#[derive(Clone, Copy)]
+struct ExpiryAuditScope {
+    batch: Uuid,
+    collection: ResourceIdentity,
+    operation: Uuid,
+}
+
+impl ExpiryAuditScope {
+    fn new(batch: Uuid, collection: ResourceIdentity) -> Self {
+        let operation = event_identity(batch, &format!("operation:{collection}")).as_uuid();
+        Self {
+            batch,
+            collection,
+            operation,
+        }
+    }
+
+    fn operation_for(&self, removal: Option<StorageRecordIdentity>) -> Uuid {
+        removal.map_or(self.operation, |target| {
+            event_identity(
+                self.operation,
+                &format!("removed:{}:{}", target.resource(), target.version()),
+            )
+            .as_uuid()
+        })
+    }
+
+    fn membership(
+        &self,
+        intent: &HistoryExpiryIntent,
+        removal: Option<StorageRecordIdentity>,
+    ) -> LifecycleAuditMembership {
+        let operation = self.operation_for(removal);
+        let (membership, targets) = match removal {
+            Some(target) if intent.canonical_membership() => (
+                event_identity(operation, "membership").as_uuid(),
+                vec![target],
+            ),
+            _ => {
+                let targets = intent
+                    .manifest()
+                    .members()
+                    .iter()
+                    .filter(|member| {
+                        member
+                            .attributions()
+                            .iter()
+                            .any(|attribution| attribution.collection() == self.collection)
+                    })
+                    .map(HistoryExpiryMember::target)
+                    .collect();
+                (
+                    event_identity(self.batch, &format!("membership:{}", self.collection))
+                        .as_uuid(),
+                    targets,
+                )
+            }
+        };
+        LifecycleAuditMembership::retained(operation, membership, self.collection, targets)
+    }
+}
+
+#[derive(Clone, Copy)]
 enum ExpiryAuditTransition<'a> {
     Requested,
     Restricted,
     Cancelled(&'a HistoryExpiryCancellation),
     Removed(&'a HistoryExpiryRemovalReceipt),
 }
+impl ExpiryAuditTransition<'_> {
+    fn removed_target(self) -> Option<StorageRecordIdentity> {
+        match self {
+            Self::Removed(receipt) => Some(receipt.target()),
+            _ => None,
+        }
+    }
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Requested => "lifecycle.erasure.requested",
+            Self::Restricted => "lifecycle.erasure.access_restricted",
+            Self::Cancelled(_) => "lifecycle.erasure.blocked",
+            Self::Removed(_) => "lifecycle.erasure.copy_removed",
+        }
+    }
+}
 fn expiry_event(
     intent: &HistoryExpiryIntent,
-    collection: ResourceIdentity,
+    scope: ExpiryAuditScope,
     transition: ExpiryAuditTransition<'_>,
 ) -> Result<NewEvent, StorageValidationError> {
-    let (name, action, at, actor, removal, caused_by_name) = match transition {
+    let name = transition.name();
+    let (action, at, actor, removal, caused_by_name) = match transition {
         ExpiryAuditTransition::Requested => (
-            "lifecycle.erasure.requested",
             Action::Queued,
             intent.manifest().selected_at(),
             None,
@@ -340,7 +440,6 @@ fn expiry_event(
             None,
         ),
         ExpiryAuditTransition::Restricted => (
-            "lifecycle.erasure.access_restricted",
             Action::Updated,
             intent.manifest().selected_at(),
             None,
@@ -348,7 +447,6 @@ fn expiry_event(
             Some("lifecycle.erasure.requested"),
         ),
         ExpiryAuditTransition::Cancelled(cancellation) => (
-            "lifecycle.erasure.blocked",
             Action::Updated,
             cancellation.requested_at(),
             Some(cancellation.principal()),
@@ -356,7 +454,6 @@ fn expiry_event(
             Some("lifecycle.erasure.requested"),
         ),
         ExpiryAuditTransition::Removed(receipt) => (
-            "lifecycle.erasure.copy_removed",
             Action::Updated,
             receipt.removed_at(),
             None,
@@ -365,68 +462,22 @@ fn expiry_event(
         ),
     };
     let manifest = intent.manifest();
-    let scope_operation = event_identity(
-        intent.identity(),
-        &format!("operation:{}", Uuid::from_bytes(*collection.as_bytes())),
-    )
-    .as_uuid();
-    let operation = removal.map_or(scope_operation, |receipt| {
-        event_identity(
-            scope_operation,
-            &format!(
-                "removed:{}:{}",
-                Uuid::from_bytes(*receipt.target().resource().as_bytes()),
-                Uuid::from_bytes(*receipt.target().version().as_bytes())
-            ),
-        )
-        .as_uuid()
-    });
-    let batch_membership = event_identity(
-        intent.identity(),
-        &format!("membership:{}", Uuid::from_bytes(*collection.as_bytes())),
-    )
-    .as_uuid();
-    let scoped_targets = || {
-        manifest
-            .members()
-            .iter()
-            .filter(|member| {
-                member
-                    .attributions()
-                    .iter()
-                    .any(|attribution| attribution.collection() == collection)
-            })
-            .map(HistoryExpiryMember::target)
-            .collect::<Vec<_>>()
+    let collection = scope.collection;
+    let membership = scope.membership(intent, removal.map(HistoryExpiryRemovalReceipt::target));
+    let operation = membership.operation();
+    let versions = if removal.is_some() {
+        1
+    } else {
+        membership.targets().len()
     };
-    let (evidence, versions) = if intent.canonical_membership() {
-        let (membership, targets) = match removal {
-            Some(receipt) => (
-                event_identity(operation, "membership").as_uuid(),
-                vec![receipt.target()],
-            ),
-            None => (batch_membership, scoped_targets()),
-        };
-        let versions = targets.len();
-        (
-            canonical_membership(membership, collection, operation, targets),
-            versions,
-        )
+    let evidence = if intent.canonical_membership() {
+        membership.canonical_evidence()
     } else {
         // Earlier intents hashed the scoped batch JSON even for a single removal.
-        // Rebuild those exact events when restoring their independent receipts.
-        let mut targets = scoped_targets();
-        targets.sort_unstable_by_key(|target| {
-            (*target.resource().as_bytes(), *target.version().as_bytes())
-        });
-        let pairs = targets.iter().map(|target| json!({"resource_uuid": target.resource(), "version_uuid": target.version()})).collect::<Vec<_>>();
+        let pairs = membership.targets().iter().map(|target| json!({"resource_uuid": target.resource(), "version_uuid": target.version()})).collect::<Vec<_>>();
         let bytes = serde_json::to_vec(&pairs)
             .map_err(|_| invalid("Cannot encode scoped expiry membership"))?;
-        let versions = if removal.is_some() { 1 } else { pairs.len() };
-        (
-            protected_evidence(batch_membership, pairs.len(), &bytes),
-            versions,
-        )
+        protected_evidence(membership.membership(), pairs.len(), &bytes)
     };
     let (initiator, trigger) = match manifest.origin() {
         HistoryExpiryOrigin::Manual { principal } => (Some(*principal), "manual"),
@@ -435,7 +486,7 @@ fn expiry_event(
     HistoryAuditRecord {
         operation, name, action,
         attribution: HistoryAuditAttribution { kind: if actor.is_some() { ActorKind::User } else { ActorKind::Worker }, actor, initiator, trigger },
-        at, caused_by: caused_by_name.map(|name| event_identity(scope_operation, name)), observed_at: None,
+        at, caused_by: caused_by_name.map(|name| event_identity(scope.operation, name)), observed_at: None,
     }.into_scoped_event(json!({"policy_id":null,"policy_revision":null,"review_id":null,"hold_generation":null,"deletion_generation":null}), Some(HistoryAuditMembership {
         collection, run: manifest.run(), batch: manifest.identity(), receipt: intent.identity(),
         evidence,

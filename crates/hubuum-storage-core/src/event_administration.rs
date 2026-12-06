@@ -22,8 +22,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    ProtectedErasureMembership, StorageError, StorageMutationOutcome, StoragePage,
-    StorageValidationError,
+    ApiRequestRejection, ProtectedErasureMembership, StorageError, StorageMutationOutcome,
+    StoragePage, StorageValidationError,
 };
 
 fn validate_non_empty(field: &str, value: &str) -> Result<(), StorageValidationError> {
@@ -131,9 +131,95 @@ pub enum StorageAuditSubject {
     Object(ObjectId),
 }
 
+/// Selection of canonical lifecycle audit facts. A filter always has a
+/// validated transition name, a stable operation UUID, or both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleAuditFilter {
+    name: Option<&'static str>,
+    operation: Option<Uuid>,
+}
+
+impl LifecycleAuditFilter {
+    pub const NAMES: &[&str] = &[
+        "lifecycle.archive.blocked",
+        "lifecycle.archive.cleanup_completed",
+        "lifecycle.archive.failed",
+        "lifecycle.archive.integrity_failed",
+        "lifecycle.archive.published",
+        "lifecycle.archive.source_retired",
+        "lifecycle.archive.transfer_started",
+        "lifecycle.archive.verified",
+        "lifecycle.cache.evicted",
+        "lifecycle.data_request.cancelled",
+        "lifecycle.data_request.failed",
+        "lifecycle.data_request.preparing",
+        "lifecycle.data_request.provider_wait",
+        "lifecycle.data_request.ready",
+        "lifecycle.data_request.requested",
+        "lifecycle.data_request.result_expired",
+        "lifecycle.delivery_gap.acknowledged",
+        "lifecycle.erasure.access_restricted",
+        "lifecycle.erasure.blocked",
+        "lifecycle.erasure.completed",
+        "lifecycle.erasure.copy_removed",
+        "lifecycle.erasure.recovery_protected",
+        "lifecycle.erasure.requested",
+        "lifecycle.evidence.expired",
+        "lifecycle.hold.created",
+        "lifecycle.hold.expired",
+        "lifecycle.hold.released",
+        "lifecycle.policy.changed",
+        "lifecycle.policy.created",
+        "lifecycle.policy.reviewed",
+        "lifecycle.policy.size_pressure_ended",
+        "lifecycle.policy.size_pressure_started",
+        "lifecycle.result.access_authorized",
+        "lifecycle.result.transfer_completed",
+        "lifecycle.result.transfer_failed",
+        "lifecycle.run.cancelled",
+        "lifecycle.run.completed",
+        "lifecycle.run.failed",
+        "lifecycle.run.requested",
+        "lifecycle.run.started",
+    ];
+
+    pub fn new(
+        name: Option<&str>,
+        operation: Option<Uuid>,
+    ) -> Result<Option<Self>, StorageValidationError> {
+        let name = name
+            .map(|name| {
+                Self::NAMES
+                    .iter()
+                    .copied()
+                    .find(|known| *known == name)
+                    .ok_or_else(|| {
+                        StorageValidationError::invalid("Unknown lifecycle audit transition name")
+                    })
+            })
+            .transpose()?;
+        if operation.is_some_and(|id| {
+            id.get_variant() != uuid::Variant::RFC4122 || !(1..=8).contains(&id.get_version_num())
+        }) {
+            return Err(StorageValidationError::invalid(
+                "Lifecycle operation_id must be an RFC UUID of version 1 through 8",
+            ));
+        }
+        Ok((name.is_some() || operation.is_some()).then_some(Self { name, operation }))
+    }
+
+    pub const fn name(&self) -> Option<&'static str> {
+        self.name
+    }
+    pub const fn operation(&self) -> Option<Uuid> {
+        self.operation
+    }
+}
+
 /// Typed audit filters interpreted by the selected backend.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct StorageAuditEventFilters {
+    lifecycle: Option<LifecycleAuditFilter>,
     entity_type: Option<EntityType>,
     entity_id: Option<EventEntityId>,
     involving: Option<StorageAuditSubject>,
@@ -150,6 +236,7 @@ impl StorageAuditEventFilters {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            lifecycle: None,
             entity_type: None,
             entity_id: None,
             involving: None,
@@ -161,6 +248,16 @@ impl StorageAuditEventFilters {
             occurred_after: None,
             occurred_before: None,
         }
+    }
+
+    #[must_use]
+    pub fn lifecycle(mut self, filter: Option<LifecycleAuditFilter>) -> Self {
+        self.lifecycle = filter;
+        self
+    }
+
+    pub const fn lifecycle_value(&self) -> Option<&LifecycleAuditFilter> {
+        self.lifecycle.as_ref()
     }
 
     #[must_use]
@@ -280,6 +377,7 @@ impl fmt::Debug for StorageAuditEventFilters {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("StorageAuditEventFilters")
+            .field("has_lifecycle", &self.lifecycle.is_some())
             .field("has_entity_type", &self.entity_type.is_some())
             .field("has_entity_id", &self.entity_id.is_some())
             .field("has_involving", &self.involving.is_some())
@@ -304,6 +402,21 @@ pub struct StorageAuditEventListQuery {
 }
 
 impl StorageAuditEventListQuery {
+    /// Exact totals may examine this many matching visible events before the cursor.
+    pub const MAX_TOTAL_CANDIDATES: i64 = 10_000;
+
+    /// An exact total must fit the request's candidate budget. Adapters stop
+    /// counting on the first excess visible match.
+    pub fn check_exact_total(total: i64) -> Result<i64, StorageError> {
+        if total > Self::MAX_TOTAL_CANDIDATES {
+            return Err(StorageError::api_request(ApiRequestRejection::Candidates));
+        }
+        if total < 0 {
+            return Err(StorageError::internal("Invalid negative audit event count"));
+        }
+        Ok(total)
+    }
+
     #[must_use]
     pub fn new(
         mut accessible_collection_ids: Vec<CollectionId>,

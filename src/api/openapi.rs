@@ -26,8 +26,9 @@ use crate::models::auth_session::{
 };
 use crate::models::task::TaskDiscoveryTarget;
 use crate::models::task::{
-    RebuildTaskDetails, RemoteCallTaskDetails, RetainedBackupDetails, RetainedExportDetails,
-    RetainedImportDetails, SchemaProfileTaskDetails, SchemaTaskDetails, TaskOutputDiscoveryState,
+    ArchiveResultAvailability, RebuildTaskDetails, RemoteCallTaskDetails, RetainedBackupDetails,
+    RetainedExportDetails, RetainedImportDetails, SchemaProfileTaskDetails, SchemaTaskDetails,
+    TaskOutputDiscoveryState,
 };
 use crate::models::{
     BackupDocument, BackupHistory, BackupManifest, BackupRequest, BackupState, BackupTaskDetails,
@@ -111,6 +112,7 @@ use utoipa::{Modify, OpenApi};
         probes::readyz,
         client_config::get_client_config,
         client_config::get_lifecycle_capabilities,
+        history_lifecycle::warm_filesystems,
         history_lifecycle::policies,
         history_lifecycle::inspect,
         history_lifecycle::accounting,
@@ -122,6 +124,7 @@ use utoipa::{Modify, OpenApi};
         history_lifecycle::release_hold,
         history_lifecycle::operation,
         lifecycle_receipts::get_receipt,
+        history_lifecycle::archive_catalog_preview,
         runtime_config::get_running_config,
         runtime_config::get_task_capacity,
         runtime_config::set_task_capacity,
@@ -542,6 +545,7 @@ use utoipa::{Modify, OpenApi};
             RetainedExportDetails,
             RetainedBackupDetails,
             TaskOutputDiscoveryState,
+            ArchiveResultAvailability,
             ImportTaskDetails,
             ExportTaskDetails,
             BackupTaskDetails,
@@ -740,8 +744,9 @@ impl Modify for OperationDefaults {
 
                 if path.ends_with("/history/timeline") && method.eq_ignore_ascii_case("get") {
                     add_history_navigation_docs(operation);
-                } else if is_cursor_paginated_get(path, method)
-                    || operation_has_cursor_pagination(operation)
+                } else if path != "/api/v1/events/{event_uuid}/members"
+                    && (is_cursor_paginated_get(path, method)
+                        || operation_has_cursor_pagination(operation))
                 {
                     add_cursor_pagination_docs(operation);
                 }
@@ -769,6 +774,10 @@ impl Modify for OperationDefaults {
                             "413",
                             if path == "/api/v1/imports" {
                                 "The import exceeds 10,000 preparation candidates (api_capacity_candidates), or input/output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes). Reduce the request. Cache-Control: no-store; no Retry-After."
+                            } else if path.ends_with("/object-aggregates") {
+                                "The requested class contains more than 10,000 source candidates in the token scope (api_capacity_candidates), cumulative candidate captures exceed 64 MiB (api_capacity_source_bytes), or input/output exceeds its admitted byte allowance. Result filters and page limits do not reduce the source count. Cache-Control: no-store; no Retry-After."
+                            } else if path.ends_with("/events") {
+                                "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After."
                             } else {
                                 "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After."
                             },

@@ -198,7 +198,7 @@ for artifact_input in crates/hubuum-artifacts/Cargo.toml \
   crates/hubuum-artifacts/src/s3.rs crates/hubuum-artifacts/src/s3/config.rs \
   crates/hubuum-artifacts/src/s3/tests.rs \
   src/benchmark_support/history_segments.rs src/benchmark_support/history_segments/tests.rs \
-  src/services/history/segments.rs src/services/history/segments/tests.rs \
+  src/services/history/segments.rs src/services/history/segments/timeline.rs src/services/history/segments/tests.rs \
   src/services/history/segments/rewrite.rs src/services/history/segments/rewrite/observed.rs \
   src/services/history/segments/tests/rewrite.rs \
   src/services/history/segments/tests/rewrite/admission.rs src/services/history/segments/tests/rewrite/owned.rs \

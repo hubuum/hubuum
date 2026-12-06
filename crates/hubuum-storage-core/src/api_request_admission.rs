@@ -92,6 +92,7 @@ pub struct ApiRequestPolicy {
     principal: TaskCapacityLimit,
     duration: ApiRequestDuration,
     input_bytes: TaskByteLimit,
+    /// Configured response allowance. Expensive HTTP operations publish at most 16 MiB.
     output_bytes: TaskByteLimit,
 }
 
@@ -221,6 +222,8 @@ pub enum ApiRequestRejection {
     InputBytes,
     #[serde(rename = "api_capacity_candidates")]
     Candidates,
+    #[serde(rename = "api_capacity_source_bytes")]
+    SourceBytes,
     #[serde(rename = "api_capacity_output_bytes")]
     OutputBytes,
     #[serde(rename = "api_capacity_deadline_exceeded")]
@@ -232,11 +235,12 @@ pub enum ApiRequestRejection {
 }
 
 impl ApiRequestRejection {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Deployment,
         Self::Principal,
         Self::InputBytes,
         Self::Candidates,
+        Self::SourceBytes,
         Self::OutputBytes,
         Self::DeadlineExceeded,
         Self::IdentityUnavailable,
@@ -250,6 +254,7 @@ impl ApiRequestRejection {
             Self::Principal => "api_capacity_principal",
             Self::InputBytes => "api_capacity_input_bytes",
             Self::Candidates => "api_capacity_candidates",
+            Self::SourceBytes => "api_capacity_source_bytes",
             Self::OutputBytes => "api_capacity_output_bytes",
             Self::DeadlineExceeded => "api_capacity_deadline_exceeded",
             Self::IdentityUnavailable => "api_capacity_identity_unavailable",
@@ -371,6 +376,7 @@ mod tests {
     #[rstest]
     #[case(ApiRequestRejection::InputBytes)]
     #[case(ApiRequestRejection::Candidates)]
+    #[case(ApiRequestRejection::SourceBytes)]
     #[case(ApiRequestRejection::OutputBytes)]
     #[case(ApiRequestRejection::DeadlineExceeded)]
     fn terminal_work_failures_do_not_suggest_retry(#[case] reason: ApiRequestRejection) {

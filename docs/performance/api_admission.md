@@ -1,10 +1,10 @@
 # Expensive API admission measurements
 
-This is the measurement and acceptance slice of
-[#521](https://github.com/hubuum/hubuum/issues/521), following the merged identity
-and task-admission foundations in #505/#506. It does not implement shared
-reservations for synchronous requests or establish their production limits.
-The [lifecycle budgets](lifecycle_budgets.md) and #503 remain the design authority.
+This report records the diagnostic baseline for [#521](https://github.com/hubuum/hubuum/issues/521).
+The server now reserves shared capacity for authenticated aggregate, history,
+audit, import and export requests. The [request admission guide](../api_request_admission.md)
+describes the policy, error responses, packaged replica tests and upgrade steps.
+The [lifecycle budgets](lifecycle_budgets.md) define H5 qualification.
 
 ## Selected operations and current bounds
 
@@ -15,12 +15,12 @@ separately from worker execution and coordinate its integration with #508.
 
 | Operation | Existing execution and cost | Existing bound and measurement gap |
 | --- | --- | --- |
-| Class object aggregates | `src/services/object_aggregates.rs` delegates to the PostgreSQL aggregate operation. Locally authorized plain values use SQL aggregation; computed values and delegated authorization use candidate batches. Grouping and exact totals can process more source rows than the returned page. | At most three grouping dimensions and four measures. Production candidate pages target 500 rows, with one-row lookahead and an 8 MiB encoded batch bound; delegated intermediate aggregates have an 8 MiB bound. These are shape/batch bounds, not a request-wide scanned-row or byte allowance. |
+| Class object aggregates | `src/services/object_aggregates.rs` delegates to the PostgreSQL aggregate operation. Locally authorized plain values use SQL aggregation; computed values and delegated authorization use candidate batches. Grouping and exact totals can process more source rows than the returned page. | At most three grouping dimensions and four measures. Production candidate pages target 500 rows, with one-row lookahead and an 8 MiB encoded batch bound; delegated intermediate aggregates have an 8 MiB bound. A request admits up to 10,000 source identities in the target class and token scope before applying item filters. Candidate reads across batches, including repeated lookahead, share a 64 MiB compact JSON ceiling. SQL-side scans and pushed-down aggregation still need measurement. |
 | Retained resource history | `src/services/history.rs` and `history/navigation.rs` authorize history reads. PostgreSQL list operations optionally count matching retained versions before fetching a cursor page; handlers enrich captured principal identities. | Configured pagination bounds returned rows. Count queries are separate from the page limit. Measure deep histories, selective filters and `include_total` both ways. |
 | Class population as of an instant | `src/api/v1/handlers/classes/history_population.rs` resolves the historical class, loads retained object versions and enriches names. Its cursor binds the instant, filters and authorization context. | Pagination limits the returned population, not the work needed to select effective versions or compute an exact total. An empty retained result does not establish historical emptiness. |
 | Audit events | `src/api/v1/handlers/events.rs` resolves visible collections before `list_audit_events`; PostgreSQL counts, pages and enriches events within a read snapshot. | Pagination bounds the event page. Delegated complete-collection discovery has a 10,000-candidate ceiling; it is not an event-scan ceiling. Include visibility resolution and enrichment when measuring the complete request. |
 | Import submission | `src/api/v1/handlers/imports.rs` validates the decoded request, handles credential approval when applicable, serializes/hashes it and captures scope before task submission. | Existing task admission applies when creating the durable task. It does not account for all preparation already performed by the HTTP request. Measure input size and preparation separately. |
-| Export submission | `src/services/exports/submission.rs` serializes/hashes the request, prepares the runtime and validates it before finding or creating a task. Template submission reads the selected template after checking for a protected retry. The worker loads the collection's rendering templates. | Task idempotency can avoid a second task reservation, but request preparation has already done work. Do not treat duplicate submission as zero-cost HTTP execution. |
+| Export submission | `src/services/exports/submission.rs` serializes/hashes the request, prepares the runtime and validates it before finding or creating a task. After checking for a protected retry, template submission reads the template's authorization identity and run defaults. The worker loads rendering text. | Task idempotency can avoid a second task reservation, but request preparation has already done work. Do not treat duplicate submission as zero-cost HTTP execution. |
 
 The default page size is 100 and the default maximum is 250, configured through
 `HUBUUM_DEFAULT_PAGE_LIMIT` and `HUBUUM_MAX_PAGE_LIMIT`. Cursor pagination may fetch
@@ -140,8 +140,8 @@ candidate among the measured shapes. History and audit exact totals also add
 work beyond their returned page. A fixed page size, response-byte limit or
 statement-count allowance alone cannot bound these operations. Actual scanned
 work, memory, delegated authorization, larger payloads and concurrent replicas
-still need evidence before selecting shared ceilings. The acceptance matrix
-below remains open.
+remain relevant to production sizing. The packaged replica test separately
+exercises the shared occupancy ceiling, disconnect, crash and restore.
 
 ### H5 and physical work
 
@@ -162,8 +162,10 @@ explicit failure or incomplete/planning outcome, never a complete empty result.
 
 ## Acceptance matrix for shared request reservations
 
-The following cases are required of the future implementation. They are not
-claims established by the measurement harness.
+The baseline above measures one request at a time. The
+[packaged two-replica test](../api_request_admission.md#packaged-replica-and-recovery-test)
+exercises occupancy, cancellation and recovery. The table identifies the
+evidence needed for each case, including the remaining physical-work limits.
 
 | Case | Required result | Evidence owner |
 | --- | --- | --- |
@@ -186,13 +188,12 @@ and existing query semantics intact while adding admission.
 
 ## Remaining delivery
 
-This slice provides operation inventory and repeatable measurement support.
-Shared request-reservation persistence, runtime integration, cancellation/recovery
-and the acceptance cases above remain implementation work under #521. Select
-initial operation classes and limits using measured cost; keep import/export
-preparation independent from the artifact producer's execution allowance.
+The server enforces shared occupancy, execution deadlines, request ingress
+and response publication limits. PostgreSQL and storage-contract tests cover
+reservation ownership. The packaged replica test exercises disconnect, process
+death and restoration of an older backup.
 
-Any implementation that changes the storage SDK, endpoint errors, configuration
-or persisted control state must complete the repository's corresponding API,
-migration, container, compatibility and changelog checks. The measurement slice
-alone does not enable admission behavior or require an operator upgrade.
+H5 qualification still requires measurements of database input, intermediate
+memory and repeated work for each operation. Import and export preparation have
+separate costs from their durable workers. The [resource acceptance table](../api_request_admission.md#remaining-h5-resource-acceptance)
+lists the enforced bounds and the remaining measurements per path.

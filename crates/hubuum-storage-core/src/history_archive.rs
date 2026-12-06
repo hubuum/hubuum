@@ -251,7 +251,7 @@ impl HistoryArchiveRow {
             payload,
             collection,
         };
-        history_archive_encoded_bytes(&row, HISTORY_ARCHIVE_ROW_BYTES)?;
+        history_archive_encoded_size(&row, HISTORY_ARCHIVE_ROW_BYTES)?;
         Ok(row)
     }
     pub const fn collection(&self) -> &StorageCollection {
@@ -751,7 +751,7 @@ impl HistoryArchiveAuthorization {
             identity,
             name: name.into(),
         };
-        history_archive_encoded_bytes(&facts, 4096)?;
+        history_archive_encoded_size(&facts, 4096)?;
         Ok(facts)
     }
     pub const fn collection(&self) -> CollectionId {
@@ -1481,7 +1481,7 @@ impl HistoryArchiveCapture {
                 "Unsupported capture cannot claim complete coverage",
             ));
         }
-        history_archive_encoded_bytes(self, HISTORY_ARCHIVE_CAPTURE_BYTES)?;
+        history_archive_encoded_size(self, HISTORY_ARCHIVE_CAPTURE_BYTES)?;
         Ok(())
     }
     /// Trusted adapter initial preparation, before persistence. Reload never
@@ -1563,7 +1563,17 @@ pub use pins::{
     ArchiveInventoryFingerprint, ArchiveRewriteFingerprint, HistoryArchiveCopyCatalog,
     HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory, HistoryArchiveSourceRetirement,
 };
+mod catalog_window;
+mod declared_copies;
+pub use declared_copies::{
+    DeclaredArchiveCopies, DeclaredArchiveCopy, DeclaredArchiveCopyFingerprint,
+    DeclaredArchiveCopyKind,
+};
 mod rewrite_inventory;
+pub use catalog_window::{
+    ArchiveCatalogWindowConfirmation, ArchiveCatalogWindowFingerprint, HistoryArchiveCatalogWindow,
+    HistoryArchiveCatalogWindowReview,
+};
 pub use rewrite_inventory::{
     HistoryArchiveInventoryScan, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
 };
@@ -1676,6 +1686,14 @@ pub trait HistoryArchiveStorage: Send + Sync {
         target: StorageRecordIdentity,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveCopyHistory, StorageError>;
+
+    /// Enumerate exact closed versions intersecting a half-open interval in one
+    /// resource's current archive catalog, in a fenced operator snapshot.
+    async fn review_history_archive_catalog_window(
+        &self,
+        window: HistoryArchiveCatalogWindow,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveCatalogWindowReview, StorageError>;
     /// Observe every requested version and its pending claims in one operator snapshot.
     /// Release the snapshot before artifact I/O. Rewrite admission requires settled observations.
     async fn history_archive_rewrite_inventory(
@@ -1777,7 +1795,9 @@ pub use publication::{
 };
 
 mod artifact_intent;
+mod audit;
 pub use artifact_intent::{HistoryArchiveEncodedArtifactIntent, HistoryArchivePublicationRequest};
+pub use audit::{HistoryArchiveRequestEvent, HistoryArchiveResultWindow};
 
 mod cleanup;
 pub use cleanup::*;
@@ -1797,7 +1817,8 @@ pub use receipt::HistoryArchiveReceiptScope;
 
 mod result;
 pub use result::{
-    HistoryArchiveReadWindow, HistoryArchiveReadyResult, HistoryArchiveTaskResultPublication,
+    HistoryArchiveReadOutcome, HistoryArchiveReadWindow, HistoryArchiveReadyResult,
+    HistoryArchiveTaskResultPublication,
 };
 
 mod task;

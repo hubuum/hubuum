@@ -2529,6 +2529,13 @@ impl ExportTemplateStorage for CompleteExternalAdapter {
         fixture_result()
     }
 
+    async fn get_export_template_run(
+        &self,
+        template_id: ExportTemplateId,
+    ) -> Result<StorageExportTemplateRun, StorageError> {
+        fixture_result()
+    }
+
     async fn list_export_templates(
         &self,
         query: StorageExportTemplateListQuery,
@@ -2906,6 +2913,14 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         admission: hubuum_storage_core::HistoryArchiveTaskAdmission,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<hubuum_storage_core::HistoryArchiveTaskOutcome, StorageError> {
+        fixture_result()
+    }
+
+    async fn review_history_archive_catalog_window(
+        &self,
+        window: hubuum_storage_core::HistoryArchiveCatalogWindow,
+        fence: ApplicationFence,
+    ) -> Result<hubuum_storage_core::HistoryArchiveCatalogWindowReview, StorageError> {
         fixture_result()
     }
 

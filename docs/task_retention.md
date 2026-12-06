@@ -28,6 +28,9 @@ rights. External policy uses the resource identity `receipt:<task UUID>`.
 Archive query receipts also bind the original collection and selected history
 version to the submitting principal and the history authority in effect at
 admission. For an empty selection the receipt retains its lookup point.
+An available archive output protects its task details through the original
+post-ready download window, including when the configured detail retention is
+zero. A terminal request without an output can be purged in the same sweep.
 After task details expire, a matching retry can return HTTP 410 only after
 the caller passes the receipt's task-read policy and can read both the current
 collection and the original historical scope. The same checks apply before a
@@ -258,9 +261,12 @@ deduplication has its own independently protected window.
 
 Restoring a recorded result preserves its original deadline. Retrieval does not
 extend source-version retention or override erasure, holds, or current
-authorization. This change covers existing export/backup results; warm/cold
-retrieval workflows and their full cross-login, next-day acceptance are owned by
-the coordinated #545, #516 and #517 contracts.
+authorization. For exact-version and as-of collection archive requests,
+`HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS` defaults to 172800 seconds (48 hours)
+from publication. A new authorized session can rediscover the task by UUID and
+download its result until the original deadline. The delayed-provider test covers
+next-day access across API and worker restarts. Live AWS retrieval remains disabled.
+See [archive result availability](history_archive_reads.md).
 
 Receipt authority has independent limits of 16,384 records and 12 MiB. Admission
 reserves each record's worst-case terminal growth, so the byte limit can be reached

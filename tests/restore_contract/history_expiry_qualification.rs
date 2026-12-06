@@ -42,6 +42,25 @@ async fn native_input(pool: &PostgresPool, key: HistoryPolicyKey) -> BTreeMap<St
     }).await.unwrap().into_iter().map(|row| (row.version, u64::try_from(row.input_bytes).unwrap())).collect()
 }
 
+/// Cluster-wide WAL insertion position, including writes awaiting a flush.
+async fn wal_position(pool: &PostgresPool) -> u64 {
+    #[derive(QueryableByName)]
+    struct Position {
+        #[diesel(sql_type = BigInt)]
+        bytes: i64,
+    }
+    let row = with_connection(pool, async |connection| {
+        diesel::sql_query(
+            "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint AS bytes",
+        )
+        .get_result::<Position>(connection)
+        .await
+    })
+    .await
+    .unwrap();
+    u64::try_from(row.bytes).unwrap()
+}
+
 fn high_water(who: libc::c_int) -> u64 {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
     // SAFETY: getrusage initializes the valid out-pointer on success. Linux
@@ -297,6 +316,7 @@ async fn measure() {
     let fence = application.fence();
     let scope = StorageExecutionScope::default().with_application_access(application);
     let mut tasks = Vec::new();
+    let wal_before_admission = wal_position(&pool).await;
     bound
         .run_in_scope(scope.clone(), async {
             if let Some(population) = &authority {
@@ -346,6 +366,7 @@ async fn measure() {
     )
     .await;
     let worker_seconds = started.elapsed().as_secs_f64();
+    let wal_after_workers = wal_position(&pool).await;
     eprintln!("Qualification stage: shape={shape} worker_seconds={worker_seconds}");
     let oversized_reported_rows = replica_reports[0]["oversized_reported_rows"]
         .as_u64()
@@ -480,6 +501,11 @@ async fn measure() {
         "kernel_child_peak_rss_bytes":high_water(libc::RUSAGE_CHILDREN), "replica_reports":replica_reports,
         "replay_preserved_receipts":replay_preserved_receipts, "quarantine_released":quarantine_released});
     let mut report = report;
+    report["worker_window_wal"] = json!({
+        "before_admission": wal_before_admission,
+        "after_workers": wal_after_workers,
+        "bytes": wal_after_workers.checked_sub(wal_before_admission).unwrap(),
+    });
     if let Some(evidence) = census_evidence {
         report[if matches!(shape.as_str(), "inventory_rows" | "inventory_metadata") {
             "inventory"

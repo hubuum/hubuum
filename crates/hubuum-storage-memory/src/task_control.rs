@@ -6,10 +6,10 @@ impl MemoryStorage {
         &self,
         request: StorageTaskCancellationRequest,
     ) -> Result<StorageTaskCancellationOutcome, StorageError> {
-        let mut state = self.state.write_control().await;
-        let task = state
+        let mut guard = self.state.write_control().await;
+        let task = guard
             .tasks
-            .get_mut(&request.task_id().id())
+            .get(&request.task_id().id())
             .filter(|task| task.deleted_at.is_none())
             .ok_or_else(|| StorageError::not_found("Task not found"))?;
         if task.kind != request.kind() || task.submitted_by != request.submitted_by() {
@@ -19,7 +19,7 @@ impl MemoryStorage {
         }
         if task.status.is_terminal() || task.control.cancellation().is_some() {
             return Ok(StorageTaskCancellationOutcome::new(
-                state.projected_task(request.task_id())?,
+                guard.projected_task(request.task_id())?,
                 StorageTaskCancellationChange::Unchanged,
             ));
         }
@@ -31,6 +31,11 @@ impl MemoryStorage {
                 "Task status no longer matches expected_status",
             ));
         }
+        let mut state = guard.clone();
+        let task = state
+            .tasks
+            .get_mut(&request.task_id().id())
+            .expect("validated task");
         let now = Utc::now();
         task.control
             .request_cancellation(StorageTaskCancellation::new(
@@ -50,8 +55,12 @@ impl MemoryStorage {
             } else {
                 StorageTaskCancellationChange::CancelledQueued
             };
-            let task =
-                state.finish_stopped_task(request.task_id(), now, Some(request.event_context()))?;
+            let task = state.finish_stopped_task_in_place(
+                request.task_id(),
+                now,
+                Some(request.event_context()),
+            )?;
+            *guard = state;
             return Ok(StorageTaskCancellationOutcome::new(task, change));
         }
         if task.kind == StorageTaskKind::ArchiveQuery {
@@ -62,6 +71,7 @@ impl MemoryStorage {
             StorageTaskEventInput::new("cancel_requested", "Task cancellation requested")
                 .with_data(Some(serde_json::json!({"reason": "cancel_requested", "cancel_requested_by": request.event_context().actor_user_id()}))),
             Some(request.event_context()))?;
+        *guard = state;
         Ok(StorageTaskCancellationOutcome::new(
             projection,
             StorageTaskCancellationChange::Requested,
@@ -295,6 +305,25 @@ impl MemoryState {
         now: DateTime<Utc>,
         context: Option<&EventContext>,
     ) -> Result<StorageTask, StorageError> {
+        if self
+            .tasks
+            .get(&id.id())
+            .is_some_and(|t| t.kind == StorageTaskKind::ArchiveQuery)
+        {
+            let mut next = self.clone();
+            let stopped = next.finish_stopped_task_in_place(id, now, context)?;
+            *self = next;
+            return Ok(stopped);
+        }
+        self.finish_stopped_task_in_place(id, now, context)
+    }
+
+    fn finish_stopped_task_in_place(
+        &mut self,
+        id: TaskId,
+        now: DateTime<Utc>,
+        context: Option<&EventContext>,
+    ) -> Result<StorageTask, StorageError> {
         let task = self.tasks.get(&id.id()).ok_or_else(invalid_task_lease)?;
         let reason = task.control.stop_reason(now).ok_or_else(|| {
             StorageError::conflict("Task has no stop request or expired deadline")
@@ -484,6 +513,15 @@ impl MemoryState {
             "processed_items": counts.processed(), "success_items": counts.succeeded(), "failed_items": counts.failed(),
             "unattempted_items": unattempted, "remote_side_effects_possible": remote_possible, "effects_committed": committed,
         }))), context)?;
+        if kind == StorageTaskKind::ArchiveQuery {
+            let evidence = self
+                .logical_identities
+                .record_ref(StorageIdentityTarget::Task(id))?;
+            let actor = context.map_or(ActorKind::System, EventContext::actor_kind);
+            if let Some(event) = evidence.archive_request_stopped_event(now, reason, actor)? {
+                self.append_archive_request_event(event)?;
+            }
+        }
         Ok(projection)
     }
 }

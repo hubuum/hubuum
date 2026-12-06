@@ -345,12 +345,13 @@ impl AppContext {
         self
     }
 
-    pub(crate) async fn with_history_archive_filesystem(
+    pub(crate) async fn with_history_archive_filesystems(
         mut self,
-        config: Option<&HistoryArchiveFilesystem>,
+        active: Option<&HistoryArchiveFilesystem>,
+        readers: &[HistoryArchiveFilesystem],
     ) -> Result<Self, ApiError> {
         self.history_archive_readers
-            .configure_filesystem(config)
+            .configure_filesystems(active, readers)
             .await?;
         Ok(self)
     }

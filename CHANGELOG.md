@@ -9,6 +9,51 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Collection audit readers can find verified archive results that reported
+  missing pinned data, corrupt content or incomplete dependencies by the
+  original archive request UUID. **Breaking for storage SDK users.** Pass the
+  observed outcome to `HistoryArchiveTaskResultPublication::new` and persist
+  both audit facts when the result has an integrity finding.
+
+- Submitting a saved export template now reads only its authorization identity
+  and run defaults. The worker loads the rendering text when it executes the
+  export. **Breaking for storage adapters.** Implement
+  `ExportTemplateStorage::get_export_template_run` when upgrading to SDK 0.20.
+
+- Unscoped human administrators can list the registered warm archive filesystems
+  on each replica by destination UUID and check which accepts new publications.
+
+- Operators can include known backup and replica copies in a reviewed archive
+  erasure. The receipt identifies each declaration and keeps it blocked pending
+  independent removal evidence. **Breaking for older recovery readers.** Upgrade
+  every checkpoint reader before recording a decision with declared copies.
+  Offline recovery reapplies protected catalog withdrawals and retains the
+  original receipt while physical cleanup remains outstanding.
+
+- Operators can withdraw a reviewed archive time window using its original
+  window and rewrite fingerprints. The receipt preserves the approved selector
+  after catalog movement or withdrawal. **Breaking for older recovery readers.**
+  Upgrade every reader of deletion checkpoints before recording a window-based decision.
+
+- Unscoped administrators can page through the exact historical versions in
+  a hot-history expiry audit event, including after task or event-row purge.
+  Each page preserves the original collection and manifest ordering.
+
+- The audit log records when a collection archive request becomes executable,
+  begins preparation, first waits for a delayed provider, publishes its verified result, fails or
+  finishes cancellation. Each transition uses the stable task UUID. After the
+  original download deadline, maintenance records result expiry even when a hold
+  preserves the bytes. **Breaking for deployment and downgrade.** Stop writers,
+  apply the archive result expiry migration and reconcile runtime grants before
+  starting the new workers. Settle active preparations and drain pending expiry
+  records before downgrading. **Breaking for storage adapter implementations.**
+  Handle the new lease-fenced archive preparation access mode.
+
+- Archive query task discovery reports the result's availability and original
+  UTC expiry after a fresh login. Clients can inspect these on the task list
+  and individual task before downloading. Task progress identifies a wait
+  for archive retrieval or retirement of a published warm version's hot copy.
+
 - Archive erasure review reports how many other catalogued versions still use
   the selected version's current or displaced segments. Changing those versions
   invalidates the review even when the count stays the same. Mixed-segment
@@ -23,6 +68,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `--retire-archive-segment` removes up to 16 blocks per invocation and records
   the original issuer's verified removal receipt. The authorized erasure
   receipt retains the archive review fingerprint and original descriptor count.
+  It also lists the exact resource and version pairs reviewed and the
+  outstanding retirement prerequisites for individual copy obligations.
+  Operators can preview closed versions in one collection archive catalog
+  with `--archive-catalog-window RESOURCE_UUID/FROM/UNTIL` and confirm the
+  returned exact selection for withdrawal.
+  Unscoped administrators can preview the same window over HTTP and bind the
+  operator review to its original selection fingerprint.
   New mixed-segment decisions on a registered filesystem reserve one owned
   replacement in the independent checkpoint. Retries publish and verify the
   same surviving frames, move bounded batches of current catalog descriptors,
@@ -39,6 +91,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   copy in bounded batches before retiring its bytes. Other managed copies
   retain their own outstanding obligations.
   **Breaking for storage adapters and downgrade:** implement
+  `HistoryArchiveStorage::review_history_archive_catalog_window`,
   `DeletionControlStorage::prepare_archive_erasure`,
   `DeletionControlStorage::withdraw_archive_catalogs`,
   `DeletionControlStorage::observe_archive_survivors`,
@@ -584,7 +637,37 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `/api/v1/admin/task-capacity`. Policy and cumulative charges survive logical
   restore; stale claims cannot occupy capacity after reconciliation.
 
+- The global audit event list can find retained lifecycle facts by their exact
+  transition name and stable operation UUID, with permission-scoped totals.
+  Collection audit readers can look up request acceptance, provider wait and
+  readiness for their original collection, including the result deadline.
+- Operators can retain read access to multiple registered warm archive
+  filesystems while directing new movement to a replacement. Set
+  `--history-archive-filesystem-reader` for each draining destination.
+
 ### Changed
+
+- **Breaking for clients that request large audit totals.** Exact counts return
+  HTTP 413 with `api_capacity_candidates` above 10,000 visible matching events.
+  Narrow the filters or page with `include_total=false` to read a larger result.
+
+- **Breaking for object aggregate clients.** The class ID and class name
+  endpoints accept up to 10,000 source objects in the selected class and token
+  scope. A larger population returns HTTP 413 with `api_capacity_candidates`
+  even for a single result page or a filter that matches nothing. Clients
+  querying a larger population must select a smaller authorized object scope
+  or move the analysis to an export. Computed and delegated aggregates share
+  a 64 MiB limit across candidate projections, including repeated reads. The
+  memory backend charges the scoped source objects. A larger capture returns
+  HTTP 413 with `api_capacity_source_bytes`. Custom storage clients matching
+  `ApiRequestRejection` must handle `SourceBytes`. Protected import retries avoid encrypting
+  an already accepted request, and direct export submissions reuse the
+  original request digest.
+- **Breaking for deployments with an expensive-request output allowance above
+  16 MiB.** Admitted responses now publish at most 16 MiB, including when the
+  configured allowance is larger. Request smaller pages or use the existing
+  export workflow for larger downloads. JSON serialization stops as soon as
+  the response exceeds the effective limit.
 
 - **Breaking storage SDK change.** Archive handoff recovery now checks the decoded
   collection version against the captured source before releasing the claim.
@@ -820,6 +903,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Audit pages and totals from the memory storage adapter now honor revision
+  filters and nested structured audit predicates.
+
 - Archive erasure review reports readers of other versions that still need a
   shared segment, including after relocation. The review fingerprint changes
   when one of those readers releases or moves its pin. **Breaking for storage
@@ -848,6 +934,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - PostgreSQL archive capture admission reclaims at most 16 expired source pins
   per cleanup pass, including when the planner uses a nested loop.
+
+- Archive queries accepted on installations with protected history could fail
+  during worker validation with `Service unavailable`. The worker now checks
+  the submitting principal under the archive execution permit before reading
+  the selected source.
 
 - Archive query admission now measures its default 48-hour source window from
   the storage capture timestamp. A difference between the API and database
@@ -1142,11 +1233,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   restores and rejects exhausted writes without publishing partial history or
   audit records. Live processes must acknowledge a new restore drain before
   it can complete.
+- Memory audit pages honor the requested timestamp and ID sort, include events
+  at time-window boundaries, and preserve the full visible total on continuation.
 - On the memory backend, a failed event configuration change preserves the
   previous settings. Deleting a subscription in the wrong scope leaves the
   subscription and its pending deliveries intact.
 
 ### Security
+
+- Lifecycle audit events require direct access to their collection. Only
+  unscoped administrators can read system lifecycle events. Related-collection
+  membership grants no access to those events or their totals.
 
 - **Breaking for legacy TLS clients.** The OpenSSL HTTPS listener supports TLS 1.3 and hybrid key exchange
   with compatible peers and OpenSSL builds. Its minimum TLS version is 1.2.

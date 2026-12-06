@@ -1,6 +1,8 @@
 //! PostgreSQL-owned task worker state machine.
 use hubuum_storage_core::artifacts::VerifiedArtifact;
-use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveTaskResultPublication};
+use hubuum_storage_core::{
+    HistoryArchiveReadyResult, HistoryArchiveRetrievalAccess, HistoryArchiveTaskResultPublication,
+};
 use hubuum_storage_core::{StorageBackupTaskContent, TaskOutputMetadata};
 
 use std::time::Duration;
@@ -799,6 +801,17 @@ async fn publish_archive_result_on(
             "Archive discovery metadata changed",
         ));
     }
+    let ready = HistoryArchiveReadyResult::from_published(
+        TaskId::new(claimed.id)?,
+        output.scope(),
+        proof.reference(),
+        ready_at,
+        expires,
+    )?;
+    let window = ready.audit_window(snapshot.capture())?;
+    for event in window.publication_events(output.outcome())? {
+        super::event_record::append_archive_request_event(connection, event).await?;
+    }
     Ok(())
 }
 
@@ -939,6 +952,15 @@ async fn finalize_task_connection(
     .returning(TaskRow::as_returning())
     .get_result::<TaskRow>(connection)
     .await?;
+    if finalized.kind == StorageTaskKind::ArchiveQuery.as_str()
+        && update.status == StorageTaskStatus::Failed
+    {
+        let evidence =
+            super::task_retention::task_identity_evidence_on(connection, finalized.id).await?;
+        if let Some(event) = evidence.archive_request_failed_event(occurred_at.and_utc())? {
+            super::event_record::append_archive_request_event(connection, event).await?;
+        }
+    }
     super::task_retention::settle_on(connection, &finalized).await?;
     Ok(finalized)
 }

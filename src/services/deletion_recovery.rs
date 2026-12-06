@@ -5,7 +5,9 @@
 //! narrower restrictions; importing authority never releases those restrictions.
 
 mod archive_erasure;
-pub(crate) use archive_erasure::{ArchiveWithdrawalOptions, withdraw_archive_catalogs};
+pub(crate) use archive_erasure::{
+    ArchiveErasureSelection, ArchiveWithdrawalOptions, withdraw_archive_catalogs,
+};
 mod cleanup;
 pub(crate) mod history_expiry;
 pub(crate) mod history_policy;
@@ -13,7 +15,9 @@ mod reapplication;
 mod repository;
 mod status;
 pub(crate) use reapplication::reapply;
-pub(crate) use status::{ArchiveCopyReview, erasure_receipt, status};
+pub(crate) use status::{
+    ArchiveCopyReview, erasure_receipt, preview_archive_catalog_window, status,
+};
 mod task_admin;
 mod task_key;
 mod task_receipts;

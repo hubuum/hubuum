@@ -727,10 +727,18 @@ impl DeletionControlStorage for PostgresStorage {
                 if expected.intents().contains_key(&intent) {
                     expected
                         .archive_erasure(intent)?
-                        .matches_request(&targets, review.fingerprint())?;
+                        .matches_inspection(&targets, &review)?;
                     return Ok(expected);
                 }
                 lock_archive_copy_inventory(connection).await?;
+                if let Some(window) = review.window() {
+                    let catalog = super::history_archive::load_protected_catalog(
+                        connection,
+                        window.window().resource(),
+                    )
+                    .await?;
+                    window.check_catalog(&catalog, fence)?;
+                }
                 let inventory =
                     super::history_archive::read_rewrite_inventory(connection, &targets, fence)
                         .await?;

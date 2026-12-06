@@ -44,7 +44,10 @@ authority. There is no second audit log or deletion ledger.
 | `src/tests/storage_contract/event_delivery.rs` | Fenced delivery admission and grant/configuration rechecks | Lifecycle projection before templates, preview, test and every transport |
 | `crates/hubuum-storage-postgres/src/operations/event_retention.rs` | Durable bounded retention claims, undispatched-event protection and idempotent completion | Protected evidence lifetimes; ordinary event retention is insufficient |
 
-Existing related-collection visibility preserves metadata while redacting
+Lifecycle audit queries require direct collection visibility, including for
+pagination and totals. The captured collection UUID must match the current
+collection. System lifecycle events require unscoped administrator
+access. Ordinary relation-event visibility preserves metadata while redacting
 snapshots. It is therefore insufficient for a mixed-collection lifecycle batch.
 Never put another collection's members, counts, operation identity, or provider
 references in a collection-visible event's metadata or summary.
@@ -458,9 +461,8 @@ retention completion receipt supplies idempotency/accounting. It is audit-only
 and does not delay on a sink. Protected evidence cannot be purged merely because
 its ordinary event or task expired.
 
-The following additions are **proposed routes and filters**, not currently
-implemented API claims. Implement them with the owning feature, shared response
-helpers and `ApiError`; then add annotations and regenerate `docs/openapi.json`.
+The table below describes the full target contract. Current support and retention
+windows are documented with each implemented feature.
 The downloadable [audit schema](contracts/lifecycle-audit/audit-event.schema.json),
 [sink schema](contracts/lifecycle-audit/sink-event.schema.json),
 [membership schema](contracts/lifecycle-audit/membership-page.schema.json),
@@ -503,16 +505,31 @@ accounting ownership before task details retire. If an adapter cannot transfer
 that ownership, dependent task purge remains blocked. Task expiry cannot erase
 an available capture or refund bytes whose physical cleanup is still pending.
 
+The global event list accepts `lifecycle_name` and `operation_id` independently
+or together. Both select ordinary retained audit events. Names come from the
+audit schema and the operation UUID identifies the operation in that event's
+authorized view. The filters and pagination totals apply only to events whose
+lifecycle metadata the caller can read directly. Filtering by resource or
+version UUID still requires a retained membership index.
+
 The receipt endpoint supports offline erasure intent UUIDs. Its scope, recovery
 checks and operator actions are described in [deletion recovery](deletion_recovery.md).
 
-The membership endpoint supports protected offline erasure events. An unscoped
-administrator receives the exact historical collection, resource and version on
-one page, including after the ordinary audit row expires. PostgreSQL rebuilds
-the protected index from the existing authority during migration and updates it
-in the same transaction as each control change. Refresh runtime grants after
-applying `2026-12-01-000001_archive_history_and_erasure`. Online expiry and archive
-membership pages remain pending.
+An unscoped administrator can look up exact membership by event UUID after
+the ordinary audit row expires. For offline erasure, PostgreSQL rebuilds the
+protected index during migration and updates it with each control change.
+Refresh runtime grants after applying
+`2026-12-01-000001_archive_history_and_erasure`.
+
+For hot-history expiry the endpoint consults the retained journal. A request,
+access restriction or cancellation returns the versions in the event's original
+collection. A removal returns the member recorded by its receipt. Older removal
+events committed a digest of the collection's whole batch and return those
+original members. An event for a removal that has yet to commit returns 404.
+Pages are ordered by resource UUID and version UUID. The default page holds
+100 pairs and the maximum is 250. Pass the returned `next_cursor` to read the
+next page with the same event and credential. The server checks current admin
+access on every page. Archive-movement membership remains pending.
 
 A fully available empty membership page means complete empty evidence. Expired,
 missing, minimized, corrupt, unsupported-format or dependency-incomplete evidence

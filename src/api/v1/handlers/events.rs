@@ -17,7 +17,7 @@ use crate::permissions::{
     AppContext, CompleteCollectionCandidateLimit, MAX_COMPLETE_COLLECTION_CANDIDATES, PrincipalRef,
 };
 use crate::services::event_administration::{
-    list_audit_events, parse_audit_event_filters, protected_erasure_membership,
+    list_audit_events, parse_audit_event_filters, protected_lifecycle_membership,
 };
 use crate::traits::AuthzSubject;
 use crate::traits::scope_allows;
@@ -29,6 +29,8 @@ use uuid::Uuid;
     tag = "events",
     security(("bearer_auth" = [])),
     params(
+        ("lifecycle_name" = Option<String>, Query, description = "Exact transition name from the lifecycle audit catalog"),
+        ("operation_id" = Option<Uuid>, Query, description = "Stable operation UUID from a lifecycle audit event"),
         ("entity_type" = Option<String>, Query, description = "Optional event entity type filter"),
         ("entity_id" = Option<i32>, Query, description = "Optional event entity id filter"),
         ("include_relations" = Option<bool>, Query, description = "Include direct relation events for a class or object entity_type and entity_id; defaults to false"),
@@ -64,7 +66,7 @@ async fn list_visible_events(
     req: HttpRequest,
     entity_filter: Option<(EntityType, i32)>,
 ) -> Result<impl Responder, ApiError> {
-    let filter_keys = [
+    let mut filter_keys = vec![
         "entity_type",
         "entity_id",
         "include_relations",
@@ -76,6 +78,10 @@ async fn list_visible_events(
         "occurred_after",
         "occurred_before",
     ];
+
+    if entity_filter.is_none() {
+        filter_keys.extend(["lifecycle_name", "operation_id"]);
+    }
 
     let (params, mut passthrough) =
         parse_query_parameter_with_passthrough(req.query_string(), &filter_keys)?;
@@ -426,16 +432,18 @@ pub async fn get_remote_target_events(
 
 #[utoipa::path(
     get, path = "/api/v1/events/{event_uuid}/members", tag = "events",
+    description = "Read the protected, collection-scoped version identities for an original audit event. The JSON document contains the members and an optional next_cursor for the same credential.",
     security(("bearer_auth" = [])),
     params(
-        ("event_uuid" = Uuid, Path, description = "Event UUID from protected offline erasure"),
-        ("limit" = Option<u16>, Query, minimum = 1, maximum = 250, description = "Page limit, default 100. An offline erasure has one member.")
+        ("event_uuid" = Uuid, Path, description = "Event UUID from protected offline erasure or retained hot-history expiry"),
+        ("limit" = Option<u16>, Query, minimum = 1, maximum = 250, description = "Page limit, default 100."),
+        ("cursor" = Option<String>, Query, description = "Continuation returned for this event and credential.")
     ),
     responses(
         (status = 200, description = "Complete protected membership for an unscoped administrator", body = LifecycleMembershipPage),
         (status = 400, description = "Invalid page parameters", body = ApiErrorResponse),
         (status = 401, description = "Authentication required", body = ApiErrorResponse),
-        (status = 404, description = "No visible protected erasure membership", body = ApiErrorResponse),
+        (status = 404, description = "No visible protected lifecycle membership", body = ApiErrorResponse),
         (status = 503, description = "Storage temporarily unavailable", body = ApiErrorResponse)
     )
 )]
@@ -455,16 +463,20 @@ pub async fn get_event_members(
                 ApiError::Forbidden(_) => hidden(),
                 other => other,
             })?;
-    let membership = protected_erasure_membership(&context, &administrator, event.into_inner())
+    let event = event.into_inner();
+    let membership = protected_lifecycle_membership(&context, &administrator, event)
         .await?
         .ok_or_else(hidden)?;
-    web::Query::<MembershipPageQuery>::from_query(request.query_string())
+    let page = web::Query::<MembershipPageQuery>::from_query(request.query_string())
         .map_err(|_| ApiError::BadRequest("Invalid membership page parameters".into()))?
-        .validate_single_page()?;
-    Ok(ApiResponse::new_no_store(
-        LifecycleMembershipPage::from(membership),
-        StatusCode::OK,
-    ))
+        .into_inner()
+        .page(
+            &membership,
+            event,
+            administrator.principal().id(),
+            administrator.token_id(),
+        )?;
+    Ok(ApiResponse::new_no_store(page, StatusCode::OK))
 }
 
 pub fn config(cfg: &mut web::ServiceConfig) {

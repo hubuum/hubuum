@@ -1,5 +1,6 @@
 use crate::api::response::{ApiErrorResponse, ApiResponse};
 use crate::models::TaskDetailsExpiredResponse;
+use crate::models::export_template::ExportTemplateRunSource;
 use crate::services::tasks::TaskSubmissionAttempt;
 use crate::services::tasks::TaskSubmissionOperation;
 use actix_web::{HttpRequest, Responder, delete, get, http::StatusCode, patch, post, routes, web};
@@ -21,7 +22,7 @@ use crate::models::{
 use crate::pagination::prepare_db_pagination;
 use crate::permissions::visibility::authorize_cursor_page_from_storage;
 use crate::permissions::{AppContext, PrincipalRef, ResourceRef, authorize_resources};
-use crate::services::exports::{ExportTaskSubmission, submit_export_task};
+use crate::services::exports::ExportTaskSubmission;
 use crate::services::history::{
     HistoryCollectionFilter, export_template_as_of,
     export_template_history_paginated_with_total_count,
@@ -267,7 +268,7 @@ pub async fn run_template_export(
     let mut task = if let Some(task) = attempt.lookup(&context, user).await? {
         task
     } else {
-        let template = template_id.instance(&context).await?;
+        let template = ExportTemplateRunSource::load(&context, template_id).await?;
 
         can!(
             &context,
@@ -278,14 +279,15 @@ pub async fn run_template_export(
         );
 
         let export = template.build_export_request(run)?;
-        let submission = ExportTaskSubmission::for_token(
-            export,
-            TokenID::new(requestor.token_meta.id().id())?,
-            requestor.scopes(),
-            attempt,
-        )
-        .template(template);
-        submit_export_task(&context, user, submission).await?
+        ExportTaskSubmission::new(export, Some(template_id))?
+            .submit(
+                &context,
+                user,
+                attempt,
+                TokenID::new(requestor.token_meta.id().id())?,
+                requestor.scopes(),
+            )
+            .await?
     };
     super::tasks::discovery::redact(&context, &requestor, std::slice::from_mut(&mut task)).await?;
     let output = crate::services::tasks::export_output_summary(

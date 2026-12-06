@@ -4,11 +4,23 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
+**Breaking export submission change.** Implement
+`ExportTemplateStorage::get_export_template_run` for each adapter. Read the
+template name, owning collection and run defaults in one snapshot. The route
+uses the original resource identity for authorization before interpreting the
+defaults. Keep rendering text, content type and description out of this read.
+Workers still use the full template when producing the export.
+
 Implement `AuditEventStorage::read_protected_erasure_membership` using the
 offline erasure authority. A successful lookup binds an event UUID to its
 original operation, membership, historical collection and exact resource/version
 pair. Keep the lookup available after ordinary events expire and update its
 index atomically with control recovery and replacement.
+
+For `list_audit_events`, apply visibility and the requested filters before
+counting. With an exact total, stop at 10,001 matching events and return
+`api_capacity_candidates`. Count before seeking the page cursor. Without a
+total, a page remains available even when more than 10,000 events match.
 
 Recheck clock-dependent review protection while holding the policy commit lock
 after verifying the predecessor and fence. Use
@@ -34,6 +46,12 @@ API request rejection reasons keep their existing priority.
 **Breaking archive rewrite inventory change in SDK 0.20.** Implement
 `HistoryArchiveStorage::history_archive_rewrite_inventory` for operator reads.
 Hold one native snapshot from the first target through the last.
+Implement `review_history_archive_catalog_window` under the supplied application
+fence. Read the current catalog for one logical resource and call
+`HistoryArchiveCatalogWindow::review` with the same fence. That operation
+checks the half-open validity intervals and rejects more than 1,000 matches.
+A missing catalog has generation zero and an empty membership. Return the
+original catalog generation when its last descriptor has been withdrawn.
 Read retained provider retrievals in the same snapshot for single-version and
 batch reviews. Build `HistoryArchiveRetrievalInventory` from the immutable
 source identities and attempt UUIDs, and apply it to each version's recorded
@@ -56,6 +74,17 @@ commitments so an operator can review every blocker. The planner requires
 settled observations before it reads any segment. At most 1,000 selected
 versions and 1,000 physical frames can enter one batch. Release the snapshot
 before reading artifacts.
+
+At archive erasure admission, call the window confirmation’s `check_catalog`
+on the entire resource catalog and its deletion fence under the same lock as
+the rewrite inventory and decision write. The check re-enumerates the window
+and verifies its members, generation and fence. On replay, match the original
+selector and fingerprints against the persisted decision. Upgrade recovery
+readers before storing this selector in a checkpoint. Preserve the reviewed
+backup and replica IDs and kinds on the decision. Recovery requires each declared
+ID in the copy ledger. Only the owner of the corresponding physical segment
+can supply a filesystem retirement receipt. Independent backup and replica
+obligations remain blocked until their own evidence can be authenticated.
 
 **Breaking archive copy history lookup.** Implement `history_archive_copy_history`
 under operator database authority. This replaces the unreleased
@@ -84,9 +113,54 @@ owner registry bounds this set to 256. A live claim can overlap a recorded
 location after catalog handoff. Recorded history
 begins when the relevant migration is installed.
 
-Clients matching `ApiRequestRejection` exhaustively must add `Candidates`.
-It maps to `StorageErrorKind::InputTooLarge` and a terminal HTTP 413 with the
-wire reason `api_capacity_candidates`.
+When a worker parks a delayed archive query, pass its locked task's previous
+checkpoint to `HistoryArchiveRetrievalSnapshot::provider_wait_audit_event`.
+Append the returned event in the transaction that releases execution capacity.
+A later poll or worker reopening the same checkpoint preserves the original
+wait fact. Older checkpoints retain their original audit coverage.
+
+On a worker's terminal archive failure, use the task's retained logical
+identity evidence to call `archive_request_failed_event` and append the returned
+fact in the same lease-fenced transaction. Preserve ordinary failure settlement
+when legacy evidence cannot resolve the original scope. Keep diagnostic text
+in the task event.
+Record `archive_request_stopped_event` with actual terminal settlement,
+the authoritative stop reason and the immediate actor kind. A pending stop
+request may still race the worker. Publish the terminal fact with the same
+transaction as the stopped task and its ordinary task event.
+
+**Breaking archive result publication change.** Supply the worker's
+`HistoryArchiveReadOutcome` when constructing `HistoryArchiveTaskResultPublication`.
+Use that same outcome for the encoded document's coverage. Preserve a confirmed
+missing pinned artifact separately from other unavailable reads.
+Implement `ArtifactStore::confirm_missing_publication` when the adapter can check
+the original destination registration and physical absence together. The default
+reports no confirmation.
+Append all of `HistoryArchiveResultWindow::publication_events(output.outcome())`
+in order in the terminal transaction. A failed commit rolls back the integrity
+fact, readiness and result together.
+
+At publication, retain the original request UUID, principal, collection and
+verified download window alongside the readiness event. Preserve this work
+across task-detail purge, expiry of the source pin and physical cleanup after
+the deadline. A bounded maintenance transaction selects a due window, appends
+its `HistoryArchiveResultWindow::expired_event` and acknowledges that same
+obligation. Replica retries share the event identity and occurrence time. A
+physical deletion before the window closes cancels the pending expiry record.
+
+When appending archive request events, resolve the
+original collection UUID in the same transaction. Pass its current
+compatibility ID and retained identity evidence to
+`HistoryArchiveRequestEvent::for_current_collection`. If the collection has
+been removed, publish the protected event with no direct collection. Preserve
+the original scope on replay. The audit query must compare the captured and
+current collection UUIDs before calculating totals or returning rows.
+
+Clients matching `ApiRequestRejection` exhaustively must handle `Candidates`
+and `SourceBytes`. Both map to `StorageErrorKind::InputTooLarge` and terminal
+HTTP 413. Their wire reasons are `api_capacity_candidates` and
+`api_capacity_source_bytes`, respectively. Aggregate adapters must charge
+each candidate capture against one cumulative budget, including repeated reads.
 
 **Breaking archive recovery capability.** Complete adapters must implement
 `load_history_archive_cleanup` and `settle_history_archive_cleanup` under
@@ -1380,6 +1454,13 @@ receipt or task even if the catalog generation has since advanced. A staging
 capacity rejection rolls back the new task, receipt and key. Commit bounded
 reclamation of up to 16 expired, unclaimed captures so retries can make
 progress. Preserve shared physical retrieval reservations.
+
+**Breaking for storage adapter implementations.** Handle
+`HistoryArchiveRetrievalAccess::PrepareTask` after the service checks current
+and captured authority. Require the original active task lease. When its source
+can be prepared, commit the collection-scoped preparation event with a marker
+that survives event retention until the capture expires. Preserve the marker on
+retry and return waiting or unavailable observations without advancing the phase.
 
 The optional retrieval plan covers every block of one immutable publication.
 For a new task, bind the plan to the saved capture and reserve its blocks in

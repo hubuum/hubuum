@@ -11,7 +11,7 @@ use hubuum_query::QueryOptions;
 use hubuum_storage_core::{
     ObjectAggregateAuthorizer, StorageAuthorizationPermission, StorageObjectAggregateAuthorization,
     StorageObjectAggregateCursor, StorageObjectAggregatePage, StorageObjectAggregateQuery,
-    StorageObjectAggregateSpec, StorageVisibility,
+    StorageObjectAggregateSourceBudget, StorageObjectAggregateSpec, StorageVisibility,
 };
 
 use crate::operations::computed_objects::query::{
@@ -26,8 +26,8 @@ use self::accumulator::{
 };
 use self::authorization::DelegatedObjectAggregateAuthorization;
 use self::candidate::{
-    ObjectAggregateCandidate, ObjectAggregateCandidateQuery, load_aggregate_candidate_batch,
-    local_computed_filter_has_visible_candidates,
+    ObjectAggregateCandidate, ObjectAggregateCandidateQuery, admit_aggregate_sources,
+    load_aggregate_candidate_batch, local_computed_filter_has_visible_candidates,
 };
 use self::computed::{ComputedAggregateDefinitions, load_computed_aggregate_definitions};
 use self::sql::{
@@ -184,7 +184,7 @@ async fn aggregate_objects_with_local_authorization(
     }
     let runtime = execution.runtime;
     runtime
-        .with_transaction(async move |connection| {
+        .with_read_only_snapshot(async move |connection| {
             let authorized = authorized_collection_ids(
                 connection,
                 &execution.visibility,
@@ -207,6 +207,12 @@ async fn aggregate_objects_with_local_authorization(
                 authorization = "granted",
                 "object aggregate target is visible"
             );
+            admit_aggregate_sources(
+                connection,
+                &execution.target,
+                execution.visibility.resources(),
+            )
+            .await?;
             let mut execution = execution;
             if execution.paging.has_computed_filter()
                 && !local_computed_filter_has_visible_candidates(connection, &execution).await?
@@ -245,22 +251,21 @@ async fn aggregate_visible_filtered_objects_with_local_batches(
     let mut computed_definitions = None;
     let mut chunk_options = object_aggregate_chunk_options(&paging.query_options);
     let mut object_cursor = None;
+    let mut source_budget = StorageObjectAggregateSourceBudget::default();
 
     loop {
         chunk_options.set_validated_cursor(object_cursor.clone());
         let database_options = candidate_execution_options(&chunk_options)?;
-        let candidate_query = ObjectAggregateCandidateQuery::new(
-            &database_options,
-            target.collection_id,
-            &paging.spec,
-        )
-        .resource_scope(visibility.resources());
+        let candidate_query =
+            ObjectAggregateCandidateQuery::new(&database_options, &target, &paging.spec)
+                .resource_scope(visibility.resources());
         let candidate_query = if let Some(snapshot) = paging.computed_filter_snapshot.as_ref() {
             candidate_query.resolved_computed_filters(snapshot)
         } else {
             candidate_query
         };
-        let candidates = load_aggregate_candidate_batch(connection, candidate_query).await?;
+        let candidates =
+            load_aggregate_candidate_batch(connection, candidate_query, &mut source_budget).await?;
         let candidate_page = candidates.into_page(&chunk_options)?;
         validate_candidate_target(&candidate_page.items, &target)?;
         if !candidate_page.items.is_empty() && computed_definitions.is_none() {
@@ -331,6 +336,7 @@ async fn aggregate_visible_filtered_objects_with_external_batches(
                 return empty_aggregate_page(&paging.query_options);
             }
 
+            admit_aggregate_sources(connection, &target, visibility.resources()).await?;
             let mut computed_definitions =
                 (!paging.spec.has_computed_field()).then(ComputedAggregateDefinitions::default);
             let mut accumulator = ExternalAggregateAccumulator::default();
@@ -338,22 +344,21 @@ async fn aggregate_visible_filtered_objects_with_external_batches(
             let mut chunk_options =
                 object_aggregate_authorization_chunk_options(&paging.query_options);
             let mut object_cursor = None;
+            let mut source_budget = StorageObjectAggregateSourceBudget::default();
             loop {
                 chunk_options.set_validated_cursor(object_cursor.clone());
                 let database_options = candidate_execution_options(&chunk_options)?;
-                let candidate_query = ObjectAggregateCandidateQuery::new(
-                    &database_options,
-                    target.collection_id,
-                    &paging.spec,
-                )
-                .resource_scope(visibility.resources());
+                let candidate_query =
+                    ObjectAggregateCandidateQuery::new(&database_options, &target, &paging.spec)
+                        .resource_scope(visibility.resources());
                 let candidate_query = if filters_computed_values {
                     candidate_query.include_computed_filter_data()
                 } else {
                     candidate_query
                 };
                 let candidates =
-                    load_aggregate_candidate_batch(connection, candidate_query).await?;
+                    load_aggregate_candidate_batch(connection, candidate_query, &mut source_budget)
+                        .await?;
                 let candidate_page = candidates.into_page(&chunk_options)?;
                 validate_candidate_target(&candidate_page.items, &target)?;
                 let authorized = authorizer.authorize_objects(candidate_page.items).await?;

@@ -24,7 +24,11 @@ use crate::tasks::{ensure_task_worker_running, idempotency_key_from_headers};
 
 pub(crate) fn matches_request(method: &Method, path: &str) -> bool {
     let path = path.trim_end_matches('/');
-    (method == Method::POST && path == "/api/v1/archive-queries")
+    (method == Method::POST
+        && matches!(
+            path,
+            "/api/v1/archive-queries" | "/api/v1/admin/history-lifecycle/archive-catalog-preview"
+        ))
         || (method == Method::GET
             && path
                 .strip_prefix("/api/v1/archive-queries/")

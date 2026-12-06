@@ -4,6 +4,23 @@ use hubuum_storage_core::{StorageTaskLease, artifacts::*};
 
 #[async_trait]
 impl ArtifactStore for StorageHandle {
+    async fn confirm_missing_publication(
+        &self,
+        reference: &ArtifactReference,
+    ) -> ArtifactResult<bool> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::Artifact,
+            "confirm_missing_publication",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .confirm_missing_publication(reference)
+                    .await)
+            },
+        )
+        .await
+    }
+
     async fn register_destination(&self, destination: &Destination) -> ArtifactResult<()> {
         self.observe_storage_call(
             self.backend_name(),

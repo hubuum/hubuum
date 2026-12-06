@@ -1,5 +1,6 @@
 use super::*;
 use crate::object_filters::ObjectFilters;
+use hubuum_storage_core::{ApiRequestRejection, StorageObjectAggregateSourceBudget};
 
 #[async_trait]
 impl CatalogStorage for MemoryStorage {
@@ -696,41 +697,90 @@ impl ObjectAggregateStorage for MemoryStorage {
         authorization: StorageObjectAggregateAuthorization<'_>,
     ) -> Result<StorageObjectAggregatePage, StorageError> {
         let filters = ObjectFilters::new(query.options().filters())?;
-        let (collection_name, mut objects) = {
-            let state = self.state.read().await?;
-            let collection = state
-                .collections
-                .get(&query.target().collection_id().id())
-                .ok_or_else(|| StorageError::not_found("Aggregate collection was not found"))?;
-            let objects = state
-                .objects
-                .values()
-                .filter(|object| object.class_id() == query.target().class_id())
-                .filter(|object| filters.matches(object))
-                .cloned()
-                .collect::<Vec<_>>();
-            (collection.name().to_string(), objects)
+        let visibility = query.visibility();
+        let target = query.target();
+        let empty = || {
+            StorageObjectAggregatePage::try_new(
+                Vec::new(),
+                query.options().include_total().then_some(0),
+                None,
+            )
+            .map_err(invalid_contract_value)
         };
+        if !visibility.allows_permissions(query.required_permissions()) {
+            return empty();
+        }
         if let StorageObjectAggregateAuthorization::Delegated(authorizer) = authorization {
+            let collection_name = self
+                .state
+                .read()
+                .await?
+                .collections
+                .get(&target.collection_id().id())
+                .ok_or_else(|| StorageError::not_found("Aggregate collection was not found"))?
+                .name()
+                .to_owned();
             let target_allowed = authorizer
                 .authorize_target(
                     StorageObjectAggregateAuthorizationTarget::new(
-                        query.target().class_id(),
-                        query.target().class_name().to_string(),
-                        query.target().collection_id(),
+                        target.class_id(),
+                        target.class_name().to_owned(),
+                        target.collection_id(),
                         collection_name,
                     ),
                     query.required_permissions().to_vec(),
                 )
                 .await?;
             if !target_allowed {
-                return StorageObjectAggregatePage::try_new(
-                    Vec::new(),
-                    query.options().include_total().then_some(0),
-                    None,
-                )
-                .map_err(invalid_contract_value);
+                return empty();
             }
+        }
+
+        let mut objects = {
+            let state = self.state.read().await?;
+            if !state.collections.contains_key(&target.collection_id().id()) {
+                return Err(StorageError::not_found(
+                    "Aggregate collection was not found",
+                ));
+            }
+            if matches!(authorization, StorageObjectAggregateAuthorization::Storage)
+                && !visibility.is_admin()
+                && !principal_has_collection_permissions(
+                    &state,
+                    visibility.principal_id(),
+                    target.collection_id(),
+                    query.required_permissions(),
+                )
+            {
+                return empty();
+            }
+            let sources = state.objects.values().filter(|object| {
+                object.class_id() == target.class_id()
+                    && object.collection_id() == target.collection_id()
+                    && visibility.resources().is_none_or(|scope| {
+                        scope.collection_ids().contains(&object.collection_id())
+                            || scope.class_ids().contains(&object.class_id())
+                            || scope.object_ids().binary_search(&object.id()).is_ok()
+                    })
+            });
+            if sources
+                .clone()
+                .nth(StorageObjectAggregateQuery::MAX_SOURCE_CANDIDATES)
+                .is_some()
+            {
+                return Err(StorageError::api_request(ApiRequestRejection::Candidates));
+            }
+            let mut budget = StorageObjectAggregateSourceBudget::default();
+            let mut objects = Vec::new();
+            for object in sources {
+                budget.charge_object(object)?;
+                if filters.matches(object) {
+                    objects.push(object.clone());
+                }
+            }
+            objects
+        };
+        if let StorageObjectAggregateAuthorization::Delegated(authorizer) = authorization {
             let decisions = authorizer
                 .authorize_objects(
                     objects

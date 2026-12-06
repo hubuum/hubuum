@@ -215,14 +215,22 @@ async fn historical_policy_denial_leaves_the_archive_submission_key_available() 
 
 #[cfg(unix)]
 async fn enable_receipts(ctx: &TestContext) -> crate::services::deletion_recovery::tests::Fixture {
+    enable_receipts_with_operator(ctx, &ctx.storage).await
+}
+
+#[cfg(unix)]
+async fn enable_receipts_with_operator(
+    ctx: &TestContext,
+    operator: &StorageHandle,
+) -> crate::services::deletion_recovery::tests::Fixture {
     use crate::services::deletion_recovery::{
         TaskRetentionAdminAction, administer_task_retention,
         tests::{Fixture, after_repository_release},
     };
-    let fixture = Fixture::with_storage(ctx.storage.clone()).await;
+    let fixture = Fixture::with_storage(operator.clone()).await;
     let options = fixture.options();
     let preview = after_repository_release(|| {
-        administer_task_retention(&ctx.context, &options, TaskRetentionAdminAction::Preview)
+        administer_task_retention(operator, &options, TaskRetentionAdminAction::Preview)
     })
     .await
     .unwrap();
@@ -230,7 +238,7 @@ async fn enable_receipts(ctx: &TestContext) -> crate::services::deletion_recover
     let confirmation = preview["preview"]["confirmation"].as_str().unwrap();
     after_repository_release(|| {
         ctx.with_archive(administer_task_retention(
-            &ctx.context,
+            operator,
             &options,
             TaskRetentionAdminAction::Enable {
                 confirmation: confirmation.into(),
@@ -388,6 +396,17 @@ async fn fresh_archive_submission_activates_its_protected_receipt_before_replay(
         ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
         let replay = after_repository_release(submit).await.unwrap();
         assert_eq!(replay.identity(), original.identity());
+        assert_eq!(
+            request_audit_facts(
+                ctx,
+                original.identity(),
+                "lifecycle.data_request.requested",
+                Some(ctx.fixture.collection.id())
+            )
+            .await
+            .len(),
+            1
+        );
         ctx.storage.unregister_runtime(runtime).await.unwrap();
     })
     .await;
@@ -539,6 +558,310 @@ async fn recognized_archive_retry_after_detail_purge_checks_the_original_version
     .await;
 }
 
+async fn request_audit_facts(
+    ctx: &TestContext,
+    operation: TaskIdentity,
+    name: &str,
+    visible: Option<CollectionId>,
+) -> Vec<serde_json::Value> {
+    let filter = LifecycleAuditFilter::new(
+        Some(name),
+        Some(uuid::Uuid::from_bytes(*operation.as_bytes())),
+    )
+    .unwrap();
+    ctx.storage
+        .list_audit_events(StorageAuditEventListQuery::new(
+            visible.into_iter().collect(),
+            false,
+            StorageAuditEventFilters::new().lifecycle(filter),
+            QueryOptions::empty(),
+        ))
+        .await
+        .unwrap()
+        .into_parts()
+        .0
+        .into_iter()
+        .map(|row| row.as_parts().0.metadata()["lifecycle"].clone())
+        .collect()
+}
+
+#[rstest]
+#[case::requested(false, true)]
+#[case::ready(true, true)]
+#[case::requested_outside_collection(false, false)]
+#[case::ready_outside_collection(true, false)]
+#[actix_web::test]
+async fn archive_audit_follows_one_request_across_replay_and_worker_publication(
+    #[case] publish: bool,
+    #[case] visible: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        let reader = task_reader_context(ctx, storage_handle(&ctx.context));
+        let version = ctx.closed().await.identity().version();
+        let key = IdempotencyKey::new(prefix("archive_request_audit")).unwrap();
+        let task = submit_result_task(ctx, &reader, version, key.clone()).await;
+        let stable = task.identity().unwrap();
+        let again = submit_result_task(ctx, &reader, version, key).await;
+        assert_eq!(again.identity(), Some(stable));
+        let (phase, expected_window) = if publish {
+            let runtime = ctx.storage.register_runtime().await.unwrap();
+            let worker =
+                task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
+            let stored = process_archive_request(&ctx.storage, &worker, &task).await;
+            assert_eq!(
+                stored.status(),
+                StorageTaskStatus::Succeeded,
+                "{:?}",
+                stored.summary()
+            );
+            let result = ctx
+                .with_archive(ctx.storage.history_archive_task_result(
+                    stable,
+                    ctx.principal,
+                    &ctx.archive_permit,
+                ))
+                .await
+                .unwrap()
+                .unwrap();
+            ctx.storage.unregister_runtime(runtime).await.unwrap();
+            (
+                "lifecycle.data_request.ready",
+                json!({"ready_at":result.ready_at(),"available_until":result.expires_at()}),
+            )
+        } else {
+            ("lifecycle.data_request.requested", serde_json::Value::Null)
+        };
+        let facts = request_audit_facts(
+            ctx,
+            stable,
+            phase,
+            visible.then_some(ctx.fixture.collection.id()),
+        )
+        .await;
+        if !visible {
+            assert!(facts.is_empty());
+            return;
+        }
+        let [fact] = facts.as_slice() else {
+            panic!(
+                "Expected one committed {phase} event, found {}",
+                facts.len()
+            )
+        };
+        assert_eq!(fact["scope"]["collection_uuid"], json!(ctx.resource));
+        assert_eq!(
+            fact["attribution"]["initiator_principal_uuid"],
+            json!(ctx.principal)
+        );
+        assert_eq!(fact["availability"], expected_window);
+    })
+    .await;
+}
+
+#[derive(Clone, Copy)]
+enum ArchiveIntegrityInput {
+    MissingArtifact,
+    UnregisteredDestination,
+    ChangedFrame,
+    MissingDependency,
+    UnknownVersion,
+}
+
+#[rstest]
+#[case::missing_artifact(ArchiveIntegrityInput::MissingArtifact, Some("evidence_unavailable"))]
+#[case::unregistered_destination(ArchiveIntegrityInput::UnregisteredDestination, None)]
+#[case::changed_frame(ArchiveIntegrityInput::ChangedFrame, Some("verification_failed"))]
+#[case::missing_dependency(ArchiveIntegrityInput::MissingDependency, Some("evidence_unavailable"))]
+#[case::unknown_version(ArchiveIntegrityInput::UnknownVersion, None)]
+#[actix_web::test]
+async fn published_archive_integrity_audit_requires_a_source_observation(
+    #[case] input: ArchiveIntegrityInput,
+    #[case] reason: Option<&'static str>,
+) {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let mut version = row.identity().version();
+        match input {
+            ArchiveIntegrityInput::MissingArtifact => {
+                let registered = ctx.descriptor(&row, false, vec![]).await;
+                let missing = ArtifactReference::from_catalog(
+                    ArtifactIdentity::new(registered.location().identity().destination()),
+                    [1; 32],
+                );
+                ctx.publish(HistoryArchiveDescriptor::new(&row, vec![], 1, missing).unwrap())
+                    .await;
+            }
+            ArchiveIntegrityInput::UnregisteredDestination => {
+                let location = ArtifactReference::from_catalog(
+                    ArtifactIdentity::new(DestinationId::generate()),
+                    [1; 32],
+                );
+                ctx.publish(HistoryArchiveDescriptor::new(&row, vec![], 1, location).unwrap())
+                    .await;
+            }
+            ArchiveIntegrityInput::ChangedFrame => {
+                ctx.publish(ctx.descriptor(&row, true, vec![]).await).await;
+            }
+            ArchiveIntegrityInput::MissingDependency => {
+                ctx.publish(
+                    ctx.descriptor(&row, false, vec![VersionIdentity::generate()])
+                        .await,
+                )
+                .await;
+            }
+            ArchiveIntegrityInput::UnknownVersion => version = VersionIdentity::generate(),
+        }
+        let task = reviewed_result_task(ctx, version).await;
+        let runtime = ctx.storage.register_runtime().await.unwrap();
+        let worker =
+            task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
+        let finished = process_archive_request(&ctx.storage, &worker, &task).await;
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+        assert_eq!(
+            finished.status(),
+            StorageTaskStatus::Succeeded,
+            "{:?}",
+            finished.summary()
+        );
+        let facts = request_audit_facts(
+            ctx,
+            task.identity().unwrap(),
+            "lifecycle.archive.integrity_failed",
+            Some(ctx.fixture.collection.id()),
+        )
+        .await;
+        let states: Vec<_> = facts
+            .into_iter()
+            .map(|fact| fact["state"].clone())
+            .collect();
+        assert_eq!(
+            states,
+            reason
+                .map(|value| json!({"outcome":"failed","reasons":[value]}))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    })
+    .await;
+}
+
+#[rstest]
+#[case::original_collection(true)]
+#[case::outside_collection(false)]
+#[actix_web::test]
+async fn failed_archive_request_records_a_single_private_payload_free_fact(#[case] visible: bool) {
+    with_overflow_backend(async |ctx| {
+        let version = ctx.closed().await.identity().version();
+        let task = reviewed_result_task(ctx, version).await;
+        let stable = task.identity().unwrap();
+        let claim = claim_archive_task(ctx, &task).await;
+        let failure = || {
+            StorageTaskFailure::new(
+                claim.lease().clone(),
+                "private-provider-diagnostic",
+                StorageTaskEventInput::new("failed", "private-provider-diagnostic"),
+            )
+        };
+        assert_eq!(
+            ctx.storage.fail_task(failure()).await.unwrap().status(),
+            StorageTaskStatus::Failed
+        );
+        assert!(ctx.storage.fail_task(failure()).await.is_err());
+        let facts = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.failed",
+            visible.then_some(ctx.fixture.collection.id()),
+        )
+        .await;
+        if visible {
+            let [fact] = facts.as_slice() else {
+                panic!("expected a single failure fact")
+            };
+            assert_eq!(fact["state"]["outcome"], "failed");
+            assert_eq!(
+                fact["attribution"]["initiator_principal_uuid"],
+                json!(ctx.principal)
+            );
+            assert!(!fact.to_string().contains("private-provider-diagnostic"));
+        } else {
+            assert!(facts.is_empty());
+        }
+    })
+    .await;
+}
+
+#[rstest]
+#[case::queued(false)]
+#[case::claimed(true)]
+#[actix_web::test]
+async fn archive_cancellation_audit_commits_once_when_the_task_stops(#[case] claimed: bool) {
+    with_overflow_backend(async |ctx| {
+        let version = ctx.closed().await.identity().version();
+        let task = reviewed_result_task(ctx, version).await;
+        let stable = task.identity().unwrap();
+        let claim = if claimed {
+            Some(claim_archive_task(ctx, &task).await)
+        } else {
+            None
+        };
+        let actor = create_backend_user(&ctx.storage, &prefix("archive_cancel_admin")).await;
+        let evidence = ctx
+            .storage
+            .resolve_logical_identity(StorageIdentityTarget::Principal(actor.principal_id))
+            .await
+            .unwrap();
+        let Some(StorageIdentitySubject::Principal { identity }) = evidence.subject() else {
+            panic!("cancellation actor must have a principal identity")
+        };
+        let actor_identity = identity.known_identity().unwrap();
+        let cancel = || {
+            ctx.storage
+                .request_task_cancellation(StorageTaskCancellationRequest::new(
+                    &task,
+                    EventContext::user(actor.principal_id, None, None),
+                ))
+        };
+        let facts = || {
+            request_audit_facts(
+                ctx,
+                stable,
+                "lifecycle.data_request.cancelled",
+                Some(ctx.fixture.collection.id()),
+            )
+        };
+        cancel().await.unwrap();
+        if let Some(claim) = claim {
+            assert!(facts().await.is_empty());
+            ctx.storage
+                .acknowledge_task_stop(claim.lease().clone())
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            cancel().await.unwrap().task().status(),
+            StorageTaskStatus::Cancelled
+        );
+        let facts = facts().await;
+        let [fact] = facts.as_slice() else {
+            panic!("expected one settled cancellation")
+        };
+        assert_eq!(
+            fact["state"],
+            json!({"outcome":"cancelled", "reasons":["cancel_requested"]})
+        );
+        assert_eq!(
+            fact["attribution"]["initiator_principal_uuid"],
+            json!(ctx.principal)
+        );
+        assert_eq!(
+            fact["attribution"]["actor_principal_uuid"],
+            json!((!claimed).then_some(actor_identity))
+        );
+    })
+    .await;
+}
+
 async fn reviewed_result_task(ctx: &TestContext, version: VersionIdentity) -> StorageTask {
     let context = task_reader_context(ctx, storage_handle(&ctx.context));
     submit_result_task(
@@ -576,6 +899,92 @@ async fn submit_result_task(
         .unwrap()
         .into_parts()
         .0
+}
+
+#[rstest]
+#[case::inspect_only(HistoryArchiveRetrievalAccess::Inspect, false)]
+#[case::prepare_twice(HistoryArchiveRetrievalAccess::PrepareTask, true)]
+#[actix_web::test]
+async fn archive_preparation_audits_only_the_workers_first_transition(
+    #[case] access: HistoryArchiveRetrievalAccess,
+    #[case] entered: bool,
+) {
+    use hubuum_task_core::{TaskExecutionContext, TaskExecutionLimit};
+    use std::future::ready;
+    use std::time::Duration;
+
+    with_overflow_backend(async |ctx| {
+        let version = ctx.closed().await.identity().version();
+        let task = reviewed_result_task(ctx, version).await;
+        let stable = task.identity().unwrap();
+        let claimed = claim_archive_task(ctx, &task).await;
+        let lease = claimed.lease();
+        let limit = TaskExecutionLimit::from_milliseconds(60_000).unwrap();
+        ctx.storage
+            .admit_task_execution(StorageTaskExecutionAdmission::new(lease.clone(), limit))
+            .await
+            .unwrap();
+        let (execution, _stop) = TaskExecutionContext::new(Duration::from_secs(60)).unwrap();
+        let scope = StorageExecutionScope::default()
+            .with_application_access(ctx.permit.clone())
+            .with_task_execution(Some(execution))
+            .with_task_lease(lease.clone());
+        let owner = ctx
+            .storage
+            .run_in_scope(scope, ctx.storage.admit_history_archive_execution())
+            .await
+            .unwrap();
+        let permit = owner.permit();
+        let observe = || {
+            ctx.storage.run_in_scope(
+                permit.execution_scope().clone(),
+                ctx.storage.resume_history_archive_retrieval(
+                    uuid::Uuid::from_bytes(*stable.as_bytes()),
+                    ctx.principal,
+                    access,
+                    permit,
+                ),
+            )
+        };
+        let (first, retry) = tokio::join!(observe(), observe());
+        for result in [first, retry] {
+            assert!(result.unwrap().unwrap().preparation_until().is_some());
+        }
+        let events = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.preparing",
+            Some(ctx.fixture.collection.id()),
+        )
+        .await;
+        if entered {
+            let [event] = events.as_slice() else {
+                panic!("expected a single preparation fact")
+            };
+            assert_eq!(event["operation_revision"], "2");
+            assert_eq!(
+                event["attribution"]["initiator_principal_uuid"],
+                json!(ctx.principal)
+            );
+            assert_eq!(event["scope"]["collection_uuid"], json!(ctx.resource));
+            assert!(event["availability"].is_null());
+        } else {
+            assert!(events.is_empty());
+        }
+        let drained = owner
+            .after_drained(ready(Ok(())), ready(Ok(())))
+            .await
+            .unwrap();
+        ctx.storage
+            .settle_history_producer(drained.producer())
+            .await
+            .unwrap();
+        ctx.storage
+            .settle_history_publication(drained.into_publication())
+            .await
+            .unwrap();
+    })
+    .await;
 }
 
 #[actix_web::test]
@@ -649,34 +1058,6 @@ async fn archive_capture_rechecks_the_original_worker_lease() {
             .unwrap();
     })
     .await;
-}
-
-async fn process_archive_request(
-    storage: &StorageHandle,
-    context: &AppContext,
-    before: &StorageTask,
-) -> StorageTask {
-    let worker = TaskWorkerId::generate();
-    for _ in 0..32 {
-        assert!(
-            crate::tasks::run_standard_iteration_for_test(context, worker)
-                .await
-                .unwrap(),
-            "the queued archive task should be claimable"
-        );
-        let (stored, _) = storage
-            .get_task_access(before.id())
-            .await
-            .unwrap()
-            .into_parts();
-        if stored.status() != StorageTaskStatus::Queued
-            && (stored.status() != StorageTaskStatus::Waiting
-                || stored.attempt_count() > before.attempt_count())
-        {
-            return stored;
-        }
-    }
-    panic!("the standard scheduler did not reach the fixture's archive task");
 }
 
 #[rstest]
@@ -820,17 +1201,57 @@ async fn standard_worker_publishes_the_reviewed_archive_without_provider_wait(
 }
 
 #[cfg(unix)]
+#[rstest]
+#[case::memory(StorageBackendKind::Memory)]
+#[case::postgres(StorageBackendKind::Postgres)]
 #[actix_web::test]
-async fn a_terminal_protected_receipt_allows_reading_the_published_archive_result() {
+async fn detail_purge_preserves_the_available_archive_result(#[case] backend: StorageBackendKind) {
     use crate::services::archive::ArchiveTaskDownload;
-    use crate::services::deletion_recovery::TaskReceiptService;
+    use crate::services::deletion_recovery::{
+        TaskReceiptService, TaskRetentionAdminAction, administer_task_retention,
+        tests::after_repository_release,
+    };
+    use crate::test_support::{archive_retention_test_database_urls, postgres_test_pool};
+    use std::time::Duration;
 
-    TestContext::run(StorageHandle::memory(), async |ctx| {
-        let fixture = enable_receipts(ctx).await;
-        let receipts = TaskReceiptService::configured(&fixture.options())
-            .await
-            .unwrap();
-        ctx.context = ctx.context.clone().with_task_receipts(receipts);
+    let (runtime, operator) = match backend {
+        StorageBackendKind::Memory => {
+            let storage = StorageHandle::memory();
+            (storage.clone(), storage)
+        }
+        StorageBackendKind::Postgres => {
+            let (runtime, operator) = archive_retention_test_database_urls();
+            let storage = StorageHandle::postgres(postgres_test_pool(&runtime, 8));
+            storage
+                .bootstrap_default_admin(StorageDefaultAdminBootstrap::new(
+                    "admin",
+                    "test-only-hash",
+                ))
+                .await
+                .unwrap();
+            (
+                storage,
+                StorageHandle::postgres(postgres_test_pool(&operator, 4)),
+            )
+        }
+    };
+    TestContext::run(runtime, async |ctx| {
+        let fixture = enable_receipts_with_operator(ctx, &operator).await;
+        let options = fixture.options();
+        after_repository_release(|| {
+            administer_task_retention(
+                &operator,
+                &options,
+                TaskRetentionAdminAction::SetPolicy {
+                    deduplication: Duration::from_secs(7 * 24 * 3600),
+                    details: Some(Duration::ZERO),
+                },
+            )
+        })
+        .await
+        .unwrap();
+        let receipts = TaskReceiptService::configured(&options).await.unwrap();
+        ctx.context = ctx.context.clone().with_task_receipts(receipts.clone());
         let version = ctx.closed().await.identity().version();
         let task = reviewed_result_task(ctx, version).await;
         let runtime = ctx.storage.register_runtime().await.unwrap();
@@ -843,6 +1264,31 @@ async fn a_terminal_protected_receipt_allows_reading_the_published_archive_resul
             StorageTaskStatus::Succeeded
         );
         ctx.storage.unregister_runtime(runtime).await.unwrap();
+
+        // A second terminal request under exactly the same policy has no
+        // output. Its removal proves the maintenance pass actually purged details.
+        let cancelled = reviewed_result_task(ctx, version).await;
+        ctx.storage
+            .request_task_cancellation(StorageTaskCancellationRequest::new(
+                &cancelled,
+                EventContext::system(),
+            ))
+            .await
+            .unwrap();
+        after_repository_release(|| ctx.with_archive(receipts.sweep_task_retention(&ctx.context)))
+            .await
+            .unwrap();
+        assert!(matches!(ctx.storage.get_task_access(cancelled.id()).await,
+            Err(error) if error.kind() == StorageErrorKind::NotFound));
+        let retained = ctx
+            .storage
+            .get_task_access(task.id())
+            .await
+            .unwrap()
+            .into_parts()
+            .0;
+        assert_eq!(retained.identity(), task.identity());
+        assert!(retained.discovery_state().output_present());
 
         let (session, runtime, owner) = replacement_reader(ctx).await;
         let download = ArchiveTaskDownload::read(
@@ -861,9 +1307,115 @@ async fn a_terminal_protected_receipt_allows_reading_the_published_archive_resul
     .await;
 }
 
-#[cfg(unix)]
+async fn publish_short_lived_result(
+    ctx: &TestContext,
+    task: &StorageTask,
+) -> (ArtifactReference, chrono::DateTime<Utc>) {
+    let stable = task.identity().unwrap();
+    let claimed = claim_archive_task(ctx, task).await;
+    let (worker, runtime, owner) = replacement_reader(ctx).await;
+    let HistoryArchiveResumption::Read(read) = HistoryArchiveQuery::resume_retrieval(
+        &worker,
+        &ctx.subject,
+        None,
+        uuid::Uuid::from_bytes(*stable.as_bytes()),
+        owner,
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a readable source")
+    };
+    let staged = read
+        .stage_task_result(&worker, &ctx.subject, None, &claimed)
+        .await
+        .unwrap();
+    let result = staged.sealed_result().reference();
+    staged
+        .publish(&worker, &ctx.subject, None, &claimed, 1)
+        .await
+        .unwrap();
+    ctx.storage.unregister_runtime(runtime).await.unwrap();
+    let (finished, _) = ctx
+        .storage
+        .get_task_access(task.id())
+        .await
+        .unwrap()
+        .into_parts();
+    let Some(TaskOutputMetadata::Produced { expires_at }) = finished
+        .metadata()
+        .and_then(|metadata| metadata.details().output())
+    else {
+        panic!("expected the original result expiry")
+    };
+    (result, *expires_at)
+}
+
+async fn after_result_deadline(deadline: chrono::DateTime<Utc>) {
+    if let Ok(remaining) = (deadline - Utc::now()).to_std() {
+        tokio::time::sleep(remaining).await;
+    }
+}
+
+#[rstest]
+#[case::original_collection(true)]
+#[case::outside_collection(false)]
 #[actix_web::test]
-async fn releasing_a_hold_reclaims_only_the_expired_archive_result() {
+async fn concurrent_expiry_sweeps_record_the_original_archive_window(#[case] visible: bool) {
+    with_overflow_backend(async |ctx| {
+        let version = ctx.closed().await.identity().version();
+        let task = reviewed_result_task(ctx, version).await;
+        let stable = task.identity().unwrap();
+        let (_, deadline) = publish_short_lived_result(ctx, &task).await;
+        let collection = ctx.fixture.collection.id();
+        let ready = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.ready",
+            Some(collection),
+        )
+        .await;
+        let [ready] = ready.as_slice() else {
+            panic!("expected the original publication");
+        };
+
+        after_result_deadline(deadline).await;
+        let store = ctx.storage.artifact_store();
+        let sweep = || ctx.with_archive(store.cleanup_batch());
+        let (first, second) = tokio::join!(sweep(), sweep());
+        first.unwrap();
+        second.unwrap();
+        let events = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.result_expired",
+            visible.then_some(collection),
+        )
+        .await;
+        if visible {
+            let [event] = events.as_slice() else {
+                panic!("expected one result expiration, got {events:?}");
+            };
+            assert_eq!(event["availability"], ready["availability"]);
+            assert_eq!(event["scope"], ready["scope"]);
+            assert_eq!(
+                event["attribution"]["initiator_principal_uuid"],
+                json!(ctx.principal)
+            );
+            assert_eq!(event["attribution"]["trigger"], "scheduled");
+            assert_eq!(event["operation_revision"], "7");
+        } else {
+            assert!(events.is_empty());
+        }
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::audit_while_held(true)]
+#[case::audit_after_physical_purge(false)]
+#[actix_web::test]
+async fn releasing_a_hold_reclaims_only_the_expired_archive_result(#[case] audit_while_held: bool) {
     use crate::services::deletion_recovery::{
         TaskReceiptService, TaskRetentionAdminAction, administer_task_retention,
         tests::after_repository_release,
@@ -896,44 +1448,8 @@ async fn releasing_a_hold_reclaims_only_the_expired_archive_result() {
         .await
         .unwrap();
 
-        let claimed = claim_archive_task(ctx, &task).await;
-        let (worker, runtime, owner) = replacement_reader(ctx).await;
-        let HistoryArchiveResumption::Read(read) = HistoryArchiveQuery::resume_retrieval(
-            &worker,
-            &ctx.subject,
-            None,
-            uuid::Uuid::from_bytes(*stable.as_bytes()),
-            owner,
-        )
-        .await
-        .unwrap() else {
-            panic!("expected a readable source")
-        };
-        let staged = read
-            .stage_task_result(&worker, &ctx.subject, None, &claimed)
-            .await
-            .unwrap();
-        let result = staged.sealed_result().reference();
-        staged
-            .publish(&worker, &ctx.subject, None, &claimed, 1)
-            .await
-            .unwrap();
-        ctx.storage.unregister_runtime(runtime).await.unwrap();
-        let (finished, _) = ctx
-            .storage
-            .get_task_access(task.id())
-            .await
-            .unwrap()
-            .into_parts();
-        let Some(TaskOutputMetadata::Produced { expires_at }) = finished
-            .metadata()
-            .and_then(|metadata| metadata.details().output())
-        else {
-            panic!("expected the original result expiry")
-        };
-        if let Ok(remaining) = (*expires_at - Utc::now()).to_std() {
-            tokio::time::sleep(remaining).await;
-        }
+        let (result, expires_at) = publish_short_lived_result(ctx, &task).await;
+        after_result_deadline(expires_at).await;
         let store = ctx.storage.artifact_store();
         let target = StorageRecordIdentity::new(ctx.resource, version);
         let inventory = || {
@@ -948,7 +1464,9 @@ async fn releasing_a_hold_reclaims_only_the_expired_archive_result() {
             )
         };
         after_repository_release(sweep).await.unwrap();
-        ctx.with_archive(store.cleanup_batch()).await.unwrap();
+        if audit_while_held {
+            ctx.with_archive(store.cleanup_batch()).await.unwrap();
+        }
         assert!(
             ctx.with_archive(ctx.storage.history_archive_task_result(
                 stable,
@@ -981,6 +1499,20 @@ async fn releasing_a_hold_reclaims_only_the_expired_archive_result() {
         let cleared = inventory().await.unwrap();
         assert!(cleared.result_copies().is_empty());
         assert_eq!(cleared.current_location(), Some(source.reference()));
+        // The protected purge runs independently of generic artifact cleanup.
+        // Its release of the physical owner preserves any due audit obligation.
+        ctx.with_archive(store.cleanup_batch()).await.unwrap();
+        let facts = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.result_expired",
+            Some(ctx.fixture.collection.id()),
+        )
+        .await;
+        let [fact] = facts.as_slice() else {
+            panic!("expected one expiry fact after hold release");
+        };
+        assert_eq!(fact["availability"]["available_until"], json!(expires_at));
         ctx.with_archive(hubuum_artifacts::verify(store.as_ref(), source.manifest()))
             .await
             .unwrap();
@@ -1141,6 +1673,38 @@ async fn park_delayed_archive(
     );
     ctx.storage.unregister_runtime(runtime).await.unwrap();
     (waiting, version, destination, requests)
+}
+
+#[rstest]
+#[case::original_collection(true)]
+#[case::outside_collection(false)]
+#[actix_web::test]
+async fn provider_wait_audit_records_the_original_scope(#[case] visible: bool) {
+    with_overflow_backend(async |ctx| {
+        let (task, _, _, _) = park_delayed_archive(ctx, Utc::now() + TimeDelta::minutes(15)).await;
+        let events = request_audit_facts(
+            ctx,
+            task.identity().unwrap(),
+            "lifecycle.data_request.provider_wait",
+            visible.then_some(ctx.fixture.collection.id()),
+        )
+        .await;
+        if visible {
+            let [event] = events.as_slice() else {
+                panic!("Expected one provider wait")
+            };
+            assert_eq!(event["scope"]["collection_uuid"], json!(ctx.resource));
+            assert_eq!(
+                event["attribution"]["initiator_principal_uuid"],
+                json!(ctx.principal)
+            );
+            assert_eq!(event["operation_revision"], "3");
+            assert!(event["availability"].is_null());
+        } else {
+            assert!(events.is_empty());
+        }
+    })
+    .await;
 }
 
 #[actix_web::test]
@@ -1512,6 +2076,29 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
         assert_eq!(retry.status(), StorageTaskStatus::Waiting);
         assert_eq!(retry.checkpoint(), waiting.checkpoint());
         assert_eq!(retry.control().deadline(), waiting.control().deadline());
+        assert_eq!(
+            request_audit_facts(
+                ctx,
+                stable,
+                "lifecycle.data_request.provider_wait",
+                Some(ctx.fixture.collection.id())
+            )
+            .await
+            .len(),
+            1,
+            "rechecking the original provider wait must preserve its first audit fact"
+        );
+        assert!(
+            request_audit_facts(
+                ctx,
+                stable,
+                "lifecycle.data_request.preparing",
+                Some(ctx.fixture.collection.id())
+            )
+            .await
+            .is_empty(),
+            "a parked worker has not started processing a readable source"
+        );
         ctx.storage.unregister_runtime(runtime).await.unwrap();
         age_isolated_archive_wait(
             &pool,
@@ -1532,6 +2119,17 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
             "summary: {:?}",
             finished.summary()
         );
+        let facts = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.preparing",
+            Some(ctx.fixture.collection.id()),
+        )
+        .await;
+        let [preparing] = facts.as_slice() else {
+            panic!("expected one resumed preparation fact")
+        };
+        assert_eq!(preparing["operation_revision"], "4");
         assert_eq!(finished.identity(), Some(stable));
         assert_eq!(finished.control().deadline(), waiting.control().deadline());
         assert_eq!(finished.attempt_count(), waiting.attempt_count() + 2);
@@ -1554,11 +2152,21 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
     .await;
 }
 
+#[rstest]
+#[case::complete(false)]
+#[case::integrity_failure(true)]
 #[actix_web::test]
-async fn archive_finalization_rollback_keeps_its_unpublished_copy_in_erasure_inventory() {
+async fn archive_finalization_rollback_keeps_its_unpublished_copy_in_erasure_inventory(
+    #[case] corrupt: bool,
+) {
     let runtime_url = crate::test_support::archive_test_runtime_database_url();
     with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime_url, async |ctx| {
-        let source = ctx.closed().await.identity();
+        let row = ctx.closed().await;
+        let source = row.identity();
+        if corrupt {
+            ctx.publish(ctx.descriptor(&row, true, Vec::new()).await)
+                .await;
+        }
         let task = reviewed_result_task(ctx, source.version()).await;
         let claimed = claim_archive_task(ctx, &task).await;
         let stable = task.identity().unwrap();
@@ -1600,6 +2208,17 @@ async fn archive_finalization_rollback_keeps_its_unpublished_copy_in_erasure_inv
             ))
             .await
             .unwrap();
+        for name in [
+            "lifecycle.archive.integrity_failed",
+            "lifecycle.data_request.ready",
+        ] {
+            assert!(
+                request_audit_facts(ctx, stable, name, Some(ctx.fixture.collection.id()))
+                    .await
+                    .is_empty(),
+                "{name} survived a rolled-back archive result"
+            );
+        }
         assert!(result.is_none());
         assert!(
             ctx.storage

@@ -374,6 +374,13 @@ impl<'a, S: OwnedArtifactStore + ?Sized> OwnedArtifactSession<'a, S> {
 }
 #[async_trait]
 impl<S: OwnedArtifactStore + ?Sized> ArtifactStore for OwnedArtifactSession<'_, S> {
+    async fn confirm_missing_publication(
+        &self,
+        reference: &ArtifactReference,
+    ) -> ArtifactResult<bool> {
+        self.store.confirm_missing_publication(reference).await
+    }
+
     async fn register_destination(&self, destination: &Destination) -> ArtifactResult<()> {
         self.store.register_destination(destination).await
     }

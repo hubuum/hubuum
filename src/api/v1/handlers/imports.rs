@@ -13,7 +13,7 @@ use crate::models::{
 };
 use crate::pagination::prepare_db_pagination;
 use crate::permissions::AppContext;
-use crate::services::import_payload;
+use crate::services::import_payload::PreparedImportPayload;
 use crate::services::tasks::{
     TaskSubmission, TaskSubmissionAttempt, list_import_results, load_authorized_import,
     task_scope_snapshot,
@@ -50,7 +50,8 @@ pub async fn create_import(
     let actor = requestor.principal.id();
     let original = serde_json::to_value(&import_request)?;
     let legacy_hash = crate::tasks::request_hash(&original)?;
-    let prepared = import_payload::prepare(&import_request, actor, original, &legacy_hash).await;
+    let prepared =
+        PreparedImportPayload::prepare(&import_request, actor, original, &legacy_hash).await;
     let mut attempt = TaskSubmissionAttempt::prepare(
         &context,
         &requestor.principal,
@@ -63,8 +64,8 @@ pub async fn create_import(
     .await?;
     // Backfilled imports can carry the original digest or the keyed digest of
     // an encrypted submission. Only keyed fingerprints reach protected storage.
-    if let Ok((_, hash)) = &prepared
-        && hash != &legacy_hash
+    if let Ok(prepared) = &prepared
+        && let Some(hash) = prepared.credential_fingerprint()
     {
         attempt.include_import_fingerprint(&context, hash)?;
     }
@@ -72,7 +73,7 @@ pub async fn create_import(
         task
     } else {
         import_request.validate().await?;
-        let approval = if import_request.contains_credentials() {
+        let (import_request, approval) = if import_request.contains_credentials() {
             let approved = super::credential_approvals::approve_request(
                 &context,
                 &requestor,
@@ -82,15 +83,16 @@ pub async fn create_import(
                 },
             )
             .await?;
-            Some(crate::services::credential_approvals::approved_import(
+            let (import, claim) = crate::services::credential_approvals::approved_import(
                 approved,
                 &requestor.event_context(&req),
-            )?)
+            )?;
+            (*import, Some(claim))
         } else {
-            None
+            (import_request, None)
         };
 
-        let (payload, hash) = prepared?;
+        let (payload, hash) = prepared?.into_payload(&import_request)?;
         let snapshot = task_scope_snapshot(
             Some(TokenID::new(requestor.token_meta.id().id())?),
             requestor.scopes(),

@@ -629,7 +629,10 @@ async fn initialize_services(config: &AppConfig, storage: StorageHandle) -> Runt
             )
         });
         let app_context = AppContext::new(storage, permission_backend)
-            .with_history_archive_filesystem(config.history_archive_filesystem.as_ref())
+            .with_history_archive_filesystems(
+                config.archive_filesystems.active.as_ref(),
+                &config.archive_filesystems.readers,
+            )
             .await
             .unwrap_or_else(|error| {
                 fatal_error(

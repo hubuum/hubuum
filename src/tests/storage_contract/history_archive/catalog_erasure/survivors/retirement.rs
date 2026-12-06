@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::artifacts::HistoryArchiveFilesystems;
 use crate::errors::ApiError;
 use serde_json::Value;
 use uuid::Uuid;
@@ -48,12 +49,19 @@ impl<'a> ReviewedErasure<'a> {
             &self.repository.directory,
             &self.repository.key,
             ArchiveWithdrawalOptions {
+                declared_copies: Default::default(),
+                expected_declared_copies: None,
                 intent: self.intent,
                 retire_copy,
-                targets: HistoryArchiveRewriteTargets::try_new([self.target]).unwrap(),
+                selection: ArchiveErasureSelection::Exact(
+                    HistoryArchiveRewriteTargets::try_new([self.target]).unwrap(),
+                ),
                 review: self.review.clone(),
                 max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
-                filesystem: Some(self.filesystem.clone()),
+                filesystems: HistoryArchiveFilesystems {
+                    active: Some(self.filesystem.clone()),
+                    readers: vec![],
+                },
             },
         )
         .await?;
@@ -87,7 +95,7 @@ async fn replacement_reservation_respects_erasures_newer_than_the_checkpoint(
         .bootstrap_default_admin(StorageDefaultAdminBootstrap::new("admin", "test-only-hash"))
         .await
         .unwrap();
-    let mixed = SurvivorFixture::publish(operator.clone()).await;
+    let mixed = SurvivorFixture::publish(operator.clone(), None).await;
     let repository = Fixture::with_storage(operator.clone()).await;
     let filesystem = mixed.filesystem(&mixed.root);
     let restricted = if restrict_survivor {
@@ -248,10 +256,16 @@ impl SurvivorFixture {
             &repository.directory,
             &repository.key,
             Some(ArchiveCopyReview::VerifySegments {
-                targets: HistoryArchiveRewriteTargets::try_new([retained]).unwrap(),
+                declared_copies: Default::default(),
+                selection: ArchiveErasureSelection::Exact(
+                    HistoryArchiveRewriteTargets::try_new([retained]).unwrap(),
+                ),
                 expected: third.review.clone(),
                 max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
-                filesystem: Some(filesystem.clone()),
+                filesystems: HistoryArchiveFilesystems {
+                    active: Some(filesystem.clone()),
+                    readers: vec![],
+                },
             }),
         )
         .await

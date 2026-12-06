@@ -632,6 +632,149 @@
         ]
       }
     },
+    "/api/v1/admin/history-lifecycle/archive-catalog-preview": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Preview closed archive versions for one resource.",
+        "description": "Select versions whose validity overlaps the half-open interval from `from` to `until`.\nThe operator can confirm the returned fingerprint during offline erasure review.\nAn empty selection covers only the current archive catalog for this resource.",
+        "operationId": "postApiV1AdminHistoryLifecycleArchiveCatalogPreview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryArchiveCatalogWindow"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Exact versions in the current archive catalog overlapping the window",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryArchiveCatalogWindowReview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid resource or time window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unscoped runtime administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request exceeds 16 KiB or the window selects more than 1,000 versions. Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Archive execution or transport unavailable. Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/history-lifecycle/archive-runs": {
       "post": {
         "tags": [
@@ -1312,6 +1455,87 @@
           },
           "503": {
             "description": "Expiry runtime is unqualified or capacity unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/history-lifecycle/warm-filesystems": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get Api V1 Admin History Lifecycle Warm Filesystems",
+        "description": "Auto-generated documentation for GET /api/v1/admin/history-lifecycle/warm-filesystems.",
+        "operationId": "getApiV1AdminHistoryLifecycleWarmFilesystems",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Exclusive destination UUID on this replica.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum destinations per page. Defaults to 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 100,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Registered warm filesystem UUIDs and effective read or publication roles on this replica.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WarmFilesystemPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unscoped human administrator required",
             "content": {
               "application/json": {
                 "schema": {
@@ -4170,7 +4394,7 @@
             }
           },
           "413": {
-            "description": "An aggregate value is too large for a replay-safe cursor, or source snapshots or externally authorized intermediate aggregates exceed their memory bounds Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "An aggregate value is too large for a replay-safe cursor, or source snapshots or externally authorized intermediate aggregates exceed their memory bounds. The requested class contains more than 10,000 source candidates in the token scope (api_capacity_candidates), cumulative candidate captures exceed 64 MiB (api_capacity_source_bytes), or input/output exceeds its admitted byte allowance. Result filters and page limits do not reduce the source count. Cache-Control: no-store; no Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6956,7 +7180,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7996,7 +8220,7 @@
             }
           },
           "413": {
-            "description": "An aggregate value is too large for a replay-safe cursor, or source snapshots or externally authorized intermediate aggregates exceed their memory bounds Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "An aggregate value is too large for a replay-safe cursor, or source snapshots or externally authorized intermediate aggregates exceed their memory bounds. The requested class contains more than 10,000 source candidates in the token scope (api_capacity_candidates), cumulative candidate captures exceed 64 MiB (api_capacity_source_bytes), or input/output exceeds its admitted byte allowance. Result filters and page limits do not reduce the source count. Cache-Control: no-store; no Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12791,7 +13015,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15914,7 +16138,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18892,6 +19116,25 @@
         "operationId": "getApiV1Events",
         "parameters": [
           {
+            "name": "lifecycle_name",
+            "in": "query",
+            "description": "Exact transition name from the lifecycle audit catalog",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_id",
+            "in": "query",
+            "description": "Stable operation UUID from a lifecycle audit event",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
             "name": "entity_type",
             "in": "query",
             "description": "Optional event entity type filter",
@@ -19080,7 +19323,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19161,13 +19404,13 @@
           "events"
         ],
         "summary": "Get Api V1 Events By Event Uuid Members",
-        "description": "Auto-generated documentation for GET /api/v1/events/{event_uuid}/members.",
+        "description": "Read the protected, collection-scoped version identities for an original audit event. The JSON document contains the members and an optional next_cursor for the same credential.",
         "operationId": "getApiV1EventsByEventUuidMembers",
         "parameters": [
           {
             "name": "event_uuid",
             "in": "path",
-            "description": "Event UUID from protected offline erasure",
+            "description": "Event UUID from protected offline erasure or retained hot-history expiry",
             "required": true,
             "schema": {
               "type": "string",
@@ -19177,13 +19420,22 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Page limit, default 100. An offline erasure has one member.",
+            "description": "Page limit, default 100.",
             "required": false,
             "schema": {
               "type": "integer",
               "format": "int32",
               "maximum": 250,
               "minimum": 1
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Continuation returned for this event and credential.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -19219,7 +19471,7 @@
             }
           },
           "404": {
-            "description": "No visible protected erasure membership",
+            "description": "No visible protected lifecycle membership",
             "content": {
               "application/json": {
                 "schema": {
@@ -19228,8 +19480,59 @@
               }
             }
           },
+          "413": {
+            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
           "503": {
-            "description": "Storage temporarily unavailable",
+            "description": "Storage temporarily unavailable Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19894,7 +20197,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21619,7 +21922,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25611,7 +25914,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27946,7 +28249,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -28647,7 +28950,7 @@
             }
           },
           "413": {
-            "description": "Request body exceeds the structured-search size limit",
+            "description": "Request body exceeds the structured-search size limit or the requested exact audit-event total exceeds 10,000 visible matches. Narrow the filter or set include_total to false.",
             "content": {
               "application/json": {
                 "schema": {
@@ -28893,7 +29196,7 @@
           "search"
         ],
         "summary": "Post Api V1 Search Stream",
-        "description": "Runs the same versioned structured resource-search DSL as POST /api/v1/search and returns server-sent events. The stream emits started, zero or more tagged result events, and one terminal done event carrying cursor metadata; execution failures after streaming starts produce a terminal error event.",
+        "description": "Runs the same versioned structured resource-search DSL as POST /api/v1/search and returns server-sent events. The stream emits started, zero or more tagged result events, and one terminal done event carrying cursor metadata; execution failures after streaming starts produce a terminal error event, including an audit-event exact count above 10,000 visible matches.",
         "operationId": "postApiV1SearchStream",
         "requestBody": {
           "content": {
@@ -30298,7 +30601,8 @@
             "$ref": "#/components/schemas/TaskByteLimit"
           },
           "output_bytes": {
-            "$ref": "#/components/schemas/TaskByteLimit"
+            "$ref": "#/components/schemas/TaskByteLimit",
+            "description": "Configured response allowance. Expensive HTTP operations publish at most 16 MiB."
           },
           "principal": {
             "$ref": "#/components/schemas/TaskCapacityLimit"
@@ -30314,6 +30618,7 @@
           "api_capacity_principal",
           "api_capacity_input_bytes",
           "api_capacity_candidates",
+          "api_capacity_source_bytes",
           "api_capacity_output_bytes",
           "api_capacity_deadline_exceeded",
           "api_capacity_identity_unavailable",
@@ -30377,6 +30682,86 @@
             "$ref": "#/components/schemas/LifecycleAvailability"
           }
         }
+      },
+      "ArchiveResultAvailability": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "not_produced"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "expires_at",
+              "state"
+            ],
+            "properties": {
+              "expires_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "available"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "expires_at",
+              "state"
+            ],
+            "properties": {
+              "expires_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "expired"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Retained output status at task discovery time. Downloads recheck source access."
+      },
+      "ArchiveSegmentRetirementBlocker": {
+        "type": "string",
+        "enum": [
+          "prior_removal_readback_required",
+          "survivor_handoff_required",
+          "catalog_and_reader_check_required",
+          "publication_owner_unverified"
+        ]
       },
       "ArchiveTaskDocument": {
         "type": "object",
@@ -32363,6 +32748,30 @@
           }
         }
       },
+      "DeclaredArchiveCopy": {
+        "type": "object",
+        "description": "A stable, opaque copy identifier supplied by the operator. Physical storage\npaths, endpoint names and credentials are excluded from the declaration.",
+        "required": [
+          "id",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DeclaredArchiveCopyKind"
+          }
+        }
+      },
+      "DeclaredArchiveCopyKind": {
+        "type": "string",
+        "enum": [
+          "backup",
+          "replica"
+        ]
+      },
       "DiscoveredField": {
         "type": "object",
         "required": [
@@ -32502,6 +32911,17 @@
             "minLength": 43,
             "pattern": "^[A-Za-z0-9_-]{43}$"
           },
+          "archive_selection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ErasureReceiptArchiveSelection",
+                "description": "Exact original selection and current retirement barriers for an archive decision."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "blocked_copies": {
             "type": "integer",
             "minimum": 0
@@ -32565,6 +32985,92 @@
           "unmanaged_exports_covered": {
             "type": "boolean",
             "description": "Independently downloaded or exported copies are outside the server's authority."
+          }
+        }
+      },
+      "ErasureReceiptArchiveBlocker": {
+        "type": "object",
+        "required": [
+          "copy",
+          "reason"
+        ],
+        "properties": {
+          "copy": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Stable copy obligation in this intent, usable by the offline retirement command."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ArchiveSegmentRetirementBlocker"
+          }
+        }
+      },
+      "ErasureReceiptArchiveSelection": {
+        "type": "object",
+        "required": [
+          "targets",
+          "retirement_blockers"
+        ],
+        "properties": {
+          "catalog_window": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ErasureReceiptCatalogWindow",
+                "description": "Original window when the operator confirmed a catalog-window preview."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retirement_blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErasureReceiptArchiveBlocker"
+            },
+            "description": "Copy obligations with a specific outstanding retirement prerequisite.",
+            "maxItems": 1000
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageRecordIdentity"
+            },
+            "description": "Canonical resource/version pairs confirmed by the operator, including displaced versions.",
+            "maxItems": 1000,
+            "minItems": 1
+          },
+          "unverified_declared_copies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeclaredArchiveCopy"
+            },
+            "description": "Operator-declared backup and replica copies awaiting independent removal evidence.",
+            "maxItems": 64
+          }
+        }
+      },
+      "ErasureReceiptCatalogWindow": {
+        "type": "object",
+        "required": [
+          "window",
+          "catalog_generation",
+          "selection_fingerprint"
+        ],
+        "properties": {
+          "catalog_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "selection_fingerprint": {
+            "type": "string",
+            "maxLength": 43,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          "window": {
+            "$ref": "#/components/schemas/HistoryArchiveCatalogWindow"
           }
         }
       },
@@ -35142,6 +35648,63 @@
         },
         "additionalProperties": false
       },
+      "HistoryArchiveCatalogWindow": {
+        "type": "object",
+        "description": "A discovery selector limited to closed versions in one current archive catalog.",
+        "required": [
+          "resource",
+          "from",
+          "until"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resource": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HistoryArchiveCatalogWindowReview": {
+        "type": "object",
+        "description": "Exact logical members at one catalog generation. Physical erasure requires a\nreviewed copy inventory for these members.",
+        "required": [
+          "window",
+          "catalog_generation",
+          "selection_fingerprint",
+          "targets"
+        ],
+        "properties": {
+          "catalog_generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "selection_fingerprint": {
+            "type": "string",
+            "maxLength": 43,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageRecordIdentity"
+            },
+            "maxItems": 1000
+          },
+          "window": {
+            "$ref": "#/components/schemas/HistoryArchiveCatalogWindow"
+          }
+        }
+      },
       "HistoryArchiveCoverageState": {
         "type": "string",
         "enum": [
@@ -35965,6 +36528,7 @@
         "type": "object",
         "required": [
           "list_policies",
+          "list_warm_filesystems",
           "inspect",
           "preview_policy",
           "apply_policy",
@@ -35976,6 +36540,7 @@
           "max_preview_samples",
           "preview_lifetime_seconds",
           "warm_filesystem_configured",
+          "warm_filesystem_readers",
           "cold_retrieval"
         ],
         "properties": {
@@ -35989,6 +36554,9 @@
             "$ref": "#/components/schemas/LifecycleAvailability"
           },
           "list_policies": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "list_warm_filesystems": {
             "$ref": "#/components/schemas/LifecycleAvailability"
           },
           "manage_holds": {
@@ -36022,7 +36590,12 @@
           },
           "warm_filesystem_configured": {
             "type": "boolean",
-            "description": "Whether this replica has a registered warm filesystem reader."
+            "description": "Whether this replica has an active warm filesystem destination."
+          },
+          "warm_filesystem_readers": {
+            "type": "integer",
+            "description": "Additional registered destinations that can serve previously captured references.",
+            "minimum": 0
           }
         }
       },
@@ -40274,6 +40847,17 @@
           "archive_queries"
         ],
         "properties": {
+          "archive_catalog_preview": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LifecycleAvailability",
+                "description": "Current-catalog version discovery for unscoped runtime administrators."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "archive_queries": {
             "$ref": "#/components/schemas/ArchiveQueryModes"
           },
@@ -44654,6 +45238,7 @@
           "artifacts",
           "control_recovery_required",
           "history_archive_filesystem_configured",
+          "history_archive_filesystem_readers",
           "schema_validation",
           "query_observations",
           "server",
@@ -44696,6 +45281,11 @@
           },
           "history_archive_filesystem_configured": {
             "type": "boolean"
+          },
+          "history_archive_filesystem_readers": {
+            "type": "integer",
+            "description": "Number of additional warm filesystem destinations configured for existing reads.",
+            "minimum": 0
           },
           "network": {
             "$ref": "#/components/schemas/NetworkConfig"
@@ -47836,6 +48426,16 @@
                   "waiting"
                 ]
               },
+              "wait_operation": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/TaskWaitOperation"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "wait_reason": {
                 "$ref": "#/components/schemas/TaskWaitReason"
               }
@@ -48655,6 +49255,17 @@
           "links"
         ],
         "properties": {
+          "archive_result": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArchiveResultAvailability",
+                "description": "Present when the archive query's discovery metadata is visible."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cancel_reason": {
             "type": [
               "string",
@@ -48942,6 +49553,13 @@
           "failed",
           "partially_succeeded",
           "cancelled"
+        ]
+      },
+      "TaskWaitOperation": {
+        "type": "string",
+        "enum": [
+          "archive_retrieval",
+          "warm_source_retirement"
         ]
       },
       "TaskWaitReason": {
@@ -50017,6 +50635,52 @@
         "type": "string",
         "format": "uuid",
         "description": "Immutable identity of one historical version; closure preserves it."
+      },
+      "WarmFilesystemEntry": {
+        "type": "object",
+        "required": [
+          "destination",
+          "role"
+        ],
+        "properties": {
+          "destination": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "$ref": "#/components/schemas/WarmFilesystemRole"
+          }
+        }
+      },
+      "WarmFilesystemPage": {
+        "type": "object",
+        "required": [
+          "destinations"
+        ],
+        "properties": {
+          "destinations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WarmFilesystemEntry"
+            },
+            "maxItems": 100
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Exclusive destination UUID for the next page on this replica."
+          }
+        }
+      },
+      "WarmFilesystemRole": {
+        "type": "string",
+        "enum": [
+          "active",
+          "read_only"
+        ]
       }
     },
     "securitySchemes": {

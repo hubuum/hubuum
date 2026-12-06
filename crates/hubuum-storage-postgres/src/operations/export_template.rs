@@ -9,7 +9,8 @@ use hubuum_query::{FilterField, QueryOptions, SortParam};
 use hubuum_storage_core::{
     StorageAuditReceipt, StorageExportTemplate, StorageExportTemplateCreate,
     StorageExportTemplateDefinition, StorageExportTemplateDelete, StorageExportTemplateListQuery,
-    StorageExportTemplateReplace, StorageMutationOutcome, StoragePage,
+    StorageExportTemplateReplace, StorageExportTemplateRun, StorageExportTemplateRunDefaults,
+    StorageMutationOutcome, StoragePage,
 };
 use serde_json::{Value, json};
 
@@ -253,6 +254,49 @@ pub async fn get_export_template(
             load_export_template_row(connection, template_id)
                 .await?
                 .into_storage()
+        })
+        .await
+}
+
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = crate::schema::export_templates)]
+struct ExportTemplateRunRow {
+    collection_id: i32,
+    name: String,
+    kind: String,
+    scope_kind: Option<String>,
+    class_id: Option<i32>,
+    default_query: Option<String>,
+    include: Option<Value>,
+    relation_context: Option<Value>,
+    default_missing_data_policy: Option<String>,
+    default_limits: Option<Value>,
+}
+
+pub async fn get_export_template_run(
+    runtime: &PostgresRuntime,
+    template_id: i32,
+) -> Result<StorageExportTemplateRun, PostgresStorageError> {
+    use crate::schema::export_templates::dsl as templates;
+    runtime
+        .with_connection(async |connection| {
+            let row = templates::export_templates
+                .filter(templates::id.eq(template_id))
+                .select(ExportTemplateRunRow::as_select())
+                .first(connection)
+                .await?;
+            let defaults = StorageExportTemplateRunDefaults::new(row.kind)
+                .with_scope(row.scope_kind, row.class_id.map(ClassId::new).transpose()?)
+                .with_default_query(row.default_query)
+                .with_include(row.include)
+                .with_relation_context(row.relation_context)
+                .with_default_missing_data_policy(row.default_missing_data_policy)
+                .with_default_limits(row.default_limits);
+            Ok::<_, PostgresStorageError>(StorageExportTemplateRun::new(
+                CollectionId::new(row.collection_id)?,
+                row.name,
+                defaults,
+            ))
         })
         .await
 }

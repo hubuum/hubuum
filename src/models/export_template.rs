@@ -1,5 +1,7 @@
 use hubuum_domain::{ClassId, CollectionId};
-use hubuum_storage_core::StorageIdentityEvidence;
+use hubuum_storage_core::{
+    StorageExportTemplateRun, StorageExportTemplateRunDefaults, StorageIdentityEvidence,
+};
 use std::str::FromStr;
 
 use async_trait::async_trait;
@@ -190,6 +192,7 @@ fn export_template_from_storage(
     let (metadata, collection_id, name, definition) = template.into_parts();
     let (id, created_at, updated_at, revision) = metadata.into_parts();
     let definition = definition.into_parts();
+    let defaults = ExportRunDefaults::try_from(definition.defaults())?;
     Ok(ExportTemplate {
         id: id.id(),
         collection_id: collection_id.id(),
@@ -197,20 +200,14 @@ fn export_template_from_storage(
         description: definition.description().to_string(),
         content_type: ExportContentType::from_mime(definition.content_type())?,
         template: definition.template().to_string(),
-        kind: ExportTemplateKind::from_str(definition.kind())?,
-        scope_kind: definition
-            .scope_kind()
-            .map(ExportScopeKind::from_str)
-            .transpose()?,
-        class_id: definition.class_id().map(|id| id.id()),
-        default_query: definition.default_query().map(str::to_string),
-        include: from_optional_json(definition.include().cloned())?,
-        relation_context: from_optional_json(definition.relation_context().cloned())?,
-        default_missing_data_policy: definition
-            .default_missing_data_policy()
-            .map(ExportMissingDataPolicy::from_str)
-            .transpose()?,
-        default_limits: from_optional_json(definition.default_limits().cloned())?,
+        kind: defaults.kind,
+        scope_kind: defaults.scope_kind,
+        class_id: defaults.class_id,
+        default_query: defaults.default_query,
+        include: defaults.include,
+        relation_context: defaults.relation_context,
+        default_missing_data_policy: defaults.default_missing_data_policy,
+        default_limits: defaults.default_limits,
         created_at: created_at.naive_utc(),
         updated_at: updated_at.naive_utc(),
         revision,
@@ -241,15 +238,103 @@ fn storage_definition(
     .with_default_limits(to_optional_json(template.default_limits.clone())?))
 }
 
-impl ExportTemplate {
-    /// Build the export request to execute this template for a given run. Validates that the
-    /// template is an executable export and that the run's `object_id` matches the template scope:
-    /// `related_objects` requires one, the other scopes reject one, and `class_id` comes from the
-    /// template for the class-bound scopes. Runtime values override the template defaults.
-    pub fn build_export_request(
-        &self,
+/// The original authorization target and the settings needed to admit one export.
+pub(crate) struct ExportTemplateRunSource {
+    id: ExportTemplateID,
+    run: StorageExportTemplateRun,
+}
+
+impl ExportTemplateRunSource {
+    pub(crate) async fn load(
+        context: &impl StorageContext,
+        id: ExportTemplateID,
+    ) -> Result<Self, ApiError> {
+        let run = storage_handle(context).get_export_template_run(id).await?;
+        Ok(Self { id, run })
+    }
+
+    pub(crate) fn build_export_request(
+        self,
         run: ExportTemplateRunRequest,
     ) -> Result<ExportRequest, ApiError> {
+        ExportRunDefaults::try_from(self.run.defaults())?.build(run)
+    }
+}
+
+#[async_trait]
+impl AuthzTarget for ExportTemplateRunSource {
+    async fn to_resource_ref(
+        &self,
+        _context: &impl StorageContext,
+    ) -> Result<ResourceRef, ApiError> {
+        Ok(ResourceRef::template(
+            self.id.id(),
+            self.run.collection().id(),
+            Some(self.run.name().to_owned()),
+        ))
+    }
+}
+
+impl CollectionAdapter for ExportTemplateRunSource {
+    async fn collection_adapter(
+        &self,
+        context: &impl StorageContext,
+    ) -> Result<Collection, ApiError> {
+        self.run.collection().collection_adapter(context).await
+    }
+    async fn collection_id_adapter(
+        &self,
+        _context: &impl StorageContext,
+    ) -> Result<CollectionID, ApiError> {
+        Ok(self.run.collection())
+    }
+}
+
+struct ExportRunDefaults {
+    kind: ExportTemplateKind,
+    scope_kind: Option<ExportScopeKind>,
+    class_id: Option<i32>,
+    default_query: Option<String>,
+    include: Option<ExportInclude>,
+    relation_context: Option<ExportRelationContext>,
+    default_missing_data_policy: Option<ExportMissingDataPolicy>,
+    default_limits: Option<ExportLimits>,
+}
+
+impl TryFrom<&StorageExportTemplateRunDefaults> for ExportRunDefaults {
+    type Error = ApiError;
+
+    fn try_from(settings: &StorageExportTemplateRunDefaults) -> Result<Self, Self::Error> {
+        Ok(Self {
+            kind: ExportTemplateKind::from_str(settings.kind())?,
+            scope_kind: settings
+                .scope_kind()
+                .map(ExportScopeKind::from_str)
+                .transpose()?,
+            class_id: settings.class_id().map(|id| id.id()),
+            default_query: settings.default_query().map(str::to_owned),
+            include: settings
+                .include()
+                .map(ExportInclude::deserialize)
+                .transpose()?,
+            relation_context: settings
+                .relation_context()
+                .map(ExportRelationContext::deserialize)
+                .transpose()?,
+            default_missing_data_policy: settings
+                .default_missing_data_policy()
+                .map(ExportMissingDataPolicy::from_str)
+                .transpose()?,
+            default_limits: settings
+                .default_limits()
+                .map(ExportLimits::deserialize)
+                .transpose()?,
+        })
+    }
+}
+
+impl ExportRunDefaults {
+    fn build(self, run: ExportTemplateRunRequest) -> Result<ExportRequest, ApiError> {
         if self.kind != ExportTemplateKind::Export {
             return Err(ApiError::BadRequest(
                 "Only export templates can be executed".to_string(),
@@ -303,12 +388,35 @@ impl ExportTemplate {
                 class_id,
                 object_id,
             },
-            query: run.query.or_else(|| self.default_query.clone()),
+            query: run.query.or(self.default_query),
             missing_data_policy: run.missing_data_policy.or(self.default_missing_data_policy),
-            limits: run.limits.or_else(|| self.default_limits.clone()),
+            limits: run.limits.or(self.default_limits),
+            include: self.include,
+            relation_context: self.relation_context,
+        })
+    }
+}
+
+impl ExportTemplate {
+    /// Build the export request to execute this template for a given run. Validates that the
+    /// template is an executable export and that the run's `object_id` matches the template scope:
+    /// `related_objects` requires one, the other scopes reject one, and `class_id` comes from the
+    /// template for the class-bound scopes. Runtime values override the template defaults.
+    pub fn build_export_request(
+        &self,
+        run: ExportTemplateRunRequest,
+    ) -> Result<ExportRequest, ApiError> {
+        ExportRunDefaults {
+            kind: self.kind,
+            scope_kind: self.scope_kind,
+            class_id: self.class_id,
+            default_query: self.default_query.clone(),
             include: self.include.clone(),
             relation_context: self.relation_context.clone(),
-        })
+            default_missing_data_policy: self.default_missing_data_policy,
+            default_limits: self.default_limits.clone(),
+        }
+        .build(run)
     }
 
     /// The other export templates sharing this template's collection (this template excluded).

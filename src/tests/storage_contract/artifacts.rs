@@ -399,6 +399,29 @@ async fn lost_worker_fails_without_replaying_and_reconciles_its_bytes(#[case] se
     }
 }
 
+#[rstest]
+#[case::registered(true)]
+#[case::unknown(false)]
+#[actix_web::test]
+async fn absent_publication_requires_registered_destination(#[case] registered: bool) {
+    let _permit = postgres_permit().await;
+    for environment in available_backend_environments() {
+        let storage = environment.storage();
+        let store = storage.artifact_store();
+        let destination =
+            Destination::new(DestinationId::generate(), prefix("missing_publication")).unwrap();
+        if registered {
+            store.register_destination(&destination).await.unwrap();
+        }
+        let reference =
+            ArtifactReference::from_catalog(ArtifactIdentity::new(destination.id()), [1; 32]);
+        assert_eq!(
+            store.confirm_missing_publication(&reference).await.unwrap(),
+            registered
+        );
+    }
+}
+
 #[actix_web::test]
 async fn published_bytes_are_immutable_and_repeatedly_verifiable() {
     let _permit = postgres_permit().await;
@@ -634,6 +657,11 @@ async fn every_available_storage_backend_supplies_export_template_lifecycle() {
             .expect("certified backend should replace an export template")
             .into_value();
         assert_eq!(replaced.into_parts().2, replacement_name);
+
+        let run = backend.get_export_template_run(template_id).await.unwrap();
+        assert_eq!(run.name(), replacement_name);
+        assert_eq!(run.collection(), storage_collection_id);
+        assert_eq!(run.defaults().kind(), "fragment");
 
         backend
             .delete_export_template(StorageExportTemplateDelete::new(

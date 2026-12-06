@@ -1,4 +1,4 @@
-//! Opt-in diagnostic baseline for #521. Request timing includes authentication,
+//! Audit request limits and opt-in diagnostic baselines for #521. Request timing includes authentication,
 //! authorization and body serialization, but not network transport. Fixture size
 //! is deliberately separate from unknown database scan work.
 
@@ -264,6 +264,48 @@ impl Fixture {
             .delete_without_events(&self.context.pool)
             .await
             .unwrap();
+    }
+}
+
+#[rstest]
+#[case::total(10_001, true, StatusCode::PAYLOAD_TOO_LARGE)]
+#[case::exact_boundary(10_000, true, StatusCode::OK)]
+#[case::page_without_total(10_001, false, StatusCode::OK)]
+#[actix_web::test]
+async fn audit_exact_total_limits_only_matching_visible_events(
+    #[case] rows: i32,
+    #[case] include_total: bool,
+    #[case] expected: StatusCode,
+) {
+    let fixture = Fixture::new(Operation::Audit, rows).await;
+    let app = test::init_service(
+        App::new()
+            .app_data(crate::tests::app_context(&fixture.context.pool))
+            .wrap(from_fn(crate::middlewares::actor_context))
+            .configure(crate::api::config),
+    )
+    .await;
+    let response = test::TestRequest::get()
+        .uri(&fixture.endpoint(include_total))
+        .insert_header((
+            "Authorization",
+            format!("Bearer {}", fixture.context.normal_token),
+        ))
+        .send_request(&app)
+        .await;
+    let status = response.status();
+    let total = response
+        .headers()
+        .get("x-total-count")
+        .map(|value| value.to_str().unwrap().to_owned());
+    let body: Value = test::read_body_json(response).await;
+    fixture.cleanup().await;
+    assert_eq!(status, expected, "{body}");
+    if expected == StatusCode::OK {
+        assert_eq!(body.as_array().unwrap().len(), PAGE_SIZE);
+        assert_eq!(total, include_total.then(|| rows.to_string()));
+    } else {
+        assert_eq!(body["reason"], "api_capacity_candidates");
     }
 }
 

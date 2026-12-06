@@ -169,6 +169,8 @@ fn openapi_paths_match_mounted_routes() {
         "/api/v1/admin/history-lifecycle/accounting",
         "/api/v1/admin/history-lifecycle/runs",
         "/api/v1/admin/history-lifecycle/archive-runs",
+        "/api/v1/admin/history-lifecycle/archive-catalog-preview",
+        "/api/v1/admin/history-lifecycle/warm-filesystems",
         "/api/v1/admin/history-lifecycle/holds",
         "/api/v1/admin/history-lifecycle/holds/{hold_id}/release",
         "/api/v1/admin/history-lifecycle/operations/{operation_id}",
@@ -727,6 +729,31 @@ fn openapi_contains_expected_operations_and_security_scheme() {
         json.pointer("/components/securitySchemes/restore_capability/name")
             .and_then(Value::as_str)
             == Some("X-Hubuum-Restore-Capability")
+    );
+}
+
+#[test]
+fn membership_pagination_documents_the_cursor_in_the_response_body() {
+    let json = openapi_json();
+    let operation = &json["paths"]["/api/v1/events/{event_uuid}/members"]["get"];
+    let query: BTreeSet<_> = operation["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|parameter| parameter["in"] == "query")
+        .map(|parameter| parameter["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(query, BTreeSet::from(["cursor", "limit"]));
+    let response = &operation["responses"]["200"];
+    assert!(response.get("headers").is_none());
+    assert_eq!(
+        response["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/LifecycleMembershipPage"
+    );
+    assert!(
+        json["components"]["schemas"]["LifecycleMembershipPage"]["properties"]
+            .get("next_cursor")
+            .is_some()
     );
 }
 

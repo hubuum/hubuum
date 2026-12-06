@@ -16,7 +16,7 @@ impl Fixture {
         self.context = self
             .context
             .clone()
-            .with_history_archive_filesystem(Some(&config))
+            .with_history_archive_filesystems(Some(&config), &[])
             .await
             .unwrap();
         destination.id()

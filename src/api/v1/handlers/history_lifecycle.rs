@@ -1,4 +1,6 @@
-use actix_web::{Responder, error::JsonPayloadError, get, http::StatusCode, post, put, web};
+use actix_web::{
+    HttpRequest, Responder, error::JsonPayloadError, get, http::StatusCode, post, put, web,
+};
 use hubuum_storage_core::{
     HistoryExpiryTaskAdmission, HistoryPolicyPreview, HistoryPolicyRecord, HistoryPolicyReference,
     HistoryPolicyRevision, HistoryRetentionHold, HistorySizeAccounting, StorageRecordIdentity,
@@ -8,14 +10,40 @@ use crate::api::response::ApiErrorResponse;
 use crate::api::response::ApiResponse;
 use crate::errors::ApiError;
 use crate::extractors::AdminAccess;
+use crate::extractors::Authenticated;
 use crate::models::history_lifecycle::{
     HistoryLifecycleInspection, HistoryLifecycleInspectionRequest,
     HistoryLifecycleOperationResponse, HistoryPolicyApplicationRequest, HistoryPolicyListRequest,
     HistoryPolicyPage, HistoryPolicyPreviewRequest, HistoryRetentionHoldReleaseRequest,
     HistoryRetentionHoldRequest,
 };
+use crate::models::lifecycle_capabilities::{WarmFilesystemListRequest, WarmFilesystemPage};
 use crate::permissions::AppContext;
 use crate::services::deletion_recovery::history_policy;
+use hubuum_storage_core::{
+    HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview, HistoryArchiveExecutionPermit,
+};
+
+#[utoipa::path(get, path = "/api/v1/admin/history-lifecycle/warm-filesystems", tag = "admin", security(("bearer_auth" = [])),
+    params(("after" = Option<String>, Query, format = "uuid", description = "Exclusive destination UUID on this replica."),
+           ("limit" = Option<u16>, Query, minimum = 1, maximum = 100, description = "Maximum destinations per page. Defaults to 100.")),
+    responses((status = 200, description = "Registered warm filesystem UUIDs and effective read or publication roles on this replica.", body = WarmFilesystemPage),
+              (status = 400, description = "Invalid cursor or limit", body = ApiErrorResponse),
+              (status = 401, description = "Authentication required", body = ApiErrorResponse),
+              (status = 403, description = "Unscoped human administrator required", body = ApiErrorResponse)))]
+#[get("/warm-filesystems")]
+pub async fn warm_filesystems(
+    context: AppContext,
+    _admin: AdminAccess,
+    request: HttpRequest,
+) -> Result<impl Responder, ApiError> {
+    let query = web::Query::<WarmFilesystemListRequest>::from_query(request.query_string())
+        .map_err(|_| ApiError::BadRequest("Invalid warm filesystem cursor or page size".into()))?;
+    Ok(ApiResponse::new_no_store(
+        query.page(context.history_archive_readers())?,
+        StatusCode::OK,
+    ))
+}
 
 #[utoipa::path(get, path = "/api/v1/admin/history-lifecycle/policies", tag = "admin", security(("bearer_auth" = [])),
     params(("after_revision" = Option<HistoryPolicyRevision>, Query, description = "Exclusive revision cursor. Defaults to 0."),
@@ -196,6 +224,38 @@ pub async fn operation(
         StatusCode::OK,
     ))
 }
+/// Preview closed archive versions for one resource.
+///
+/// Select versions whose validity overlaps the half-open interval from `from` to `until`.
+/// The operator can confirm the returned fingerprint during offline erasure review.
+/// An empty selection covers only the current archive catalog for this resource.
+#[utoipa::path(post, path = "/api/v1/admin/history-lifecycle/archive-catalog-preview", tag = "admin", security(("bearer_auth" = [])),
+    request_body = HistoryArchiveCatalogWindow, responses(
+        (status = 200, description = "Exact versions in the current archive catalog overlapping the window", body = HistoryArchiveCatalogWindowReview, headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 400, description = "Invalid resource or time window", body = ApiErrorResponse),
+        (status = 401, description = "Authentication required", body = ApiErrorResponse),
+        (status = 403, description = "Unscoped runtime administrator required", body = ApiErrorResponse),
+        (status = 413, description = "Request exceeds 16 KiB or the window selects more than 1,000 versions."),
+        (status = 503, description = "Archive execution or transport unavailable.")
+    ))]
+#[post("/archive-catalog-preview")]
+pub async fn archive_catalog_preview(
+    context: AppContext,
+    requestor: Authenticated,
+    permit: web::ReqData<HistoryArchiveExecutionPermit>,
+    window: web::Json<HistoryArchiveCatalogWindow>,
+) -> Result<impl Responder, ApiError> {
+    let administrator = requestor.into_runtime_admin(&context).await?;
+    let selection = crate::services::deletion_recovery::preview_archive_catalog_window(
+        &context,
+        &administrator,
+        window.into_inner(),
+        &permit,
+    )
+    .await?;
+    Ok(ApiResponse::new_no_store(selection, StatusCode::OK))
+}
+
 pub fn config(config: &mut web::ServiceConfig) {
     config.app_data(
         web::JsonConfig::default()
@@ -211,11 +271,13 @@ pub fn config(config: &mut web::ServiceConfig) {
             }),
     );
     config
+        .service(warm_filesystems)
         .service(policies)
         .service(inspect)
         .service(accounting)
         .service(run)
         .service(archive_run)
+        .service(archive_catalog_preview)
         .service(preview)
         .service(apply)
         .service(create_hold)

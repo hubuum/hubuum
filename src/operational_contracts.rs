@@ -1324,16 +1324,23 @@ fn cli_requirements(command: &str, argument: &str) -> &'static [&'static str] {
             | "recover_control"
             | "reapply_control",
         ) => &["control_checkpoint_key"],
-        ("hubuum-admin", "archive_copy_target") => &["archive_selection_action"],
+        ("hubuum-admin", "archive_copy_target" | "archive_catalog_window") => {
+            &["archive_selection_action"]
+        }
+        ("hubuum-admin", "expect_archive_catalog_window") => &["archive_catalog_window"],
+        ("hubuum-admin", "archive_declared_copy") => &["verify_archive_segments"],
+        ("hubuum-admin", "expect_archive_declared_copies") => {
+            &["withdraw_archive_catalog", "archive_declared_copy"]
+        }
         ("hubuum-admin", "retire_archive_segment") => {
             &["withdraw_archive_catalog", "history_archive_filesystem"]
         }
-        ("hubuum-admin", "expect_archive_rewrite") => &["archive_copy_target"],
+        ("hubuum-admin", "expect_archive_rewrite") => &["reviewed_archive_selection"],
         ("hubuum-admin", "verify_archive_segments") => &["expect_archive_rewrite"],
         ("hubuum-admin", "withdraw_archive_catalog") => &[
             "control_repository",
             "control_checkpoint_key",
-            "archive_copy_target",
+            "reviewed_archive_selection",
             "verify_archive_segments",
         ],
         ("hubuum-admin", "archive_cleanup_publication") => {

@@ -116,7 +116,8 @@ impl MemoryStorage {
                 "Task execution requires a pinned deadline before waiting",
             ));
         }
-        if let Some((permit, actor)) = &archive {
+        let provider_event = if let Some((permit, actor)) = &archive {
+            let previous = task.checkpoint.clone();
             let stable = guard.task_identity(lease.task_id())?;
             checkpoint
                 .validate_archive_retrieval(stable)
@@ -129,8 +130,10 @@ impl MemoryStorage {
                     permit,
                 )?
                 .ok_or_else(|| StorageError::not_found("Archive task source unavailable"))?
-                .validate_task_wait(lease.task_id())?;
-        }
+                .provider_wait_audit_event(lease.task_id(), previous.as_ref(), now)?
+        } else {
+            None
+        };
         let event = StorageTaskEventInput::new(
             "waiting",
             "Task checkpoint persisted; waiting for continuation",
@@ -167,6 +170,9 @@ impl MemoryStorage {
         let waiting = StorageTaskWait::try_new(state.projected_task(lease.task_id())?, token)
             .map_err(invalid_contract_value)?;
         state.account_task_checkpoint(lease.task_id())?;
+        if let Some(event) = provider_event {
+            state.append_archive_request_event(event)?;
+        }
         state.append_task_event_record(lease.task_id(), event)?;
         *guard = state;
         Ok(waiting)

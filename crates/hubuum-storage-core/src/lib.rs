@@ -42,6 +42,7 @@ pub use history_archive::*;
 mod history_lifecycle;
 mod lifecycle_membership;
 pub use history_lifecycle::*;
+pub use lifecycle_membership::LifecycleAuditMembership;
 mod identity;
 mod identity_operations;
 mod identity_resources;
@@ -173,12 +174,13 @@ pub use event_administration::sink::{
 };
 pub use event_administration::{
     AuditEventStorage, EventConfigurationStorage, EventDeliveryAdministrationStorage,
-    StorageAuditEvent, StorageAuditEventFilters, StorageAuditEventListQuery, StorageAuditSubject,
-    StorageEventDelivery, StorageEventDeliveryBuilder, StorageEventDeliveryListQuery,
-    StorageEventNotificationInput, StorageEventNotificationSelection, StorageEventSubscription,
-    StorageEventSubscriptionBuilder, StorageEventSubscriptionCreate,
-    StorageEventSubscriptionCreateBuilder, StorageEventSubscriptionDelete,
-    StorageEventSubscriptionListQuery, StorageEventSubscriptionUpdate,
+    LifecycleAuditFilter, StorageAuditEvent, StorageAuditEventFilters, StorageAuditEventListQuery,
+    StorageAuditSubject, StorageEventDelivery, StorageEventDeliveryBuilder,
+    StorageEventDeliveryListQuery, StorageEventNotificationInput,
+    StorageEventNotificationSelection, StorageEventSubscription, StorageEventSubscriptionBuilder,
+    StorageEventSubscriptionCreate, StorageEventSubscriptionCreateBuilder,
+    StorageEventSubscriptionDelete, StorageEventSubscriptionListQuery,
+    StorageEventSubscriptionUpdate,
 };
 pub use events::{
     EventArchiveSink, EventDeliveryWorkerStorage, EventFanoutStorage, EventRetentionStorage,
@@ -197,6 +199,7 @@ pub use export_template_lifecycle::{
     ExportTemplateStorage, StorageExportTemplate, StorageExportTemplateCreate,
     StorageExportTemplateDefinition, StorageExportTemplateDefinitionParts,
     StorageExportTemplateDelete, StorageExportTemplateListQuery, StorageExportTemplateReplace,
+    StorageExportTemplateRun, StorageExportTemplateRunDefaults,
 };
 pub use families::{
     EventStorage, IdentityStorage, OperationalStorage, QueryStorage, ResourceStorage,
@@ -293,7 +296,7 @@ pub use object_aggregate::{
     StorageObjectAggregateMeasureState, StorageObjectAggregateMeasureValue,
     StorageObjectAggregatePage, StorageObjectAggregateQuery, StorageObjectAggregateQueryBuilder,
     StorageObjectAggregateRow, StorageObjectAggregateScalarField, StorageObjectAggregateSort,
-    StorageObjectAggregateSpec, StorageObjectAggregateTarget,
+    StorageObjectAggregateSourceBudget, StorageObjectAggregateSpec, StorageObjectAggregateTarget,
 };
 pub use operational::{
     EventHealthStorage, OperationalStateStorage, StorageEventDeliveryHealthSnapshot,
@@ -557,6 +560,7 @@ impl StorageError {
             }
             ApiRequestRejection::InputBytes
             | ApiRequestRejection::Candidates
+            | ApiRequestRejection::SourceBytes
             | ApiRequestRejection::OutputBytes => StorageErrorKind::InputTooLarge,
             ApiRequestRejection::DeadlineExceeded => StorageErrorKind::InvalidInput,
             ApiRequestRejection::IdentityUnavailable

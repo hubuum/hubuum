@@ -25,6 +25,14 @@ on the visible task. An authorized retry with
 the same key and query returns the original task. A changed query can return
 409 after the server checks access to the original.
 
+Both the task list and individual task response include `archive_result` when
+the collection reference is visible. Its `state` is `not_produced` before
+publication. A published result reports `available` or `expired` with its
+original UTC `expires_at` deadline. If the result has been removed, discovery
+can report `expired` before that deadline. Older tasks may lack this field or
+report `unknown`. Download checks current access to the historical version.
+Requesting a fresh result after expiry is a new submission with its own key.
+
 Once the task succeeds, an authorized session of the submitting principal
 can download its complete JSON document. Inspect `coverage` even when the
 HTTP response succeeds. The document includes the selection, capture time and
@@ -40,6 +48,57 @@ can confirm that its response has drained. The server closes that connection
 after each archive response. On supported listeners, budget one additional
 socket descriptor per connection for this check. Windows listeners and multiplexed connections currently
 report these modes as unsupported.
+
+## Archive request audit events
+
+A caller with `ReadAudit` on the original collection can filter
+`GET /api/v1/events` by the stable archive task UUID using `operation_id`.
+The collection UUID captured with the event must still match the authorized
+collection. Older system-only records and records published after the
+collection was removed remain available to unscoped administrators.
+
+The `lifecycle.data_request.requested` event
+commits with the queued request. When protected task receipts are enabled, the
+event commits when the receipt activates. Replaying an accepted key preserves
+the first event. A delayed provider produces `lifecycle.data_request.provider_wait`
+when the worker first commits its checkpoint and releases its execution slot.
+Subsequent provider polls and worker restarts reuse that checkpoint. A directly
+readable source proceeds to preparation without a provider wait.
+The authorized worker records `lifecycle.data_request.preparing` on entering
+preparation under its task lease. This happens once per capture across worker
+replacement. A status check or a provider poll leaves that phase unchanged.
+
+The `lifecycle.data_request.ready` event commits with the
+verified result and terminal task transition. Its `availability` records the
+actual publication time and result deadline. Rolled-back publication leaves
+the request without a ready event.
+
+A verified result can describe a source that could not be verified. When a
+pinned artifact is missing, a check detects corrupt data, or a dependency is
+unresolved, the same transaction also records `lifecycle.archive.integrity_failed`
+under the original request and collection. Its reason is `verification_failed`
+for corrupt data or `evidence_unavailable` for missing evidence. The result
+still reports its own coverage. A missing publication requires confirmation from
+its registered destination. An unregistered destination or a provider unable to
+confirm absence yields unavailable coverage. An unknown exact version, unavailable service,
+unsupported format or exhausted read allowance supplies no integrity finding.
+
+When a worker commits a terminal failure, the collection audit records
+`lifecycle.data_request.failed` with the original task UUID. The event omits
+private task diagnostics and provider details. A retry by the former lease
+owner cannot add another failure. A restored legacy task whose original
+principal or collection is unresolved retains its ordinary task failure event.
+A terminal cancellation records `lifecycle.data_request.cancelled` once. A running
+request can still be stopping when its cancellation is accepted. The audit
+records settlement, the original submitting principal and the bounded reason
+`cancel_requested` or `deadline`. An immediate user cancellation includes the
+stable identity of the caller who cancelled the task. A worker or system
+settling an earlier stop records its own actor kind.
+
+These events retain the original collection and submitting principal UUIDs.
+The ordinary audit retention policy applies. The ready event describes result
+availability. Download still requires current source and caller authorization.
+Lifecycle sink delivery is disabled for these events.
 
 ## Supported mode
 
@@ -142,6 +201,24 @@ removes the bytes. With protected retention enabled, a task hold preserves the
 expired bytes until the hold is released. The public download still expires
 at its original deadline.
 
+An artifact maintenance pass records `lifecycle.data_request.result_expired`
+against the stable request and original collection. Its occurrence time is the
+published expiry, including when a worker resumes maintenance after that time.
+The event carries the original principal and download window. A hold can keep the
+artifact or a separate retention worker can already have removed it. Each
+maintenance pass can record one expiry and process one physical cleanup batch.
+
+Stop API, worker and recovery processes before installing
+`2026-12-06-000001_archive_result_expiry`. Back up PostgreSQL and matching
+recovery state, apply the migration and reconcile runtime grants. Every retained
+published output needs original attribution from its capture, task or ready
+event. If the available records disagree or all have expired, restore the
+matching evidence or drain the affected outputs with the previous deployment.
+When downgrading, let active preparations settle, finish pending download
+windows and run artifact maintenance
+until it records their expiry. The migration protects outstanding records from
+being discarded by rollback.
+
 Stop API, worker and recovery processes before installing
 `2026-12-02-000001_archive_retrieval` and
 `2026-12-02-000002_archive_task_results`. Back up the database and matching
@@ -210,15 +287,34 @@ Startup checks the directory layout and registration. The administrator
 configuration reports `history_archive_filesystem_configured` and keeps the
 directory and UUID private.
 
+When changing the active filesystem, keep each draining destination registered
+on every API and worker replica with
+`--history-archive-filesystem-reader UUID=ABSOLUTE_DIRECTORY`. Repeat the flag
+for multiple readers or set `HUBUUM_HISTORY_ARCHIVE_FILESYSTEM_READERS` to
+one registration per line. The active destination and all reader UUIDs must
+be distinct. Startup verifies each registration. New warm movements still
+use the active destination selected by policy. Existing captures and catalog
+references select a reader by their original destination UUID. Configuring
+a reader does not transfer data or authorize deleting the source. Finish
+in-flight writes on the original destination before changing the active writer.
+The administrator configuration reports the additional reader count. Unscoped
+human administrators can also see it in `history_management.warm_filesystem_readers`
+at `GET /api/v1/config/lifecycle`.
+
 An exact-version or as-of query keeps its selected reader for the life of its
 capture. Reads verify the published manifest and segment against the captured
 reference. A sealed copy returns unavailable coverage even if another store
 holds the same bytes. References to other destination IDs continue to use the
 primary artifact store. An erasure plan reads each current and displaced copy
 from the store selected by that exact reference. A failure to verify any
-observed copy prevents admission of the rewrite batch. The current service
-still requires the captured primary
-history row for verification.
+observed copy prevents admission of the rewrite batch.
+
+After the lifecycle worker retires a closed collection version, submit the
+same exact-version or as-of query to read it from the warm segment. The
+retirement record supplies the original authorization facts and content
+commitment. The worker checks the archived row against that commitment.
+The caller needs permission for both the current collection and the historical
+version. See [warm source retirement](history_retention.md) for the handoff.
 
 ## Catalog and captured inputs
 
@@ -248,8 +344,9 @@ collection ID and name under `hot.verified_primary_v1`. Subsequent permission,
 owner, expiry and read-budget checks reload that small pin. Execution hashes the
 payload from the selected segment before normalizing it, checks the frame's
 identity, interval and dependencies, and reconstructs the original collection.
-An absent or changed primary cannot produce a verified pin. A hot-only query
-retains its original full-row snapshot.
+If the hot row has been retired, admission checks the protected retirement
+record against the published descriptor. Complete coverage requires matching
+evidence. A hot-only query retains its original full-row snapshot.
 
 When a new collection descriptor covers a description of at least 1 MiB, it
 also records `primary_commitment_v1`. This commits to the SHA-256 digest of
@@ -309,8 +406,9 @@ empty result, and an older archived version is never a fallback.
 
 ## Coverage and lifetime
 
-Execution consumes its query handle; access consumes the opaque result. Neither
-handle is cloneable or deserializable, and durable task resumption is not active.
+In-process execution consumes its query handle, and access consumes the opaque
+result. A replacement task worker resumes through the durable capture and its
+original source pin.
 The result is opaque until fresh principal, original-fence and configured
 permission checks succeed. Its authorized projection includes the immutable capture
 ID and captured selection,
@@ -332,8 +430,8 @@ intervals are unavailable. Deleted collections are outside this first service.
 The caller supplies a positive deadline at most 48 hours after capture. Reads and
 catalog changes never renew it. PostgreSQL observes expiry using its own clock.
 Expired capture staging is reaped in bounded admission work; a reaped or unknown
-handle fails access with the existing gone/unavailable operation error. This is
-not the later durable task-discovery or post-ready availability-window contract.
+handle fails access with the existing gone/unavailable operation error.
+Published task output has its own availability window starting at readiness.
 A rejected task submission releases up to 16 expired, unclaimed captures and
 leaves its idempotency key available. A retry can reclaim the next batch. Each
 removed capture releases its own staging and consumer slots. Shared physical
@@ -383,11 +481,13 @@ and remain unqualified. Successful manifest calls charge actual bytes after a
 preflight envelope check; failed calls charge the retained manifest ceiling.
 Fetched index/data blocks always charge their full physical size.
 
-The [#504 budgets](performance/lifecycle_budgets.md) remain unchanged. Functional
-bounds are distinct from H1 RSS and H2 deployment accounting qualification or
-P1/P2 performance acceptance. Full 10k/100k catalog allocation, worker RSS,
-constrained profiles, complete pipeline amplification and subset-rewrite costs
-remain unqualified. No cold-provider or source-retirement acceptance is claimed.
+The PostgreSQL collection fixtures met their catalog allocation allowance at
+10,000 and 100,000 versions and their read allowances for 40 exact and as-of
+lookups. Concurrent worker RSS, deployment resource accounting, and other
+history families still need qualification against the
+[lifecycle budgets](performance/lifecycle_budgets.md). The
+[measurement report](performance/history_segment_prototype.md#large-description-observations-in-postgresql)
+gives the denominators, data sizes, and remaining cases.
 
 A published mixed segment can stage a fresh replacement from exact resource and
 version UUIDs. Before staging, the batch admits up to 1,000 selected frames

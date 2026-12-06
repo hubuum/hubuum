@@ -28,6 +28,7 @@ pub use publication::*;
 mod producer;
 pub use producer::*;
 mod audit;
+pub(crate) use audit::event_identity;
 mod warm;
 pub use warm::*;
 mod scan;

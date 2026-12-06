@@ -1,7 +1,6 @@
 # Expensive request admission
 
-The server reserves shared capacity for expensive requests and limits the number
-of candidates in each import submission. The [measured request inventory](performance/api_admission.md)
+The server reserves shared capacity for expensive requests and bounds the source population for object aggregates and import submissions. The [measured request inventory](performance/api_admission.md)
 identifies the paths covered by [#521](https://github.com/hubuum/hubuum/issues/521).
 Full [H5 resource qualification](performance/lifecycle_budgets.md) remains open.
 
@@ -18,11 +17,16 @@ artifact downloads are outside this request lane. Artifact producers and durable
 task admission retain their own accounting. The audit class also covers
 `GET /api/v1/lifecycle-receipts/{receipt_uuid}`, which reads the independent
 checkpoint and current control state to verify a single erasure receipt.
+`GET /api/v1/events/{event_uuid}/members` reserves the same shared audit
+capacity before resolving the event against protected deletion or history
+authority. Each continuation reserves its own capacity.
 
 The authoritative PostgreSQL control policy initially permits 16 concurrent
 expensive requests deployment-wide and two per captured principal UUID. Each
 request receives 15,000 milliseconds, a 16 MiB ingress ceiling and a 16 MiB
-response-publication ceiling. These are provisional finite safety settings, not
+response-publication ceiling. The publication limit for each admitted operation
+is the smaller of the configured allowance and 16 MiB. JSON responses stop
+serialization at the first write that exceeds this limit. These are provisional finite safety settings, not
 measured production sizing recommendations. The duration accepts 1–60,000 ms;
 count/byte limits are positive signed-64-bit values.
 
@@ -55,6 +59,45 @@ Cancellation uses the existing isolated operational pool. Settlement uses a
 primary-pool control transaction so waiting for an owner cannot occupy the
 connection needed to cancel that owner's productive work.
 
+## Aggregate source candidates
+
+An object aggregate accepts up to 10,000 objects in the requested class and
+token resource scope. Both the class ID and class name routes apply the limit.
+The server checks target authorization first. It counts the scoped population
+before evaluating item filters, grouping, exact totals, or delegated object
+decisions. A restrictive name filter or a small page can still require reading
+every source. A request over the ceiling returns HTTP 413 with
+`api_capacity_candidates`. A query at the ceiling can return a complete empty
+page when its filter matches nothing.
+
+PostgreSQL probes for one extra object ID in the same repeatable-read
+transaction used for grouping and pagination. The probe selects no object
+documents. The memory adapter checks the same population before cloning
+matching objects.
+
+A computed grouping or delegated aggregate on PostgreSQL captures at most
+64 MiB of compact JSON candidate projections over all batches. Every row
+decoded by the adapter counts, including a lookahead row read again on the
+next page and a row later denied by the policy service. Fields omitted from
+the SQL projection consume no candidate bytes. The memory adapter measures
+each scoped object's fields as a compact JSON array before evaluating filters
+or cloning the object. Crossing the aggregate capture ceiling returns HTTP
+413 with `api_capacity_source_bytes`. Narrow the source scope or use an export.
+
+This counter covers candidate data read into the adapter. PostgreSQL index
+and table scans, pushed-down SQL aggregates and execution of SQL predicates
+require database-side measurement.
+
+## Audit event totals
+
+An exact audit count covers visible matching events before applying the page
+cursor, including structured searches with an audit-event target. At 10,001 matches the server returns HTTP 413 with
+`api_capacity_candidates`. Narrow the collection, time or event filters, or
+request `include_total=false` to continue paging a larger result. PostgreSQL
+counts a limited subquery in the page’s read snapshot. A structured search
+that has already started streaming reports a terminal error event. This ceiling measures
+matching rows and excludes the database work to find them.
+
 ## Import preparation
 
 One import may contain up to 10,000 candidates. Count each row in every graph
@@ -71,6 +114,12 @@ operation. An over-limit request returns HTTP 413 with
 `api_capacity_candidates`. A rejected retry cannot establish whether an earlier
 attempt committed. Use the existing task ID or task discovery to inspect it,
 including for imports accepted before this limit was introduced.
+
+A recognized protected import retry compares its original and keyed fingerprints
+before validation or encryption. A fresh credential-bearing import seals its
+approved request for the worker. Direct exports reuse the digest of the original
+submission when persisting a fresh task. Template exports bind the legacy
+digest to the resolved template ID and request.
 
 When dividing an import, keep references within each request or use stable
 keys for already committed dependencies. Each new import has its own
@@ -142,7 +191,7 @@ other principal's identity, counts or workload appears in the body.
 | --- | --- | --- |
 | 429 | `api_capacity_deployment`, `api_capacity_principal` | Yes, after capacity drains |
 | 503 | `api_capacity_identity_unavailable`, `api_capacity_reconciliation_required` | Yes, after recovery |
-| 413 | `api_capacity_input_bytes`, `api_capacity_output_bytes`, `api_capacity_candidates` | No; reduce the request |
+| 413 | `api_capacity_input_bytes`, `api_capacity_output_bytes`, `api_capacity_candidates`, `api_capacity_source_bytes` | No; reduce the request |
 | 422 | `api_capacity_deadline_exceeded` | No; reduce the request |
 
 ```http
@@ -169,17 +218,24 @@ failure without principal, owner, path or resource IDs in metric labels.
 
 The ingress wrapper counts HTTP payload chunks before forwarding them to JSON
 extraction. The JSON extractor also retains its existing decompression limits.
-The response wrapper rejects over-limit publication. Neither check implies that
-all producer allocations happened after a byte check. Time occupancy charges are
-configured execution allowances; they are not measurements of scanned bytes.
+The shared JSON responder serializes admitted output through the byte limit and
+discards an oversized result before publishing headers or any partial document.
+The response wrapper also checks other body producers. A fixed admission-error
+envelope keeps its original reason even when the configured result allowance
+is smaller than the error message. Storage queries may
+already have allocated their input rows before serialization. The memory adapter
+constructs ordinary history rows and audit envelopes only for the returned page.
+An exact history total counts remaining matching records without copying their
+payloads. Time occupancy is charged against the configured execution allowance.
+Scanned-byte qualification is still open.
 
 | Path | Current estimate/charging | Allocation before checks | Required remaining evidence/enforcement |
 | --- | --- | --- | --- |
-| Aggregates | Shared occupancy/time; existing 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | Bound/charge request-wide actual candidates and source bytes; reject unknown-cost shapes; qualify local and delegated paths against H5 |
+| Aggregates | Shared occupancy/time; up to 10,000 scoped source objects before item filters; 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | 64 MiB cumulative adapter captures including rereads; qualify SQL-side scan work and unknown-cost shapes against H5 |
 | History lists, population and navigation | Shared occupancy/time; returned page count | Diesel can retain a complete page, including large JSON values, before publication checking | Bound retained source production and cumulative candidates/bytes before accepting results; qualify exact totals and as-of selection |
-| Audit | Shared occupancy/time; authorization discovery has its existing candidate bound | Complete stored-event page and enrichment precede publication checking | Bound actual audit-source production and visibility work; qualify exact totals, source bytes and large event documents |
+| Audit | Shared occupancy/time; authorization discovery has its existing candidate bound and exact totals admit 10,000 visible matches | Complete stored-event page and enrichment precede publication checking | Bound actual audit-source production and visibility work; qualify exact totals, source bytes and large event documents |
 | Import submission | Actual ingress chunks, shared time allowance and 10,000 graph preparation candidates per attempt | JSON decoding precedes the candidate check | Measure and bound scanned bytes and intermediate allocations, including duplicate preparation |
-| Export submission | Direct and template submissions share ingress, time and occupancy limits | Submission decodes the request and can load the selected template. Only the worker loads the collection's rendering templates | Measure and bound request preparation independently of artifact production, including duplicate preparation |
+| Export submission | Direct and template submissions share ingress, time and occupancy limits | Submission decodes the request and reads the selected template's name, collection and run defaults. The worker loads rendering text | Bound stored run defaults and cumulative preparation bytes, including repeated physical attempts |
 
 H5 remains 10,000 candidates, 64 MiB captured/scanned input and 16 MiB results.
 SQL statement counts, response sizes and planner estimates cannot substitute for

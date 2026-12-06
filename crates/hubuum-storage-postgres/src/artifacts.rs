@@ -8,15 +8,16 @@ use diesel::sql_types::{
 };
 use diesel::{OptionalExtension, QueryableByName};
 use diesel_async::RunQueryDsl;
-use hubuum_storage_core::StorageErrorKind;
+use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskIdentity};
 use hubuum_storage_core::artifacts::{
     ArtifactCleanupBatch, ArtifactError, ArtifactIdentity, ArtifactLimits, ArtifactManifest,
     ArtifactReference, ArtifactReservation, ArtifactResult, ArtifactStore, Destination,
     LOCAL_SPOOL_CLEANUP_GRACE, TaskArtifactCleanup, TaskArtifactStore, VerifiedArtifact,
 };
+use hubuum_storage_core::{HistoryArchiveResultWindow, StorageErrorKind};
 use uuid::Uuid;
 
-use crate::operations::task_retention;
+use crate::operations::{event_record::append_archive_request_event, task_retention};
 use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 
 /// Constructed only by PostgreSQL composition. Pools do not cross the immutable
@@ -152,6 +153,32 @@ struct Content {
 
 #[async_trait]
 impl ArtifactStore for PostgresArtifactStore {
+    async fn confirm_missing_publication(
+        &self,
+        reference: &ArtifactReference,
+    ) -> ArtifactResult<bool> {
+        #[derive(QueryableByName)]
+        struct Observation {
+            #[diesel(sql_type = Bool)]
+            missing: bool,
+        }
+        let identity = reference.identity();
+        self.runtime
+            .with_connection(async |connection| {
+                let observed = diesel::sql_query(
+                    "SELECT EXISTS (SELECT 1 FROM artifact_destinations WHERE id=$1)
+                 AND NOT EXISTS (SELECT 1 FROM artifact_attempts WHERE artifact_id=$2) AS missing",
+                )
+                .bind::<SqlUuid, _>(Uuid::from_bytes(*identity.destination().as_bytes()))
+                .bind::<SqlUuid, _>(artifact_id(identity))
+                .get_result::<Observation>(connection)
+                .await?;
+                Ok::<_, PostgresStorageError>(observed.missing)
+            })
+            .await
+            .map_err(boundary)
+    }
+
     async fn register_destination(&self, destination: &Destination) -> ArtifactResult<()> {
         self.runtime.with_transaction(async |connection| {
             let id = Uuid::from_bytes(*destination.id().as_bytes());
@@ -412,9 +439,70 @@ pub(crate) async fn publish_for_task(
     Ok(())
 }
 
+async fn record_due_archive_result_expiry(
+    connection: &mut PostgresConnection,
+) -> Result<bool, PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct DueWindow {
+        #[diesel(sql_type = SqlUuid)]
+        request_id: Uuid,
+        #[diesel(sql_type = SqlUuid)]
+        principal: Uuid,
+        #[diesel(sql_type = SqlUuid)]
+        collection: Uuid,
+        #[diesel(sql_type = Timestamptz)]
+        ready_at: DateTime<Utc>,
+        #[diesel(sql_type = Timestamptz)]
+        available_until: DateTime<Utc>,
+        #[diesel(sql_type = Timestamptz)]
+        observed_at: DateTime<Utc>,
+    }
+    let row = diesel::sql_query("SELECT due.*, statement_timestamp() AS observed_at FROM public.hubuum_due_archive_result_expiry() AS due")
+        .get_result::<DueWindow>(connection).await.optional()?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let window = HistoryArchiveResultWindow::from_stored(
+        TaskIdentity::from_bytes(*row.request_id.as_bytes()).map_err(invalid)?,
+        PrincipalIdentity::from_bytes(*row.principal.as_bytes()).map_err(invalid)?,
+        ResourceIdentity::from_bytes(*row.collection.as_bytes()).map_err(invalid)?,
+        row.ready_at,
+        row.available_until,
+    )?;
+    let event =
+        append_archive_request_event(connection, window.expired_event(row.observed_at)?).await?;
+    #[derive(QueryableByName)]
+    struct Receipt {
+        #[diesel(sql_type = Bool)]
+        recorded: bool,
+    }
+    let receipt =
+        diesel::sql_query("SELECT public.hubuum_ack_archive_result_expiry($1,$2) AS recorded")
+            .bind::<SqlUuid, _>(row.request_id)
+            .bind::<SqlUuid, _>(event)
+            .get_result::<Receipt>(connection)
+            .await?;
+    if !receipt.recorded {
+        return Err(PostgresStorageError::conflict(
+            "Archive result expiry fact differs from the original window",
+        ));
+    }
+    Ok(true)
+}
+
 #[async_trait]
 impl TaskArtifactStore for PostgresArtifactStore {
     async fn cleanup_batch(&self) -> ArtifactResult<ArtifactCleanupBatch> {
+        // Logical availability and physical reclamation have independent outcomes.
+        // Commit the due fact even if cleanup of another artifact needs a retry.
+        let recorded_expiry = self
+            .runtime
+            .with_transaction(async |connection| {
+                task_retention::lock_on(connection).await?;
+                record_due_archive_result_expiry(connection).await
+            })
+            .await
+            .map_err(boundary)?;
         self.runtime.with_transaction(async |connection| {
             // Pin holds and activation before artifact locks. The capability
             // keeps published results behind protected purge while permitting
@@ -438,7 +526,9 @@ impl TaskArtifactStore for PostgresArtifactStore {
                         AND t.status IN ('running','validating'))))))
                 ORDER BY a.expires_at,a.artifact_id FOR UPDATE OF a SKIP LOCKED LIMIT 1")
                 .get_result::<Candidate>(connection).await.optional()?;
-            let Some(candidate) = candidate else { return Ok(ArtifactCleanupBatch::Idle); };
+            let Some(candidate) = candidate else {
+                return Ok(if recorded_expiry { ArtifactCleanupBatch::Progress { removed_blocks: 0 } } else { ArtifactCleanupBatch::Idle });
+            };
             diesel::sql_query("UPDATE artifact_attempts SET state='deleting' WHERE artifact_id=$1")
                 .bind::<SqlUuid, _>(candidate.artifact_id).execute(connection).await?;
             if candidate.spool_bytes.is_some_and(|bytes| bytes > 0) && candidate.cleanup_after.is_none() {

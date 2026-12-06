@@ -369,11 +369,11 @@ pub(super) async fn read_after_hot_removal(
         AppContext::new(source.storage.clone(), policy)
     };
     let denied = context_for(Some(current_name))
-        .with_history_archive_filesystem(Some(&config))
+        .with_history_archive_filesystems(Some(&config), &[])
         .await
         .unwrap();
     let allowed = context_for(None)
-        .with_history_archive_filesystem(Some(&config))
+        .with_history_archive_filesystems(Some(&config), &[])
         .await
         .unwrap();
     for point in [

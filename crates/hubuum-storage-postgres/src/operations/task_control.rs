@@ -10,10 +10,11 @@ use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalPoll, HistoryWarmArchiveTask,
     StorageTask, StorageTaskCancellationChange, StorageTaskCancellationOutcome,
-    StorageTaskCancellationRequest, StorageTaskEventInput, StorageTaskExecutionAdmission,
-    StorageTaskExecutionObservation, StorageTaskKind, StorageTaskLease, StorageTaskRemoteDispatch,
-    StorageTaskResultCounts, StorageTaskResumeOutcome, StorageTaskResumeRequest, StorageTaskStatus,
-    StorageTaskWait, StorageTaskWaitRequest, StorageTaskWaitToken,
+    StorageTaskCancellationRequest, StorageTaskCheckpoint, StorageTaskEventInput,
+    StorageTaskExecutionAdmission, StorageTaskExecutionObservation, StorageTaskKind,
+    StorageTaskLease, StorageTaskRemoteDispatch, StorageTaskResultCounts, StorageTaskResumeOutcome,
+    StorageTaskResumeRequest, StorageTaskStatus, StorageTaskWait, StorageTaskWaitRequest,
+    StorageTaskWaitToken,
 };
 use hubuum_task_core::TaskStopReason;
 use serde_json::json;
@@ -102,7 +103,7 @@ pub async fn wait_task(
             let identity =
                 super::task_retention::task_identity_on(connection, lease.task_id().id()).await?;
             checkpoint.validate_archive_retrieval(identity)?;
-            crate::backend::history_archive::resume_on(
+            let source = crate::backend::history_archive::resume_on(
                 connection,
                 uuid::Uuid::from_bytes(*identity.as_bytes()),
                 *actor,
@@ -110,8 +111,18 @@ pub async fn wait_task(
                 permit,
             )
             .await?
-            .ok_or_else(|| PostgresStorageError::not_found("Archive task source unavailable"))?
-            .validate_task_wait(lease.task_id())?;
+            .ok_or_else(|| PostgresStorageError::not_found("Archive task source unavailable"))?;
+            let previous = row
+                .task_checkpoint
+                .as_deref()
+                .map(StorageTaskCheckpoint::from_persisted)
+                .transpose()?;
+            let at = database_now(connection).await?.and_utc();
+            if let Some(event) =
+                source.provider_wait_audit_event(lease.task_id(), previous.as_ref(), at)?
+            {
+                super::event_record::append_archive_request_event(connection, event).await?;
+            }
         }
         runnable_claimed_task(connection, claimed).await?;
         if row.execution_deadline_at.is_none() {
@@ -687,6 +698,15 @@ pub(super) async fn finish_stopped_on(
         .returning(TaskRow::as_returning())
         .get_result::<TaskRow>(connection)
         .await?;
+    if kind == StorageTaskKind::ArchiveQuery {
+        let evidence =
+            super::task_retention::task_identity_evidence_on(connection, settled.id).await?;
+        if let Some(event) =
+            evidence.archive_request_stopped_event(at.and_utc(), reason, provenance.actor_kind())?
+        {
+            super::event_record::append_archive_request_event(connection, event).await?;
+        }
+    }
     super::task_retention::settle_on(connection, &settled).await?;
     Ok(settled)
 }

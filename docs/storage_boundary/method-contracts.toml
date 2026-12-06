@@ -343,6 +343,19 @@ bounds = "validated QueryOptions limit and cursor-byte bounds"
 invalid_error = "InvalidInput"
 unsupported_error = "InvalidInput"
 
+[collection_profiles.archive_catalog_window]
+shape = "complete"
+ordering = "ascending logical version UUID within the selected resource"
+duplicate_inputs = "one resource and one half-open interval"
+missing_inputs = "an absent catalog or one with no overlapping closed versions returns an empty selection"
+multiplicity = "one exact resource/version pair per overlapping current descriptor"
+completeness = "every overlapping member in this catalog generation, excluding displaced-only and primary-only versions"
+bounds = "at most 10000 catalog descriptors and 4 MiB of catalog data, at most 1000 returned members; reject excess without truncation"
+visibility = "operator control storage across principals; payloads and physical locations are excluded"
+snapshot = "one native snapshot of the supplied application fence and catalog generation, released before inventory review"
+invalid_error = "InvalidInput"
+unsupported_error = "InvalidInput"
+
 [collection_profiles.archive_copy_history]
 shape = "complete"
 ordering = "immutable destination, artifact, attempt, and object version ascending"
@@ -1229,6 +1242,11 @@ profile = "archive_copy_history"
 effect = "complete_read"
 carrier = "HistoryArchiveRewriteTargets and ApplicationFence"
 profile = "archive_rewrite_inventory"
+
+[methods."HistoryArchiveStorage::review_history_archive_catalog_window"]
+effect = "complete_read"
+carrier = "HistoryArchiveCatalogWindow and ApplicationFence"
+profile = "archive_catalog_window"
 
 [methods."DeletionControlStorage::observe_archive_survivors"]
 effect = "batch_read"

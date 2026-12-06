@@ -518,7 +518,7 @@ Project #3 tracks the remaining #514 work on `project/workload-lifecycle`.
 The collection fixtures above cover packed metadata allocation and complete
 exact and as-of reads. The deployment qualification still needs worker RSS
 under concurrent load, catalog and read costs for other supported history
-families and their dependencies, and subset rewrites on durable storage.
+families and their dependencies, and deployed rewrite costs including PostgreSQL and WAL.
 Primary-copy retirement also requires fenced publication and recovery evidence.
 See the [lifecycle budgets](lifecycle_budgets.md) for the workload and pass rules.
 
@@ -608,3 +608,66 @@ Multi-segment output intents bind the full sorted membership, the source
 projection and the source manifest. Reordering an equivalent batch permits
 recovery. Changing another target or its assignment to this source requires a
 new intent. Existing single-segment attempts keep their original commitment.
+
+### Registered filesystem rewrite measurements
+
+The same 1% selection ran against a registered Unix filesystem after one warm-up.
+Each of five independent runs published the replacements, reopened the destination,
+compared every surviving record, and confirmed that every selected version was absent.
+The local host ran other qualification work concurrently. The table reports bytes
+requested from the artifact provider. OS disk-sector traffic, PostgreSQL/WAL,
+worker RSS and interruption recovery require separate measurements.
+
+```bash
+cargo test --lib filesystem_subset_rewrite_traffic --locked -- --ignored --nocapture --test-threads=1
+```
+
+| Versions | Touched | Removed | Source open, median | Source scan, median | Destination written, median | Destination verification, median | Maximum per segment, p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 32 | 100 | 2,861,036 | 12,712,713 | 12,694,341 | 15,481,190 | 4,623,784 |
+| 100,000 | 36 | 1,000 | 4,342,760 | 126,435,512 | 125,691,483 | 129,739,598 | 45,516,363 |
+
+| Run | 10k source plus writes | 10k maximum segment | 100k source plus writes | 100k maximum segment |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 28,268,070 | 4,622,985 | 256,469,769 | 45,516,363 |
+| 2 | 28,268,084 | 4,622,985 | 256,469,734 | 45,516,363 |
+| 3 | 28,268,893 | 4,623,784 | 256,469,748 | 45,516,363 |
+| 4 | 28,269,656 | 4,622,985 | 256,543,316 | 45,516,362 |
+| 5 | 28,267,311 | 4,622,985 | 256,469,750 | 45,516,363 |
+
+The maximum per-segment column uses source open, source scan and destination
+writes. Each touched segment stayed within the P8 allowance of 134,217,728 bytes
+in all five runs. Destination verification reads are reported separately.
+
+### Segment-local timeline reads
+
+The segment diagnostic opens the published manifest and looks up the selected
+resource over a half-open time window. The reader locates intersecting intervals
+in chronological order. Each accepted frame must match the authenticated index
+and pass block verification. Adjacent records share the last verified block.
+The reader charges every intersecting candidate before applying a predicate.
+Repeated reads use the caller's remaining physical-byte and candidate allowances.
+The retained-frame allowance includes the length prefixes of matching records.
+
+The optional second argument sets the number of adjacent closed versions of
+the sample resource. The diagnostic checks their complete ordered version list
+and compares the middle record with both the exact and as-of reads.
+
+```sh
+cargo run --locked --example history_segments -- 10000 1000
+```
+
+One local run per window size against a published 10,000-record format-3
+in-memory segment produced the following byte counts. Cold reads include the
+manifest, index and verified data blocks. Each retained frame includes its
+four-byte length prefix.
+
+| Versions in window | Candidates examined | Retained frame bytes | Cold timeline read bytes |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 | 4,411 | 360,980 |
+| 100 | 100 | 441,100 | 754,047 |
+| 1,000 | 1,000 | 4,411,000 | 4,801,743 |
+
+These counters measure one published segment. A task spanning hot and archived
+history still needs a durable capture, catalog membership, dependency coverage,
+authorization and a limit on the final encoded result.

@@ -1,9 +1,13 @@
 use std::collections::HashSet;
 
+use diesel::dsl::sql;
+use diesel::pg::Pg;
 use diesel::prelude::{
     BoolExpressionMethods, ExpressionMethods, PgJsonbExpressionMethods, QueryDsl,
 };
-use diesel::sql_types::Uuid as SqlUuid;
+use diesel::query_builder::{AstPass, Query, QueryFragment, QueryId};
+use diesel::result::QueryResult;
+use diesel::sql_types::{BigInt, Bool, Uuid as SqlUuid};
 use diesel::{OptionalExtension, QueryableByName, SelectableHelper, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
@@ -71,6 +75,24 @@ pub async fn read_protected_erasure_membership(
         .await
 }
 
+// Count the limited match query as a subquery so the limit applies to input
+// rows. Only the scalar count crosses the database connection.
+#[derive(QueryId)]
+struct AuditCount<Q>(Q);
+
+impl<Q> Query for AuditCount<Q> {
+    type SqlType = BigInt;
+}
+
+impl<Q: QueryFragment<Pg>> QueryFragment<Pg> for AuditCount<Q> {
+    fn walk_ast<'bind>(&'bind self, mut out: AstPass<'_, 'bind, Pg>) -> QueryResult<()> {
+        out.push_sql("SELECT count(*) FROM (");
+        self.0.walk_ast(out.reborrow())?;
+        out.push_sql(") AS visible_audit_candidates");
+        Ok(())
+    }
+}
+
 /// List visibility-scoped audit events from one consistent PostgreSQL snapshot.
 pub async fn list_audit_events(
     runtime: &PostgresRuntime,
@@ -98,18 +120,17 @@ pub async fn list_audit_events(
                     None => None,
                 };
                 let total = if include_total {
-                    Some(
-                        build_audit_event_query(
-                            &accessible_collection_ids,
-                            query.include_collection_less(),
-                            query.filters(),
-                            query.options(),
-                            structured_predicate.clone(),
-                        )?
-                        .count()
-                        .get_result::<i64>(connection)
-                        .await?,
-                    )
+                    let matches = build_audit_event_query(
+                        &accessible_collection_ids,
+                        query.include_collection_less(),
+                        query.filters(),
+                        query.options(),
+                        structured_predicate.clone(),
+                    )?
+                    .select(crate::schema::events::id)
+                    .limit(StorageAuditEventListQuery::MAX_TOTAL_CANDIDATES + 1);
+                    let total = AuditCount(matches).get_result::<i64>(connection).await?;
+                    Some(StorageAuditEventListQuery::check_exact_total(total)?)
                 } else {
                     None
                 };
@@ -190,21 +211,50 @@ fn build_audit_event_query(
             .filter(related::event_id.eq(event_row_id))
             .filter(related::collection_id.eq_any(accessible_collection_ids.iter().copied())),
     );
-    if include_collection_less {
-        if !accessible_collection_ids.is_empty() {
-            query = query.filter(
-                collection_id
-                    .eq_any(accessible_collection_ids.iter().copied())
-                    .or(collection_id.is_null())
-                    .or(related_is_visible),
-            );
-        }
-    } else {
-        query = query.filter(
-            collection_id
-                .eq_any(accessible_collection_ids.iter().copied())
-                .or(related_is_visible),
+    // A lifecycle event belongs to exactly one audit scope. Ordinary relation
+    // events may additionally be visible through their related collections.
+    let related = entity_type
+        .ne(EntityType::Lifecycle.as_str())
+        .and(related_is_visible);
+    let lifecycle_collection_matches = sql::<Bool>(
+        "EXISTS (SELECT 1 FROM collections c WHERE c.id = events.collection_id
+         AND events.logical_identity #>> '{references,/collection_id,family}' = 'collection'
+         AND c.logical_identity #>> '{subject,identity,identity}' =
+             events.logical_identity #>> '{references,/collection_id,reference,identity}')",
+    );
+    let direct = collection_id
+        .eq_any(accessible_collection_ids.iter().copied())
+        .and(
+            entity_type
+                .ne(EntityType::Lifecycle.as_str())
+                .or(lifecycle_collection_matches),
         );
+    query = if include_collection_less {
+        let system =
+            collection_id
+                .is_null()
+                .and(
+                    entity_type
+                        .ne(EntityType::Lifecycle.as_str())
+                        .or(sql::<Bool>(
+                            "events.logical_identity #> '{references,/collection_id}' IS NULL",
+                        )),
+                );
+        query.filter(direct.or(system).or(related))
+    } else {
+        query.filter(direct.or(related))
+    };
+    if let Some(lifecycle) = filters.lifecycle_value() {
+        let mut document = json!({"projection": "audit"});
+        if let Some(name) = lifecycle.name() {
+            document["name"] = name.into();
+        }
+        if let Some(operation) = lifecycle.operation() {
+            document["operation_id"] = operation.to_string().into();
+        }
+        query = query
+            .filter(entity_type.eq(EntityType::Lifecycle.as_str()))
+            .filter(metadata.contains(json!({"lifecycle": document})));
     }
 
     if let Some(value) = filters.entity_type_value() {

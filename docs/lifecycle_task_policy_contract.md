@@ -102,6 +102,15 @@ administrators receive `history_management`, including policy and hold actions,
 preview limits, whether a warm filesystem destination is configured, and the
 cold retrieval mode. The current cold retrieval mode is `disabled`.
 
+When `list_warm_filesystems` is available, call
+`GET /api/v1/admin/history-lifecycle/warm-filesystems`. Each entry contains the
+configured destination UUID and its role on the responding replica. An `active`
+destination accepts eligible new publications and reads. A `read_only` entry
+serves existing references. Read up to 100 entries per page and pass
+`next_after` as the next request’s `after` on the same replica. Recheck each
+replica after a configuration rollout. Physical cleanup and permission to
+decommission a store require separate evidence.
+
 | Value | Meaning for this replica and credential |
 | --- | --- |
 | `available` | The operation is supported and its required settings are present. The operation checks authority, capacity and service health when called. |
