@@ -64,6 +64,9 @@ the first event. A delayed provider produces `lifecycle.data_request.provider_wa
 when the worker first commits its checkpoint and releases its execution slot.
 Subsequent provider polls and worker restarts reuse that checkpoint. A directly
 readable source proceeds to preparation without a provider wait.
+The authorized worker records `lifecycle.data_request.preparing` on entering
+preparation under its task lease. This happens once per capture across worker
+replacement. A status check or a provider poll leaves that phase unchanged.
 
 The `lifecycle.data_request.ready` event commits with the
 verified result and terminal task transition. Its `availability` records the
@@ -201,7 +204,8 @@ recovery state, apply the migration and reconcile runtime grants. Every retained
 published output needs original attribution from its capture, task or ready
 event. If the available records disagree or all have expired, restore the
 matching evidence or drain the affected outputs with the previous deployment.
-When downgrading, finish pending download windows and run artifact maintenance
+When downgrading, let active preparations settle, finish pending download
+windows and run artifact maintenance
 until it records their expiry. The migration protects outstanding records from
 being discarded by rollback.
 

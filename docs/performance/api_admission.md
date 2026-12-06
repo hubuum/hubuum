@@ -1,10 +1,10 @@
 # Expensive API admission measurements
 
-This is the measurement and acceptance slice of
-[#521](https://github.com/hubuum/hubuum/issues/521), following the merged identity
-and task-admission foundations in #505/#506. It does not implement shared
-reservations for synchronous requests or establish their production limits.
-The [lifecycle budgets](lifecycle_budgets.md) and #503 remain the design authority.
+This report records the diagnostic baseline for [#521](https://github.com/hubuum/hubuum/issues/521).
+The server now reserves shared capacity for authenticated aggregate, history,
+audit, import and export requests. The [request admission guide](../api_request_admission.md)
+describes the policy, error responses, packaged replica tests and upgrade steps.
+The [lifecycle budgets](lifecycle_budgets.md) define H5 qualification.
 
 ## Selected operations and current bounds
 
@@ -140,8 +140,8 @@ candidate among the measured shapes. History and audit exact totals also add
 work beyond their returned page. A fixed page size, response-byte limit or
 statement-count allowance alone cannot bound these operations. Actual scanned
 work, memory, delegated authorization, larger payloads and concurrent replicas
-still need evidence before selecting shared ceilings. The acceptance matrix
-below remains open.
+remain relevant to production sizing. The packaged replica test separately
+exercises the shared occupancy ceiling, disconnect, crash and restore.
 
 ### H5 and physical work
 
@@ -162,8 +162,10 @@ explicit failure or incomplete/planning outcome, never a complete empty result.
 
 ## Acceptance matrix for shared request reservations
 
-The following cases are required of the future implementation. They are not
-claims established by the measurement harness.
+The baseline above measures one request at a time. The
+[packaged two-replica test](../api_request_admission.md#packaged-replica-and-recovery-test)
+exercises occupancy, cancellation and recovery. The table identifies the
+evidence needed for each case, including the remaining physical-work limits.
 
 | Case | Required result | Evidence owner |
 | --- | --- | --- |
@@ -186,13 +188,12 @@ and existing query semantics intact while adding admission.
 
 ## Remaining delivery
 
-This slice provides operation inventory and repeatable measurement support.
-Shared request-reservation persistence, runtime integration, cancellation/recovery
-and the acceptance cases above remain implementation work under #521. Select
-initial operation classes and limits using measured cost; keep import/export
-preparation independent from the artifact producer's execution allowance.
+The server enforces shared occupancy, execution deadlines, request ingress
+and response publication limits. PostgreSQL and storage-contract tests cover
+reservation ownership. The packaged replica test exercises disconnect, process
+death and restoration of an older backup.
 
-Any implementation that changes the storage SDK, endpoint errors, configuration
-or persisted control state must complete the repository's corresponding API,
-migration, container, compatibility and changelog checks. The measurement slice
-alone does not enable admission behavior or require an operator upgrade.
+H5 qualification still requires measurements of database input, intermediate
+memory and repeated work for each operation. Import and export preparation have
+separate costs from their durable workers. The [resource acceptance table](../api_request_admission.md#remaining-h5-resource-acceptance)
+lists the enforced bounds and the remaining measurements per path.

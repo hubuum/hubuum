@@ -512,24 +512,35 @@ async fn interrupted_filesystem_publication_requires_exact_cleanup_before_releas
         &observations,
     ))
     .await;
+    Box::pin(recover_and_reconcile_publications(
+        &fixture, &admin, runtime, &provider,
+    ))
+    .await;
+}
+
+async fn recover_and_reconcile_publications(
+    fixture: &Fixture,
+    admin: &PostgresPool,
+    runtime: StorageHandle,
+    provider: &Path,
+) {
     // Keep the same independent repository through both recoveries. Its
     // authority advances after each release and must never be reinitialized.
     for sealed in [false, true] {
-        recover_interrupted_claim(&fixture, &admin, &provider, sealed).await;
+        recover_interrupted_claim(fixture, admin, provider, sealed).await;
     }
-    recover_unstarted_claim(&fixture, runtime.clone(), &provider).await;
+    recover_unstarted_claim(fixture, runtime.clone(), provider).await;
     for legacy in [false, true] {
-        reconcile_committed_native_handoff(&fixture, &admin, &provider, legacy).await;
+        reconcile_committed_native_handoff(fixture, admin, provider, legacy).await;
     }
     let root = fixture.root.canonicalize().unwrap();
     let live =
-        archive_source_for_policy(runtime.clone(), &root, Some(&fixture), TimeDelta::hours(1))
-            .await;
-    assert_live_completion_rolls_back_and_replays(live, &admin, &fixture).await;
+        archive_source_for_policy(runtime.clone(), &root, Some(fixture), TimeDelta::hours(1)).await;
+    assert_live_completion_rolls_back_and_replays(live, admin, fixture).await;
     // This final scenario deliberately leaves a displaced producer outstanding.
     // Its durable ownership must survive the catalog conflict.
     let source = archive_source(runtime, &root).await;
-    assert_catalog_rollback_can_resume(&source, &admin).await;
+    assert_catalog_rollback_can_resume(&source, admin).await;
 }
 
 async fn assert_live_completion_rolls_back_and_replays(

@@ -158,7 +158,7 @@ async fn observe(
                     scopes.as_ref(),
                     Uuid::from_bytes(*stable.as_bytes()),
                     &permit,
-                    HistoryArchiveRetrievalAccess::Inspect,
+                    HistoryArchiveRetrievalAccess::PrepareTask,
                 )
                 .await?;
                 Ok((subject, snapshot))

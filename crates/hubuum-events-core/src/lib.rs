@@ -744,6 +744,7 @@ pub fn valid_actions(entity_type: EntityType) -> &'static [Action] {
         E::Lifecycle => &[
             A::Created,
             A::Queued,
+            A::Running,
             A::Updated,
             A::Succeeded,
             A::Failed,

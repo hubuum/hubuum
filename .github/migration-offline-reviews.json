@@ -185,9 +185,9 @@
     },
     {
       "migration": "crates/hubuum-storage-postgres/migrations/2026-12-06-000001_archive_result_expiry/up.sql",
-      "sha256": "7d3b45efc5f16c172dc62493a443589a1c2a671a5f7d99df021d2b352bf8a8fb",
-      "reason": "The archive owner table must exclude concurrent publications while existing download windows are matched to their original principals and the publication trigger is installed. Missing or conflicting source evidence stops the upgrade.",
-      "upgrade_action": "Stop API, worker and recovery processes, back up the database and matching control state, migrate and reconcile runtime grants. Drain pending expiry audit before downgrading.",
+      "sha256": "bcc3e073670cec176344f64345a1b73e861dcefc2f0c939f3f30d3aafaa7ab81",
+      "reason": "The archive owner table must exclude concurrent publications while existing download windows are matched to their original principals and the publication trigger is installed. Missing or conflicting source evidence stops the upgrade. Pending expiry records and active preparation markers must survive a worker restart.",
+      "upgrade_action": "Stop API, worker and recovery processes, back up the database and matching control state, migrate and reconcile runtime grants. Settle active archive preparations and drain pending expiry audit before downgrading.",
       "drop_constraints": {}
     }
   ]

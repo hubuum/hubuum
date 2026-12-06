@@ -1437,6 +1437,13 @@ capacity rejection rolls back the new task, receipt and key. Commit bounded
 reclamation of up to 16 expired, unclaimed captures so retries can make
 progress. Preserve shared physical retrieval reservations.
 
+**Breaking for storage adapter implementations.** Handle
+`HistoryArchiveRetrievalAccess::PrepareTask` after the service checks current
+and captured authority. Require the original active task lease. When its source
+can be prepared, commit the collection-scoped preparation event with a marker
+that survives event retention until the capture expires. Preserve the marker on
+retry and return waiting or unavailable observations without advancing the phase.
+
 The optional retrieval plan covers every block of one immutable publication.
 For a new task, bind the plan to the saved capture and reserve its blocks in
 the task admission transaction. Roll back the task, key, pin and new

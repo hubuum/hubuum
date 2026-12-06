@@ -100,6 +100,7 @@
     "hubuum_history_archive_capture_read",
     "hubuum_history_archive_capture_save",
     "hubuum_history_archive_reserve_retrieval",
+    "hubuum_archive_preparation_recorded",
     "hubuum_due_archive_result_expiry",
     "hubuum_ack_archive_result_expiry",
     "hubuum_history_archive_resume_retrieval",

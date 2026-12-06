@@ -37,6 +37,8 @@ LEFT JOIN public.events e
         AND e.metadata #>> '{lifecycle,operation_id}'=o.task_identity::text
         AND e.metadata #>> '{lifecycle,scope,collection_uuid}'=o.archive_resource::text
         AND e.occurred_at=o.archive_ready_at AT TIME ZONE 'UTC'
+        AND (e.metadata #>> '{lifecycle,availability,ready_at}')::timestamptz=o.archive_ready_at
+        AND (e.metadata #>> '{lifecycle,availability,available_until}')::timestamptz=o.output_expires_at
 CROSS JOIN LATERAL (
     SELECT min(value::text)::uuid AS principal
     FROM (VALUES (c.principal),
@@ -117,3 +119,33 @@ LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $ack$
     ) SELECT EXISTS (SELECT 1 FROM recorded)
 $ack$;
 REVOKE ALL ON FUNCTION public.hubuum_ack_archive_result_expiry(uuid,uuid) FROM PUBLIC;
+
+-- A worker can reacquire its lease after the audit row has expired. Retain the
+-- phase marker for the lifetime of the original capture, including such retries.
+ALTER TABLE hubuum_control.history_archive_captures ADD COLUMN preparation_recorded boolean NOT NULL DEFAULT false;
+CREATE FUNCTION public.hubuum_archive_preparation_recorded(subject uuid, actor uuid, claim uuid, fact uuid)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $prepare$
+DECLARE capture hubuum_control.history_archive_captures%ROWTYPE;
+BEGIN
+    SELECT c.* INTO STRICT capture FROM hubuum_control.history_archive_captures c
+    JOIN public.tasks t ON t.id=(c.material->>'task_id')::integer
+    WHERE c.id=subject AND c.principal=actor AND c.expires_at>clock_timestamp()
+      AND t.logical_identity #>> '{subject,identity,identity}'=subject::text
+      AND t.kind='archive_query' AND t.status IN ('validating','running')
+      AND t.lease_token=claim AND t.lease_expires_at>clock_timestamp() AT TIME ZONE 'UTC'
+      AND t.cancel_requested_at IS NULL AND t.deleted_at IS NULL
+      AND t.execution_deadline_at>clock_timestamp() AT TIME ZONE 'UTC'
+    FOR UPDATE OF c;
+    IF capture.preparation_recorded OR fact IS NULL THEN RETURN capture.preparation_recorded; END IF;
+    UPDATE hubuum_control.history_archive_captures c SET preparation_recorded=true
+    WHERE c.id=subject AND EXISTS (
+        SELECT 1 FROM public.events e WHERE e.event_id=fact
+          AND e.entity_type='lifecycle' AND e.action='running' AND e.actor_kind='worker'
+          AND e.metadata #>> '{lifecycle,name}'='lifecycle.data_request.preparing'
+          AND e.metadata #>> '{lifecycle,operation_id}'=subject::text
+          AND e.metadata #>> '{lifecycle,scope,collection_uuid}'=c.material #>> '{selection,resource}'
+          AND e.metadata #>> '{lifecycle,attribution,initiator_principal_uuid}'=actor::text
+    );
+    RETURN FOUND;
+END $prepare$;
+REVOKE ALL ON FUNCTION public.hubuum_archive_preparation_recorded(uuid,uuid,uuid,uuid) FROM PUBLIC;

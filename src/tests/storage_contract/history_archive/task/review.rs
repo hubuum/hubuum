@@ -814,6 +814,92 @@ async fn submit_result_task(
         .0
 }
 
+#[rstest]
+#[case::inspect_only(HistoryArchiveRetrievalAccess::Inspect, false)]
+#[case::prepare_twice(HistoryArchiveRetrievalAccess::PrepareTask, true)]
+#[actix_web::test]
+async fn archive_preparation_audits_only_the_workers_first_transition(
+    #[case] access: HistoryArchiveRetrievalAccess,
+    #[case] entered: bool,
+) {
+    use hubuum_task_core::{TaskExecutionContext, TaskExecutionLimit};
+    use std::future::ready;
+    use std::time::Duration;
+
+    with_overflow_backend(async |ctx| {
+        let version = ctx.closed().await.identity().version();
+        let task = reviewed_result_task(ctx, version).await;
+        let stable = task.identity().unwrap();
+        let claimed = claim_archive_task(ctx, &task).await;
+        let lease = claimed.lease();
+        let limit = TaskExecutionLimit::from_milliseconds(60_000).unwrap();
+        ctx.storage
+            .admit_task_execution(StorageTaskExecutionAdmission::new(lease.clone(), limit))
+            .await
+            .unwrap();
+        let (execution, _stop) = TaskExecutionContext::new(Duration::from_secs(60)).unwrap();
+        let scope = StorageExecutionScope::default()
+            .with_application_access(ctx.permit.clone())
+            .with_task_execution(Some(execution))
+            .with_task_lease(lease.clone());
+        let owner = ctx
+            .storage
+            .run_in_scope(scope, ctx.storage.admit_history_archive_execution())
+            .await
+            .unwrap();
+        let permit = owner.permit();
+        let observe = || {
+            ctx.storage.run_in_scope(
+                permit.execution_scope().clone(),
+                ctx.storage.resume_history_archive_retrieval(
+                    uuid::Uuid::from_bytes(*stable.as_bytes()),
+                    ctx.principal,
+                    access,
+                    permit,
+                ),
+            )
+        };
+        let (first, retry) = tokio::join!(observe(), observe());
+        for result in [first, retry] {
+            assert!(result.unwrap().unwrap().preparation_until().is_some());
+        }
+        let events = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.preparing",
+            Some(ctx.fixture.collection.id()),
+        )
+        .await;
+        if entered {
+            let [event] = events.as_slice() else {
+                panic!("expected a single preparation fact")
+            };
+            assert_eq!(event["operation_revision"], "2");
+            assert_eq!(
+                event["attribution"]["initiator_principal_uuid"],
+                json!(ctx.principal)
+            );
+            assert_eq!(event["scope"]["collection_uuid"], json!(ctx.resource));
+            assert!(event["availability"].is_null());
+        } else {
+            assert!(events.is_empty());
+        }
+        let drained = owner
+            .after_drained(ready(Ok(())), ready(Ok(())))
+            .await
+            .unwrap();
+        ctx.storage
+            .settle_history_producer(drained.producer())
+            .await
+            .unwrap();
+        ctx.storage
+            .settle_history_publication(drained.into_publication())
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
 #[actix_web::test]
 async fn archive_capture_rechecks_the_original_worker_lease() {
     use hubuum_task_core::{TaskExecutionContext, TaskExecutionLimit};
@@ -1915,6 +2001,17 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
             1,
             "rechecking the original provider wait must preserve its first audit fact"
         );
+        assert!(
+            request_audit_facts(
+                ctx,
+                stable,
+                "lifecycle.data_request.preparing",
+                Some(ctx.fixture.collection.id())
+            )
+            .await
+            .is_empty(),
+            "a parked worker has not started processing a readable source"
+        );
         ctx.storage.unregister_runtime(runtime).await.unwrap();
         age_isolated_archive_wait(
             &pool,
@@ -1935,6 +2032,17 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
             "summary: {:?}",
             finished.summary()
         );
+        let facts = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.preparing",
+            Some(ctx.fixture.collection.id()),
+        )
+        .await;
+        let [preparing] = facts.as_slice() else {
+            panic!("expected one resumed preparation fact")
+        };
+        assert_eq!(preparing["operation_revision"], "4");
         assert_eq!(finished.identity(), Some(stable));
         assert_eq!(finished.control().deadline(), waiting.control().deadline());
         assert_eq!(finished.attempt_count(), waiting.attempt_count() + 2);

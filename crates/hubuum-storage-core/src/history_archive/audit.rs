@@ -8,6 +8,10 @@ use serde_json::json;
 
 enum RequestTransition<'a> {
     Requested(DateTime<Utc>),
+    Preparing {
+        at: DateTime<Utc>,
+        retrieved: bool,
+    },
     ProviderWait(DateTime<Utc>),
     Ready(&'a HistoryArchiveResultWindow),
     ResultExpired(&'a HistoryArchiveResultWindow),
@@ -161,6 +165,15 @@ impl ArchiveRequestAudit {
                 at,
                 None,
             ),
+            RequestTransition::Preparing { at, retrieved } => (
+                "lifecycle.data_request.preparing",
+                "Archive worker began preparing the result",
+                Action::Running,
+                ActorKind::Worker,
+                if retrieved { "4" } else { "2" },
+                at,
+                None,
+            ),
             RequestTransition::ProviderWait(at) => (
                 "lifecycle.data_request.provider_wait",
                 "Archive request waiting for provider",
@@ -258,6 +271,32 @@ impl From<&HistoryArchiveCapture> for ArchiveRequestAudit {
 }
 
 impl HistoryArchiveRetrievalSnapshot {
+    /// Only the original task can enter preparation. Observing a pending or expired
+    /// source does not advance it, even when the worker owns a current lease.
+    pub fn preparing_audit_event(
+        &self,
+        task: TaskId,
+        at: DateTime<Utc>,
+    ) -> Result<Option<HistoryArchiveRequestEvent>, StorageError> {
+        if self.capture().task_id() != Some(task) {
+            return Err(StorageError::conflict(
+                "Archive preparation requires its original task",
+            ));
+        }
+        let Some(until) = self.preparation_until() else {
+            return Ok(None);
+        };
+        if at >= until {
+            return Ok(None);
+        }
+        ArchiveRequestAudit::from(self.capture())
+            .event(RequestTransition::Preparing {
+                at,
+                retrieved: matches!(self.state(), HistoryArchiveRetrievalState::Readable { .. }),
+            })
+            .map(Some)
+    }
+
     /// Verify the source before parking. The first committed checkpoint releases
     /// execution capacity and records the wait. Later rechecks retain that checkpoint.
     pub fn provider_wait_audit_event(

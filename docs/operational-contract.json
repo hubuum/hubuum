@@ -8939,6 +8939,7 @@
         "actions": [
           "created",
           "queued",
+          "running",
           "updated",
           "succeeded",
           "failed",
