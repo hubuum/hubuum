@@ -198,10 +198,10 @@
       "drop_constraints": {}
     },
     {
-      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-06-000003_lifecycle_audit_member_lookup/up.sql",
-      "sha256": "ef2b50d733d683b7b6a270286fbf15112f87659c835d7f8561538b0b93809272",
-      "reason": "The new resource and version lookup indexes cover existing protected history, erasure and movement records. Offline construction avoids writer contention and keeps the audit API on one grant and schema version.",
-      "upgrade_action": "Stop API and worker processes, back up PostgreSQL, apply the migration and reconcile the runtime role grants before starting the matching API. Downgrade with the older API stopped. See docs/events.md.",
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-06-000003_lifecycle_audit_and_retrieval_accounting/up.sql",
+      "sha256": "6a2cec852b6ec4184da9c39ed08cd1a3ddc2c1281fc40318c5c33c76802167c5",
+      "reason": "The audit API gains indexes over historical membership and backfills sizes of retained events. Retrieval accounting also binds positive provider acknowledgements to the unique original dispatch owner. Older binaries cannot confirm a dispatch.",
+      "upgrade_action": "Stop API, worker and other event writers. Back up PostgreSQL, budget for the retained-event backfill, migrate, reconcile runtime grants and restart matching binaries. Legacy and ambiguous retrievals retain their charges. Downgrade refuses after the first physical settlement to preserve cumulative accounting. See docs/events.md and docs/history_archive_reads.md.",
       "drop_constraints": {}
     }
   ]

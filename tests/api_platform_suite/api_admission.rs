@@ -310,6 +310,68 @@ async fn audit_exact_total_limits_only_matching_visible_events(
 }
 
 #[rstest]
+#[case::source_owner(true, StatusCode::PAYLOAD_TOO_LARGE)]
+#[case::related_reader(false, StatusCode::OK)]
+#[actix_web::test]
+async fn audit_page_only_charges_snapshots_visible_to_the_reader(
+    #[case] direct: bool,
+    #[case] expected: StatusCode,
+) {
+    let source = Fixture::new(Operation::Audit, 0).await;
+    let related = Fixture::new(Operation::Audit, 0).await;
+    with_transaction(&source.fixture_pool, async |connection| {
+        assume_fixture_owner(connection).await?;
+        // Keep the full JSON in PostgreSQL. Each snapshot fits individually.
+        diesel::sql_query(
+            "INSERT INTO events (event_id,entity_type,collection_id,action,actor_kind,summary,metadata,before)
+             SELECT gen_random_uuid(),'collection',$1,'updated','system','bounded relation snapshot',
+                    jsonb_build_object('related_collection_ids',jsonb_build_array($2::integer)),
+                    jsonb_build_object('padding',repeat('s',32*1024*1024)) FROM generate_series(1,2)",
+        )
+        .bind::<Integer, _>(source.resource_id)
+        .bind::<Integer, _>(related.resource_id)
+        .execute(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(())
+    })
+    .await
+    .unwrap();
+    let reader = if direct {
+        &source.context
+    } else {
+        &related.context
+    };
+    let app = test::init_service(
+        App::new()
+            .app_data(crate::tests::app_context(&reader.pool))
+            .wrap(from_fn(crate::middlewares::actor_context))
+            .configure(crate::api::config),
+    )
+    .await;
+    let response = test::TestRequest::get()
+        .uri(&source.endpoint(false))
+        .insert_header(("Authorization", format!("Bearer {}", reader.normal_token)))
+        .send_request(&app)
+        .await;
+    let status = response.status();
+    let body: Value = test::read_body_json(response).await;
+    source.cleanup().await;
+    related.cleanup().await;
+    assert_eq!(status, expected, "{body}");
+    if direct {
+        assert_eq!(body["reason"], "api_capacity_source_bytes");
+    } else {
+        let rows = body.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|row| row["before"].is_null() && row["after"].is_null())
+        );
+        assert!(rows[0]["id"].as_i64().unwrap() > rows[1]["id"].as_i64().unwrap());
+    }
+}
+
+#[rstest]
 #[case::aggregate(Operation::Aggregate)]
 #[case::history(Operation::History)]
 #[case::audit(Operation::Audit)]

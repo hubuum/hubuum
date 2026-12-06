@@ -227,6 +227,44 @@ impl HistoryArchiveRetrievalAttempt {
     }
 }
 
+/// Positive acknowledgement from the provider adapter after the original
+/// dispatch grant is consumed. An ambiguous reply cannot produce a receipt.
+#[derive(Debug)]
+pub struct HistoryArchiveDispatchReceipt {
+    attempt: HistoryArchiveRetrievalAttempt,
+    observed: HistoryArchiveRetrievalObservation,
+}
+
+impl HistoryArchiveRetrievalAttempt {
+    pub fn confirm_dispatch(
+        self,
+        observed: HistoryArchiveRetrievalObservation,
+    ) -> Result<HistoryArchiveDispatchReceipt, StorageError> {
+        use HistoryArchiveRetrievalObservation::*;
+        match observed {
+            Archived | Restoring | Direct | Temporary { .. } => Ok(HistoryArchiveDispatchReceipt {
+                attempt: self,
+                observed,
+            }),
+            Missing | Corrupt | Unavailable => Err(StorageError::invalid_input(
+                "Provider dispatch lacks a verified observation of the original version",
+            )),
+        }
+    }
+}
+
+impl HistoryArchiveDispatchReceipt {
+    pub const fn id(&self) -> Uuid {
+        self.attempt.id()
+    }
+    pub const fn block(&self) -> &HistoryArchiveRetrievalBlock {
+        self.attempt.block()
+    }
+    pub const fn observed(&self) -> HistoryArchiveRetrievalObservation {
+        self.observed
+    }
+}
+
 /// All physical bindings of one immutable publication, in manifest order.
 /// Admission either subscribes the new task to every block or rolls back.
 #[derive(Debug)]

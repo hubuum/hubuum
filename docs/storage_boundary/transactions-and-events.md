@@ -609,6 +609,16 @@ the provider outcome, its actual readable-until bound and the next due time.
 A worker that loses its lease cannot overwrite a newer observation. The
 physical reservation survives withdrawal and polling-budget exhaustion.
 
+`HistoryArchiveStorage::confirm_history_archive_dispatch` accepts the original
+producer's consumed grant and a positive provider response for its exact
+physical block. Confirmation invalidates earlier observation leases. Under the
+same application fence, a destination worker can release up to sixteen
+confirmed, unreferenced attempts after a fresh direct observation or a fresh
+archived observation following a witnessed temporary-copy deadline. The
+capacity transaction adds the returned attempts and bytes to cumulative
+accounting. Lost replies, unavailable versions and retained consumers keep the
+physical reservation.
+
 `HistoryArchiveStorage::resume_history_archive_retrieval` selects the principal's
 attachment, retained withdrawal or task-bound source under a newly registered
 reader. The task row is locked before the capture. Task cancellation or account

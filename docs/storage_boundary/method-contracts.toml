@@ -201,13 +201,13 @@ unsupported_error = "InvalidInput"
 
 [query_profiles.audit_event]
 shape = "page"
-filters = ["entity_type", "action", "entity_id", "actor_principal_id", "initiator_principal_id", "collection_id", "occurred_after", "occurred_before", "before_revision", "after_revision"]
+filters = ["entity_type", "action", "entity_id", "actor_principal_id", "initiator_principal_id", "collection_id", "occurred_after", "occurred_before", "before_revision", "after_revision", "event_uuid", "lifecycle_name", "operation_id", "resource_uuid", "version_uuid"]
 sorts = ["id", "occurred_at"]
 cursor = "opaque keyset over requested sorts plus id"
 visibility = "accessible collection ids plus explicit collection-less visibility; indirect rows are redacted"
 count = "optional exact count after visibility, redaction eligibility, and filters"
 snapshot = "count and page share one read snapshot"
-bounds = "validated QueryOptions limit and cursor-byte bounds"
+bounds = "10,000 exact-count or page candidates and a cumulative 64 MiB of authorized row fields, visible snapshots and principal names"
 invalid_error = "InvalidInput"
 unsupported_error = "InvalidInput"
 

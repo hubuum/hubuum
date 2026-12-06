@@ -1,7 +1,7 @@
 use hubuum_storage_core::StorageHistoryCollectionScope;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
-use diesel::dsl::sql;
+use diesel::dsl::{case_when, sql};
 use diesel::pg::Pg;
 use diesel::prelude::{
     BoolExpressionMethods, ExpressionMethods, PgJsonbExpressionMethods, QueryDsl,
@@ -9,15 +9,15 @@ use diesel::prelude::{
 use diesel::query_builder::{AstPass, Query, QueryFragment, QueryId};
 use diesel::result::QueryResult;
 use diesel::sql_types::{Array, BigInt, Bool, Integer, Nullable, Uuid as SqlUuid};
-use diesel::{OptionalExtension, QueryableByName, SelectableHelper, sql_query};
+use diesel::{OptionalExtension, QueryableByName, Selectable, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{ResourceIdentity, TaskIdentity, VersionIdentity};
 use hubuum_events_core::{Action, EntityType};
 use hubuum_query::{FilterField, QueryOptions};
 use hubuum_storage_core::{
     LifecycleAuditMembership, ProtectedErasureMembership, StorageAuditEvent,
-    StorageAuditEventFilters, StorageAuditEventListQuery, StorageAuditSubject, StoragePage,
-    StorageRecordIdentity,
+    StorageAuditEventFilters, StorageAuditEventListQuery, StorageAuditPageBudget,
+    StorageAuditSubject, StoragePage, StorageRecordIdentity,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -27,7 +27,12 @@ use crate::operations::dynamic_sql::BoundSqlPredicate;
 use crate::operations::structured_search::{StructuredResourceKind, structured_filter_predicate};
 use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 
-use super::event_rows::{StoredEventProjection, enrich_stored_events};
+use super::event_rows::{StoredEventFields, StoredEventProjection, enrich_audit_page};
+
+diesel::define_sql_function! {
+    #[sql_name = "public.hubuum_audit_event_source_bytes"]
+    fn audit_source_bytes(seq: BigInt, snapshots: Bool) -> Nullable<BigInt>;
+}
 
 #[derive(QueryableByName)]
 struct ErasureMemberRow {
@@ -225,23 +230,58 @@ pub async fn list_audit_events(
                         audit_event_cursor_field(&FilterField::Id)?,
                     )
                 );
-                let mut event_rows = records
-                    .select(StoredEventProjection::as_select())
+                use crate::schema::events::dsl as e;
+                let direct = || {
+                    sql::<Bool>("(coalesce(events.collection_id = ANY(")
+                        .bind::<Array<Integer>, _>(&accessible_collection_ids)
+                        .sql("),false) OR (events.collection_id IS NULL AND ")
+                        .bind::<Bool, _>(query.include_collection_less())
+                        .sql("))")
+                };
+                let candidates = records
+                    .select((e::id, audit_source_bytes(e::id, direct())))
+                    .limit(query.page_candidate_limit() as i64)
+                    .load::<(i64, Option<i64>)>(connection)
+                    .await?;
+                StorageAuditEventListQuery::check_exact_total(candidates.len() as i64)?;
+                let mut budget = StorageAuditPageBudget::default();
+                let mut ids = Vec::with_capacity(candidates.len());
+                for (id, size) in candidates {
+                    let bytes = size
+                        .and_then(|bytes| usize::try_from(bytes).ok())
+                        .ok_or_else(|| {
+                            PostgresStorageError::database("Missing audit page source measurement")
+                        })?;
+                    budget.charge(bytes)?;
+                    ids.push(id);
+                }
+                if ids.is_empty() {
+                    return crate::persisted_page(Vec::new(), total);
+                }
+                let event_rows = e::events
+                    .filter(e::id.eq_any(&ids))
+                    .select((
+                        <StoredEventFields as Selectable<Pg>>::construct_selection(),
+                        case_when(direct(), e::before),
+                        case_when(direct(), e::after),
+                    ))
                     .load::<StoredEventProjection>(connection)
                     .await?;
-                let principal_names = enrich_stored_events(connection, &mut event_rows).await?;
-                let accessible_collection_ids = accessible_collection_ids
-                    .iter()
-                    .copied()
-                    .collect::<HashSet<_>>();
-                let rows = event_rows
+                let principal_names =
+                    enrich_audit_page(connection, &event_rows, &mut budget).await?;
+                let mut by_id = event_rows
                     .into_iter()
-                    .map(|event| {
-                        let directly_visible = event.collection_id.is_some_and(|collection_id| {
-                            accessible_collection_ids.contains(&collection_id)
-                        }) || (query.include_collection_less()
-                            && event.collection_id.is_none());
-                        event.into_audit_event(&principal_names, !directly_visible)
+                    .map(|row| (row.fields.id, row))
+                    .collect::<HashMap<_, _>>();
+                let rows = ids
+                    .into_iter()
+                    .map(|id| {
+                        by_id
+                            .remove(&id)
+                            .ok_or_else(|| {
+                                PostgresStorageError::database("Missing admitted audit row")
+                            })?
+                            .into_audit_event(&principal_names)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 crate::persisted_page(rows, total)

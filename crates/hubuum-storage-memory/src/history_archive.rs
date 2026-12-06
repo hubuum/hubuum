@@ -1,4 +1,5 @@
 use super::*;
+use hubuum_storage_core::HistoryArchiveDispatchReceipt;
 use hubuum_storage_core::artifacts::{ArtifactReference, DestinationId};
 use hubuum_storage_core::history_archive_encoded_size;
 use hubuum_storage_core::{
@@ -1449,10 +1450,8 @@ impl HistoryArchiveStorage for MemoryStorage {
                         ));
                     }
                     for request in plan.into_requests(capture, permit, Utc::now())? {
-                        if let HistoryArchiveRetrievalAdmission::New(attempt) = state
-                            .history_archive
-                            .retrievals
-                            .reserve(&request, permit.application().fence())?
+                        if let HistoryArchiveRetrievalAdmission::New(attempt) =
+                            state.history_archive.retrievals.reserve(&request, permit)?
                         {
                             dispatch.push(attempt);
                         }
@@ -1533,6 +1532,19 @@ impl HistoryArchiveStorage for MemoryStorage {
             .retrievals
             .claim(destination, permit, Utc::now())
     }
+    async fn confirm_history_archive_dispatch(
+        &self,
+        receipt: &HistoryArchiveDispatchReceipt,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        let mut state = self.state.write_history_archive(permit).await?;
+        entry(&state, permit)?;
+        state
+            .history_archive
+            .retrievals
+            .confirm(receipt, permit, Utc::now())
+    }
+
     async fn record_history_archive_retrieval_observation(
         &self,
         poll: &HistoryArchiveRetrievalPoll,
@@ -1584,10 +1596,7 @@ impl HistoryArchiveStorage for MemoryStorage {
                 "Archive retrieval admission changed",
             ));
         }
-        state
-            .history_archive
-            .retrievals
-            .reserve(request, permit.application().fence())
+        state.history_archive.retrievals.reserve(request, permit)
     }
 
     async fn history_archive_copy_history(

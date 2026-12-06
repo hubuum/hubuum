@@ -7,9 +7,20 @@ struct Attempt {
     fence: ApplicationFence,
     block: HistoryArchiveRetrievalBlock,
     admitted_at: DateTime<Utc>,
+    dispatch_owner: Uuid,
+    dispatch: PhysicalDispatch,
     polls: i32,
     lease: Option<PollLease>,
     observed: Option<(DateTime<Utc>, HistoryArchiveRetrievalObservation)>,
+}
+
+#[derive(Clone)]
+enum PhysicalDispatch {
+    Pending,
+    Confirmed {
+        latest_copy_until: Option<DateTime<Utc>>,
+    },
+    Releasable,
 }
 
 #[derive(Clone)]
@@ -20,8 +31,30 @@ struct PollLease {
 }
 
 impl Attempt {
+    fn observe(&mut self, now: DateTime<Utc>, mut observed: HistoryArchiveRetrievalObservation) {
+        use HistoryArchiveRetrievalObservation::{Archived, Direct, Temporary};
+        if let PhysicalDispatch::Confirmed { latest_copy_until } = &mut self.dispatch {
+            match observed {
+                Direct => self.dispatch = PhysicalDispatch::Releasable,
+                Temporary { until } => {
+                    *latest_copy_until = Some(latest_copy_until.map_or(until, |old| old.max(until)))
+                }
+                Archived => {
+                    if let Some(until) = latest_copy_until.filter(|until| *until <= now) {
+                        self.dispatch = PhysicalDispatch::Releasable;
+                        observed = Temporary { until };
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.observed = Some((now, observed));
+        self.lease = None;
+    }
+
     fn due(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        if self.polls >= HistoryArchiveRetrievalPoll::MAX_POLLS
+        if matches!(self.dispatch, PhysicalDispatch::Releasable)
+            || self.polls >= HistoryArchiveRetrievalPoll::MAX_POLLS
             || self.lease.as_ref().is_some_and(|lease| lease.until > now)
         {
             return None;
@@ -40,6 +73,8 @@ pub(super) struct Reservations {
     consumers: BTreeMap<(Uuid, u32), (PrincipalIdentity, [u8; 32])>,
     withdrawn: BTreeSet<Uuid>,
     bytes: u64,
+    released_attempts: u64,
+    released_bytes: u64,
 }
 
 impl Reservations {
@@ -49,6 +84,82 @@ impl Reservations {
                 .values()
                 .map(|attempt| (attempt.block.reference().identity().clone(), attempt.id)),
         )
+    }
+
+    pub(super) fn confirm(
+        &mut self,
+        receipt: &HistoryArchiveDispatchReceipt,
+        permit: &HistoryArchiveExecutionPermit,
+        now: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        let attempt = self
+            .attempts
+            .get_mut(receipt.block().physical_identity())
+            .filter(|a| {
+                a.id == receipt.id()
+                    && a.fence == permit.application().fence()
+                    && a.dispatch_owner == permit.producer().id()
+                    && &a.block == receipt.block()
+                    && permit.execution_deadline().is_none_or(|d| now < d)
+            })
+            .ok_or_else(|| StorageError::conflict("Archive retrieval dispatch changed"))?;
+        if matches!(attempt.dispatch, PhysicalDispatch::Pending) {
+            attempt.dispatch = PhysicalDispatch::Confirmed {
+                latest_copy_until: receipt.observed().readable_until(),
+            };
+            // A poll begun before the provider returned cannot settle this dispatch.
+            attempt.observed = None;
+            attempt.lease = None;
+        }
+        Ok(())
+    }
+
+    fn reap(
+        &mut self,
+        destination: DestinationId,
+        fence: ApplicationFence,
+    ) -> Result<(), StorageError> {
+        let mut ready: BTreeSet<_> = self
+            .attempts
+            .iter()
+            .filter(|(_, a)| {
+                a.fence == fence
+                    && a.block.reference().identity().destination() == destination
+                    && matches!(a.dispatch, PhysicalDispatch::Releasable)
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        if ready.is_empty() {
+            return Ok(());
+        }
+        for (_, physical) in self.consumers.values() {
+            ready.remove(physical);
+            if ready.is_empty() {
+                return Ok(());
+            }
+        }
+        let ready = ready.into_iter().take(16).collect::<Vec<_>>();
+        let bytes: u64 = ready
+            .iter()
+            .map(|key| u64::from(self.attempts[key].block.byte_size()))
+            .sum();
+        let overflow =
+            || StorageError::unavailable("Archive retrieval cumulative accounting exhausted");
+        let attempts = self
+            .released_attempts
+            .checked_add(ready.len() as u64)
+            .ok_or_else(overflow)?;
+        let released = self
+            .released_bytes
+            .checked_add(bytes)
+            .ok_or_else(overflow)?;
+        self.released_attempts = attempts;
+        self.released_bytes = released;
+        self.bytes -= bytes;
+        for key in ready {
+            self.attempts.remove(&key);
+        }
+        Ok(())
     }
 
     pub(super) fn claim(
@@ -65,6 +176,7 @@ impl Reservations {
                 "Archive observation worker expired",
             ));
         }
+        self.reap(destination, permit.application().fence())?;
         let next = self
             .attempts
             .values_mut()
@@ -121,8 +233,7 @@ impl Reservations {
                     })
             })
             .ok_or_else(|| StorageError::conflict("Archive retrieval observation lease changed"))?;
-        attempt.observed = Some((now, observation));
-        attempt.lease = None;
+        attempt.observe(now, observation);
         Ok(())
     }
     pub(super) fn is_withdrawn(&self, id: Uuid) -> bool {
@@ -197,8 +308,9 @@ impl Reservations {
     pub(super) fn reserve(
         &mut self,
         request: &HistoryArchiveRetrievalRequest,
-        fence: ApplicationFence,
+        permit: &HistoryArchiveExecutionPermit,
     ) -> Result<HistoryArchiveRetrievalAdmission, StorageError> {
+        let fence = permit.application().fence();
         let block = request.block();
         let physical = *block.physical_identity();
         let key = (request.capture(), block.ordinal());
@@ -239,6 +351,8 @@ impl Reservations {
                     fence,
                     block: block.clone(),
                     admitted_at: Utc::now(),
+                    dispatch_owner: permit.producer().id(),
+                    dispatch: PhysicalDispatch::Pending,
                     polls: 0,
                     lease: None,
                     observed: None,
@@ -273,6 +387,8 @@ mod tests {
             fence: ApplicationFence::new(Uuid::new_v4(), 0).unwrap(),
             block: source.block(0, [1; 32], vec![1]).unwrap(),
             admitted_at: now,
+            dispatch_owner: Uuid::new_v4(),
+            dispatch: PhysicalDispatch::Pending,
             polls: 0,
             lease: None,
             observed: None,

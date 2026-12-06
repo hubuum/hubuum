@@ -1,5 +1,6 @@
 use super::*;
 use hubuum_domain::{PrincipalIdentity, ResourceIdentity, TaskIdentity};
+use hubuum_storage_core::HistoryArchiveDispatchReceipt;
 use hubuum_storage_core::artifacts::DestinationId;
 use hubuum_storage_core::{
     ApplicationFence, HistoryArchiveCapture, HistoryArchiveCaptureRequest, HistoryArchiveCatalog,
@@ -199,6 +200,24 @@ impl HistoryArchiveStorage for StorageHandle {
             async {
                 dispatch_backend!(self, |backend| backend
                     .claim_history_archive_retrieval_poll(destination, permit)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn confirm_history_archive_dispatch(
+        &self,
+        receipt: &HistoryArchiveDispatchReceipt,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::History,
+            "confirm_history_archive_dispatch",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .confirm_history_archive_dispatch(receipt, permit)
                     .await)
             },
         )

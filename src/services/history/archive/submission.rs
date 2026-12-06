@@ -161,11 +161,14 @@ impl ArchiveTaskSubmission {
                         && !dispatch.is_empty()
                     {
                         let blocks = dispatch.len();
-                        if provider.dispatch(reference, dispatch).await.is_err() {
-                            tracing::warn!(
-                                blocks,
-                                "Archive restore dispatch requires provider observation"
-                            );
+                        let receipts = provider.dispatch(reference, dispatch).await.unwrap_or_default();
+                        if receipts.len() < blocks {
+                            tracing::warn!(blocks, confirmed = receipts.len(), "Archive restore dispatch requires provider observation");
+                        }
+                        for receipt in receipts {
+                            if storage.confirm_history_archive_dispatch(&receipt, permit).await.is_err() {
+                                tracing::warn!("Archive dispatch confirmation unavailable, physical reservation retained");
+                            }
                         }
                     }
                     Ok(task)

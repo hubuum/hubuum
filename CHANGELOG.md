@@ -689,6 +689,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking for audit clients.** Audit lists, event details and structured searches return
+  HTTP 413 with `api_capacity_source_bytes` when a page exceeds 64 MiB of
+  authorized source data. Reduce the page size or narrow the filter. A single
+  oversized visible event also exceeds the limit. Stop event writers for the
+  retained-event size backfill and reconcile grants before restarting.
+
+- Delayed archive retrieval now returns physical capacity after the final
+  consumer leaves and the provider confirms the copy is settled. Lost
+  dispatch replies keep their reservation. Stop archive producers to migrate
+  and reconcile runtime grants. Downgrade refuses after the first physical
+  settlement to preserve cumulative work accounting. **Breaking for custom storage
+  and retrieval adapters.** Implement `HistoryArchiveStorage::confirm_history_archive_dispatch`
+  and return per-block `HistoryArchiveDispatchReceipt` values from
+  `ArchiveRetrievalProvider::dispatch` for acknowledged requests.
+
 - **Breaking for clients that request large audit totals.** Exact counts return
   HTTP 413 with `api_capacity_candidates` above 10,000 visible matching events.
   Narrow the filters or page with `include_total=false` to read a larger result.

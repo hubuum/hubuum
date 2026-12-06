@@ -1579,8 +1579,9 @@ pub use rewrite_inventory::{
 };
 mod retrieval;
 pub use retrieval::{
-    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveRetrievalAccess,
-    HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalBlock,
+    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveDispatchReceipt,
+    HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalAdmission,
+    HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalBlock,
     HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPlan, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalRequest, HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalSource,
     HistoryArchiveRetrievalState,
@@ -1651,6 +1652,13 @@ pub trait HistoryArchiveStorage: Send + Sync {
         destination: DestinationId,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError>;
+
+    /// Fence observations obtained before acknowledgement of the original provider dispatch.
+    async fn confirm_history_archive_dispatch(
+        &self,
+        receipt: &HistoryArchiveDispatchReceipt,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError>;
 
     /// Commit exact-version metadata only while this worker still owns the lease.
     async fn record_history_archive_retrieval_observation(

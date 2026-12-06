@@ -83,7 +83,7 @@ pub(super) async fn reserve_on(
         .application()
         .owner()
         .expect("validated archive runtime");
-    let reservation = sql_query("SELECT attempt_id,created FROM public.hubuum_history_archive_reserve_retrieval($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
+    let reservation = sql_query("SELECT attempt_id,created FROM public.hubuum_history_archive_reserve_dispatch($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
             .bind::<SqlUuid,_>(request.capture())
             .bind::<SqlUuid,_>(Uuid::from_bytes(*request.principal().as_bytes()))
             .bind::<Jsonb,_>(json(block.reference(), 4096)?)
@@ -189,9 +189,34 @@ pub(super) async fn claim(
 ) -> Result<Option<HistoryArchiveRetrievalPoll>, StorageError> {
     storage.require_archive_owner(permit)?;
     storage.runtime().with_history_archive_transaction(permit, async |connection| {
-        archive_execution!(sql_query("SELECT * FROM public.hubuum_history_archive_claim_destination_poll($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12)"), permit)
+        archive_execution!(sql_query("SELECT * FROM public.hubuum_history_archive_reconcile_destination_poll($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12)"), permit)
             .bind::<SqlUuid,_>(Uuid::from_bytes(*destination.as_bytes()))
             .get_result::<ClaimedPoll>(connection).await.optional()?.map(ClaimedPoll::into_poll).transpose()
+    }).await.map_err(StorageError::from)
+}
+
+pub(super) async fn confirm(
+    storage: &PostgresStorage,
+    receipt: &HistoryArchiveDispatchReceipt,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<(), StorageError> {
+    storage.require_archive_owner(permit)?;
+    let block = receipt.block();
+    storage.runtime().with_history_archive_transaction(permit, async |connection| {
+        let result = archive_execution!(sql_query("SELECT public.hubuum_history_archive_confirm_dispatch($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,'infinity'::timestamptz),$12,$13,$14,$15,$16,$17,$18,$19) AS allowed"), permit)
+            .bind::<SqlUuid,_>(receipt.id())
+            .bind::<Binary,_>(block.physical_identity().as_slice())
+            .bind::<Jsonb,_>(json(block.reference(), 4096)?)
+            .bind::<Integer,_>(block.ordinal() as i32)
+            .bind::<Integer,_>(block.byte_size() as i32)
+            .bind::<Binary,_>(block.ticket())
+            .bind::<Text,_>(receipt.observed().as_str())
+            .bind::<Nullable<Timestamptz>,_>(receipt.observed().readable_until())
+            .get_result::<Allowed>(connection).await?;
+        if !result.allowed {
+            return Err(PostgresStorageError::conflict("Archive retrieval dispatch changed"));
+        }
+        Ok(())
     }).await.map_err(StorageError::from)
 }
 

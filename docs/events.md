@@ -78,6 +78,8 @@ Supported audit filters are:
 | `collection_id` | Collection directly attached to the event |
 | `occurred_after` | Lower `occurred_at` bound; accepts RFC 3339 or `YYYY-MM-DD` |
 | `occurred_before` | Upper `occurred_at` bound; accepts RFC 3339 or `YYYY-MM-DD` |
+| `before_revision` | Positive revision from the pre-mutation entity snapshot |
+| `after_revision` | Positive revision from the post-mutation entity snapshot |
 
 On the global event list, supply both historical UUIDs to match a single
 resource/version pair. They can identify a removed resource or a purged task's
@@ -86,11 +88,23 @@ retention. The index covers collection warm movement, online expiry and
 unscoped administrator erasure. An online removal with the older batch encoding
 matches the original scoped batch. A canonical v1 removal matches the one
 version it removed. Copies of unrelated members cannot satisfy a paired filter.
-| `before_revision` | Positive revision from the pre-mutation entity snapshot |
-| `after_revision` | Positive revision from the post-mutation entity snapshot |
 
 Supported sorts are `id` and `occurred_at`, with `-` for descending order.
 For example, `sort=-occurred_at` returns the newest visible events first.
+
+Audit lists, event details and structured audit searches allow 64 MiB of
+authorized source data per page, including cursor lookahead. The allowance
+covers event fields, identity evidence, principal names and visible snapshots.
+A reader who reaches an event through a related collection sees redacted
+snapshots. The hidden snapshots consume none of that reader's allowance.
+HTTP 413 with `api_capacity_source_bytes` means the selected page exceeded the
+allowance. Request fewer events or narrow the filter. A single oversized
+visible event can exceed the allowance on its own.
+
+Stop all event writers before applying the audit lookup migration. PostgreSQL
+measures existing event fields and snapshots during the migration. Allow time
+for that backfill, reconcile runtime grants and then start the matching API
+and workers.
 
 Every audit response retains the compatibility fields `actor_user_id` and
 `actor_kind` and also includes shared mutation provenance:

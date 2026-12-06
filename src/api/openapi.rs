@@ -780,7 +780,9 @@ impl Modify for OperationDefaults {
                             } else if path.ends_with("/object-aggregates") {
                                 "The requested class contains more than 10,000 source candidates in the token scope (api_capacity_candidates), cumulative candidate captures exceed 64 MiB (api_capacity_source_bytes), or input/output exceeds its admitted byte allowance. Result filters and page limits do not reduce the source count. Cache-Control: no-store; no Retry-After."
                             } else if path.ends_with("/events") {
-                                "The exact audit total exceeds 10,000 visible matching events (api_capacity_candidates), or the input or output exceeds its admitted byte allowance. Narrow the filters or request include_total=false to continue paging. Cache-Control: no-store. No Retry-After."
+                                "The exact audit total exceeds 10,000 visible matches (api_capacity_candidates), the selected page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the input or output exceeds its byte allowance. Narrow the filter or reduce the page size. Set include_total=false to omit an exact total. Cache-Control: no-store. No Retry-After."
+                            } else if path == "/api/v1/events/{event_uuid}" {
+                                "The event exceeds 64 MiB of visible source data (api_capacity_source_bytes) or the response exceeds its byte allowance (api_capacity_output_bytes). Cache-Control: no-store. No Retry-After."
                             } else {
                                 "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After."
                             },

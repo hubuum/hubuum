@@ -427,6 +427,130 @@ async fn replacement_worker_observes_an_orphan_once_without_the_original_capture
     .await;
 }
 
+#[rstest]
+#[case::direct_after_confirmation(
+    Some(HistoryArchiveRetrievalObservation::Direct),
+    HistoryArchiveRetrievalObservation::Direct,
+    true
+)]
+#[case::lost_dispatch(None, HistoryArchiveRetrievalObservation::Direct, false)]
+#[case::confirmed_without_materialization(
+    Some(HistoryArchiveRetrievalObservation::Restoring),
+    HistoryArchiveRetrievalObservation::Archived,
+    false
+)]
+#[case::expired_and_rearchived(Some(HistoryArchiveRetrievalObservation::Temporary { until: Utc::now() - TimeDelta::minutes(1) }), HistoryArchiveRetrievalObservation::Archived, true)]
+#[case::before_copy_deadline(Some(HistoryArchiveRetrievalObservation::Temporary { until: Utc::now() + TimeDelta::days(1) }), HistoryArchiveRetrievalObservation::Archived, false)]
+#[case::expired_header_still_present(
+    Some(HistoryArchiveRetrievalObservation::Restoring),
+    HistoryArchiveRetrievalObservation::Temporary { until: Utc::now() - TimeDelta::minutes(1) }, false)]
+#[case::missing_publication(
+    Some(HistoryArchiveRetrievalObservation::Restoring),
+    HistoryArchiveRetrievalObservation::Missing,
+    false
+)]
+#[actix_web::test]
+async fn physical_retrieval_settlement_requires_a_closed_dispatch_and_no_consumers(
+    #[case] confirmed: Option<HistoryArchiveRetrievalObservation>,
+    #[case] observed: HistoryArchiveRetrievalObservation,
+    #[case] release: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        let (source, HistoryArchivePoint::Exact { version }) = published(ctx).await else {
+            panic!("expected an archived version");
+        };
+        let target = StorageRecordIdentity::new(ctx.resource, version);
+        let point = HistoryArchivePoint::Exact { version };
+        let first = ctx.capture(point.clone()).await;
+        let second = ctx.capture(point).await;
+        let binding = block(&source, b"confirmed-physical-binding");
+        let permit = &ctx.archive_permit;
+        let reserve = async |capture: &HistoryArchiveCapture| {
+            let request =
+                HistoryArchiveRetrievalRequest::for_capture(capture, binding.clone()).unwrap();
+            ctx.with_archive(
+                ctx.storage
+                    .reserve_history_archive_retrieval(&request, permit),
+            )
+            .await
+            .unwrap()
+        };
+        let HistoryArchiveRetrievalAdmission::New(grant) = reserve(&first).await else {
+            panic!("the first consumer must own the physical grant");
+        };
+        let id = grant.id();
+        assert_eq!(
+            reserve(&second).await,
+            HistoryArchiveRetrievalAdmission::Joined(id)
+        );
+        let claim = || {
+            ctx.with_archive(ctx.storage.claim_history_archive_retrieval_poll(
+                source.reference().identity().destination(),
+                permit,
+            ))
+        };
+        let mut poll = claim().await.unwrap().unwrap();
+        if let Some(confirmed) = confirmed {
+            let receipt = grant.confirm_dispatch(confirmed).unwrap();
+            ctx.with_archive(
+                ctx.storage
+                    .confirm_history_archive_dispatch(&receipt, permit),
+            )
+            .await
+            .unwrap();
+            let stale = ctx
+                .with_archive(ctx.storage.record_history_archive_retrieval_observation(
+                    &poll,
+                    HistoryArchiveRetrievalObservation::Direct,
+                    permit,
+                ))
+                .await
+                .unwrap_err();
+            assert_eq!(stale.kind(), StorageErrorKind::Conflict);
+            poll = claim().await.unwrap().unwrap();
+            // Repeating confirmation cannot invalidate the replacement lease.
+            ctx.with_archive(
+                ctx.storage
+                    .confirm_history_archive_dispatch(&receipt, permit),
+            )
+            .await
+            .unwrap();
+        }
+        ctx.with_archive(
+            ctx.storage
+                .record_history_archive_retrieval_observation(&poll, observed, permit),
+        )
+        .await
+        .unwrap();
+        let withdraw = async |capture: &HistoryArchiveCapture| {
+            ctx.with_archive(ctx.storage.withdraw_history_archive_retrieval(
+                capture.id(),
+                ctx.principal,
+                permit,
+            ))
+            .await
+            .unwrap();
+        };
+        let operator = pin_operator(ctx);
+        let inventory = || operator.history_archive_copy_history(target, ctx.permit.fence());
+        withdraw(&first).await;
+        assert!(claim().await.unwrap().is_none());
+        assert_eq!(inventory().await.unwrap().retrieval_attempts(), &[id]);
+        withdraw(&second).await;
+        assert!(claim().await.unwrap().is_none());
+        assert!(claim().await.unwrap().is_none());
+        assert_eq!(
+            inventory()
+                .await
+                .unwrap()
+                .retrieval_attempts()
+                .contains(&id),
+            !release
+        );
+    })
+    .await;
+}
+
 #[actix_web::test]
 async fn a_poll_cannot_rebind_a_temporary_deadline_to_different_bytes() {
     with_overflow_backend(async |ctx| {

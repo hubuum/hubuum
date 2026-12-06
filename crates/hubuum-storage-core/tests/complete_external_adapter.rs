@@ -2973,6 +2973,14 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         fixture_result()
     }
 
+    async fn confirm_history_archive_dispatch(
+        &self,
+        receipt: &HistoryArchiveDispatchReceipt,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<(), StorageError> {
+        fixture_result()
+    }
+
     async fn record_history_archive_retrieval_observation(
         &self,
         poll: &HistoryArchiveRetrievalPoll,

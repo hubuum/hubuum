@@ -4,12 +4,12 @@ use super::*;
 use crate::event_deliveries::{rebuild_event_delivery, with_deferred_reason};
 use audit_filters::AuditFilters;
 use hubuum_events_core::{EventEnvelope, EventSubscriptionScope};
-use hubuum_storage_core::LifecycleAuditMembership;
 use hubuum_storage_core::StorageEventDeliveryDisposition;
 use hubuum_storage_core::{
     EventSinkGrantAction, StorageAuditSubject, StorageAuthorizedEventSink,
     StorageEventSinkGrantChange,
 };
+use hubuum_storage_core::{LifecycleAuditMembership, StorageAuditPageBudget};
 use hubuum_storage_core::{ProtectedErasureMembership, StorageEventDeliveryConfiguration};
 use hubuum_storage_core::{StorageEventNotificationInput, StorageEventNotificationSelection};
 use std::cmp::Reverse;
@@ -207,7 +207,7 @@ impl AuditEventStorage for MemoryStorage {
                 Ok((first_value, second_value))
             })
             .transpose()?;
-        let limit = query.options().limit().unwrap_or(usize::MAX);
+        let limit = query.page_candidate_limit();
         let mut selected = BinaryHeap::new();
         let mut total = 0_i64;
         for (index, recorded) in matches {
@@ -227,24 +227,28 @@ impl AuditEventStorage for MemoryStorage {
                 selected.pop();
             }
         }
+        StorageAuditEventListQuery::check_exact_total(selected.len() as i64)?;
+        let mut budget = StorageAuditPageBudget::default();
         let rows = selected
             .into_sorted_vec()
             .into_iter()
             .map(|(_, index)| {
                 let recorded = &state.events[index];
                 let (event, before_revision, after_revision) = recorded.as_parts();
-                if directly_visible(recorded) {
-                    return recorded.clone();
+                let direct = directly_visible(recorded);
+                budget.charge_recorded(recorded, direct)?;
+                if direct {
+                    return Ok(recorded.clone());
                 }
                 let evidence = recorded.logical_identity().expect("stored event identity");
-                StorageAuditEvent::new(
-                    event.clone().without_payloads(),
+                Ok(StorageAuditEvent::new(
+                    event.clone_without_payloads(),
                     before_revision,
                     after_revision,
                 )
-                .with_logical_identity(evidence.clone())
+                .with_logical_identity(evidence.clone()))
             })
-            .collect();
+            .collect::<Result<Vec<_>, StorageError>>()?;
         StoragePage::try_new(rows, query.options().include_total().then_some(total))
             .map_err(invalid_contract_value)
     }
@@ -1922,12 +1926,14 @@ mod tests {
     }
 
     #[rstest]
-    #[case::exact_limit(10_000, true, true)]
-    #[case::overflow(10_001, true, false)]
-    #[case::page_without_total(10_001, false, true)]
+    #[case::exact_limit(10_000, true, Some(1), true)]
+    #[case::overflow(10_001, true, Some(1), false)]
+    #[case::page_without_total(10_001, false, Some(1), true)]
+    #[case::unpaged_without_total(10_001, false, None, false)]
     fn audit_exact_totals_bound_visible_matches(
         #[case] entries: i64,
         #[case] exact: bool,
+        #[case] limit: Option<usize>,
         #[case] accepted: bool,
     ) {
         run(async {
@@ -1940,7 +1946,7 @@ mod tests {
                 .unwrap()
                 .events
                 .extend((1..=entries).map(|id| audit_fact(id, at)));
-            let options = QueryOptions::new(vec![], vec![], Some(1), None, exact).unwrap();
+            let options = QueryOptions::new(vec![], vec![], limit, None, exact).unwrap();
             let page = storage
                 .list_audit_events(StorageAuditEventListQuery::new(
                     vec![],

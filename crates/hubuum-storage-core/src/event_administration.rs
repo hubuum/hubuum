@@ -1,5 +1,7 @@
 use crate::StorageHistoryCollectionScope;
 mod movement_preview;
+mod page_budget;
+pub use page_budget::StorageAuditPageBudget;
 pub(super) mod sink;
 use crate::StorageRecordIdentity;
 use hubuum_domain::{EventDeliveryPurpose, ResourceIdentity, VersionIdentity};
@@ -479,6 +481,14 @@ pub struct StorageAuditEventListQuery {
 impl StorageAuditEventListQuery {
     /// Exact totals may examine this many matching visible events before the cursor.
     pub const MAX_TOTAL_CANDIDATES: i64 = 10_000;
+
+    /// Fetch at most one extra identifier to detect an over-budget unpaged request.
+    pub fn page_candidate_limit(&self) -> usize {
+        self.options
+            .limit()
+            .unwrap_or(usize::MAX)
+            .min(Self::MAX_TOTAL_CANDIDATES as usize + 1)
+    }
 
     /// An exact total must fit the request's candidate budget. Adapters stop
     /// counting on the first excess visible match.

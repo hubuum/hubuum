@@ -182,6 +182,29 @@ the whole admission, leaving the original idempotency key available for retry.
 The provider receives a dispatch grant only for a newly reserved physical
 version. After a lost dispatch reply, workers inspect the saved ticket.
 
+After the provider acknowledges the original dispatch, a destination worker
+obtains a fresh observation. It releases the physical reservation once the last
+consumer leaves and the exact version is directly readable, or once a verified
+temporary copy has expired and the version is back in archive storage. An expired
+S3 restore header still present on the exact version retains the physical charge.
+Each pass releases up to sixteen attempts. The database moves their attempted
+block counts and bytes into cumulative counters. A missing publication, an
+unconfirmed dispatch, an expired poll lease or a local timeout keeps the
+charge. Earlier binaries leave their original dispatch owner unknown.
+
+A database operator can inspect outstanding and released work in one snapshot.
+
+```sql
+SELECT attempts, reserved_bytes, released_attempts, released_bytes
+FROM hubuum_control.archive_retrieval_capacity
+WHERE id = 1;
+```
+
+Stop archive API and worker processes before applying the retrieval settlement
+migration. Back up PostgreSQL, migrate, reconcile runtime grants and restart
+the matching binaries. Downgrade refuses after physical settlements have
+added to cumulative accounting.
+
 The standard worker processes directly readable sources in its first claim.
 When the provider is still preparing a copy, storage rechecks the original
 subscription and task lease before recording a wait. This releases the

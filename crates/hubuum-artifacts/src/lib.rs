@@ -19,8 +19,8 @@ pub use hubuum_storage_core::artifacts::*;
 pub use producer::stage_producer;
 
 use hubuum_storage_core::{
-    HistoryArchiveRetrievalAttempt, HistoryArchiveRetrievalObservation,
-    HistoryArchiveRetrievalPlan, HistoryArchiveRetrievalPoll,
+    HistoryArchiveDispatchReceipt, HistoryArchiveRetrievalAttempt,
+    HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPlan, HistoryArchiveRetrievalPoll,
 };
 
 /// Resolve immutable bindings before admission. Only a committed physical grant
@@ -37,7 +37,7 @@ pub trait ArchiveRetrievalProvider: Send + Sync {
         &self,
         reference: &ArtifactReference,
         attempts: Vec<HistoryArchiveRetrievalAttempt>,
-    ) -> ArtifactResult<()>;
+    ) -> ArtifactResult<Vec<HistoryArchiveDispatchReceipt>>;
     async fn observe(
         &self,
         poll: &HistoryArchiveRetrievalPoll,

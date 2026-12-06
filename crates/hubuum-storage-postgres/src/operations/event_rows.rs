@@ -9,7 +9,10 @@ use hubuum_events_core::{
     Action, ActorKind, CorrelationId, EntityType, EventEntityId, EventEnvelope, EventSequence,
     Provenance, ProvenanceActor, ProvenancePrincipal, TraceLink,
 };
-use hubuum_storage_core::{StorageAuditEvent, StorageIdentityEvidence};
+use hubuum_storage_core::{
+    ApiRequestRejection, StorageAuditEvent, StorageAuditPageBudget, StorageError,
+    StorageIdentityEvidence,
+};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -23,6 +26,16 @@ fn invalid_event_envelope(error: impl std::fmt::Debug) -> PostgresStorageError {
 #[derive(Clone, Queryable, Selectable)]
 #[diesel(table_name = crate::schema::events)]
 pub(super) struct StoredEventProjection {
+    #[diesel(embed)]
+    pub(super) fields: StoredEventFields,
+    before: Option<Value>,
+    after: Option<Value>,
+}
+
+/// Readable independently of a relation event's restricted object snapshots.
+#[derive(Clone, Queryable, Selectable)]
+#[diesel(table_name = crate::schema::events)]
+pub(super) struct StoredEventFields {
     logical_identity: Option<Value>,
     pub(super) id: i64,
     event_id: Uuid,
@@ -37,8 +50,6 @@ pub(super) struct StoredEventProjection {
     request_id: Option<Uuid>,
     correlation_id: Option<String>,
     summary: String,
-    before: Option<Value>,
-    after: Option<Value>,
     metadata: Value,
     schema_version: i32,
     pub(super) initiator_user_id: Option<i32>,
@@ -64,20 +75,21 @@ impl StoredEventProjection {
         self,
         principal_names: &HashMap<PrincipalIdentity, String>,
     ) -> Result<(EventEnvelope, StorageIdentityEvidence), PostgresStorageError> {
-        let entity_type = EntityType::parse(&self.entity_type).map_err(invalid_event_envelope)?;
-        let action = Action::parse(&self.action).map_err(invalid_event_envelope)?;
-        let actor_kind = ActorKind::parse(&self.actor_kind).map_err(invalid_event_envelope)?;
-        let actor_user_id = self
+        let fields = self.fields;
+        let entity_type = EntityType::parse(&fields.entity_type).map_err(invalid_event_envelope)?;
+        let action = Action::parse(&fields.action).map_err(invalid_event_envelope)?;
+        let actor_kind = ActorKind::parse(&fields.actor_kind).map_err(invalid_event_envelope)?;
+        let actor_user_id = fields
             .actor_user_id
             .map(PrincipalId::new)
             .transpose()
             .map_err(invalid_event_envelope)?;
-        let initiator_user_id = self
+        let initiator_user_id = fields
             .initiator_user_id
             .map(PrincipalId::new)
             .transpose()
             .map_err(invalid_event_envelope)?;
-        let evidence = super::history::history_identity(self.logical_identity)?;
+        let evidence = super::history::history_identity(fields.logical_identity)?;
         let principal = |principal_id: PrincipalId, path: &str| ProvenancePrincipal {
             principal_id,
             name: evidence
@@ -90,32 +102,34 @@ impl StoredEventProjection {
                 principal: actor_user_id.map(|id| principal(id, "/actor_principal_id")),
             },
             initiator: initiator_user_id.map(|id| principal(id, "/initiator_principal_id")),
-            task_id: self
+            task_id: fields
                 .task_id
                 .map(TaskId::new)
                 .transpose()
                 .map_err(invalid_event_envelope)?,
         };
         let trace_link = trace_link_from_columns(
-            self.trace_id,
-            self.trace_span_id,
-            self.trace_flags,
-            self.trace_context_version,
+            fields.trace_id,
+            fields.trace_span_id,
+            fields.trace_flags,
+            fields.trace_context_version,
         )?;
         EventEnvelope::builder()
-            .id(EventSequence::new(self.id).map_err(invalid_event_envelope)?)
-            .event_id(self.event_id)
-            .occurred_at(self.occurred_at.and_utc())
+            .id(EventSequence::new(fields.id).map_err(invalid_event_envelope)?)
+            .event_id(fields.event_id)
+            .occurred_at(fields.occurred_at.and_utc())
             .entity_type(entity_type)
             .entity_id(
-                self.entity_id
+                fields
+                    .entity_id
                     .map(EventEntityId::new)
                     .transpose()
                     .map_err(invalid_event_envelope)?,
             )
-            .entity_name(self.entity_name)
+            .entity_name(fields.entity_name)
             .collection_id(
-                self.collection_id
+                fields
+                    .collection_id
                     .map(CollectionId::new)
                     .transpose()
                     .map_err(invalid_event_envelope)?,
@@ -124,19 +138,20 @@ impl StoredEventProjection {
             .actor_user_id(actor_user_id)
             .actor_kind(actor_kind)
             .provenance(provenance)
-            .request_id(self.request_id)
+            .request_id(fields.request_id)
             .correlation_id(
-                self.correlation_id
+                fields
+                    .correlation_id
                     .map(CorrelationId::new)
                     .transpose()
                     .map_err(invalid_event_envelope)?,
             )
             .trace_link(trace_link)
-            .summary(self.summary)
+            .summary(fields.summary)
             .before(self.before)
             .after(self.after)
-            .metadata(self.metadata)
-            .schema_version(self.schema_version)
+            .metadata(fields.metadata)
+            .schema_version(fields.schema_version)
             .try_build()
             .map_err(invalid_event_envelope)
             .map(|envelope| (envelope, evidence))
@@ -145,16 +160,16 @@ impl StoredEventProjection {
     pub(super) fn into_audit_event(
         self,
         principal_names: &HashMap<PrincipalIdentity, String>,
-        redact_payloads: bool,
     ) -> Result<StorageAuditEvent, PostgresStorageError> {
-        let before_revision = self.before_revision.map(PostgresRevision::into_domain);
-        let after_revision = self.after_revision.map(PostgresRevision::into_domain);
+        let before_revision = self
+            .fields
+            .before_revision
+            .map(PostgresRevision::into_domain);
+        let after_revision = self
+            .fields
+            .after_revision
+            .map(PostgresRevision::into_domain);
         let (envelope, evidence) = self.into_captured_envelope(principal_names)?;
-        let envelope = if redact_payloads {
-            envelope.without_payloads()
-        } else {
-            envelope
-        };
         Ok(
             StorageAuditEvent::new(envelope, before_revision, after_revision)
                 .with_logical_identity(evidence),
@@ -187,30 +202,57 @@ pub(super) async fn enrich_stored_events(
     connection: &mut PostgresConnection,
     events: &mut [StoredEventProjection],
 ) -> Result<HashMap<PrincipalIdentity, String>, PostgresStorageError> {
-    let mut principal_ids = Vec::new();
-    for event in events {
-        let evidence = super::history::history_identity(event.logical_identity.clone())?;
-        principal_ids.extend(
-            ["/actor_principal_id", "/initiator_principal_id"]
-                .into_iter()
-                .filter_map(|path| evidence.principal_reference(path)),
-        );
-    }
-    principal_ids.sort_unstable();
-    principal_ids.dedup();
-    if principal_ids.is_empty() {
-        return Ok(HashMap::new());
-    }
+    enrich_principals(connection, events, None).await
+}
+
+pub(super) async fn enrich_audit_page(
+    connection: &mut PostgresConnection,
+    events: &[StoredEventProjection],
+    budget: &mut StorageAuditPageBudget,
+) -> Result<HashMap<PrincipalIdentity, String>, PostgresStorageError> {
+    enrich_principals(connection, events, Some(budget)).await
+}
+
+async fn enrich_principals(
+    connection: &mut PostgresConnection,
+    events: &[StoredEventProjection],
+    budget: Option<&mut StorageAuditPageBudget>,
+) -> Result<HashMap<PrincipalIdentity, String>, PostgresStorageError> {
     use crate::schema::principals::dsl::{name as principal_name, principals};
     use diesel::dsl::sql;
-    use diesel::sql_types::Text;
+    use diesel::sql_types::{Integer, Text};
+    let mut occurrences = HashMap::<String, usize>::new();
+    for event in events {
+        let evidence = super::history::history_identity(event.fields.logical_identity.clone())?;
+        for path in ["/actor_principal_id", "/initiator_principal_id"] {
+            if let Some(id) = evidence.principal_reference(path) {
+                *occurrences.entry(id.to_string()).or_default() += 1;
+            }
+        }
+    }
+    if occurrences.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids = occurrences.keys().collect::<Vec<_>>();
     let identity = sql::<Text>("logical_identity #>> '{subject,identity,identity}'");
-    principals
-        .filter(
-            identity
-                .clone()
-                .eq_any(principal_ids.into_iter().map(|id| id.to_string())),
-        )
+    let query = || principals.filter(identity.clone().eq_any(&ids));
+    if let Some(budget) = budget {
+        let sizes = query()
+            .select((identity.clone(), sql::<Integer>("octet_length(name)")))
+            .load::<(String, i32)>(connection)
+            .await?;
+        for (id, bytes) in sizes {
+            let uses = occurrences.get(&id).ok_or_else(|| {
+                PostgresStorageError::database("Unexpected audit principal identity")
+            })?;
+            let charge = usize::try_from(bytes)
+                .ok()
+                .and_then(|n| n.checked_mul(*uses))
+                .ok_or_else(|| StorageError::api_request(ApiRequestRejection::SourceBytes))?;
+            budget.charge(charge)?;
+        }
+    }
+    query()
         .select((identity, principal_name))
         .load::<(String, String)>(connection)
         .await?
@@ -227,40 +269,42 @@ mod tests {
 
     fn projection() -> StoredEventProjection {
         StoredEventProjection {
-            logical_identity: Some(serde_json::json!({"subject": null, "references": {}})),
-            id: 1,
-            event_id: Uuid::new_v4(),
-            occurred_at: chrono::Utc::now().naive_utc(),
-            entity_type: EntityType::Collection.as_str().to_string(),
-            entity_id: Some(1),
-            entity_name: Some("collection".to_string()),
-            collection_id: Some(1),
-            action: Action::Created.as_str().to_string(),
-            actor_user_id: None,
-            actor_kind: ActorKind::System.as_str().to_string(),
-            request_id: None,
-            correlation_id: None,
-            summary: "created collection".to_string(),
+            fields: StoredEventFields {
+                logical_identity: Some(serde_json::json!({"subject": null, "references": {}})),
+                id: 1,
+                event_id: Uuid::new_v4(),
+                occurred_at: chrono::Utc::now().naive_utc(),
+                entity_type: EntityType::Collection.as_str().to_string(),
+                entity_id: Some(1),
+                entity_name: Some("collection".to_string()),
+                collection_id: Some(1),
+                action: Action::Created.as_str().to_string(),
+                actor_user_id: None,
+                actor_kind: ActorKind::System.as_str().to_string(),
+                request_id: None,
+                correlation_id: None,
+                summary: "created collection".to_string(),
+                metadata: serde_json::json!({}),
+                schema_version: hubuum_events_core::CURRENT_EVENT_SCHEMA_VERSION,
+                initiator_user_id: None,
+                task_id: None,
+                before_revision: None,
+                after_revision: None,
+                trace_id: None,
+                trace_span_id: None,
+                trace_flags: None,
+                trace_context_version: None,
+            },
             before: None,
-            after: Some(serde_json::json!({"name": "collection"})),
-            metadata: serde_json::json!({}),
-            schema_version: hubuum_events_core::CURRENT_EVENT_SCHEMA_VERSION,
-            initiator_user_id: None,
-            task_id: None,
-            before_revision: None,
-            after_revision: None,
-            trace_id: None,
-            trace_span_id: None,
-            trace_flags: None,
-            trace_context_version: None,
+            after: Some(serde_json::json!({"name":"collection"})),
         }
     }
 
     #[test]
     fn corrupt_persisted_event_envelopes_are_backend_failures() {
         let mut projection = projection();
-        projection.action = Action::Updated.as_str().to_string();
-        projection.entity_type = EntityType::ObjectRelation.as_str().to_string();
+        projection.fields.action = Action::Updated.as_str().to_string();
+        projection.fields.entity_type = EntityType::ObjectRelation.as_str().to_string();
 
         let error = projection
             .into_envelope(&HashMap::new())
@@ -272,10 +316,10 @@ mod tests {
     #[test]
     fn persisted_event_trace_link_is_revalidated_and_hidden_from_json() {
         let mut projection = projection();
-        projection.trace_id = Some("4bf92f3577b34da6a3ce929d0e0e4736".to_string());
-        projection.trace_span_id = Some("00f067aa0ba902b7".to_string());
-        projection.trace_flags = Some(1);
-        projection.trace_context_version = Some(0);
+        projection.fields.trace_id = Some("4bf92f3577b34da6a3ce929d0e0e4736".to_string());
+        projection.fields.trace_span_id = Some("00f067aa0ba902b7".to_string());
+        projection.fields.trace_flags = Some(1);
+        projection.fields.trace_context_version = Some(0);
 
         let envelope = projection.into_envelope(&HashMap::new()).unwrap();
         assert_eq!(

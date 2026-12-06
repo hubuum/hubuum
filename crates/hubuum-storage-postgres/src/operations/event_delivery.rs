@@ -378,7 +378,7 @@ async fn load_work_items(
     let principal_names = enrich_stored_events(connection, &mut event_rows).await?;
     let loaded_events = event_rows
         .into_iter()
-        .map(|event| (event.id, event))
+        .map(|event| (event.fields.id, event))
         .collect::<HashMap<_, _>>();
 
     let loaded_subscriptions = event_subscriptions::table

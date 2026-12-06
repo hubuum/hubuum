@@ -42,6 +42,13 @@ Resolve `StorageAuditEventFilters::member_value` against committed protected
 membership in that same snapshot. Filter paired UUIDs on the same member,
 preserve historical batch encoding, and require direct scope for lifecycle
 facts. Reading the event list requires the canonical row to remain retained.
+Count at most 10,001 selected IDs even for storage queries without a page limit.
+Apply the 64 MiB source allowance to selected rows before fetching or copying
+their variable-width fields. Count visible snapshots, metadata, stable identity
+evidence, text labels and each use of a resolved principal name. Charge only
+directly visible snapshots. Return `api_capacity_source_bytes` if the page
+exceeds the allowance. Preserve cursor order and use the same snapshot for
+measurements, row contents and enriched names.
 
 When loading a webhook preview for a lifecycle event, verify the sink grant
 and the direct collection's stable UUID against the protected movement
@@ -1453,6 +1460,13 @@ or fifteen minutes after an archived, restoring or unavailable response. A
 directly readable, missing or corrupt block ends polling. Exhausting the poll
 budget retains the physical obligation for reconciliation. Every consumer read
 still requires its own authorization and manifest verification.
+
+Implement `confirm_history_archive_dispatch` with the original producer,
+application fence and complete block binding. Fence earlier polls once on
+confirmation. Require a later positive version observation and zero attached
+consumers before releasing charged attempts and bytes. Count released work
+cumulatively. Preserve a confirmed temporary deadline through rearchival so
+an attached reader can still distinguish an expired copy.
 
 Use `HistoryArchiveStorage::lookup_history_archive_submission` before planning a
 fresh query. Select the current receipt namespace under the execution fence.

@@ -175,7 +175,7 @@ pub use event_administration::sink::{
 pub use event_administration::{
     AuditEventStorage, EventConfigurationStorage, EventDeliveryAdministrationStorage,
     LifecycleAuditFilter, LifecycleAuditMemberFilter, StorageAuditEvent, StorageAuditEventFilters,
-    StorageAuditEventListQuery, StorageAuditSubject, StorageEventDelivery,
+    StorageAuditEventListQuery, StorageAuditPageBudget, StorageAuditSubject, StorageEventDelivery,
     StorageEventDeliveryBuilder, StorageEventDeliveryListQuery, StorageEventNotificationInput,
     StorageEventNotificationSelection, StorageEventSubscription, StorageEventSubscriptionBuilder,
     StorageEventSubscriptionCreate, StorageEventSubscriptionCreateBuilder,
