@@ -1,8 +1,8 @@
 use super::*;
 use hubuum_storage_core::artifacts::*;
 use hubuum_storage_core::{
-    HistoryArchiveReadyResult, HistoryArchiveReceiptScope, HistoryArchiveRetrievalAccess,
-    HistoryArchiveTaskResultPublication,
+    HistoryArchiveReadyResult, HistoryArchiveReceiptScope, HistoryArchiveResultWindow,
+    HistoryArchiveRetrievalAccess, HistoryArchiveTaskResultPublication,
 };
 use hubuum_storage_core::{TaskExplicitTarget, TaskPurgeBlock, TaskReceiptActivation};
 
@@ -14,6 +14,7 @@ pub(super) struct Artifacts {
     attempts: BTreeMap<ArtifactId, Attempt>,
     archive_copies: BTreeMap<(ResourceIdentity, Option<VersionIdentity>), BTreeSet<ArtifactId>>,
     archive_results: BTreeMap<TaskIdentity, ReadyArchiveResult>,
+    result_expiries: BTreeMap<(DateTime<Utc>, TaskIdentity), HistoryArchiveResultWindow>,
 }
 #[derive(Clone, serde::Serialize)]
 struct ReadyArchiveResult {
@@ -84,7 +85,7 @@ impl Artifacts {
             .copied()
     }
 
-    fn release_discarded_owner(&mut self, artifact: ArtifactId) {
+    fn release_discarded_owner(&mut self, artifact: ArtifactId, now: DateTime<Utc>) {
         let attempt = self.attempts.get_mut(&artifact).expect("selected attempt");
         debug_assert!(attempt.phase == Phase::Discarded && attempt.blocks.is_empty());
         let Some(owner) = attempt.owner.take() else {
@@ -96,6 +97,9 @@ impl Artifacts {
             .is_some_and(|result| result.artifact == artifact)
         {
             self.archive_results.remove(&owner.task);
+            if now < owner.expires {
+                self.result_expiries.remove(&(owner.expires, owner.task));
+            }
         }
         if let Some(source) = owner.archive_source {
             let copies = self
@@ -227,7 +231,7 @@ impl Artifacts {
                 attempt.phase = Phase::Discarded;
             }
             charge!(owner_bytes);
-            self.release_discarded_owner(id);
+            self.release_discarded_owner(id, now);
         }
         Ok(Ok(!self.attempts.values().any(|attempt| {
             attempt
@@ -396,7 +400,11 @@ impl MemoryState {
             ready_at,
             expires,
         )?;
-        self.append_archive_request_event(ready.ready_audit_event(source.capture())?)?;
+        let window = ready.audit_window(source.capture())?;
+        self.append_archive_request_event(window.ready_event()?)?;
+        self.artifacts
+            .result_expiries
+            .insert((expires, identity), window);
         Ok(expires)
     }
 
@@ -611,6 +619,17 @@ impl TaskArtifactStore for MemoryStorage {
     async fn cleanup_batch(&self) -> ArtifactResult<ArtifactCleanupBatch> {
         let mut state = self.state.write().await.map_err(boundary)?;
         let now = Utc::now();
+        let recorded_expiry = if let Some((&key, &window)) =
+            state.artifacts.result_expiries.first_key_value()
+            && key.0 <= now
+        {
+            let fact = window.expired_event(now).map_err(boundary)?;
+            state.append_archive_request_event(fact).map_err(boundary)?;
+            state.artifacts.result_expiries.remove(&key);
+            true
+        } else {
+            false
+        };
         let candidate = state
             .artifacts
             .attempts
@@ -687,7 +706,11 @@ impl TaskArtifactStore for MemoryStorage {
             })
             .map(|(id, _)| *id);
         let Some(id) = candidate else {
-            return Ok(ArtifactCleanupBatch::Idle);
+            return Ok(if recorded_expiry {
+                ArtifactCleanupBatch::Progress { removed_blocks: 0 }
+            } else {
+                ArtifactCleanupBatch::Idle
+            });
         };
         let attempt = state
             .artifacts
@@ -711,7 +734,7 @@ impl TaskArtifactStore for MemoryStorage {
         if attempt.blocks.is_empty() {
             attempt.phase = Phase::Discarded;
             attempt.manifest = None;
-            state.artifacts.release_discarded_owner(id);
+            state.artifacts.release_discarded_owner(id, now);
         }
         Ok(ArtifactCleanupBatch::Progress {
             removed_blocks: deleted,

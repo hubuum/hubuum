@@ -9,7 +9,8 @@ use serde_json::json;
 enum RequestTransition<'a> {
     Requested(DateTime<Utc>),
     ProviderWait(DateTime<Utc>),
-    Ready(&'a HistoryArchiveReadyResult),
+    Ready(&'a HistoryArchiveResultWindow),
+    ResultExpired(&'a HistoryArchiveResultWindow),
     Failed(DateTime<Utc>),
     Stopped {
         at: DateTime<Utc>,
@@ -53,6 +54,7 @@ impl HistoryArchiveRequestEvent {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ArchiveRequestAudit {
     operation: Uuid,
     principal: PrincipalIdentity,
@@ -144,6 +146,11 @@ impl ArchiveRequestAudit {
             } => ("cancelled", &["deadline"]),
             _ => ("committed", &[]),
         };
+        let trigger = if matches!(transition, RequestTransition::ResultExpired(_)) {
+            "scheduled"
+        } else {
+            "manual"
+        };
         let (name, summary, action, actor, revision, at, availability) = match transition {
             RequestTransition::Requested(at) => (
                 "lifecycle.data_request.requested",
@@ -193,8 +200,17 @@ impl ArchiveRequestAudit {
                 Action::Succeeded,
                 ActorKind::Worker,
                 "6",
-                result.ready_at(),
-                Some(json!({"ready_at":result.ready_at(), "available_until":result.expires_at()})),
+                result.ready_at,
+                Some(result.availability()),
+            ),
+            RequestTransition::ResultExpired(result) => (
+                "lifecycle.data_request.result_expired",
+                "Archive result download window expired",
+                Action::Updated,
+                ActorKind::System,
+                "7",
+                result.available_until,
+                Some(result.availability()),
             ),
         };
         let Self {
@@ -207,7 +223,7 @@ impl ArchiveRequestAudit {
             "operation_id":operation, "operation_revision":revision,
             "scope":{"kind":"collection","collection_uuid":collection},
             "attribution":{"actor_principal_uuid":actor_principal,
-                "initiator_principal_uuid":principal,"trigger":"manual"},
+                "initiator_principal_uuid":principal,"trigger":trigger},
             "authority":{"policy_id":null,"policy_revision":null,"review_id":null,
                 "hold_generation":null,"deletion_generation":null},
             "state":{"outcome":outcome,"reasons":reasons},
@@ -270,12 +286,65 @@ impl HistoryArchiveRetrievalSnapshot {
     }
 }
 
+/// The original result deadline and attribution survive the task, source pin and physical cleanup.
+/// A hold can preserve the bytes after the download window has elapsed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistoryArchiveResultWindow {
+    origin: ArchiveRequestAudit,
+    ready_at: DateTime<Utc>,
+    available_until: DateTime<Utc>,
+}
+
+impl HistoryArchiveResultWindow {
+    pub fn from_stored(
+        operation: TaskIdentity,
+        principal: PrincipalIdentity,
+        collection: ResourceIdentity,
+        ready_at: DateTime<Utc>,
+        available_until: DateTime<Utc>,
+    ) -> Result<Self, StorageError> {
+        if ready_at >= available_until {
+            return Err(StorageError::unavailable(
+                "Invalid archive result audit window",
+            ));
+        }
+        Ok(Self {
+            origin: ArchiveRequestAudit {
+                operation: Uuid::from_bytes(*operation.as_bytes()),
+                principal,
+                collection,
+            },
+            ready_at,
+            available_until,
+        })
+    }
+
+    fn availability(&self) -> Value {
+        json!({"ready_at":self.ready_at, "available_until":self.available_until})
+    }
+
+    pub fn ready_event(&self) -> Result<HistoryArchiveRequestEvent, StorageError> {
+        self.origin.event(RequestTransition::Ready(self))
+    }
+
+    pub fn expired_event(
+        &self,
+        observed_at: DateTime<Utc>,
+    ) -> Result<HistoryArchiveRequestEvent, StorageError> {
+        if observed_at < self.available_until {
+            return Err(StorageError::conflict(
+                "Archive result window is still open",
+            ));
+        }
+        self.origin.event(RequestTransition::ResultExpired(self))
+    }
+}
+
 impl HistoryArchiveReadyResult {
-    /// The publication transaction records the actual ready time and its persisted output deadline.
-    pub fn ready_audit_event(
+    pub fn audit_window(
         &self,
         capture: &HistoryArchiveCapture,
-    ) -> Result<HistoryArchiveRequestEvent, StorageError> {
+    ) -> Result<HistoryArchiveResultWindow, StorageError> {
         if capture.task_id() != Some(self.task_id())
             || capture.receipt_scope() != Some(self.scope())
         {
@@ -283,13 +352,49 @@ impl HistoryArchiveReadyResult {
                 "Archive result belongs to a different request",
             ));
         }
-        ArchiveRequestAudit::from(capture).event(RequestTransition::Ready(self))
+        Ok(HistoryArchiveResultWindow {
+            origin: ArchiveRequestAudit::from(capture),
+            ready_at: self.ready_at(),
+            available_until: self.expires_at(),
+        })
+    }
+
+    /// The publication transaction records the actual ready time and its persisted output deadline.
+    pub fn ready_audit_event(
+        &self,
+        capture: &HistoryArchiveCapture,
+    ) -> Result<HistoryArchiveRequestEvent, StorageError> {
+        self.audit_window(capture)?.ready_event()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[rstest::rstest]
+    #[case::before(-1, false)]
+    #[case::at(0, true)]
+    #[case::after(60, true)]
+    fn result_expiry_occurs_at_the_published_deadline(#[case] offset: i64, #[case] due: bool) {
+        let deadline = Utc::now();
+        let window = HistoryArchiveResultWindow::from_stored(
+            TaskIdentity::generate(),
+            PrincipalIdentity::generate(),
+            ResourceIdentity::generate(),
+            deadline - Duration::hours(48),
+            deadline,
+        )
+        .unwrap();
+        let fact = window.expired_event(deadline + Duration::seconds(offset));
+        if due {
+            let event = fact.unwrap().for_current_collection(None).unwrap();
+            assert_eq!(event.occurred_at(), Some(deadline));
+            assert_eq!(event.actor_kind(), ActorKind::System);
+        } else {
+            assert!(fact.is_err());
+        }
+    }
 
     #[test]
     fn an_earlier_execution_deadline_is_attributed_to_the_system() {

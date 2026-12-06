@@ -31,6 +31,7 @@ const OFFLINE_MIGRATIONS: &[&str] = &[
     "20261202000001",
     "20261203000001",
     "20261203000003",
+    "20261206000001",
 ];
 
 /// Whether pending migrations permit the previous API to remain online.
@@ -354,12 +355,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pending_archive_segment_reader_migration_requires_an_offline_upgrade() {
+    #[rstest]
+    #[case::segment_readers("20261203000003")]
+    #[case::result_expiry("20261206000001")]
+    fn pending_archive_migration_requires_an_offline_upgrade(#[case] pending: &str) {
         let known = embedded_migration_versions().unwrap();
         let applied = known
             .iter()
-            .filter(|version| version.as_str() != "20261203000003")
+            .filter(|version| version.as_str() != pending)
             .cloned()
             .collect::<Vec<_>>();
         assert_eq!(

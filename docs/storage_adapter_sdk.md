@@ -122,7 +122,15 @@ the authoritative stop reason and the immediate actor kind. A pending stop
 request may still race the worker. Publish the terminal fact with the same
 transaction as the stopped task and its ordinary task event.
 
-When appending acceptance, provider-wait or readiness events, resolve the
+At publication, retain the original request UUID, principal, collection and
+verified download window alongside the readiness event. Preserve this work
+across task-detail purge, expiry of the source pin and physical cleanup after
+the deadline. A bounded maintenance transaction selects a due window, appends
+its `HistoryArchiveResultWindow::expired_event` and acknowledges that same
+obligation. Replica retries share the event identity and occurrence time. A
+physical deletion before the window closes cancels the pending expiry record.
+
+When appending archive request events, resolve the
 original collection UUID in the same transaction. Pass its current
 compatibility ID and retained identity evidence to
 `HistoryArchiveRequestEvent::for_current_collection`. If the collection has

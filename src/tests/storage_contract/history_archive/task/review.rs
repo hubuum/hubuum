@@ -1134,9 +1134,115 @@ async fn detail_purge_preserves_the_available_archive_result(#[case] backend: St
     .await;
 }
 
-#[cfg(unix)]
+async fn publish_short_lived_result(
+    ctx: &TestContext,
+    task: &StorageTask,
+) -> (ArtifactReference, chrono::DateTime<Utc>) {
+    let stable = task.identity().unwrap();
+    let claimed = claim_archive_task(ctx, task).await;
+    let (worker, runtime, owner) = replacement_reader(ctx).await;
+    let HistoryArchiveResumption::Read(read) = HistoryArchiveQuery::resume_retrieval(
+        &worker,
+        &ctx.subject,
+        None,
+        uuid::Uuid::from_bytes(*stable.as_bytes()),
+        owner,
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a readable source")
+    };
+    let staged = read
+        .stage_task_result(&worker, &ctx.subject, None, &claimed)
+        .await
+        .unwrap();
+    let result = staged.sealed_result().reference();
+    staged
+        .publish(&worker, &ctx.subject, None, &claimed, 1)
+        .await
+        .unwrap();
+    ctx.storage.unregister_runtime(runtime).await.unwrap();
+    let (finished, _) = ctx
+        .storage
+        .get_task_access(task.id())
+        .await
+        .unwrap()
+        .into_parts();
+    let Some(TaskOutputMetadata::Produced { expires_at }) = finished
+        .metadata()
+        .and_then(|metadata| metadata.details().output())
+    else {
+        panic!("expected the original result expiry")
+    };
+    (result, *expires_at)
+}
+
+async fn after_result_deadline(deadline: chrono::DateTime<Utc>) {
+    if let Ok(remaining) = (deadline - Utc::now()).to_std() {
+        tokio::time::sleep(remaining).await;
+    }
+}
+
+#[rstest]
+#[case::original_collection(true)]
+#[case::outside_collection(false)]
 #[actix_web::test]
-async fn releasing_a_hold_reclaims_only_the_expired_archive_result() {
+async fn concurrent_expiry_sweeps_record_the_original_archive_window(#[case] visible: bool) {
+    with_overflow_backend(async |ctx| {
+        let version = ctx.closed().await.identity().version();
+        let task = reviewed_result_task(ctx, version).await;
+        let stable = task.identity().unwrap();
+        let (_, deadline) = publish_short_lived_result(ctx, &task).await;
+        let collection = ctx.fixture.collection.id();
+        let ready = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.ready",
+            Some(collection),
+        )
+        .await;
+        let [ready] = ready.as_slice() else {
+            panic!("expected the original publication");
+        };
+
+        after_result_deadline(deadline).await;
+        let store = ctx.storage.artifact_store();
+        let sweep = || ctx.with_archive(store.cleanup_batch());
+        let (first, second) = tokio::join!(sweep(), sweep());
+        first.unwrap();
+        second.unwrap();
+        let events = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.result_expired",
+            visible.then_some(collection),
+        )
+        .await;
+        if visible {
+            let [event] = events.as_slice() else {
+                panic!("expected one result expiration, got {events:?}");
+            };
+            assert_eq!(event["availability"], ready["availability"]);
+            assert_eq!(event["scope"], ready["scope"]);
+            assert_eq!(
+                event["attribution"]["initiator_principal_uuid"],
+                json!(ctx.principal)
+            );
+            assert_eq!(event["attribution"]["trigger"], "scheduled");
+            assert_eq!(event["operation_revision"], "7");
+        } else {
+            assert!(events.is_empty());
+        }
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::audit_while_held(true)]
+#[case::audit_after_physical_purge(false)]
+#[actix_web::test]
+async fn releasing_a_hold_reclaims_only_the_expired_archive_result(#[case] audit_while_held: bool) {
     use crate::services::deletion_recovery::{
         TaskReceiptService, TaskRetentionAdminAction, administer_task_retention,
         tests::after_repository_release,
@@ -1169,44 +1275,8 @@ async fn releasing_a_hold_reclaims_only_the_expired_archive_result() {
         .await
         .unwrap();
 
-        let claimed = claim_archive_task(ctx, &task).await;
-        let (worker, runtime, owner) = replacement_reader(ctx).await;
-        let HistoryArchiveResumption::Read(read) = HistoryArchiveQuery::resume_retrieval(
-            &worker,
-            &ctx.subject,
-            None,
-            uuid::Uuid::from_bytes(*stable.as_bytes()),
-            owner,
-        )
-        .await
-        .unwrap() else {
-            panic!("expected a readable source")
-        };
-        let staged = read
-            .stage_task_result(&worker, &ctx.subject, None, &claimed)
-            .await
-            .unwrap();
-        let result = staged.sealed_result().reference();
-        staged
-            .publish(&worker, &ctx.subject, None, &claimed, 1)
-            .await
-            .unwrap();
-        ctx.storage.unregister_runtime(runtime).await.unwrap();
-        let (finished, _) = ctx
-            .storage
-            .get_task_access(task.id())
-            .await
-            .unwrap()
-            .into_parts();
-        let Some(TaskOutputMetadata::Produced { expires_at }) = finished
-            .metadata()
-            .and_then(|metadata| metadata.details().output())
-        else {
-            panic!("expected the original result expiry")
-        };
-        if let Ok(remaining) = (*expires_at - Utc::now()).to_std() {
-            tokio::time::sleep(remaining).await;
-        }
+        let (result, expires_at) = publish_short_lived_result(ctx, &task).await;
+        after_result_deadline(expires_at).await;
         let store = ctx.storage.artifact_store();
         let target = StorageRecordIdentity::new(ctx.resource, version);
         let inventory = || {
@@ -1221,7 +1291,9 @@ async fn releasing_a_hold_reclaims_only_the_expired_archive_result() {
             )
         };
         after_repository_release(sweep).await.unwrap();
-        ctx.with_archive(store.cleanup_batch()).await.unwrap();
+        if audit_while_held {
+            ctx.with_archive(store.cleanup_batch()).await.unwrap();
+        }
         assert!(
             ctx.with_archive(ctx.storage.history_archive_task_result(
                 stable,
@@ -1254,6 +1326,20 @@ async fn releasing_a_hold_reclaims_only_the_expired_archive_result() {
         let cleared = inventory().await.unwrap();
         assert!(cleared.result_copies().is_empty());
         assert_eq!(cleared.current_location(), Some(source.reference()));
+        // The protected purge runs independently of generic artifact cleanup.
+        // Its release of the physical owner preserves any due audit obligation.
+        ctx.with_archive(store.cleanup_batch()).await.unwrap();
+        let facts = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.result_expired",
+            Some(ctx.fixture.collection.id()),
+        )
+        .await;
+        let [fact] = facts.as_slice() else {
+            panic!("expected one expiry fact after hold release");
+        };
+        assert_eq!(fact["availability"]["available_until"], json!(expires_at));
         ctx.with_archive(hubuum_artifacts::verify(store.as_ref(), source.manifest()))
             .await
             .unwrap();

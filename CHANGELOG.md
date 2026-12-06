@@ -30,8 +30,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - The audit log records when a collection archive request becomes executable,
   first waits for a delayed provider, publishes its verified result, fails or
-  finishes cancellation. Each transition uses the stable task UUID. The ready event records the original
-  post-publication deadline.
+  finishes cancellation. Each transition uses the stable task UUID. After the
+  original download deadline, maintenance records result expiry even when a hold
+  preserves the bytes. **Breaking for deployment and downgrade.** Stop writers,
+  apply the archive result expiry migration and reconcile runtime grants before
+  starting the new workers. Drain pending expiry records before downgrading.
 
 - Archive query task discovery reports the result's availability and original
   UTC expiry after a fresh login. Clients can inspect these on the task list

@@ -94,7 +94,7 @@ pub async fn append_event(
 pub(crate) async fn append_archive_request_event(
     connection: &mut PostgresConnection,
     fact: HistoryArchiveRequestEvent,
-) -> Result<(), PostgresStorageError> {
+) -> Result<Uuid, PostgresStorageError> {
     use crate::schema::collections::dsl::{collections, id, logical_identity};
     let rows = collections
         .filter(
@@ -123,7 +123,8 @@ pub(crate) async fn append_archive_request_event(
             .as_ref()
             .map(|(collection, evidence)| (*collection, evidence)),
     )?;
-    append_retained_lifecycle_event(connection, &event).await
+    append_retained_lifecycle_event(connection, &event).await?;
+    Ok(event.event_id().as_uuid())
 }
 
 /// Rehydrate original lifecycle facts under the deletion-authority lock. A

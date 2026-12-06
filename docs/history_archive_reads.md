@@ -188,6 +188,23 @@ removes the bytes. With protected retention enabled, a task hold preserves the
 expired bytes until the hold is released. The public download still expires
 at its original deadline.
 
+An artifact maintenance pass records `lifecycle.data_request.result_expired`
+against the stable request and original collection. Its occurrence time is the
+published expiry, including when a worker resumes maintenance after that time.
+The event carries the original principal and download window. A hold can keep the
+artifact or a separate retention worker can already have removed it. Each
+maintenance pass can record one expiry and process one physical cleanup batch.
+
+Stop API, worker and recovery processes before installing
+`2026-12-06-000001_archive_result_expiry`. Back up PostgreSQL and matching
+recovery state, apply the migration and reconcile runtime grants. Every retained
+published output needs original attribution from its capture, task or ready
+event. If the available records disagree or all have expired, restore the
+matching evidence or drain the affected outputs with the previous deployment.
+When downgrading, finish pending download windows and run artifact maintenance
+until it records their expiry. The migration protects outstanding records from
+being discarded by rollback.
+
 Stop API, worker and recovery processes before installing
 `2026-12-02-000001_archive_retrieval` and
 `2026-12-02-000002_archive_task_results`. Back up the database and matching
