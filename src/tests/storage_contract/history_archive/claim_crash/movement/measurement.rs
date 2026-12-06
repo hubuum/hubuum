@@ -101,15 +101,35 @@ async fn warm_worker_retires_an_unblocked_source_on_its_publication_lease() {
 }
 
 pub(super) async fn assert_unblocked_retirement(fixture: &Fixture, runtime: StorageHandle) {
-    let (source, context) = unblocked_source(fixture, runtime.clone()).await;
+    let (source, context) = unblocked_source(fixture, runtime).await;
+    publish_and_retire(fixture, &source, &context).await;
+    source
+        .storage
+        .unregister_runtime(source.registration)
+        .await
+        .unwrap();
+    source.lifetime.release();
+}
+
+pub(super) async fn publish_and_retire(
+    fixture: &Fixture,
+    source: &ArchiveSource,
+    context: &AppContext,
+) {
     let target = source.capture.hot().unwrap().identity();
-    let id = submit(&source, scheduled(fixture, &source, target).await).await;
+    let id = submit(source, scheduled(fixture, source, target).await).await;
     assert!(
-        crate::tasks::qualify_history_expiry_iteration(&context)
+        crate::tasks::qualify_history_expiry_iteration(context)
             .await
             .unwrap()
     );
-    let finished = runtime.get_task_access(id).await.unwrap().into_parts().0;
+    let finished = fixture
+        .storage
+        .get_task_access(id)
+        .await
+        .unwrap()
+        .into_parts()
+        .0;
     assert_eq!(
         finished.status(),
         StorageTaskStatus::Succeeded,
@@ -123,12 +143,6 @@ pub(super) async fn assert_unblocked_retirement(fixture: &Fixture, runtime: Stor
         inventory["source_retirement"]["publication"],
         inventory["settled_handoff"]["publication"]
     );
-    source
-        .storage
-        .unregister_runtime(source.registration)
-        .await
-        .unwrap();
-    source.lifetime.release();
 }
 
 #[actix_web::test]

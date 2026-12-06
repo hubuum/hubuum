@@ -882,6 +882,35 @@ bounded cursor for the destination under the calling runtime's history
 publication. Discovery reserves no capacity. A later pass revisits eligible
 versions when capacity becomes available.
 
+Reviewed warm migrations use `HistoryArchiveStorage::submit_history_warm_migration_task`.
+The filesystem reader verifies original frames before the storage transaction. Admission
+then locks the collection catalog and task capacity, checks the original human
+principal, and checks each version's current visibility, dependencies, governing
+destination, expiry and holds. One collection can have one active migration.
+Concurrent submissions by the same principal for the same reviewed window reuse
+the original task and replacement identity. The assignment binds the original
+filesystem issuer and application image. Reopening another root under the same
+destination UUID cannot issue the original publication receipt. A changed assignment
+requires a new review. Admission takes up to 1,000 members and 16 MiB of assignment data.
+Destination review identifies both filesystems while the task is active.
+
+Before writing an output, the worker calls
+`HistoryArchiveStorage::reserve_history_warm_migration_attempt`. Storage retains
+the exact encoded filesystem intent, the reviewed assignment and the original
+task deadline under a live task lease. Both destination reviews and each selected
+version's erasure inventory include the reservation even if the queue row expires.
+A retry uses the same output. A replacement producer must first observe that the
+previous producer has drained. The staging ledger accepts up to 256 reservations
+and 1 GiB of assignment and intent data.
+
+The worker reopens the published file and verifies every block before calling
+`HistoryArchiveStorage::handoff_history_warm_migration`. Under the original
+task lease, this transaction rechecks the source catalog, governing policies and
+deletion generation. It commits the replacement locations, old physical references,
+any successor to a retired hot row, and the task checkpoint together. Earlier
+captures retain their original locations. A repeated acknowledgement returns the
+committed generation. Physical cleanup of the displaced source proceeds separately.
+
 ### Complete logical-size pressure observation
 
 `HistoryLifecycleStorage::observe_history_size` is a context-free workflow write

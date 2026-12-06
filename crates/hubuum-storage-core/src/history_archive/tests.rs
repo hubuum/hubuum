@@ -5,6 +5,8 @@ use hubuum_domain::IdentityReference;
 use rstest::rstest;
 use serde_json::json;
 
+mod migration;
+
 fn at(value: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(value, 0).unwrap()
 }
@@ -257,6 +259,84 @@ fn warm_migration_preview_binds_both_destinations_even_for_an_empty_catalog(
         preview(source, replacement),
         preview(next_source, next_replacement)
     );
+}
+
+#[rstest]
+#[case::same_fence(0, false, true)]
+#[case::changed_deletion_revision(1, false, false)]
+#[case::restored_application(0, true, false)]
+fn warm_migration_confirmation_requires_the_reviewed_application(
+    #[case] revision: i64,
+    #[case] restored: bool,
+    #[case] permitted: bool,
+) {
+    let catalog = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+    let selection: HistoryArchiveMigrationSelection = serde_json::from_value(json!({
+        "window": HistoryArchiveCatalogWindow::new(catalog.resource(), at(1), at(5)).unwrap(),
+        "source": DestinationId::generate(), "replacement": DestinationId::generate(),
+    }))
+    .unwrap();
+    let review = selection.preview(&catalog, fence).unwrap();
+    let incarnation = if restored {
+        Uuid::new_v4()
+    } else {
+        fence.incarnation()
+    };
+    let current = ApplicationFence::new(incarnation, revision).unwrap();
+    assert_eq!(
+        selection
+            .confirm(&catalog, current, review.fingerprint())
+            .is_ok(),
+        permitted
+    );
+}
+
+#[rstest]
+#[case::adjacent(20, true)]
+#[case::overlapping(19, false)]
+fn warm_migration_confirmation_checks_other_destinations_before_filtering(
+    #[case] second_start: i64,
+    #[case] permitted: bool,
+) {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let location = |id| ArtifactReference::from_catalog(ArtifactIdentity::new(id), [1; 32]);
+    let source = DestinationId::generate();
+    let first = segment_member(empty.resource(), &location(source));
+    let expected = first.identity();
+    let mut second = row_in(empty.resource());
+    second.valid_from = at(second_start);
+    second.valid_to = Some(at(30));
+    let second =
+        HistoryArchiveDescriptor::new(&second, vec![], 1, location(DestinationId::generate()))
+            .unwrap();
+    let catalog = empty
+        .publish(empty.generation(), vec![first, second])
+        .unwrap();
+    let selection: HistoryArchiveMigrationSelection = serde_json::from_value(json!({
+        "window": HistoryArchiveCatalogWindow::new(catalog.resource(), at(9), at(31)).unwrap(),
+        "source": source, "replacement": DestinationId::generate()
+    }))
+    .unwrap();
+    let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+    let review = selection.preview(&catalog, fence).unwrap();
+    match selection.confirm(&catalog, fence, review.fingerprint()) {
+        Ok(plan) => {
+            assert!(permitted);
+            assert_eq!(
+                plan.sources()
+                    .members()
+                    .iter()
+                    .map(|member| member.identity())
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+        }
+        Err(error) => {
+            assert!(!permitted);
+            assert_eq!(error.kind(), crate::StorageErrorKind::Conflict);
+        }
+    }
 }
 
 #[test]

@@ -26,6 +26,7 @@ use crate::permissions::LocalPermissionBackend;
 pub(crate) struct Observations {
     captured: AtomicUsize,
     admitted: AtomicUsize,
+    archive_admitted: AtomicUsize,
     api_settled: AtomicUsize,
     settled: AtomicUsize,
     changed: Notify,
@@ -38,6 +39,7 @@ impl StorageObserver for Observations {
         let count = match observation.operation() {
             "capture_application_execution" => &self.captured,
             "admit_history_publication" => &self.admitted,
+            "admit_history_archive_execution" => &self.archive_admitted,
             "settle_api_request" => &self.api_settled,
             "settle_history_publication" => &self.settled,
             _ => return,
@@ -47,6 +49,10 @@ impl StorageObserver for Observations {
     }
 }
 impl Observations {
+    pub(crate) fn publication_admissions(&self) -> usize {
+        self.admitted.load(Ordering::SeqCst) + self.archive_admitted.load(Ordering::SeqCst)
+    }
+
     pub(crate) fn settlements(&self) -> usize {
         self.settled.load(Ordering::SeqCst)
     }

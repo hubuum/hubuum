@@ -165,8 +165,10 @@ pub async fn claim_next_task(
                 if let Some(destination) = request.warm_archive_destination() {
                     super::task_control::resume_due_warm_wait(connection, destination).await?;
                 }
-                diesel::sql_query("SELECT set_config('hubuum.history_warm_archive_destination',$1,true)")
+                diesel::sql_query("SELECT set_config('hubuum.history_warm_archive_destination',$1,true),
+                        set_config('hubuum.history_warm_migration_source',$2,true)")
                     .bind::<Text,_>(request.warm_archive_destination().map(String::from).unwrap_or_default())
+                    .bind::<Text,_>(request.warm_migration_source().map(String::from).unwrap_or_default())
                     .execute(connection).await?;
             }
             let claim_token = Uuid::new_v4();

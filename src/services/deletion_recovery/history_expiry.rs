@@ -4,15 +4,16 @@ use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use hubuum_domain::PrincipalId;
+use hubuum_domain::{PrincipalId, PrincipalIdentity};
 use hubuum_storage_core::{
     ApplicationFence, HistoryExpiryOrigin, HistoryExpiryTaskAdmission,
     HistoryExpiryTaskAuthorization, HistoryExpiryTaskCheckpoint, HistoryExpiryTaskPayload,
     HistoryExpiryTaskRequest, HistoryExpiryTaskSubmission, HistoryExposureProtection,
     HistoryLifecycleScan, HistoryLifecycleStorage, HistoryPolicyBinding, HistoryPolicyReference,
     HistoryWarmArchiveBinding, HistoryWarmArchiveSubmission, HistoryWarmArchiveTask,
-    LogicalIdentityStorage, StorageIdentitySubject, StorageIdentityTarget, StorageRecordIdentity,
-    StorageTaskCompletionPayload, StorageTaskWaitRequest, TaskExecutionStorage,
+    HistoryWarmMigrationTask, LogicalIdentityStorage, StorageIdentitySubject,
+    StorageIdentityTarget, StorageRecordIdentity, StorageTaskCompletionPayload,
+    StorageTaskWaitRequest, TaskExecutionStorage,
 };
 use hubuum_task_core::TaskExecutionContext;
 
@@ -187,6 +188,9 @@ pub(crate) async fn execute(
         .request_payload
         .as_ref()
         .ok_or_else(|| ApiError::BadRequest("History lifecycle task payload is absent".into()))?;
+    if let Some(work) = HistoryWarmMigrationTask::decode(input)? {
+        return execute_migration(context, task, work).await;
+    }
     if let Some(work) = HistoryWarmArchiveTask::decode(input)? {
         return execute_warm(context, task, &work).await;
     }
@@ -294,6 +298,89 @@ pub(crate) async fn execute(
         }
         tokio::task::yield_now().await;
     }
+}
+
+/// The catalog handoff commits its checkpoint before the original archive can
+/// be retired. A recovered lease resumes that checkpoint under the same human.
+async fn execute_migration(
+    context: &AppContext,
+    task: &ClaimedTask,
+    work: HistoryWarmMigrationTask,
+) -> Result<TaskStatus, ApiError> {
+    let storage = storage_handle(context);
+    let administrator = ManualHistoryAdministrator::from_task(task, work.principal())?;
+    crate::tasks::history::run(&storage, administrator.authorize(context)).await?;
+    let checkpoint = work.publication_checkpoint()?;
+    if let Some(prior) = &task.checkpoint {
+        if prior != &checkpoint {
+            return Err(ApiError::Conflict(
+                "Migration checkpoint differs from the reviewed transfer".into(),
+            ));
+        }
+    } else {
+        #[cfg(unix)]
+        {
+            let run = task.identity.ok_or_else(|| {
+                ApiError::Conflict("Warm migration needs its original task identity".into())
+            })?;
+            publish_migration(context.clone(), run, work, administrator).await?;
+        }
+        #[cfg(not(unix))]
+        return Err(ApiError::ServiceUnavailable(
+            "Warm migration requires registered Unix archive filesystems".into(),
+        ));
+    }
+    crate::tasks::history::retry_control(&storage, || async {
+        storage
+            .wait_task(StorageTaskWaitRequest::new(
+                task.lease().clone(),
+                checkpoint.clone(),
+            ))
+            .await?;
+        Ok(TaskStatus::Waiting)
+    })
+    .await
+}
+
+#[cfg(unix)]
+async fn publish_migration(
+    context: AppContext,
+    run: hubuum_domain::TaskIdentity,
+    work: HistoryWarmMigrationTask,
+    administrator: ManualHistoryAdministrator,
+) -> Result<(), ApiError> {
+    use hubuum_storage_core::{ExecutionStorage, HistoryArchiveStorage};
+    let storage = storage_handle(&context);
+    let owner = storage.admit_history_archive_execution().await?;
+    let permit = owner.permit().clone();
+    // The provider and publication owner live on the same task. Dropping the
+    // worker's join handle cannot settle an in-flight filesystem operation.
+    tokio::spawn(async move {
+        let outcome = storage
+            .run_in_scope_send(permit.execution_scope().clone(), async {
+                administrator.authorize(&context).await?;
+                let reserved = context
+                    .history_archive_readers()
+                    .reserve_warm_migration(&storage, run, &work, &permit)
+                    .await?;
+                administrator.authorize(&context).await?;
+                let verified = reserved.publish(&context).await?;
+                administrator.authorize(&context).await?;
+                storage.handoff_history_warm_migration(&verified).await?;
+                Ok::<_, ApiError>(())
+            })
+            .await;
+        let drained = owner
+            .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))
+            .await?;
+        storage.settle_history_producer(drained.producer()).await?;
+        storage
+            .settle_history_publication(drained.into_publication())
+            .await?;
+        outcome
+    })
+    .await
+    .map_err(|e| ApiError::InternalServerError(format!("Archive migration worker stopped: {e}")))?
 }
 
 /// Retire a verified source under the original lease when its readers have drained.
@@ -444,42 +531,61 @@ async fn authorize_selection(
     authorize_origin(context, task, payload.origin(), false).await
 }
 
+#[derive(Clone, Copy)]
+struct ManualHistoryAdministrator {
+    submitter: PrincipalId,
+    original: PrincipalIdentity,
+}
+
+impl ManualHistoryAdministrator {
+    fn from_task(task: &ClaimedTask, original: PrincipalIdentity) -> Result<Self, ApiError> {
+        if task.submitted_token_scoped {
+            return Err(ApiError::Forbidden(
+                "History lifecycle administration requires an unscoped credential".into(),
+            ));
+        }
+        let id = task.submitted_by.ok_or_else(|| {
+            ApiError::Forbidden("History lifecycle initiating principal is unavailable".into())
+        })?;
+        Ok(Self {
+            submitter: PrincipalId::new(id)?,
+            original,
+        })
+    }
+
+    async fn authorize(self, context: &AppContext) -> Result<(), ApiError> {
+        let principal = ExecutionPrincipal::resolve(context, self.submitter.id()).await?;
+        principal.require_human()?;
+        require_unscoped_runtime_admin(context, &principal, false).await?;
+        let evidence = storage_handle(context)
+            .resolve_logical_identity(StorageIdentityTarget::Principal(self.submitter))
+            .await?;
+        if !matches!(evidence.subject(), Some(StorageIdentitySubject::Principal { identity }) if identity.known_identity() == Some(self.original))
+        {
+            return Err(ApiError::Forbidden(
+                "History lifecycle initiating principal changed".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 async fn authorize_origin(
     context: &AppContext,
     task: &ClaimedTask,
     origin: &HistoryExpiryOrigin,
     warm: bool,
 ) -> Result<HistoryExpiryTaskAuthorization, ApiError> {
-    if task.submitted_token_scoped {
-        return Err(ApiError::Forbidden(
-            "History expiry requires unscoped authority".into(),
-        ));
-    }
     match origin {
-        HistoryExpiryOrigin::Manual {
-            principal: original,
-        } => {
-            let submitter = task.submitted_by.ok_or_else(|| {
-                ApiError::Forbidden(
-                    "History expiry initiating principal is no longer available".into(),
-                )
-            })?;
-            let principal = ExecutionPrincipal::resolve(context, submitter).await?;
-            require_unscoped_runtime_admin(context, &principal, false).await?;
-            let evidence = storage_handle(context)
-                .resolve_logical_identity(StorageIdentityTarget::Principal(PrincipalId::new(
-                    submitter,
-                )?))
+        HistoryExpiryOrigin::Manual { principal } => {
+            ManualHistoryAdministrator::from_task(task, *principal)?
+                .authorize(context)
                 .await?;
-            if !matches!(evidence.subject(), Some(StorageIdentitySubject::Principal { identity })
-                if identity.known_identity() == Some(*original))
-            {
-                return Err(ApiError::Forbidden(
-                    "History expiry initiating principal changed".into(),
-                ));
-            }
-            Ok(HistoryExpiryTaskAuthorization::manual(*original))
+            Ok(HistoryExpiryTaskAuthorization::manual(*principal))
         }
+        HistoryExpiryOrigin::Scheduled { .. } if task.submitted_token_scoped => Err(
+            ApiError::Forbidden("History expiry requires unscoped authority".into()),
+        ),
         HistoryExpiryOrigin::Scheduled {
             policy: Some(root),
             initiator,

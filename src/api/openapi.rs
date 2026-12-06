@@ -126,6 +126,7 @@ use utoipa::{Modify, OpenApi};
         lifecycle_receipts::get_receipt,
         history_lifecycle::archive_catalog_preview,
         history_lifecycle::warm_migration_preview,
+        history_lifecycle::warm_migration_run,
         runtime_config::get_running_config,
         runtime_config::get_task_capacity,
         runtime_config::set_task_capacity,

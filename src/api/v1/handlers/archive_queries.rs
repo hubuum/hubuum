@@ -30,6 +30,7 @@ pub(crate) fn matches_request(method: &Method, path: &str) -> bool {
             "/api/v1/archive-queries"
                 | "/api/v1/admin/history-lifecycle/archive-catalog-preview"
                 | "/api/v1/admin/history-lifecycle/warm-migration-preview"
+                | "/api/v1/admin/history-lifecycle/warm-migration-runs"
         ))
         || (method == Method::GET
             && path

@@ -8,12 +8,22 @@ pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
 pub(crate) use worker::{execute_task, poll_provider};
 
 #[cfg(unix)]
+mod migration;
+#[cfg(all(unix, test))]
+pub(crate) use migration::prepare_owned_warm_migration;
+#[cfg(unix)]
+pub use migration::{ReservedWarmMigration, VerifiedWarmMigration};
+#[cfg(unix)]
 mod publication;
 #[cfg(unix)]
 pub use publication::{ClaimedFilesystemHistory, SealedFilesystemHistory};
 
 use chrono::{DateTime, Utc};
-use std::{collections::BTreeMap, ops::Bound, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    ops::Bound,
+    sync::{Arc, Mutex},
+};
 
 use hubuum_artifacts::ArtifactResult;
 use hubuum_artifacts::{ArtifactError, ArtifactReference, ArtifactStore, DestinationId};
@@ -152,6 +162,7 @@ pub struct HistoryArchiveReaders {
     primary: Arc<dyn ArtifactStore>,
     filesystem: Option<(DestinationId, Arc<RegisteredHistoryStore>)>,
     read_filesystems: Arc<BTreeMap<DestinationId, Arc<RegisteredHistoryStore>>>,
+    migration_source_cursor: Arc<Mutex<Option<DestinationId>>>,
 }
 
 impl HistoryArchiveReaders {
@@ -160,6 +171,7 @@ impl HistoryArchiveReaders {
             primary,
             filesystem: None,
             read_filesystems: Arc::default(),
+            migration_source_cursor: Arc::default(),
         }
     }
 
@@ -183,6 +195,7 @@ impl HistoryArchiveReaders {
             None => None,
         };
         self.read_filesystems = Arc::new(read_filesystems);
+        self.migration_source_cursor = Arc::default();
         Ok(())
     }
 
@@ -194,6 +207,22 @@ impl HistoryArchiveReaders {
 
     pub(crate) fn serves_filesystem(&self, destination: DestinationId) -> bool {
         self.read_filesystems.contains_key(&destination)
+    }
+
+    /// Each eligible poll advertises one source and the active replacement. Cloned
+    /// worker contexts rotate through the same registered stores in UUID order.
+    pub(crate) fn next_migration_source(&self) -> Option<DestinationId> {
+        let active = self.filesystem_destination()?;
+        let mut cursor = self
+            .migration_source_cursor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let next = |after| {
+            self.filesystem_destinations_after(after)
+                .find(|id| *id != active)
+        };
+        *cursor = next(*cursor).or_else(|| next(None));
+        *cursor
     }
 
     /// Registered destinations on this replica in stable UUID order.

@@ -379,7 +379,15 @@ validity interval and current catalog assignment (`source`, `replacement` or
 incarnation, deletion fence, catalog generation and selected assignments.
 An empty selection still has a fingerprint. A larger selection returns HTTP
 413. A missing source reader returns 404 and an inactive replacement returns
-409. The preview reads the catalog. Moving data requires a separate transfer.
+409. To request the transfer, send the preview's `selection` and `fingerprint`
+fields to `POST /api/v1/admin/history-lifecycle/warm-migration-runs`. The server
+checks the current catalog and the effective policy for each source version.
+The operation requires protected online execution and both registered filesystems.
+A new task returns 202. Repeating the same active assignment as the original
+administrator returns 200 with the original task. A catalog or policy conflict
+requires another review. After the replacement is verified and becomes
+authoritative, the task can wait for source retirement. Keep the original
+filesystem registered during that wait.
 Both archive window previews report `catalog_intervals`. With
 `state=non_overlapping`, `gaps` lists the half-open `from` and `until`
 intervals where the catalog has no member. An empty selection returns the
@@ -398,6 +406,10 @@ provider attempts (including detached attempts), unfinished movement tasks,
 retained policies naming the destination, outstanding erasure sources
 and recorded survivor replacements. Historical locations can represent copies
 that were already removed. Reconcile them against their physical removal receipts.
+After a migration switches the catalog, `migration_source_retirement` identifies
+the draining destination and `verified_migration_replacement` identifies the
+destination recorded by the committed handoff. Both references survive deletion
+of the ordinary task row.
 An earlier prospective policy can still apply to older closed versions.
 The catalog check reads at most 1,000 resources and 64 MiB of logical catalog
 metadata and stops at the first matching assignment. A limit or failed snapshot

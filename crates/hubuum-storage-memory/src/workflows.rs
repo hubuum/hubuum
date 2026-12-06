@@ -588,7 +588,7 @@ impl TaskExecutionStorage for MemoryStorage {
         let continuation = state.history_archive.claim_continuation(&state, task_id)?;
         let effective_checkpoint = continuation
             .as_ref()
-            .map(|(checkpoint, _)| checkpoint)
+            .and_then(|saved| saved.checkpoint.as_ref())
             .or(state.tasks[&task_id.id()].checkpoint.as_ref());
         let retired =
             state
@@ -622,9 +622,9 @@ impl TaskExecutionStorage for MemoryStorage {
         task.attempt_count = attempt_count;
         task.claim_token = Some(claim_token.clone());
         task.execution_fence = Some(fence);
-        if let Some((checkpoint, cutoff)) = continuation {
-            task.control.cap_deadline(cutoff);
-            task.checkpoint = Some(checkpoint);
+        if let Some(saved) = continuation {
+            task.control.cap_deadline(saved.deadline);
+            task.checkpoint = saved.checkpoint;
             state.account_task_checkpoint(task_id)?;
         }
         let projection = state.projected_task(task_id)?;

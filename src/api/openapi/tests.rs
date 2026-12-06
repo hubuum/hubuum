@@ -171,6 +171,7 @@ fn openapi_paths_match_mounted_routes() {
         "/api/v1/admin/history-lifecycle/archive-runs",
         "/api/v1/admin/history-lifecycle/archive-catalog-preview",
         "/api/v1/admin/history-lifecycle/warm-migration-preview",
+        "/api/v1/admin/history-lifecycle/warm-migration-runs",
         "/api/v1/admin/history-lifecycle/warm-filesystems",
         "/api/v1/admin/history-lifecycle/holds",
         "/api/v1/admin/history-lifecycle/holds/{hold_id}/release",

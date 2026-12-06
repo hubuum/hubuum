@@ -12,6 +12,10 @@ pub enum ArchiveDestinationReference {
     CapturedReader,
     HistoricalLocation,
     PendingPublication,
+    /// Catalog authority has switched. The original physical segments await retirement.
+    MigrationSourceRetirement,
+    /// A committed migration names this destination as its verified replacement.
+    VerifiedMigrationReplacement,
     ProviderRetrieval,
     MovementTask,
     RetainedPolicy,

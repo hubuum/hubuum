@@ -22,6 +22,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Supplying its filesystem registration also reports on-disk publication,
   cleanup and retained fencing records without exposing object paths.
 
+- Unscoped human administrators can confirm a reviewed warm filesystem move
+  with `POST /api/v1/admin/history-lifecycle/warm-migration-runs`. Protected
+  workers verify the replacement before switching the catalog. An authorized
+  task response reports when the original archive still awaits retirement.
+  **Breaking for storage adapters.** Implement the warm migration admission,
+  reservation and handoff operations in `HistoryArchiveStorage`. Apply the
+  grouped lifecycle migration and refresh the restricted runtime grants
+  before deploying the updated workers.
+
 - Administrators can preview a committed warm archive publication or hot-source
   retirement through a webhook template for the original collection. The
   payload includes the scoped operation and counts. Preview checks the

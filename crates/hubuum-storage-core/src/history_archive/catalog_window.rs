@@ -100,7 +100,13 @@ pub struct HistoryArchiveWindowPlan<'a> {
 }
 
 impl<'a> HistoryArchiveWindowPlan<'a> {
-    fn ordered(
+    pub(super) fn at_destination(mut self, destination: super::DestinationId) -> Self {
+        self.members
+            .retain(|member| member.location().identity().destination() == destination);
+        self
+    }
+
+    pub(super) fn ordered(
         window: HistoryArchiveCatalogWindow,
         generation: HistoryArchiveCatalogGeneration,
         mut members: Vec<&'a HistoryArchiveDescriptor>,

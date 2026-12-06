@@ -148,29 +148,6 @@ impl ClaimedPoll {
     }
 }
 
-macro_rules! archive_execution {
-    ($query:expr, $permit:expr) => {{
-        let producer = $permit.producer();
-        let epoch = producer.parent().epoch();
-        let owner = $permit
-            .application()
-            .owner()
-            .expect("validated archive runtime");
-        $query
-            .bind::<SqlUuid, _>(producer.parent().id())
-            .bind::<SqlUuid, _>(producer.parent().ownership_token())
-            .bind::<SqlUuid, _>(producer.id())
-            .bind::<SqlUuid, _>(producer.ownership_token())
-            .bind::<SqlUuid, _>(owner.id())
-            .bind::<SqlUuid, _>(owner.ownership_token())
-            .bind::<SqlUuid, _>(epoch.history().incarnation())
-            .bind::<BigInt, _>(epoch.history().deletion_revision().value() as i64)
-            .bind::<BigInt, _>(epoch.history().authority_revision().value() as i64)
-            .bind::<BigInt, _>(epoch.generation().value() as i64)
-            .bind::<Nullable<Timestamptz>, _>($permit.execution_deadline())
-    }};
-}
-
 pub(super) async fn reclaim_expired_captures(
     storage: &PostgresStorage,
     permit: &HistoryArchiveExecutionPermit,

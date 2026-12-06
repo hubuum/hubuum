@@ -1,4 +1,5 @@
 //! Shared exact-scope admission under history authority and task capacity locks.
+mod migration;
 use super::super::task_execution::maintenance_is_normal;
 use super::super::task_rows::TaskRow;
 use super::*;
@@ -10,6 +11,7 @@ use hubuum_storage_core::{
 use hubuum_storage_core::{
     HistoryLifecycleQueuePayload, HistoryWarmArchiveSubmission, HistoryWarmArchiveTask,
 };
+pub(crate) use migration::{handoff_migration_on, reserve_migration_on, submit_migration_on};
 
 pub(crate) async fn submit(
     runtime: &PostgresRuntime,

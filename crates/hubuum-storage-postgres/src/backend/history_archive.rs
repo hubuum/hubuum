@@ -1,6 +1,10 @@
 //! Short native catalog/capture transactions; external segment I/O is service-owned.
 #[cfg(feature = "integration-test-support")]
 pub(crate) mod allocation;
+use hubuum_storage_core::{
+    HistoryWarmMigrationAttempt, HistoryWarmMigrationAttemptRequest,
+    HistoryWarmMigrationPublication,
+};
 mod cleanup;
 mod packed;
 mod submission;
@@ -28,6 +32,7 @@ use hubuum_storage_core::{
     HistoryArchiveMovementPolicy, HistoryArchiveMovementTransition, HistoryArchiveTaskOutcome,
     HistoryPolicyRevision, HistoryWarmArchiveReadback,
 };
+use hubuum_storage_core::{HistoryExpiryTaskAdmission, HistoryWarmMigrationSubmission};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::num::NonZeroU64;
@@ -92,6 +97,30 @@ macro_rules! fenced {
 mod destination_review;
 mod pins;
 use hubuum_storage_core::HistoryArchiveDestinationReview;
+macro_rules! archive_execution {
+    ($query:expr, $permit:expr) => {{
+        let producer = $permit.producer();
+        let epoch = producer.parent().epoch();
+        let owner = $permit
+            .application()
+            .owner()
+            .expect("validated archive runtime");
+        $query
+            .bind::<SqlUuid, _>(producer.parent().id())
+            .bind::<SqlUuid, _>(producer.parent().ownership_token())
+            .bind::<SqlUuid, _>(producer.id())
+            .bind::<SqlUuid, _>(producer.ownership_token())
+            .bind::<SqlUuid, _>(owner.id())
+            .bind::<SqlUuid, _>(owner.ownership_token())
+            .bind::<SqlUuid, _>(epoch.history().incarnation())
+            .bind::<BigInt, _>(epoch.history().deletion_revision().value() as i64)
+            .bind::<BigInt, _>(epoch.history().authority_revision().value() as i64)
+            .bind::<BigInt, _>(epoch.generation().value() as i64)
+            .bind::<Nullable<Timestamptz>, _>($permit.execution_deadline())
+    }};
+}
+
+pub(crate) use archive_execution;
 mod result;
 mod retrieval;
 pub(super) mod scheduled;
@@ -119,6 +148,16 @@ fn json(value: &impl serde::Serialize, max: usize) -> Result<Value, PostgresStor
     })
 }
 mod catalog;
+pub(crate) async fn store_migration_catalog(
+    connection: &mut PostgresConnection,
+    expected: HistoryArchiveCatalogGeneration,
+    update: &hubuum_storage_core::HistoryArchiveCatalogUpdate,
+    permit: &StorageExecutionPermit,
+) -> Result<(), PostgresStorageError> {
+    catalog::store(connection, update.catalog(), expected, permit).await?;
+    pins::record_displacements(connection, update.catalog(), update.displaced(), permit).await
+}
+pub(crate) use catalog::load as load_archive_catalog;
 enum PrimaryProjection<'a> {
     Authorization,
     Payload(Option<&'a HistoryArchiveDescriptor>),
@@ -748,6 +787,66 @@ impl PostgresStorage {
 }
 #[async_trait]
 impl HistoryArchiveStorage for PostgresStorage {
+    async fn handoff_history_warm_migration(
+        &self,
+        publication: &HistoryWarmMigrationPublication,
+    ) -> Result<HistoryArchiveCatalogGeneration, StorageError> {
+        let permit = publication.attempt().permit();
+        self.require_archive_owner(permit)?;
+        self.current_execution_scope()
+            .warm_archive_submission_permit()?;
+        self.runtime()
+            .with_history_archive_transaction(permit, async |connection| {
+                crate::operations::history_expiry_task::handoff_migration_on(
+                    connection,
+                    publication,
+                )
+                .await
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn reserve_history_warm_migration_attempt(
+        &self,
+        request: HistoryWarmMigrationAttemptRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryWarmMigrationAttempt, StorageError> {
+        self.require_archive_owner(permit)?;
+        self.current_execution_scope()
+            .warm_archive_submission_permit()?;
+        self.runtime()
+            .with_history_archive_transaction(permit, async |connection| {
+                crate::operations::history_expiry_task::reserve_migration_on(
+                    connection, permit, request,
+                )
+                .await
+            })
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn submit_history_warm_migration_task(
+        &self,
+        request: HistoryWarmMigrationSubmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryExpiryTaskAdmission, StorageError> {
+        self.require_archive_owner(permit)?;
+        self.current_execution_scope()
+            .warm_archive_submission_permit()?;
+        self.runtime()
+            .with_history_archive_transaction(permit, async |connection| {
+                crate::operations::history_expiry_task::submit_migration_on(
+                    connection,
+                    permit.application(),
+                    &request,
+                )
+                .await
+            })
+            .await
+            .map_err(Into::into)
+    }
+
     async fn lookup_history_archive_submission(
         &self,
         key: &HistoryArchiveSubmissionKey,

@@ -1,5 +1,14 @@
 //! Read one retained segment or the assigned publications of a collection catalog window.
 
+#[cfg(unix)]
+use super::HistorySegment;
+#[cfg(unix)]
+use crate::errors::ApiError;
+#[cfg(unix)]
+use hubuum_storage_core::HistoryArchiveDescriptor;
+#[cfg(unix)]
+use std::num::NonZeroUsize;
+
 use super::{
     ArtifactError, ArtifactResult, ArtifactStore, ByteBudget, ByteLimit, RetainedHistorySegment,
     SegmentBlockReader, SegmentRecord, SegmentScope, StorageBackupHistorySection,
@@ -82,6 +91,30 @@ impl VerifiedCatalogWindow {
 
     pub fn rows(&self) -> &[SegmentRecord] {
         &self.rows
+    }
+
+    /// Encode the confirmed frames in deterministic chronological order. Reject a
+    /// partial or empty projection before staging a replacement artifact.
+    #[cfg(unix)]
+    pub(in crate::services::history) fn migration_bytes(self) -> ArtifactResult<Vec<u8>> {
+        if self.rows.is_empty() || self.rows.len() != self.examined_members {
+            return Err(ArtifactError::Conflict(
+                "Migration requires every assigned source frame".into(),
+            ));
+        }
+        let scope = SegmentScope::new(
+            StorageBackupHistorySection::CollectionHistory,
+            self.window.resource(),
+        );
+        let mut output =
+            super::LimitedWriter::new(Vec::new(), ByteLimit::new(HISTORY_ARCHIVE_BATCH_BYTES));
+        super::write_segment(
+            &mut output,
+            &scope,
+            self.rows,
+            super::SegmentFormat::CompressedIndex,
+        )?;
+        Ok(output.into_inner())
     }
 
     pub fn catalog_gaps(&self) -> &[Range<DateTime<Utc>>] {
@@ -176,6 +209,36 @@ impl HistoryArchiveReaders {
             dependencies,
             rows,
         })
+    }
+}
+
+#[cfg(unix)]
+impl HistorySegment {
+    /// Authenticate the replacement index and frames against every reviewed member.
+    pub(in crate::services::history) async fn migration_replacements<S: ArtifactStore + ?Sized>(
+        &self,
+        store: &S,
+        sources: &HistoryArchiveWindowPlan<'_>,
+        budget: &mut ByteBudget,
+    ) -> Result<Vec<HistoryArchiveDescriptor>, ApiError> {
+        let members = sources.members();
+        let count = NonZeroUsize::new(members.len())
+            .filter(|count| count.get() == self.record_count())
+            .ok_or_else(|| {
+                ApiError::Conflict(
+                    "Migration replacement membership differs from its source assignments".into(),
+                )
+            })?;
+        let (replacements, _) = self
+            .reader
+            .verified_relocations(store, members.iter().copied(), None, count, budget)
+            .await?;
+        if replacements.len() != count.get() {
+            return Err(ApiError::PayloadTooLarge(
+                "Migration exceeds one catalog publication batch".into(),
+            ));
+        }
+        Ok(replacements)
     }
 }
 

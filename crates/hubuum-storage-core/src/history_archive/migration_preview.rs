@@ -6,11 +6,12 @@ use sha2::{Digest, Sha256};
 use super::catalog_window::ArchiveCatalogIntervals;
 use super::{
     ArchiveInventoryFingerprint, DestinationId, HistoryArchiveCatalog,
-    HistoryArchiveCatalogGeneration, HistoryArchiveCatalogWindow,
+    HistoryArchiveCatalogGeneration, HistoryArchiveCatalogWindow, HistoryArchiveDescriptor,
+    HistoryArchiveWindowPlan,
 };
 use crate::{ApplicationFence, StorageError, StorageRecordIdentity};
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, try_from = "SelectionInput")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HistoryArchiveMigrationSelection {
@@ -78,6 +79,73 @@ pub struct HistoryArchiveMigrationPreview {
     catalog_intervals: ArchiveCatalogIntervals,
 }
 
+/// The original selector and the exact fingerprint returned by its catalog review.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct HistoryArchiveMigrationConfirmation {
+    selection: HistoryArchiveMigrationSelection,
+    #[cfg_attr(feature = "openapi", schema(value_type = String, min_length = 43, max_length = 43))]
+    fingerprint: ArchiveInventoryFingerprint,
+}
+
+impl HistoryArchiveMigrationConfirmation {
+    pub const fn selection(&self) -> HistoryArchiveMigrationSelection {
+        self.selection
+    }
+
+    pub fn confirm<'a>(
+        &self,
+        catalog: &'a HistoryArchiveCatalog,
+        fence: ApplicationFence,
+    ) -> Result<HistoryArchiveMigrationPlan<'a>, StorageError> {
+        self.selection.confirm(catalog, fence, &self.fingerprint)
+    }
+}
+
+/// Original catalog assignments that still need a copy on the replacement.
+/// Changes anywhere in the reviewed selection invalidate its confirmation.
+pub struct HistoryArchiveMigrationPlan<'a> {
+    selection: HistoryArchiveMigrationSelection,
+    sources: HistoryArchiveWindowPlan<'a>,
+    fingerprint: ArchiveInventoryFingerprint,
+    fence: ApplicationFence,
+}
+
+impl HistoryArchiveMigrationPlan<'_> {
+    pub const fn selection(&self) -> HistoryArchiveMigrationSelection {
+        self.selection
+    }
+    pub const fn sources(&self) -> &HistoryArchiveWindowPlan<'_> {
+        &self.sources
+    }
+    pub const fn fingerprint(&self) -> &ArchiveInventoryFingerprint {
+        &self.fingerprint
+    }
+    /// Commitment for the durable replacement attempt. The reviewed generation protects
+    /// the logical assignments, and the manifest digests bind the exact storage bytes.
+    pub fn copy_commitment(&self) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update(b"hubuum/warm-migration-copy/v1\0");
+        digest.update(self.fingerprint.as_str().as_bytes());
+        for member in self.sources.members() {
+            digest.update(member.identity().version().as_bytes());
+            digest.update(member.location().manifest_digest());
+        }
+        digest.finalize().into()
+    }
+
+    pub const fn fence(&self) -> ApplicationFence {
+        self.fence
+    }
+}
+
+impl HistoryArchiveMigrationPreview {
+    pub const fn fingerprint(&self) -> &ArchiveInventoryFingerprint {
+        &self.fingerprint
+    }
+}
+
 impl HistoryArchiveMigrationSelection {
     pub const fn window(self) -> HistoryArchiveCatalogWindow {
         self.window
@@ -89,25 +157,63 @@ impl HistoryArchiveMigrationSelection {
         self.replacement
     }
 
+    fn fingerprint(
+        self,
+        generation: HistoryArchiveCatalogGeneration,
+        fence: ApplicationFence,
+        members: &[&HistoryArchiveDescriptor],
+    ) -> ArchiveInventoryFingerprint {
+        let mut digest = Sha256::new();
+        digest.update(b"hubuum/warm-archive-migration-preview/v1\0");
+        self.window.hash_scope(&mut digest, generation, fence);
+        digest.update(self.source.as_bytes());
+        digest.update(self.replacement.as_bytes());
+        for descriptor in members {
+            digest.update(descriptor.identity().version().as_bytes());
+            digest.update(descriptor.location().identity().destination().as_bytes());
+        }
+        ArchiveInventoryFingerprint::from_digest(digest.finalize().into())
+    }
+
+    pub fn confirm<'a>(
+        self,
+        catalog: &'a HistoryArchiveCatalog,
+        fence: ApplicationFence,
+        expected: &ArchiveInventoryFingerprint,
+    ) -> Result<HistoryArchiveMigrationPlan<'a>, StorageError> {
+        let selected = self.window.selected(catalog)?;
+        let fingerprint = self.fingerprint(catalog.generation(), fence, &selected);
+        if &fingerprint != expected {
+            return Err(StorageError::conflict(
+                "Archive migration preview no longer matches the current selection",
+            ));
+        }
+        let sources =
+            HistoryArchiveWindowPlan::ordered(self.window, catalog.generation(), selected)
+                .ok_or_else(|| {
+                    StorageError::conflict("Archive migration has overlapping catalog intervals")
+                })?
+                .at_destination(self.source);
+        Ok(HistoryArchiveMigrationPlan {
+            selection: self,
+            sources,
+            fingerprint,
+            fence,
+        })
+    }
+
     pub fn preview(
         self,
         catalog: &HistoryArchiveCatalog,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveMigrationPreview, StorageError> {
         let selected = self.window.selected(catalog)?;
-        let mut digest = Sha256::new();
-        digest.update(b"hubuum/warm-archive-migration-preview/v1\0");
-        self.window
-            .hash_scope(&mut digest, catalog.generation(), fence);
-        digest.update(self.source.as_bytes());
-        digest.update(self.replacement.as_bytes());
+        let fingerprint = self.fingerprint(catalog.generation(), fence, &selected);
         let members = selected
             .iter()
             .copied()
             .map(|descriptor| {
                 let destination = descriptor.location().identity().destination();
-                digest.update(descriptor.identity().version().as_bytes());
-                digest.update(destination.as_bytes());
                 WarmMigrationMember {
                     identity: descriptor.identity(),
                     valid_from: descriptor.valid_from(),
@@ -125,7 +231,7 @@ impl HistoryArchiveMigrationSelection {
         Ok(HistoryArchiveMigrationPreview {
             selection: self,
             catalog_generation: catalog.generation(),
-            fingerprint: ArchiveInventoryFingerprint::from_digest(digest.finalize().into()),
+            fingerprint,
             members,
             catalog_intervals: self
                 .window

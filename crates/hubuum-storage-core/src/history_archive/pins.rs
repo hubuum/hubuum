@@ -75,9 +75,7 @@ impl ArchiveRewriteFingerprint {
         // covers its own target, incarnation, revision and observed copies.
         for observation in observations {
             digest.update(observation.inventory_fingerprint().as_str().as_bytes());
-            if let Some((source, owner)) = &observation.settled_artifact
-                && observation.locations().contains(source)
-            {
+            for (source, owner) in &observation.settled_artifacts {
                 digest.update(b"archive-settled-owner\0");
                 let id = source.identity();
                 digest.update(id.destination().as_bytes());
@@ -262,7 +260,7 @@ pub struct HistoryArchiveCopyHistory {
     retrieval_attempts: Vec<Uuid>,
     retrieval_counts_by_destination: BTreeMap<DestinationId, usize>,
     settled_handoff: Option<HistoryArchiveHandoffAudit>,
-    settled_artifact: Option<(ArtifactReference, [u8; 32])>,
+    settled_artifacts: BTreeMap<ArtifactReference, [u8; 32]>,
     source_retirement: Option<HistoryArchiveSourceRetirement>,
 }
 
@@ -396,7 +394,7 @@ impl HistoryArchiveCopyHistory {
             retrieval_attempts: Vec::new(),
             retrieval_counts_by_destination: BTreeMap::new(),
             settled_handoff: None,
-            settled_artifact: None,
+            settled_artifacts: BTreeMap::new(),
             source_retirement: None,
         })
     }
@@ -551,21 +549,43 @@ impl HistoryArchiveCopyHistory {
         self.settled_handoff = record
             .map(|record| record.audit(self.target, self.current_location()))
             .transpose()?;
-        self.settled_artifact = record
-            .map(HistoryArchiveHandoffRecord::retained_artifact)
-            .transpose()?;
+        if let Some(record) = record {
+            let (source, digest) = record.retained_artifact()?;
+            // An older handoff may refer to a copy outside this inventory.
+            if self.locations.contains(&source) {
+                self = self.with_settled_artifact(source, digest)?;
+            }
+        }
+        Ok(self)
+    }
+
+    /// Attach the creation-intent digest retained by a verified publication for
+    /// this exact version and physical reference. It is separate from the manifest digest.
+    pub fn with_settled_artifact(
+        mut self,
+        source: ArtifactReference,
+        owner: [u8; 32],
+    ) -> Result<Self, StorageError> {
+        if owner == [0; 32] || !self.locations.contains(&source) {
+            return Err(StorageError::conflict(
+                "Settled archive ownership does not match a recorded copy",
+            ));
+        }
+        if self
+            .settled_artifacts
+            .insert(source, owner)
+            .is_some_and(|prior| prior != owner)
+        {
+            return Err(StorageError::conflict(
+                "Verified publications disagree on the archive creation intent",
+            ));
+        }
         Ok(self)
     }
 
     /// Only the immutable destination authenticated by this publication may use its owner digest.
-    pub(crate) fn retirement_intent_digest(
-        &self,
-        location: &ArtifactReference,
-    ) -> Option<[u8; 32]> {
-        self.settled_artifact
-            .as_ref()
-            .filter(|(source, _)| source == location)
-            .map(|(_, digest)| *digest)
+    pub fn retirement_intent_digest(&self, location: &ArtifactReference) -> Option<[u8; 32]> {
+        self.settled_artifacts.get(location).copied()
     }
 
     pub fn with_source_retirement(mut self, retirement: HistoryArchiveSourceRetirement) -> Self {
@@ -789,17 +809,51 @@ mod tests {
             [1; 32],
         );
         let unrelated = ArtifactReference::from_catalog(location.identity().clone(), [2; 32]);
-        let mut observed = observe([location.clone()]).unwrap();
+        let observed = observe([location.clone()]).unwrap();
         let original = observed.rewrite_fingerprint();
-        observed.settled_artifact = Some((unrelated, [9; 32]));
-        assert_eq!(observed.rewrite_fingerprint(), original);
-        assert_eq!(observed.retirement_intent_digest(&location), None);
-        observed.settled_artifact = Some((location.clone(), [9; 32]));
+        assert!(
+            observed
+                .clone()
+                .with_settled_artifact(unrelated, [9; 32])
+                .is_err()
+        );
+        let observed = observed
+            .with_settled_artifact(location.clone(), [9; 32])
+            .unwrap();
         let reviewed = observed.rewrite_fingerprint();
         assert_ne!(reviewed, original);
         assert_eq!(observed.retirement_intent_digest(&location), Some([9; 32]));
-        observed.settled_artifact = Some((location, [8; 32]));
-        assert_ne!(observed.rewrite_fingerprint(), reviewed);
+        assert!(observed.with_settled_artifact(location, [8; 32]).is_err());
+    }
+
+    #[test]
+    fn rewrite_review_preserves_both_creation_intents_across_migration() {
+        let source = ArtifactReference::from_catalog(
+            ArtifactIdentity::new(DestinationId::generate()),
+            [3; 32],
+        );
+        let replacement = ArtifactReference::from_catalog(
+            ArtifactIdentity::new(DestinationId::generate()),
+            [5; 32],
+        );
+        let copies = observe([source.clone(), replacement.clone()]).unwrap();
+        let original = copies
+            .clone()
+            .with_settled_artifact(source.clone(), [1; 32])
+            .unwrap();
+        let moved = original
+            .clone()
+            .with_settled_artifact(replacement.clone(), [2; 32])
+            .unwrap();
+        let reversed = copies
+            .with_settled_artifact(replacement.clone(), [2; 32])
+            .unwrap()
+            .with_settled_artifact(source.clone(), [1; 32])
+            .unwrap();
+        assert_eq!(moved.retirement_intent_digest(&source), Some([1; 32]));
+        assert_eq!(moved.retirement_intent_digest(&replacement), Some([2; 32]));
+        assert_ne!(original.rewrite_fingerprint(), moved.rewrite_fingerprint());
+        assert_eq!(moved.rewrite_fingerprint(), reversed.rewrite_fingerprint());
     }
 
     #[test]

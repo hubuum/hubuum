@@ -1,6 +1,7 @@
 mod admission;
 pub(super) use admission::{submit, submit_warm};
 mod recovery;
+pub(crate) use recovery::create_on as create_lifecycle_task;
 pub(super) use recovery::recover_task;
 mod size;
 

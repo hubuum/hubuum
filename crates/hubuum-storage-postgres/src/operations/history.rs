@@ -615,7 +615,6 @@ macro_rules! load_history_page {
                 let rows = source::$table
                     .filter(source::history_id.eq_any(&ids))
                     .select(<$row>::as_select())
-                    .limit(ids.len() as i64)
                     .load::<$row>($connection)
                     .await?;
                 selected.extend(rows.into_iter().map(|row| (row.history_id, row)));

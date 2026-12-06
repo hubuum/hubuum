@@ -4,7 +4,6 @@ use std::path::Path;
 
 use hubuum_artifacts::DestinationId;
 use hubuum_budget::ByteLimit;
-use hubuum_storage_core::HistoryArchiveDestinationReview;
 use hubuum_storage_core::{
     ApplicationControlState, ApplicationFence, ArchiveCatalogWindowFingerprint,
     ArchiveInventoryFingerprint, ArchiveRewriteFingerprint, ControlCheckpointCapture,
@@ -15,6 +14,10 @@ use hubuum_storage_core::{
     HistoryArchiveMigrationPreview, HistoryArchiveMigrationSelection,
     HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets, HistoryArchiveSourceRetirement,
     HistoryArchiveStorage, StorageError, StorageRecordIdentity, TaskRetentionStorage,
+};
+use hubuum_storage_core::{
+    HistoryArchiveDestinationReview, HistoryArchiveMigrationConfirmation,
+    HistoryExpiryTaskAdmission,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -478,16 +481,7 @@ pub(crate) async fn preview_archive_migration(
     permit: &HistoryArchiveExecutionPermit,
 ) -> Result<HistoryArchiveMigrationPreview, ApiError> {
     let readers = context.history_archive_readers();
-    if !readers.serves_filesystem(selection.source()) {
-        return Err(ApiError::NotFound(
-            "Warm migration source is not registered on this replica".into(),
-        ));
-    }
-    if readers.filesystem_destination() != Some(selection.replacement()) {
-        return Err(ApiError::Conflict(
-            "Warm migration replacement must be the active filesystem on this replica".into(),
-        ));
-    }
+    require_migration_destinations(readers, selection)?;
     let storage = storage_handle(context);
     let scope = permit.reenter_scope(&storage.current_execution_scope())?;
     storage
@@ -498,6 +492,78 @@ pub(crate) async fn preview_archive_migration(
             Ok(selection.preview(&catalog, permit.application().fence())?)
         })
         .await
+}
+
+fn require_migration_destinations(
+    readers: &HistoryArchiveReaders,
+    selection: HistoryArchiveMigrationSelection,
+) -> Result<(), ApiError> {
+    if !readers.serves_filesystem(selection.source()) {
+        return Err(ApiError::NotFound(
+            "Warm migration source is not registered on this replica".into(),
+        ));
+    }
+    if readers.filesystem_destination() != Some(selection.replacement()) {
+        return Err(ApiError::Conflict(
+            "Warm migration replacement must be the active filesystem on this replica".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn confirm_archive_migration(
+    context: &AppContext,
+    administrator: &AdminAccess,
+    request: HistoryArchiveMigrationConfirmation,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<HistoryExpiryTaskAdmission, ApiError> {
+    if !context.backend().uses_online_history() || !context.history_retention().configured() {
+        return Err(super::unavailable(
+            "Warm migration requires protected online history execution",
+        ));
+    }
+    let readers = context.history_archive_readers();
+    let selection = request.selection();
+    require_migration_destinations(readers, selection)?;
+    #[cfg(not(unix))]
+    {
+        let _ = (administrator, permit);
+        Err(super::unavailable(
+            "Warm migration requires registered Unix archive filesystems",
+        ))
+    }
+    #[cfg(unix)]
+    {
+        use crate::services::history::segments::SegmentTimelineBudget;
+        use hubuum_domain::PrincipalId;
+        let storage = storage_handle(context);
+        let scope = permit.reenter_scope(&storage.current_execution_scope())?;
+        storage
+            .run_in_scope(scope, async {
+                let principal = super::history_policy::principal(context, administrator).await?;
+                let catalog = storage
+                    .history_archive_catalog(selection.window().resource(), permit)
+                    .await?;
+                let plan = request.confirm(&catalog, permit.application().fence())?;
+                let submission = readers
+                    .prepare_migration_submission(
+                        PrincipalId::new(administrator.user.id)?,
+                        principal,
+                        &plan,
+                        &mut SegmentTimelineBudget::default(),
+                    )
+                    .await?;
+                if super::history_policy::principal(context, administrator).await? != principal {
+                    return Err(ApiError::Forbidden(
+                        "Migration submitter identity changed during confirmation".into(),
+                    ));
+                }
+                Ok(storage
+                    .submit_history_warm_migration_task(submission, permit)
+                    .await?)
+            })
+            .await
+    }
 }
 
 /// Read one offline decision using the same independent protection and

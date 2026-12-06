@@ -1567,8 +1567,21 @@ pub use pins::{
 mod catalog_window;
 mod destination_review;
 pub use destination_review::{ArchiveDestinationReference, HistoryArchiveDestinationReview};
+mod migration_attempt;
 mod migration_preview;
-pub use migration_preview::{HistoryArchiveMigrationPreview, HistoryArchiveMigrationSelection};
+mod migration_publication;
+pub use migration_attempt::{HistoryWarmMigrationAttempt, HistoryWarmMigrationAttemptRequest};
+pub use migration_publication::HistoryWarmMigrationPublication;
+mod migration_sources;
+mod migration_task;
+pub use migration_preview::{
+    HistoryArchiveMigrationConfirmation, HistoryArchiveMigrationPlan,
+    HistoryArchiveMigrationPreview, HistoryArchiveMigrationSelection,
+};
+pub use migration_sources::{HistoryWarmMigrationSources, HistoryWarmMigrationSubmission};
+pub use migration_task::{
+    CurrentWarmMigration, HistoryWarmMigrationOutput, HistoryWarmMigrationTask,
+};
 mod declared_copies;
 pub use declared_copies::{
     DeclaredArchiveCopies, DeclaredArchiveCopy, DeclaredArchiveCopyFingerprint,
@@ -1594,6 +1607,29 @@ pub use retrieval::{
 
 #[async_trait]
 pub trait HistoryArchiveStorage: Send + Sync {
+    /// Recheck original frame identities, the reviewed catalog and effective policy in
+    /// the admission transaction. Coalesce the same principal's active assignment.
+    async fn submit_history_warm_migration_task(
+        &self,
+        request: HistoryWarmMigrationSubmission,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<crate::HistoryExpiryTaskAdmission, StorageError>;
+
+    /// Reserve the original filesystem intent under the assigned task's current lease.
+    /// The durable physical obligation survives ordinary task retention.
+    async fn reserve_history_warm_migration_attempt(
+        &self,
+        request: HistoryWarmMigrationAttemptRequest,
+        permit: &HistoryArchiveExecutionPermit,
+    ) -> Result<HistoryWarmMigrationAttempt, StorageError>;
+
+    /// Transfer catalog authority and keep protected original locations and pending
+    /// source cleanup together under the original task, policy and producer fences.
+    async fn handoff_history_warm_migration(
+        &self,
+        publication: &HistoryWarmMigrationPublication,
+    ) -> Result<HistoryArchiveCatalogGeneration, StorageError>;
+
     /// Look up the original task before consulting the mutable catalog. Return only
     /// the candidate identity needed to check visibility or complete receipt processing.
     async fn lookup_history_archive_submission(
@@ -1831,8 +1867,8 @@ mod movement_admission;
 pub use movement_admission::{HistoryLifecycleQueuePayload, HistoryWarmArchiveSubmission};
 mod retirement;
 pub use retirement::{
-    HistoryArchiveRetiredPrimary, HistoryArchiveRetiredSource, HistoryArchiveSourceReceipt,
-    HistoryWarmArchiveReadback,
+    HistoryArchiveMigratedCustody, HistoryArchiveRetiredPrimary, HistoryArchiveRetiredSource,
+    HistoryArchiveSourceReceipt, HistoryWarmArchiveReadback,
 };
 
 mod receipt;

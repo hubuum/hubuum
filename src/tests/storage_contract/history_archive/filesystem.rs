@@ -5,6 +5,8 @@ use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
 
 #[cfg(feature = "integration-test-support")]
 mod timeline;
+#[cfg(feature = "integration-test-support")]
+mod warm_migration;
 
 pub(super) struct ArchiveRoot(pub(super) PathBuf);
 
@@ -24,6 +26,15 @@ impl Drop for ArchiveRoot {
     }
 }
 
+fn binding(
+    destination: &Destination,
+    root: &ArchiveRoot,
+) -> crate::config::artifacts::HistoryArchiveFilesystem {
+    format!("{}={}", String::from(destination.id()), root.0.display())
+        .parse()
+        .unwrap()
+}
+
 async fn configure(
     ctx: &mut TestContext,
     root: &ArchiveRoot,
@@ -31,9 +42,7 @@ async fn configure(
 ) -> FilesystemArtifactStore {
     let store = FilesystemArtifactStore::open(&root.0).await.unwrap();
     store.register_destination(destination).await.unwrap();
-    let config = format!("{}={}", String::from(destination.id()), root.0.display())
-        .parse()
-        .unwrap();
+    let config = binding(destination, root);
     ctx.context = ctx
         .context
         .clone()
@@ -69,11 +78,6 @@ async fn warm_migration_review_uses_the_current_replica_assignment(
             .await
             .unwrap();
         writable.register_destination(&replacement).await.unwrap();
-        let binding = |destination: &Destination, root: &ArchiveRoot| {
-            format!("{}={}", String::from(destination.id()), root.0.display())
-                .parse()
-                .unwrap()
-        };
         let policy = Arc::new(MockTreetopBackend::new());
         if scenario != "denied" {
             policy.add_admin_rule(ctx.fixture.owned_group.as_ref().unwrap().id().id());
@@ -142,6 +146,37 @@ async fn warm_migration_review_uses_the_current_replica_assignment(
         }
     })
     .await;
+}
+
+#[actix_web::test]
+async fn migration_workers_rotate_through_registered_sources() {
+    let backend = StorageHandle::memory();
+    let context = AppContext::new(backend, Arc::new(MockTreetopBackend::new()));
+    let mut roots = Vec::new();
+    let mut registrations = Vec::new();
+    let ids = [1, 2, 3].map(|n| DestinationId::from_bytes([n; 16]).unwrap());
+    for id in ids {
+        let root = ArchiveRoot::create();
+        let destination = Destination::new(id, "migration-worker").unwrap();
+        let store = FilesystemArtifactStore::open(&root.0).await.unwrap();
+        store.register_destination(&destination).await.unwrap();
+        registrations.push(binding(&destination, &root));
+        roots.push(root);
+    }
+    let context = context
+        .with_history_archive_filesystems(
+            Some(&registrations[1]),
+            &[registrations[2].clone(), registrations[0].clone()],
+        )
+        .await
+        .unwrap();
+    let second_worker = context.clone();
+    let polls = [&context, &second_worker, &context, &second_worker]
+        .map(|worker| worker.history_archive_readers().next_migration_source());
+    assert_eq!(
+        polls,
+        [Some(ids[0]), Some(ids[2]), Some(ids[0]), Some(ids[2])]
+    );
 }
 
 #[actix_web::test]

@@ -1701,6 +1701,150 @@
         ]
       }
     },
+    "/api/v1/admin/history-lifecycle/warm-migration-runs": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Post Api V1 Admin History Lifecycle Warm Migration Runs",
+        "description": "Auto-generated documentation for POST /api/v1/admin/history-lifecycle/warm-migration-runs.",
+        "operationId": "postApiV1AdminHistoryLifecycleWarmMigrationRuns",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryArchiveMigrationConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original active transfer for this administrator and exact assignment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Transfer admitted for the reviewed source versions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid selector or fingerprint",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Unscoped human administrator required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Source filesystem is unregistered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The reviewed catalog, source frames, effective policy or destination no longer permits this transfer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Archive confirmation exceeded its bounded work allowance Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Admission capacity exhausted Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Protected online execution or archive transport unavailable Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/runtime-settings": {
       "get": {
         "tags": [
@@ -36075,6 +36219,25 @@
           "unsupported"
         ]
       },
+      "HistoryArchiveMigrationConfirmation": {
+        "type": "object",
+        "description": "The original selector and the exact fingerprint returned by its catalog review.",
+        "required": [
+          "selection",
+          "fingerprint"
+        ],
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "maxLength": 43,
+            "minLength": 43
+          },
+          "selection": {
+            "$ref": "#/components/schemas/HistoryArchiveMigrationSelection"
+          }
+        },
+        "additionalProperties": false
+      },
       "HistoryArchiveMigrationPreview": {
         "type": "object",
         "description": "The catalog's authoritative assignment for every selected version at one generation.",
@@ -36946,6 +37109,7 @@
           "list_policies",
           "list_warm_filesystems",
           "preview_warm_migration",
+          "run_warm_migration",
           "inspect",
           "preview_policy",
           "apply_policy",
@@ -37003,6 +37167,9 @@
             "$ref": "#/components/schemas/LifecycleAvailability"
           },
           "run_hot_expiry": {
+            "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "run_warm_migration": {
             "$ref": "#/components/schemas/LifecycleAvailability"
           },
           "size_accounting": {
@@ -49979,7 +50146,8 @@
         "type": "string",
         "enum": [
           "archive_retrieval",
-          "warm_source_retirement"
+          "warm_source_retirement",
+          "warm_migration_source_retirement"
         ]
       },
       "TaskWaitReason": {
