@@ -46,13 +46,16 @@ and update the credential in Hubuum.
 
 ## Upgrade an existing installation
 
+The supported upgrade from v0.0.23 adds one offline migration. Development
+databases that applied an earlier Project 6 version require a rebuild or a
+pre-project snapshot. Follow the [database upgrade and recovery
+steps](../security_candidates.md#upgrade-and-recovery).
+
 1. Before deployment, check the effective token lifespan in each delegated
    Keycloak client. Check that replicas have the same LDAP directory definitions
    and access to the same secret aliases.
-2. Upgrade API and worker replicas together. Recreate pending security candidates
-   and repeat their checks and approval. Restart any external sign-in that was
-   awaiting completion across the upgrade. Previously issued sessions retain
-   their normal rotation and expiry rules.
+2. Start matching API and worker binaries after applying the migration and
+   reconciling role grants.
 3. Verify and activate an existing LDAP selection to record its directory
    fingerprint. For an existing active name-only binding, Hubuum uses its current
    runtime definition or deployment TOML as the baseline. A removed legacy

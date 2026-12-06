@@ -282,7 +282,7 @@ assurance from unspecified `acr` or `amr` values.
 
 Stop all API and worker replicas and take a verified backup of the database and
 private configuration. Apply all migrations bundled with the new server,
-including `2026-12-03-000001_ldap_refresh_claims`, even on Keycloak-only
+including `2026-12-06-000001_external_authentication`, even on Keycloak-only
 deployments. Reconcile database role grants, start matching binaries on every
 replica and begin new interactions. Upgrade
 external storage adapters and all ten SDK dependencies to `0.11.0`. Regenerate
