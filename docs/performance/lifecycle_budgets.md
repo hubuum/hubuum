@@ -125,6 +125,17 @@ positions and summarizes measured repetitions using median and p95. A single
 completed batch gives a conservative upper bound for that batch. For
 overlapping batches the difference applies to the whole interval.
 
+On 2026-12-06, commit `d2584cfb07d0` ran the large-row shape on macOS
+with one API/worker process, one task slot and a fresh PostgreSQL 18.7
+instance per repetition. After one warm-up, the five measured worker windows
+generated 1,713,168, 3,047,392, 2,474,792, 2,105,968 and 2,962,176 WAL bytes
+in run order. The median was 2,474,792 bytes and nearest-rank p95 was
+3,047,392 bytes. Each window removed four rows in one batch. Native input
+ranged from 8,375,441 to 8,375,454 bytes. All five runs preserved the
+receipts on restore and released quarantine. This measures finite hot expiry.
+P5 sustained archive movement and the named Linux profiles need separate
+measurements.
+
 The row shape reaches 1,000 scanned native source rows, recorded in committed
 task events. Ineligible baseline rows still consume the scan budget, so selected
 membership may be smaller. The byte shape approaches 16 MiB using full
