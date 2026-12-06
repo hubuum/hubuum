@@ -385,7 +385,7 @@ paths still select Rust validation.
 ## Benchmarks
 
 Benchmarking runs in a separate GitHub workflow, `.github/workflows/benchmarks.yml`, via
-`terjekv/rust-pr-bench` v1.3.0, pinned to its release commit.
+`terjekv/rust-pr-bench` v1.5.0, pinned to its release commit.
 
 PR comparisons cache Cargo downloads, compiled outputs, exact-version benchmark
 runners, and verified benchmark executables under separate
@@ -416,9 +416,9 @@ Executable reuse requires reproducible builds. If benchmarks gain external build
 inputs or custom compile-time environment variables, version them with matching
 `binary_cache_key` values in both jobs. Declare extra runtime assets through
 `binary_cache_paths`; Cargo build-script outputs are bundled automatically.
-Review the build/cache tables and `performance.jsonl` artifacts for hit/miss,
-transfer, compilation, and executable-reuse evidence. See the upstream
-[cache setup and diagnostics](https://github.com/terjekv/rust-pr-bench/blob/v1.3.0/docs/caching.md).
+Open **Complete evidence** in the PR comment for cache hits and misses, transfer
+and compilation times, and executable reuse. See the upstream
+[cache setup and diagnostics](https://github.com/terjekv/rust-pr-bench/blob/v1.5.0/docs/caching.md).
 
 ### Local execution
 
