@@ -953,6 +953,15 @@ async fn finalize_task_connection(
     .returning(TaskRow::as_returning())
     .get_result::<TaskRow>(connection)
     .await?;
+    if finalized.kind == StorageTaskKind::ArchiveQuery.as_str()
+        && update.status == StorageTaskStatus::Failed
+    {
+        let evidence =
+            super::task_retention::task_identity_evidence_on(connection, finalized.id).await?;
+        if let Some(event) = evidence.archive_request_failed_event(occurred_at.and_utc())? {
+            super::event_record::append_archive_request_event(connection, event).await?;
+        }
+    }
     super::task_retention::settle_on(connection, &finalized).await?;
     Ok(finalized)
 }

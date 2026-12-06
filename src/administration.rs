@@ -9,6 +9,7 @@ use hubuum_domain::ClassId;
 use hubuum_domain::{JsonSchemaLimits, ResourceIdentity, VersionIdentity};
 use hubuum_storage_core::{
     ArchiveCatalogWindowFingerprint, ArchiveInventoryFingerprint, ArchiveRewriteFingerprint,
+    DeclaredArchiveCopies, DeclaredArchiveCopy, DeclaredArchiveCopyFingerprint,
     DeletionControlStorage, ExecutionStorage, HistoryArchiveCatalogWindow,
     HistoryArchiveRewriteTargets, StorageBackupBudget, StorageRecordIdentity,
     StorageRestoreArtifact, StorageRestoreIdentityContext,
@@ -192,6 +193,18 @@ struct AdminCli {
         requires = "reviewed_archive_selection"
     )]
     expect_archive_rewrite: Option<ArchiveRewriteFingerprint>,
+
+    /// Declare a known backup or replica containing the selected versions. Repeat for each opaque copy UUID
+    #[arg(
+        long,
+        value_name = "backup:UUID|replica:UUID",
+        requires = "verify_archive_segments"
+    )]
+    archive_declared_copy: Vec<DeclaredArchiveCopy>,
+
+    /// Confirm the backup and replica declarations from the original verified review
+    #[arg(long, value_name = "FINGERPRINT", requires_all = ["withdraw_archive_catalog", "archive_declared_copy"])]
+    expect_archive_declared_copies: Option<DeclaredArchiveCopyFingerprint>,
 
     /// Verify every frame in the reviewed segments within a cumulative byte budget
     #[arg(
@@ -813,6 +826,9 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
         let options = crate::services::deletion_recovery::ArchiveWithdrawalOptions {
             intent,
             retire_copy: admin_cli.retire_archive_segment,
+            declared_copies: DeclaredArchiveCopies::try_from(admin_cli.archive_declared_copy)
+                .map_err(|error| ApiError::BadRequest(error.to_string()))?,
+            expected_declared_copies: admin_cli.expect_archive_declared_copies,
             selection: reviewed_archive_selection(
                 admin_cli.archive_copy_target,
                 admin_cli.archive_catalog_window,
@@ -883,6 +899,8 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
             .expect("Clap requires the status authentication key");
         let review = if let Some(max_read_bytes) = admin_cli.verify_archive_segments {
             Some(ArchiveCopyReview::VerifySegments {
+                declared_copies: DeclaredArchiveCopies::try_from(admin_cli.archive_declared_copy)
+                    .map_err(|error| ApiError::BadRequest(error.to_string()))?,
                 selection: reviewed_archive_selection(
                     admin_cli.archive_copy_target,
                     admin_cli.archive_catalog_window,

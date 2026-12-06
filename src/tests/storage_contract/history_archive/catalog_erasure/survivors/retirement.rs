@@ -49,6 +49,8 @@ impl<'a> ReviewedErasure<'a> {
             &self.repository.directory,
             &self.repository.key,
             ArchiveWithdrawalOptions {
+                declared_copies: Default::default(),
+                expected_declared_copies: None,
                 intent: self.intent,
                 retire_copy,
                 selection: ArchiveErasureSelection::Exact(
@@ -93,7 +95,7 @@ async fn replacement_reservation_respects_erasures_newer_than_the_checkpoint(
         .bootstrap_default_admin(StorageDefaultAdminBootstrap::new("admin", "test-only-hash"))
         .await
         .unwrap();
-    let mixed = SurvivorFixture::publish(operator.clone()).await;
+    let mixed = SurvivorFixture::publish(operator.clone(), None).await;
     let repository = Fixture::with_storage(operator.clone()).await;
     let filesystem = mixed.filesystem(&mixed.root);
     let restricted = if restrict_survivor {
@@ -254,6 +256,7 @@ impl SurvivorFixture {
             &repository.directory,
             &repository.key,
             Some(ArchiveCopyReview::VerifySegments {
+                declared_copies: Default::default(),
                 selection: ArchiveErasureSelection::Exact(
                     HistoryArchiveRewriteTargets::try_new([retained]).unwrap(),
                 ),

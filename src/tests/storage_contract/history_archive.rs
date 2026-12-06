@@ -109,6 +109,13 @@ struct TestContext {
 }
 impl TestContext {
     async fn start(storage: StorageHandle) -> Self {
+        Self::start_isolated(storage, None).await
+    }
+
+    async fn start_isolated(
+        storage: StorageHandle,
+        isolation: Option<RuntimeIsolationDomain>,
+    ) -> Self {
         // Exercise the finite operation-label contract even in focused runs,
         // independently of whether another test initialized global metrics.
         LazyLock::force(&ARCHIVE_METRICS);
@@ -143,7 +150,7 @@ impl TestContext {
             StorageIdentitySubject::Principal { identity } => identity.known_identity().unwrap(),
             _ => panic!("principal identity"),
         };
-        let registration = storage.register_runtime().await.unwrap();
+        let registration = storage.register_runtime_isolated(isolation).await.unwrap();
         let permit = storage
             .capture_application_execution(Some(registration.owner()))
             .await
@@ -968,6 +975,7 @@ async fn operator_verifies_recorded_archive_segments(
             .unwrap();
         let previous = serde_json::to_value(prior).unwrap();
         let verification = review(Some(ArchiveCopyReview::VerifySegments {
+            declared_copies: Default::default(),
             selection: ArchiveErasureSelection::Exact(
                 HistoryArchiveRewriteTargets::try_new(targets).unwrap(),
             ),

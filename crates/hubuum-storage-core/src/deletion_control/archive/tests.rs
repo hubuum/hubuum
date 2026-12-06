@@ -325,6 +325,72 @@ fn restored_archive_authority_requires_exact_pending_physical_obligations(
 }
 
 #[rstest]
+#[case::original("original", true)]
+#[case::omitted_from_scope("scope", false)]
+#[case::omitted_from_ledger("ledger", false)]
+#[case::claimed_removed("removed", false)]
+#[case::aliases_segment("alias", false)]
+fn restored_declared_copy_requires_its_original_unresolved_obligation(
+    #[case] mutation: &str,
+    #[case] valid: bool,
+) {
+    use crate::{DeclaredArchiveCopy, DeclaredArchiveCopyKind};
+    let resource = ResourceIdentity::generate();
+    let empty = HistoryArchiveCatalog::empty(resource);
+    let descriptor = member(resource, source(), vec![]);
+    let targets = HistoryArchiveRewriteTargets::try_new([descriptor.identity()]).unwrap();
+    let catalog = empty.publish(empty.generation(), vec![descriptor]).unwrap();
+    let mut decision = decide(&catalog, &targets);
+    let segment = *decision.copies().keys().next().unwrap();
+    let backup = Uuid::new_v4();
+    decision.declared_copies = DeclaredArchiveCopies::try_from(vec![
+        DeclaredArchiveCopy::new(backup, DeclaredArchiveCopyKind::Backup).unwrap(),
+    ])
+    .unwrap();
+    let intent = Uuid::new_v4();
+    let state = DeletionControlState::empty(Uuid::new_v4(), Uuid::new_v4())
+        .unwrap()
+        .record_archive_erasure(intent, decision)
+        .unwrap()
+        .next()
+        .clone();
+    let mut image = serde_json::to_value(&state).unwrap();
+    let row = &mut image["intents"][intent.to_string()];
+    match mutation {
+        "original" => (),
+        "scope" => {
+            row["subject"]["decision"]
+                .as_object_mut()
+                .unwrap()
+                .remove("declared_copies");
+        }
+        "ledger" => {
+            row["copies"]
+                .as_object_mut()
+                .unwrap()
+                .remove(&backup.to_string());
+        }
+        "removed" => row["copies"][backup.to_string()] = json!("removed"),
+        "alias" => row["subject"]["decision"]["declared_copies"][0]["id"] = json!(segment),
+        _ => unreachable!(),
+    }
+    let decoded = DeletionControlState::decode(&serde_json::to_vec(&image).unwrap());
+    assert_eq!(decoded.is_ok(), valid);
+    if let Ok(recovered) = decoded {
+        assert!(recovered.covers(&state));
+        assert_eq!(
+            recovered.intents()[&intent].effective_copy_state(backup),
+            Some(DeletionCopyState::Blocked)
+        );
+        assert!(
+            recovered
+                .record_copy(intent, backup, DeletionCopyState::Removed)
+                .is_err()
+        );
+    }
+}
+
+#[rstest]
 #[case::independent(false, false)]
 #[case::new_location(true, false)]
 #[case::survivor_dependency(false, true)]

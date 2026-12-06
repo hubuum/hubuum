@@ -8,8 +8,9 @@ use std::{num::NonZeroUsize, path::Path};
 
 use hubuum_storage_core::{
     ApplicationFence, ArchiveCatalogWindowFingerprint, ArchiveCatalogWithdrawal,
-    ArchiveCatalogWithdrawalReceipt, ArchiveErasureDecision, ArchiveRewriteFingerprint,
-    ArchiveSegmentRetirementBlocker, DeletionCheckpointIdentity, DeletionControlStorage,
+    ArchiveCatalogWithdrawalOutcome, ArchiveCatalogWithdrawalReceipt, ArchiveErasureDecision,
+    ArchiveRewriteFingerprint, ArchiveSegmentRetirementBlocker, DeclaredArchiveCopies,
+    DeclaredArchiveCopyFingerprint, DeletionCheckpointIdentity, DeletionControlStorage,
     DeletionCopyState, HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview,
     HistoryArchiveRewriteTargets, HistoryArchiveStorage, StorageError, TaskRetentionStorage,
 };
@@ -87,6 +88,8 @@ pub(crate) struct ArchiveWithdrawalOptions {
     pub(crate) retire_copy: Option<Uuid>,
     pub(crate) selection: ArchiveErasureSelection,
     pub(crate) review: ArchiveRewriteFingerprint,
+    pub(crate) declared_copies: DeclaredArchiveCopies,
+    pub(crate) expected_declared_copies: Option<DeclaredArchiveCopyFingerprint>,
     pub(crate) max_read_bytes: NonZeroUsize,
     pub(crate) filesystems: HistoryArchiveFilesystems,
 }
@@ -99,6 +102,8 @@ pub(crate) struct ArchiveWithdrawalReport {
     withdrawn_descriptors_this_attempt: usize,
     pending_archive_segments: usize,
     blocked_archive_segments: usize,
+    #[serde(skip_serializing_if = "DeclaredArchiveCopies::is_empty")]
+    unverified_declared_copies: DeclaredArchiveCopies,
     archive_segments: Vec<ArchiveSegmentStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retirement_step: Option<RetirementStep>,
@@ -135,12 +140,58 @@ struct SurvivorHandoff {
     remaining_descriptors: usize,
 }
 
+/// Withdraw only the exact versions in independently protected authority. A
+/// restored catalog can need the write even when the original receipt exists.
+pub(super) async fn withdraw_protected_catalogs(
+    storage: &StorageHandle,
+    session: CheckpointSession,
+    intent: Uuid,
+) -> Result<(CheckpointSession, ArchiveCatalogWithdrawalOutcome), ApiError> {
+    let checkpoint = DeletionCheckpointIdentity::new(session.checkpoint().identity().to_owned())
+        .map_err(super::invalid_control)?;
+    let fence = storage.read_application_control().await?.fence();
+    let request = ArchiveCatalogWithdrawal::new(
+        session.checkpoint().state().clone(),
+        intent,
+        checkpoint,
+        fence,
+    )?;
+    let outcome = storage.withdraw_archive_catalogs(request).await?;
+    let completed = storage.capture_control_checkpoint().await?;
+    if completed.deletion().state() != outcome.state() {
+        return Err(unavailable(
+            "Archive catalog change committed; retry the same intent to protect its receipt",
+        ));
+    }
+    // Replaying an original withdrawal preserves the signed receipt. In
+    // particular a restored primary's cleared exposure proofs must never
+    // replace the existing checkpoint at the same control revision.
+    if session.checkpoint().state() == outcome.state() {
+        return Ok((session, outcome));
+    }
+    let session = cleanup::publish(session, completed).await?;
+    if session.checkpoint().state() != outcome.state() {
+        return Err(unavailable(
+            "Independent checkpoint does not cover the archive withdrawal receipt",
+        ));
+    }
+    Ok((session, outcome))
+}
+
 pub(crate) async fn withdraw_archive_catalogs(
     context: &impl StorageContext,
     directory: &Path,
     key: &Path,
     options: ArchiveWithdrawalOptions,
 ) -> Result<ArchiveWithdrawalReport, ApiError> {
+    if options
+        .retire_copy
+        .is_some_and(|id| options.declared_copies.contains(id))
+    {
+        return Err(ApiError::BadRequest(
+            "Filesystem retirement requires an archive segment owned by this server".into(),
+        ));
+    }
     let _isolation = runtime_isolation(directory, key, true).await?;
     let directory = directory.to_owned();
     let key = key.to_owned();
@@ -158,9 +209,18 @@ pub(crate) async fn withdraw_archive_catalogs(
     }
     let before = current.deletion().state();
     let prepared = if before.intents().contains_key(&options.intent) {
+        let decision = before.archive_erasure(options.intent)?;
+        options
+            .declared_copies
+            .require_review(decision.review(), options.expected_declared_copies.as_ref())?;
         options
             .selection
-            .confirm_replay(before.archive_erasure(options.intent)?, &options.review)?;
+            .confirm_replay(decision, &options.review)?;
+        if decision.declared_copies() != &options.declared_copies {
+            return Err(ApiError::Conflict(
+                "Archive intent has different declared backup or replica copies".into(),
+            ));
+        }
         before.clone()
     } else {
         let fence = storage.read_application_control().await?.fence();
@@ -179,7 +239,12 @@ pub(crate) async fn withdraw_archive_catalogs(
             },
         )
         .await?;
-        let mut inspection = verified.into_inspection(options.review)?;
+        let mut inspection = verified
+            .into_inspection(options.review)?
+            .with_declared_copies(
+                options.declared_copies,
+                options.expected_declared_copies.as_ref(),
+            )?;
         if let Some(window) = window {
             inspection = inspection.with_window(&window);
         }
@@ -199,23 +264,7 @@ pub(crate) async fn withdraw_archive_catalogs(
             "Independent checkpoint does not cover the exact selected archives",
         ));
     }
-    let checkpoint = DeletionCheckpointIdentity::new(session.checkpoint().identity().to_owned())
-        .map_err(super::invalid_control)?;
-    let fence = storage.read_application_control().await?.fence();
-    let request = ArchiveCatalogWithdrawal::new(prepared, options.intent, checkpoint, fence)?;
-    let outcome = storage.withdraw_archive_catalogs(request).await?;
-    let completed = storage.capture_control_checkpoint().await?;
-    if completed.deletion().state() != outcome.state() {
-        return Err(unavailable(
-            "Archive catalog change committed; retry the same intent to protect its receipt",
-        ));
-    }
-    let session = cleanup::publish(session, completed).await?;
-    if session.checkpoint().state() != outcome.state() {
-        return Err(unavailable(
-            "Independent checkpoint does not cover the archive withdrawal receipt",
-        ));
-    }
+    let (session, outcome) = withdraw_protected_catalogs(&storage, session, options.intent).await?;
     let (session, retirement_step) = if let Some(copy) = options.retire_copy {
         let filesystem = options.filesystems.active.as_ref().ok_or_else(|| {
             unavailable("Select the registered archive filesystem for physical retirement")
@@ -270,6 +319,7 @@ pub(crate) async fn withdraw_archive_catalogs(
         withdrawn_descriptors_this_attempt: outcome.withdrawn_this_attempt(),
         pending_archive_segments: count(DeletionCopyState::Pending),
         blocked_archive_segments: count(DeletionCopyState::Blocked),
+        unverified_declared_copies: decision.declared_copies().clone(),
         retirement_step,
         archive_segments,
         original_withdrawal: receipt.clone(),

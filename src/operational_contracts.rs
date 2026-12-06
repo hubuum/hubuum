@@ -1328,6 +1328,10 @@ fn cli_requirements(command: &str, argument: &str) -> &'static [&'static str] {
             &["archive_selection_action"]
         }
         ("hubuum-admin", "expect_archive_catalog_window") => &["archive_catalog_window"],
+        ("hubuum-admin", "archive_declared_copy") => &["verify_archive_segments"],
+        ("hubuum-admin", "expect_archive_declared_copies") => {
+            &["withdraw_archive_catalog", "archive_declared_copy"]
+        }
         ("hubuum-admin", "retire_archive_segment") => {
             &["withdraw_archive_catalog", "history_archive_filesystem"]
         }

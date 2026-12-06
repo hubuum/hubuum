@@ -658,6 +658,123 @@ async fn archive_audit_follows_one_request_across_replay_and_worker_publication(
     .await;
 }
 
+#[rstest]
+#[case::original_collection(true)]
+#[case::outside_collection(false)]
+#[actix_web::test]
+async fn failed_archive_request_records_a_single_private_payload_free_fact(#[case] visible: bool) {
+    with_overflow_backend(async |ctx| {
+        let version = ctx.closed().await.identity().version();
+        let task = reviewed_result_task(ctx, version).await;
+        let stable = task.identity().unwrap();
+        let claim = claim_archive_task(ctx, &task).await;
+        let failure = || {
+            StorageTaskFailure::new(
+                claim.lease().clone(),
+                "private-provider-diagnostic",
+                StorageTaskEventInput::new("failed", "private-provider-diagnostic"),
+            )
+        };
+        assert_eq!(
+            ctx.storage.fail_task(failure()).await.unwrap().status(),
+            StorageTaskStatus::Failed
+        );
+        assert!(ctx.storage.fail_task(failure()).await.is_err());
+        let facts = request_audit_facts(
+            ctx,
+            stable,
+            "lifecycle.data_request.failed",
+            visible.then_some(ctx.fixture.collection.id()),
+        )
+        .await;
+        if visible {
+            let [fact] = facts.as_slice() else {
+                panic!("expected a single failure fact")
+            };
+            assert_eq!(fact["state"]["outcome"], "failed");
+            assert_eq!(
+                fact["attribution"]["initiator_principal_uuid"],
+                json!(ctx.principal)
+            );
+            assert!(!fact.to_string().contains("private-provider-diagnostic"));
+        } else {
+            assert!(facts.is_empty());
+        }
+    })
+    .await;
+}
+
+#[rstest]
+#[case::queued(false)]
+#[case::claimed(true)]
+#[actix_web::test]
+async fn archive_cancellation_audit_commits_once_when_the_task_stops(#[case] claimed: bool) {
+    with_overflow_backend(async |ctx| {
+        let version = ctx.closed().await.identity().version();
+        let task = reviewed_result_task(ctx, version).await;
+        let stable = task.identity().unwrap();
+        let claim = if claimed {
+            Some(claim_archive_task(ctx, &task).await)
+        } else {
+            None
+        };
+        let actor = create_backend_user(&ctx.storage, &prefix("archive_cancel_admin")).await;
+        let evidence = ctx
+            .storage
+            .resolve_logical_identity(StorageIdentityTarget::Principal(actor.principal_id))
+            .await
+            .unwrap();
+        let Some(StorageIdentitySubject::Principal { identity }) = evidence.subject() else {
+            panic!("cancellation actor must have a principal identity")
+        };
+        let actor_identity = identity.known_identity().unwrap();
+        let cancel = || {
+            ctx.storage
+                .request_task_cancellation(StorageTaskCancellationRequest::new(
+                    &task,
+                    EventContext::user(actor.principal_id, None, None),
+                ))
+        };
+        let facts = || {
+            request_audit_facts(
+                ctx,
+                stable,
+                "lifecycle.data_request.cancelled",
+                Some(ctx.fixture.collection.id()),
+            )
+        };
+        cancel().await.unwrap();
+        if let Some(claim) = claim {
+            assert!(facts().await.is_empty());
+            ctx.storage
+                .acknowledge_task_stop(claim.lease().clone())
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            cancel().await.unwrap().task().status(),
+            StorageTaskStatus::Cancelled
+        );
+        let facts = facts().await;
+        let [fact] = facts.as_slice() else {
+            panic!("expected one settled cancellation")
+        };
+        assert_eq!(
+            fact["state"],
+            json!({"outcome":"cancelled", "reasons":["cancel_requested"]})
+        );
+        assert_eq!(
+            fact["attribution"]["initiator_principal_uuid"],
+            json!(ctx.principal)
+        );
+        assert_eq!(
+            fact["attribution"]["actor_principal_uuid"],
+            json!((!claimed).then_some(actor_identity))
+        );
+    })
+    .await;
+}
+
 async fn reviewed_result_task(ctx: &TestContext, version: VersionIdentity) -> StorageTask {
     let context = task_reader_context(ctx, storage_handle(&ctx.context));
     submit_result_task(

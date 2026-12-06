@@ -18,6 +18,10 @@
     "targets": [
       { "resource": "59a119c2-9090-492f-9631-39ee26c8047f", "version": "920ccd22-96ac-4ce2-a716-26d914a8de13" }
     ],
+    "unverified_declared_copies": [
+      { "id": "58c86dda-e341-4164-b46f-3070a156f884", "kind": "backup" },
+      { "id": "abac3022-d12a-4878-84da-065812ee09b8", "kind": "replica" }
+    ],
     "retirement_blockers": [
       { "copy": "3ee96a11-67ab-45a1-8111-b328350c48b6", "reason": "survivor_handoff_required" }
     ]
@@ -25,7 +29,7 @@
   "application_access_restricted": true,
   "recovery_protection": "protected",
   "pending_copies": 0,
-  "blocked_copies": 1,
+  "blocked_copies": 3,
   "unbound_copies": 0,
   "recorded_removed_copies": 0,
   "confirmed_managed_scope_completion": false,

@@ -1564,6 +1564,11 @@ pub use pins::{
     HistoryArchiveCopyHistory, HistoryArchiveRetrievalInventory, HistoryArchiveSourceRetirement,
 };
 mod catalog_window;
+mod declared_copies;
+pub use declared_copies::{
+    DeclaredArchiveCopies, DeclaredArchiveCopy, DeclaredArchiveCopyFingerprint,
+    DeclaredArchiveCopyKind,
+};
 mod rewrite_inventory;
 pub use catalog_window::{
     ArchiveCatalogWindowConfirmation, ArchiveCatalogWindowFingerprint, HistoryArchiveCatalogWindow,

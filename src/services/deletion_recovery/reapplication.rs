@@ -1,30 +1,19 @@
 use std::path::Path;
 
 use hubuum_storage_core::{
-    ApplicationExposureProof, ControlCheckpointCapture, DeletionAuditProtection,
-    DeletionCheckpointIdentity, DeletionControlStorage, HistoryExpiryReapplication,
-    HistoryExposureProtection, HistoryLifecycleRecovery, HistoryLifecycleStorage,
-    ProtectedTaskReapplication, TaskControlCheckpoint, TaskControlReapplication,
-    TaskReapplicationProgress, TaskReceiptActivation, TaskRetentionStorage,
+    ApplicationExposureProof, DeletionAuditProtection, DeletionCheckpointIdentity,
+    DeletionControlStorage, DeletionSubject, HistoryExpiryReapplication, HistoryExposureProtection,
+    HistoryLifecycleRecovery, HistoryLifecycleStorage, ProtectedTaskReapplication,
+    TaskControlCheckpoint, TaskControlReapplication, TaskReapplicationProgress,
+    TaskReceiptActivation, TaskRetentionStorage,
 };
 
-use super::cleanup::protect_audit;
+use super::archive_erasure::withdraw_protected_catalogs;
+use super::cleanup::{protect_audit, publish};
 use super::repository::{CheckpointRepository, CheckpointSession};
 use super::{ControlRecoveryReport, covers_checkpoint, invalid_control, report, unavailable};
 use crate::errors::ApiError;
-use crate::storage::{StorageContext, storage_handle};
-
-async fn publish(
-    mut session: CheckpointSession,
-    capture: ControlCheckpointCapture,
-) -> Result<CheckpointSession, ApiError> {
-    tokio::task::spawn_blocking(move || {
-        session.publish_control(&capture)?;
-        Ok(session)
-    })
-    .await
-    .map_err(|_| unavailable("Reapplication checkpoint worker failed"))?
-}
+use crate::storage::{StorageContext, StorageHandle, storage_handle};
 
 fn identity(session: &CheckpointSession) -> Result<DeletionCheckpointIdentity, ApiError> {
     DeletionCheckpointIdentity::new(session.checkpoint().identity().to_owned())
@@ -75,9 +64,10 @@ pub(crate) async fn reapply(
     } else {
         publish(session, capture).await?
     };
-    let (session, expected) =
-        protect_audit(&storage, session, DeletionAuditProtection::Intent).await?;
+    let (session, _) = protect_audit(&storage, session, DeletionAuditProtection::Intent).await?;
     let session = reapply_history(context, session).await?;
+    let session = reapply_archive_catalogs(&storage, session).await?;
+    let expected = session.checkpoint().state().clone();
     let application = storage.read_application_control().await?;
     let mut receipt = storage
         .reapply_deletion_decisions(expected, application.fence(), identity(&session)?)
@@ -141,6 +131,27 @@ pub(crate) async fn reapply(
         ));
     }
     Ok(result)
+}
+
+async fn reapply_archive_catalogs(
+    storage: &StorageHandle,
+    mut session: CheckpointSession,
+) -> Result<CheckpointSession, ApiError> {
+    let intents: Vec<_> = session
+        .checkpoint()
+        .state()
+        .intents()
+        .iter()
+        .filter_map(|(id, intent)| {
+            matches!(intent.subject(), DeletionSubject::ArchiveCatalog { .. }).then_some(*id)
+        })
+        .collect();
+    // Catalog replay takes the adapter's application, drain, lifecycle and
+    // archive locks. A restore executor may still hold its runtime lifetime.
+    for intent in intents {
+        (session, _) = withdraw_protected_catalogs(storage, session, intent).await?;
+    }
+    Ok(session)
 }
 
 async fn reapply_history(

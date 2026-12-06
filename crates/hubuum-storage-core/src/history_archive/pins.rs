@@ -63,6 +63,10 @@ impl FromStr for ArchiveRewriteFingerprint {
 }
 
 impl ArchiveRewriteFingerprint {
+    pub(super) fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
     pub(super) fn from_observations(observations: &[HistoryArchiveCopyHistory]) -> Self {
         let mut digest = Sha256::new();
         digest.update(b"hubuum/archive-rewrite-review/v1\0");

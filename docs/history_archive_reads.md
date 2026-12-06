@@ -49,7 +49,7 @@ after each archive response. On supported listeners, budget one additional
 socket descriptor per connection for this check. Windows listeners and multiplexed connections currently
 report these modes as unsupported.
 
-## Audit of request acceptance, provider wait and result publication
+## Archive request audit events
 
 A caller with `ReadAudit` on the original collection can filter
 `GET /api/v1/events` by the stable archive task UUID using `operation_id`.
@@ -69,6 +69,18 @@ The `lifecycle.data_request.ready` event commits with the
 verified result and terminal task transition. Its `availability` records the
 actual publication time and result deadline. Rolled-back publication leaves
 the request without a ready event.
+
+When a worker commits a terminal failure, the collection audit records
+`lifecycle.data_request.failed` with the original task UUID. The event omits
+private task diagnostics and provider details. A retry by the former lease
+owner cannot add another failure. A restored legacy task whose original
+principal or collection is unresolved retains its ordinary task failure event.
+A terminal cancellation records `lifecycle.data_request.cancelled` once. A running
+request can still be stopping when its cancellation is accepted. The audit
+records settlement, the original submitting principal and the bounded reason
+`cancel_requested` or `deadline`. An immediate user cancellation includes the
+stable identity of the caller who cancelled the task. A worker or system
+settling an earlier stop records its own actor kind.
 
 These events retain the original collection and submitting principal UUIDs.
 The ordinary audit retention policy applies. The ready event describes result

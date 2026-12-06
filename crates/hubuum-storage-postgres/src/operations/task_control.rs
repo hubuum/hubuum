@@ -698,6 +698,15 @@ pub(super) async fn finish_stopped_on(
         .returning(TaskRow::as_returning())
         .get_result::<TaskRow>(connection)
         .await?;
+    if kind == StorageTaskKind::ArchiveQuery {
+        let evidence =
+            super::task_retention::task_identity_evidence_on(connection, settled.id).await?;
+        if let Some(event) =
+            evidence.archive_request_stopped_event(at.and_utc(), reason, provenance.actor_kind())?
+        {
+            super::event_record::append_archive_request_event(connection, event).await?;
+        }
+    }
     super::task_retention::settle_on(connection, &settled).await?;
     Ok(settled)
 }

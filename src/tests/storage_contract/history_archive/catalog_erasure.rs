@@ -1,10 +1,12 @@
 use crate::config::artifacts::HistoryArchiveFilesystems;
 mod survivors;
 use super::*;
-use crate::services::deletion_recovery::tests::{Fixture, erasure_receipt_http_context};
+use crate::services::deletion_recovery::tests::{
+    Fixture, after_repository_release, erasure_receipt_http_context,
+};
 use crate::services::deletion_recovery::{
-    ArchiveCopyReview, ArchiveErasureSelection, ArchiveWithdrawalOptions, status,
-    withdraw_archive_catalogs,
+    ArchiveCopyReview, ArchiveErasureSelection, ArchiveWithdrawalOptions, reapply, recover,
+    require_runtime_permit, status, withdraw_archive_catalogs,
 };
 
 #[actix_web::test]
@@ -30,9 +32,23 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
             .bootstrap_default_admin(StorageDefaultAdminBootstrap::new("admin", "test-only-hash"))
             .await
             .unwrap();
-        let mut ctx = TestContext::start(runtime.clone()).await;
+        let repository = Fixture::with_storage(operator.clone()).await;
+        let options = repository.options();
+        let lifetime = after_repository_release(|| require_runtime_permit(&operator, &options))
+            .await
+            .unwrap()
+            .into_runtime_lifetime();
+        let mut ctx =
+            TestContext::start_isolated(runtime.clone(), lifetime.isolation_domain()).await;
         let rows = [ctx.closed().await, ctx.closed().await];
         let (original, initial_generation) = publish_shared_segment(&ctx, &rows).await;
+        let before_withdrawal = ctx
+            .with_archive(
+                ctx.storage
+                    .history_archive_catalog(ctx.resource, &ctx.archive_permit),
+            )
+            .await
+            .unwrap();
         let selected = rows[0].identity();
         let window = HistoryArchiveCatalogWindow::new(
             selected.resource(),
@@ -59,8 +75,9 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
             .await
             .unwrap();
 
-        let mixed = survivors::SurvivorFixture::publish(runtime.clone()).await;
-        let repository = Fixture::with_storage(operator.clone()).await;
+        let mixed =
+            survivors::SurvivorFixture::publish(runtime.clone(), lifetime.isolation_domain()).await;
+        lifetime.release();
         let (http_context, token) =
             erasure_receipt_http_context(&runtime, &repository.directory, &repository.key, false)
                 .await;
@@ -94,21 +111,63 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
             window,
             expected: expected.clone(),
         };
-        let apply = async |retire_copy, selection| {
-            let options = ArchiveWithdrawalOptions {
-                intent,
-                retire_copy,
-                selection,
-                review: review.clone(),
+        let declared = DeclaredArchiveCopies::try_from(vec![
+            "replica:abac3022-d12a-4878-84da-065812ee09b8"
+                .parse()
+                .unwrap(),
+            "backup:58c86dda-e341-4164-b46f-3070a156f884"
+                .parse()
+                .unwrap(),
+        ])
+        .unwrap();
+        let verified = status(
+            &operator,
+            &repository.directory,
+            &repository.key,
+            Some(ArchiveCopyReview::VerifySegments {
+                declared_copies: declared.clone(),
+                selection: original_selection(),
+                expected: review.clone(),
                 max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
-                filesystems: HistoryArchiveFilesystems {
-                    active: retire_copy.map(|_| filesystem.clone()),
-                    readers: vec![],
-                },
-            };
+                filesystems: HistoryArchiveFilesystems::default(),
+            }),
+        )
+        .await
+        .unwrap();
+        let verified = serde_json::to_value(verified).unwrap();
+        assert_eq!(
+            verified["declared_copies"],
+            serde_json::to_value(&declared).unwrap()
+        );
+        let confirmation: DeclaredArchiveCopyFingerprint = verified["declared_copy_fingerprint"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let options = |retire_copy, selection| ArchiveWithdrawalOptions {
+            declared_copies: declared.clone(),
+            expected_declared_copies: Some(confirmation.clone()),
+            intent,
+            retire_copy,
+            selection,
+            review: review.clone(),
+            max_read_bytes: SEGMENT_BYTES.try_into().unwrap(),
+            filesystems: HistoryArchiveFilesystems {
+                active: retire_copy.map(|_| filesystem.clone()),
+                readers: vec![],
+            },
+        };
+        let withdraw = async |options| {
             withdraw_archive_catalogs(&operator, &repository.directory, &repository.key, options)
                 .await
         };
+        let apply = async |retire_copy, selection| withdraw(options(retire_copy, selection)).await;
+        let mut unconfirmed = options(None, original_selection());
+        unconfirmed.expected_declared_copies = None;
+        assert!(matches!(
+            withdraw(unconfirmed).await,
+            Err(crate::errors::ApiError::Conflict(_))
+        ));
         if kind == StorageBackendKind::Postgres {
             use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
             let fault = PostgresFaultController::failing(
@@ -125,10 +184,51 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
                 .unwrap();
             assert_eq!(rolled_back.catalog_generation(), initial_generation);
             assert_eq!(rolled_back.current_location(), Some(&original));
+            // The signed decision survived a rolled-back catalog change. A
+            // normal recovery pass withdraws that exact version and protects the
+            // first receipt before the unresolved physical copies block release.
+            assert!(
+                reapply(&operator, &repository.directory, &repository.key)
+                    .await
+                    .is_err()
+            );
+            let recovered = operator.read_deletion_control().await.unwrap();
+            assert_eq!(
+                recovered.intents()[&intent]
+                    .catalog_withdrawal()
+                    .unwrap()
+                    .withdrawn_descriptors(),
+                1
+            );
+            assert!(
+                !operator
+                    .read_application_control()
+                    .await
+                    .unwrap()
+                    .is_released_for(&recovered)
+            );
         }
         let first = serde_json::to_value(apply(None, original_selection()).await.unwrap()).unwrap();
-        assert_eq!(first["withdrawn_descriptors_this_attempt"], 1);
+        assert_eq!(
+            first["withdrawn_descriptors_this_attempt"],
+            usize::from(kind == StorageBackendKind::Memory)
+        );
         assert_eq!(first["blocked_archive_segments"], 1);
+        assert_eq!(
+            first["unverified_declared_copies"],
+            verified["declared_copies"]
+        );
+        let mut omitted = options(None, original_selection());
+        omitted.declared_copies = DeclaredArchiveCopies::default();
+        omitted.expected_declared_copies = None;
+        assert!(matches!(
+            withdraw(omitted).await,
+            Err(crate::errors::ApiError::Conflict(_))
+        ));
+        assert!(matches!(
+            apply(Some(declared.entries()[0].id()), original_selection()).await,
+            Err(crate::errors::ApiError::BadRequest(_))
+        ));
         let substituted = ArchiveErasureSelection::Exact(
             HistoryArchiveRewriteTargets::try_new([selected]).unwrap(),
         );
@@ -221,7 +321,7 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
             .iter()
             .find(|entry| entry["intent"] == intent.to_string())
             .unwrap();
-        assert_eq!(recorded["blocked_copies"], 1);
+        assert_eq!(recorded["blocked_copies"], 3);
         assert_eq!(recorded["pending_copies"], 0);
         assert_eq!(recorded["unbound_copies"], 0);
         assert_eq!(recorded["confirmed_managed_scope_completion"], false);
@@ -257,6 +357,53 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
         expected["archive_selection"]["targets"][0] = serde_json::to_value(selected).unwrap();
         expected["archive_selection"]["retirement_blockers"][0]["copy"] = copy.to_string().into();
         assert_eq!(receipt, expected);
+        if kind == StorageBackendKind::Postgres {
+            // Restore the earlier catalog row from this dedicated database while
+            // the independent repository still protects the completed withdrawal.
+            restore_catalog_row(&owner_url, &before_withdrawal).await;
+            recover(&operator, &repository.directory, &repository.key)
+                .await
+                .unwrap();
+            let rotated = operator.read_application_control().await.unwrap().fence();
+            assert_ne!(fence.incarnation(), rotated.incarnation());
+            assert_eq!(
+                operator
+                    .history_archive_copy_history(selected, rotated)
+                    .await
+                    .unwrap()
+                    .current_location(),
+                Some(&original)
+            );
+            let before_replay = operator.read_deletion_control().await.unwrap();
+            assert!(
+                reapply(&operator, &repository.directory, &repository.key)
+                    .await
+                    .is_err()
+            );
+            let image = operator.read_application_control().await.unwrap();
+            let replayed = operator.read_deletion_control().await.unwrap();
+            assert_eq!(
+                replayed, before_replay,
+                "the original withdrawal and copy obligations survive replay"
+            );
+            assert!(!image.is_released_for(&replayed));
+            assert!(
+                operator
+                    .history_archive_copy_history(selected, image.fence())
+                    .await
+                    .unwrap()
+                    .current_location()
+                    .is_none()
+            );
+            assert_eq!(
+                operator
+                    .history_archive_copy_history(rows[1].identity(), image.fence())
+                    .await
+                    .unwrap()
+                    .current_location(),
+                Some(&original)
+            );
+        }
         assert_whole_source_retirement(&operator, &repository, owned, filesystem, provider).await;
         mixed.verify_after_restart(&operator, &repository).await;
         let fence = operator.read_application_control().await.unwrap().fence();
@@ -269,6 +416,31 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
             1
         );
     }
+}
+
+/// Install an older catalog image for exactly one resource in the disposable
+/// erasure database. All subsequent recovery goes through the normal service.
+async fn restore_catalog_row(owner_url: &str, catalog: &HistoryArchiveCatalog) {
+    use diesel::{
+        sql_query,
+        sql_types::{BigInt, Jsonb, Uuid as SqlUuid},
+    };
+    use diesel_async::RunQueryDsl;
+    use hubuum_storage_postgres::{PostgresStorageError, with_transaction};
+    let owner = crate::test_support::postgres_test_pool(owner_url, 1);
+    let resource = uuid::Uuid::from_bytes(*catalog.resource().as_bytes());
+    let material = serde_json::to_value(catalog).unwrap();
+    with_transaction(&owner, async |connection| {
+        let deleted = sql_query("DELETE FROM hubuum_control.history_archive_catalogs WHERE resource=$1")
+            .bind::<SqlUuid,_>(resource).execute(connection).await?;
+        assert_eq!(deleted, 1);
+        sql_query("INSERT INTO hubuum_control.history_archive_catalogs(resource,generation,material) VALUES ($1,$2,$3)")
+            .bind::<SqlUuid,_>(resource)
+            .bind::<BigInt,_>(catalog.generation().value())
+            .bind::<Jsonb,_>(&material)
+            .execute(connection).await?;
+        Ok::<_, PostgresStorageError>(())
+    }).await.unwrap();
 }
 
 async fn preview_catalog_over_http(
@@ -294,6 +466,7 @@ async fn preview_catalog_over_http(
             .contains("no-store")
     );
     let value = response.json().await.unwrap();
+    drop(api);
     handle.stop(true).await;
     server.await.unwrap().unwrap();
     value
@@ -324,6 +497,8 @@ async fn assert_whole_source_retirement(
     let intent = uuid::Uuid::new_v4();
     let apply = async |retire_copy| {
         let options = ArchiveWithdrawalOptions {
+            declared_copies: Default::default(),
+            expected_declared_copies: None,
             intent,
             retire_copy,
             selection: ArchiveErasureSelection::Exact(

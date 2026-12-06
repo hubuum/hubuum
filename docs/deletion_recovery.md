@@ -688,10 +688,33 @@ The independently checkpointed receipt retains the first withdrawal time,
 revision, descriptor count and original intent checkpoint. Repeating the command
 on the same catalog reports zero additional withdrawals. If a restore brings
 back a selected descriptor, the command withdraws it again under the original
-receipt. Records sharing the segment keep their own
+receipt. `--reapply-control` also replays every independently protected archive
+decision against the current application fence after runtime drain. It checks
+current holds and archive inventory,
+withdraws the original versions and protects any missing first receipt before
+it checks physical completion. Copies whose removal cannot be verified keep the
+application quarantined. Records sharing the segment keep their own
 descriptors. The deployment remains quarantined while the underlying managed
 copies are pending. The protected decision uses control format 4. Downgrade is
 blocked once a format 4 decision exists.
+
+If a backup service or replica holds the selected versions, include each known
+copy in the verified review with `--archive-declared-copy backup:UUID` or
+`--archive-declared-copy replica:UUID`. Use a stable opaque UUID assigned to that
+copy. A selection accepts up to 64 declarations. Check the IDs and kinds in
+`declared_copies`. For withdrawal and each retry, repeat the declarations and
+pass the returned `declared_copy_fingerprint` to `--expect-archive-declared-copies`.
+The fingerprint covers the reviewed versions, their physical inventory and the
+declared copies. Changing any of these requires another review.
+
+Each declaration adds a blocked obligation to the signed recovery checkpoint.
+The administrator receipt lists its ID and kind in
+`archive_selection.unverified_declared_copies`. The server currently has no
+adapter to authenticate a backup service's or replica's removal evidence.
+These obligations keep managed-scope completion and application release blocked,
+including after every local archive segment has been retired. Upgrade all
+checkpoint readers before recording the first declaration. Unmanaged exports
+and undiscovered copies remain outside this inventory.
 
 To retire a whole segment at its original registered Unix filesystem, repeat
 the withdrawal command with `--retire-archive-segment "$copy"` and

@@ -32748,6 +32748,30 @@
           }
         }
       },
+      "DeclaredArchiveCopy": {
+        "type": "object",
+        "description": "A stable, opaque copy identifier supplied by the operator. Physical storage\npaths, endpoint names and credentials are excluded from the declaration.",
+        "required": [
+          "id",
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DeclaredArchiveCopyKind"
+          }
+        }
+      },
+      "DeclaredArchiveCopyKind": {
+        "type": "string",
+        "enum": [
+          "backup",
+          "replica"
+        ]
+      },
       "DiscoveredField": {
         "type": "object",
         "required": [
@@ -33015,6 +33039,14 @@
             "description": "Canonical resource/version pairs confirmed by the operator, including displaced versions.",
             "maxItems": 1000,
             "minItems": 1
+          },
+          "unverified_declared_copies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeclaredArchiveCopy"
+            },
+            "description": "Operator-declared backup and replica copies awaiting independent removal evidence.",
+            "maxItems": 64
           }
         }
       },

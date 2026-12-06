@@ -1,6 +1,7 @@
 use hubuum_storage_core::{
-    ArchiveRewriteFingerprint, ArchiveSegmentRetirementBlocker, DeletionCopyState, DeletionIntent,
-    DeletionSubject, HistoryArchiveCatalogWindow, StorageRecordIdentity,
+    ArchiveRewriteFingerprint, ArchiveSegmentRetirementBlocker, DeclaredArchiveCopy,
+    DeletionCopyState, DeletionIntent, DeletionSubject, HistoryArchiveCatalogWindow,
+    StorageRecordIdentity,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -89,6 +90,10 @@ pub(crate) struct ErasureReceiptArchiveSelection {
     /// Copy obligations with a specific outstanding retirement prerequisite.
     #[schema(max_items = 1000)]
     retirement_blockers: Vec<ErasureReceiptArchiveBlocker>,
+    /// Operator-declared backup and replica copies awaiting independent removal evidence.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(max_items = 64)]
+    unverified_declared_copies: Vec<DeclaredArchiveCopy>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -132,6 +137,7 @@ impl ErasureReceiptArchiveSelection {
                 }),
             targets: decision.targets().to_vec(),
             retirement_blockers,
+            unverified_declared_copies: decision.declared_copies().entries().to_vec(),
         })
     }
 }

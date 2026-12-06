@@ -3,12 +3,20 @@ use crate::{
     StorageIdentityResourceKind, StorageTaskCheckpoint, history_lifecycle::event_identity,
 };
 use hubuum_events_core::{Action, ActorKind, AuditDocument, EntityType, NewEvent};
+use hubuum_task_core::TaskStopReason;
 use serde_json::json;
 
 enum RequestTransition<'a> {
     Requested(DateTime<Utc>),
     ProviderWait(DateTime<Utc>),
     Ready(&'a HistoryArchiveReadyResult),
+    Failed(DateTime<Utc>),
+    Stopped {
+        at: DateTime<Utc>,
+        actor: ActorKind,
+        cancelled_by: Option<PrincipalIdentity>,
+        reason: TaskStopReason,
+    },
 }
 
 /// One immutable audit fact for a principal-owned request against a single
@@ -57,30 +65,85 @@ impl StorageIdentityEvidence {
         &self,
         at: DateTime<Utc>,
     ) -> Result<HistoryArchiveRequestEvent, StorageError> {
-        let principal = self.principal_reference("/submitted_by").ok_or_else(|| {
-            StorageError::conflict("Archive request has no original submitting principal")
-        })?;
-        let collection = self
-            .resource_reference(
-                "/discovery_metadata/data/target/collection_id",
-                StorageIdentityResourceKind::Collection,
-            )
-            .ok_or_else(|| StorageError::conflict("Archive request has no original collection"))?;
-        let task = self.archive_task_identity(principal, collection)?;
-        ArchiveRequestAudit {
-            operation: Uuid::from_bytes(*task.as_bytes()),
-            principal,
-            collection,
-        }
-        .event(RequestTransition::Requested(at))
+        ArchiveRequestAudit::from_evidence(self)
+            .ok_or_else(|| StorageError::conflict("Archive request requires its original task, principal and collection identities"))?
+            .event(RequestTransition::Requested(at))
+    }
+
+    /// A lease-owning worker settled this request as failed. The task's private
+    /// error text and provider details do not belong in the collection audit.
+    /// A legacy task with unresolved identity can still settle its ordinary failure.
+    pub fn archive_request_failed_event(
+        &self,
+        at: DateTime<Utc>,
+    ) -> Result<Option<HistoryArchiveRequestEvent>, StorageError> {
+        ArchiveRequestAudit::from_evidence(self)
+            .map(|origin| origin.event(RequestTransition::Failed(at)))
+            .transpose()
+    }
+
+    /// The original request and cancellation actor are independent identities.
+    /// A recovered task may be stopped by the worker or the system after logout.
+    pub fn archive_request_stopped_event(
+        &self,
+        at: DateTime<Utc>,
+        reason: TaskStopReason,
+        actor: ActorKind,
+    ) -> Result<Option<HistoryArchiveRequestEvent>, StorageError> {
+        ArchiveRequestAudit::from_evidence(self)
+            .map(|origin| {
+                origin.event(RequestTransition::Stopped {
+                    at,
+                    reason,
+                    actor,
+                    cancelled_by: self.principal_reference("/cancel_requested_by"),
+                })
+            })
+            .transpose()
     }
 }
 
 impl ArchiveRequestAudit {
+    fn from_evidence(evidence: &StorageIdentityEvidence) -> Option<Self> {
+        let principal = evidence.principal_reference("/submitted_by")?;
+        let collection = evidence.resource_reference(
+            "/discovery_metadata/data/target/collection_id",
+            StorageIdentityResourceKind::Collection,
+        )?;
+        let task = evidence.archive_task_identity(principal, collection).ok()?;
+        Some(Self {
+            operation: Uuid::from_bytes(*task.as_bytes()),
+            principal,
+            collection,
+        })
+    }
+
     fn event(
         &self,
         transition: RequestTransition<'_>,
     ) -> Result<HistoryArchiveRequestEvent, StorageError> {
+        let actor_principal = match transition {
+            RequestTransition::Requested(_) => Some(self.principal),
+            RequestTransition::Stopped {
+                actor: ActorKind::User,
+                reason: TaskStopReason::Cancelled,
+                cancelled_by,
+                ..
+            } => cancelled_by,
+            _ => None,
+        };
+        let (outcome, reasons): (_, &[&str]) = match transition {
+            RequestTransition::Failed(_) => ("failed", &[]),
+            RequestTransition::Stopped {
+                reason: TaskStopReason::Cancelled,
+                ..
+            } => ("cancelled", &["cancel_requested"]),
+            RequestTransition::Stopped {
+                reason: TaskStopReason::DeadlineExceeded,
+                ..
+            } => ("cancelled", &["deadline"]),
+            _ => ("committed", &[]),
+        };
         let (name, summary, action, actor, revision, at, availability) = match transition {
             RequestTransition::Requested(at) => (
                 "lifecycle.data_request.requested",
@@ -97,6 +160,30 @@ impl ArchiveRequestAudit {
                 Action::Updated,
                 ActorKind::Worker,
                 "3",
+                at,
+                None,
+            ),
+            RequestTransition::Failed(at) => (
+                "lifecycle.data_request.failed",
+                "Archive request failed",
+                Action::Failed,
+                ActorKind::Worker,
+                "6",
+                at,
+                None,
+            ),
+            RequestTransition::Stopped {
+                at, actor, reason, ..
+            } => (
+                "lifecycle.data_request.cancelled",
+                "Archive request stopped",
+                Action::Cancelled,
+                if reason == TaskStopReason::DeadlineExceeded {
+                    ActorKind::System
+                } else {
+                    actor
+                },
+                "6",
                 at,
                 None,
             ),
@@ -119,11 +206,11 @@ impl ArchiveRequestAudit {
             "contract_version":1, "name":name, "projection":"audit",
             "operation_id":operation, "operation_revision":revision,
             "scope":{"kind":"collection","collection_uuid":collection},
-            "attribution":{"actor_principal_uuid":(actor == ActorKind::User).then_some(principal),
+            "attribution":{"actor_principal_uuid":actor_principal,
                 "initiator_principal_uuid":principal,"trigger":"manual"},
             "authority":{"policy_id":null,"policy_revision":null,"review_id":null,
                 "hold_generation":null,"deletion_generation":null},
-            "state":{"outcome":"committed","reasons":[]},
+            "state":{"outcome":outcome,"reasons":reasons},
             "counts":{"versions":null,"logical_bytes":null,"physical_bytes":null,"transferred_bytes":null},
             "run_id":null,"batch_id":null,"attempt_id":null,"caused_by_event_id":null,
             "observed_at":null,"availability":availability,
@@ -197,5 +284,36 @@ impl HistoryArchiveReadyResult {
             ));
         }
         ArchiveRequestAudit::from(capture).event(RequestTransition::Ready(self))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_earlier_execution_deadline_is_attributed_to_the_system() {
+        let request = ArchiveRequestAudit {
+            operation: Uuid::new_v4(),
+            principal: PrincipalIdentity::generate(),
+            collection: ResourceIdentity::generate(),
+        };
+        let fact = request
+            .event(RequestTransition::Stopped {
+                at: Utc::now(),
+                actor: ActorKind::User,
+                cancelled_by: Some(PrincipalIdentity::generate()),
+                reason: TaskStopReason::DeadlineExceeded,
+            })
+            .unwrap()
+            .for_current_collection(None)
+            .unwrap();
+        let lifecycle = &fact.metadata()["lifecycle"];
+        assert_eq!(fact.actor_kind(), ActorKind::System);
+        assert!(lifecycle["attribution"]["actor_principal_uuid"].is_null());
+        assert_eq!(
+            lifecycle["state"],
+            json!({"outcome":"cancelled", "reasons":["deadline"]})
+        );
     }
 }

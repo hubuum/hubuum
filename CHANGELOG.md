@@ -12,6 +12,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Unscoped human administrators can list the registered warm archive filesystems
   on each replica by destination UUID and check which accepts new publications.
 
+- Operators can include known backup and replica copies in a reviewed archive
+  erasure. The receipt identifies each declaration and keeps it blocked pending
+  independent removal evidence. **Breaking for older recovery readers.** Upgrade
+  every checkpoint reader before recording a decision with declared copies.
+  Offline recovery reapplies protected catalog withdrawals and retains the
+  original receipt while physical cleanup remains outstanding.
+
 - Operators can withdraw a reviewed archive time window using its original
   window and rewrite fingerprints. The receipt preserves the approved selector
   after catalog movement or withdrawal. **Breaking for older recovery readers.**
@@ -22,8 +29,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Each page preserves the original collection and manifest ordering.
 
 - The audit log records when a collection archive request becomes executable,
-  first waits for a delayed provider, and publishes its verified result. Each
-  transition uses the stable task UUID. The ready event records the original
+  first waits for a delayed provider, publishes its verified result, fails or
+  finishes cancellation. Each transition uses the stable task UUID. The ready event records the original
   post-publication deadline.
 
 - Archive query task discovery reports the result's availability and original

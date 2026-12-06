@@ -5,12 +5,12 @@ use hubuum_budget::ByteLimit;
 use hubuum_storage_core::{
     ApplicationControlState, ApplicationFence, ArchiveCatalogWindowFingerprint,
     ArchiveInventoryFingerprint, ArchiveRewriteFingerprint, ControlCheckpointCapture,
-    DeletionAudit, DeletionControlState, DeletionControlStorage, DeletionCopyState,
-    ExecutionStorage, HistoryArchiveCatalogGeneration, HistoryArchiveCatalogWindow,
-    HistoryArchiveCatalogWindowReview, HistoryArchiveCopyHistory, HistoryArchiveExecutionPermit,
-    HistoryArchiveHandoffAudit, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
-    HistoryArchiveSourceRetirement, HistoryArchiveStorage, StorageError, StorageRecordIdentity,
-    TaskRetentionStorage,
+    DeclaredArchiveCopies, DeclaredArchiveCopyFingerprint, DeletionAudit, DeletionControlState,
+    DeletionControlStorage, DeletionCopyState, ExecutionStorage, HistoryArchiveCatalogGeneration,
+    HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview, HistoryArchiveCopyHistory,
+    HistoryArchiveExecutionPermit, HistoryArchiveHandoffAudit, HistoryArchiveRewriteInventory,
+    HistoryArchiveRewriteTargets, HistoryArchiveSourceRetirement, HistoryArchiveStorage,
+    StorageError, StorageRecordIdentity, TaskRetentionStorage,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -53,6 +53,10 @@ pub(crate) struct DeletionStatusReport {
     archive_rewrite_fingerprint: Option<ArchiveRewriteFingerprint>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verified_archive_segments: Option<VerifiedArchiveSegments>,
+    #[serde(skip_serializing_if = "DeclaredArchiveCopies::is_empty")]
+    declared_copies: DeclaredArchiveCopies,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    declared_copy_fingerprint: Option<DeclaredArchiveCopyFingerprint>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     archive_copy_inventories: Vec<ArchiveCopyInventory>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,6 +125,7 @@ pub(crate) enum ArchiveCopyReview {
     Single(StorageRecordIdentity),
     Batch(HistoryArchiveRewriteTargets),
     VerifySegments {
+        declared_copies: DeclaredArchiveCopies,
         selection: ArchiveErasureSelection,
         expected: ArchiveRewriteFingerprint,
         max_read_bytes: NonZeroUsize,
@@ -276,6 +281,7 @@ pub(crate) async fn status(
                     .await?;
             }
             ArchiveCopyReview::VerifySegments {
+                declared_copies,
                 selection,
                 expected,
                 max_read_bytes,
@@ -305,6 +311,8 @@ pub(crate) async fn status(
                 )
                 .await?;
                 report.record_rewrite_inventory(latest, &targets, fence)?;
+                report.declared_copy_fingerprint = declared_copies.fingerprint(&expected);
+                report.declared_copies = declared_copies;
                 report.verified_archive_segments = Some(verified);
             }
         }
@@ -524,8 +532,9 @@ fn observe(
                     DeletionCopyState::Removed => removed += 1,
                 }
             }
-            let bound = archive_decision
-                .map_or(intent.bindings().len(), |decision| decision.copies().len());
+            let bound = archive_decision.map_or(intent.bindings().len(), |decision| {
+                decision.copies().len() + decision.declared_copies().entries().len()
+            });
             let unbound = intent.copies().len() - bound;
             let complete = protection == RecoveryProtection::Protected
                 && released
@@ -594,6 +603,8 @@ fn observe(
         archive_catalog_window: None,
         archive_rewrite_fingerprint: None,
         verified_archive_segments: None,
+        declared_copies: DeclaredArchiveCopies::default(),
+        declared_copy_fingerprint: None,
     }
 }
 

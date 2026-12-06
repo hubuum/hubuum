@@ -11,8 +11,9 @@ pub use prior_removal::{
 mod survivor;
 use crate::artifacts::{ArtifactIdentity, ArtifactReference};
 use crate::{
-    ArchiveCatalogWindowConfirmation, ArchiveRewriteFingerprint, HistoryArchiveCatalog,
-    HistoryArchiveCatalogUpdate, HistoryArchiveCatalogWindowReview, HistoryArchiveRewriteInventory,
+    ArchiveCatalogWindowConfirmation, ArchiveRewriteFingerprint, DeclaredArchiveCopies,
+    DeclaredArchiveCopyFingerprint, HistoryArchiveCatalog, HistoryArchiveCatalogUpdate,
+    HistoryArchiveCatalogWindowReview, HistoryArchiveRewriteInventory,
     HistoryArchiveRewriteTargets, HistoryExpiryManifest, StorageRecordIdentity,
 };
 pub(super) use retirement::validate_archive_retirements;
@@ -30,6 +31,8 @@ pub use survivor::{
 pub struct ArchiveErasureDecision {
     #[serde(skip_serializing_if = "Option::is_none")]
     window: Option<ArchiveCatalogWindowConfirmation>,
+    #[serde(skip_serializing_if = "DeclaredArchiveCopies::is_empty")]
+    declared_copies: DeclaredArchiveCopies,
     review: ArchiveRewriteFingerprint,
     targets: Vec<StorageRecordIdentity>,
     copies: BTreeMap<Uuid, ArchiveSegmentObligation>,
@@ -52,6 +55,7 @@ pub struct ArchiveSegmentObligation {
 /// A reviewed inventory accounts for each source with either a read of its frames
 /// or fresh issuer evidence of an earlier protected removal.
 pub struct ArchiveErasureInspection {
+    declared_copies: DeclaredArchiveCopies,
     window: Option<ArchiveCatalogWindowConfirmation>,
     review: ArchiveRewriteFingerprint,
     frames: BTreeMap<ArtifactReference, NonZeroUsize>,
@@ -75,11 +79,22 @@ impl ArchiveErasureInspection {
         }
         Ok(Self {
             window: None,
+            declared_copies: DeclaredArchiveCopies::default(),
             review,
             frames,
             survivor_attempts: BTreeMap::new(),
             prior_removals: BTreeMap::new(),
         })
+    }
+
+    pub fn with_declared_copies(
+        mut self,
+        copies: DeclaredArchiveCopies,
+        expected: Option<&DeclaredArchiveCopyFingerprint>,
+    ) -> Result<Self, StorageError> {
+        copies.require_review(&self.review, expected)?;
+        self.declared_copies = copies;
+        Ok(self)
     }
 
     pub fn with_window(mut self, review: &HistoryArchiveCatalogWindowReview) -> Self {
@@ -138,6 +153,8 @@ impl ArchiveErasureInspection {
 #[serde(deny_unknown_fields)]
 struct ArchiveDecisionInput {
     #[serde(default)]
+    declared_copies: DeclaredArchiveCopies,
+    #[serde(default)]
     window: Option<ArchiveCatalogWindowConfirmation>,
     review: ArchiveRewriteFingerprint,
     targets: Vec<StorageRecordIdentity>,
@@ -165,6 +182,7 @@ impl TryFrom<ArchiveDecisionInput> for ArchiveErasureDecision {
         let mut frames = 0;
         for (id, copy) in &input.copies {
             if id.is_nil()
+                || input.declared_copies.contains(*id)
                 || !physical.insert(copy.location.identity())
                 || copy.versions.is_empty()
                 || copy.versions.len() > copy.physical_frames.get()
@@ -214,6 +232,7 @@ impl TryFrom<ArchiveDecisionInput> for ArchiveErasureDecision {
         }
         Ok(Self {
             window: input.window,
+            declared_copies: input.declared_copies,
             review: input.review,
             targets: input.targets,
             copies: input.copies,
@@ -289,6 +308,7 @@ impl ArchiveErasureDecision {
         }
         ArchiveDecisionInput {
             window: inspected.window,
+            declared_copies: inspected.declared_copies,
             review: inspected.review,
             targets: selected,
             copies: physical
@@ -310,6 +330,17 @@ impl ArchiveErasureDecision {
 
     pub fn targets(&self) -> &[StorageRecordIdentity] {
         &self.targets
+    }
+
+    pub fn declared_copies(&self) -> &DeclaredArchiveCopies {
+        &self.declared_copies
+    }
+
+    fn copy_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.copies
+            .keys()
+            .copied()
+            .chain(self.declared_copies.entries().iter().map(|copy| copy.id()))
     }
 
     pub fn copies(&self) -> &BTreeMap<Uuid, ArchiveSegmentObligation> {
@@ -433,7 +464,7 @@ impl DeletionSubject {
         match self {
             Self::ArchiveCatalog { decision } => {
                 let copies: BTreeSet<_> = copies.collect();
-                decision.copies.keys().copied().eq(copies)
+                decision.copy_ids().collect::<BTreeSet<_>>() == copies
             }
             _ => copies.count() <= DELETION_CONTROL_MAX_COPIES,
         }
@@ -481,7 +512,7 @@ impl DeletionControlState {
         id: Uuid,
         decision: ArchiveErasureDecision,
     ) -> Result<DeletionControlChange, StorageValidationError> {
-        let copies = decision.copies.keys().copied().collect();
+        let copies = decision.copy_ids().collect();
         self.record_intent(id, DeletionSubject::ArchiveCatalog { decision }, copies)
     }
 
@@ -602,6 +633,11 @@ impl ArchiveErasureDecision {
         targets: &HistoryArchiveRewriteTargets,
         inspection: &ArchiveErasureInspection,
     ) -> Result<(), StorageError> {
+        if inspection.declared_copies != self.declared_copies {
+            return Err(StorageError::conflict(
+                "Archive intent has different declared backup or replica copies",
+            ));
+        }
         if inspection.window() != self.window() {
             return Err(StorageError::conflict(
                 "Archive intent has a different window confirmation",

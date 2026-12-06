@@ -151,6 +151,7 @@ async fn operator_verifies_recorded_archive_segments_on_registered_filesystem(
             .parse()
             .unwrap();
         let report = review(ArchiveCopyReview::VerifySegments {
+            declared_copies: Default::default(),
             selection: ArchiveErasureSelection::Exact(
                 HistoryArchiveRewriteTargets::try_new([rows[0].identity()]).unwrap(),
             ),

@@ -726,3 +726,14 @@ fn retained_row_requires_the_original_verified_frame(#[case] changed: &str) {
             .is_err()
     );
 }
+
+#[test]
+fn legacy_failed_archive_request_without_an_original_scope_has_no_collection_audit_fact() {
+    let evidence = StorageIdentityEvidence::try_new(None, Default::default()).unwrap();
+    assert!(
+        evidence
+            .archive_request_failed_event(Utc::now())
+            .unwrap()
+            .is_none()
+    );
+}

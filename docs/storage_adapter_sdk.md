@@ -73,7 +73,11 @@ on the entire resource catalog and its deletion fence under the same lock as
 the rewrite inventory and decision write. The check re-enumerates the window
 and verifies its members, generation and fence. On replay, match the original
 selector and fingerprints against the persisted decision. Upgrade recovery
-readers before storing this selector in a checkpoint.
+readers before storing this selector in a checkpoint. Preserve the reviewed
+backup and replica IDs and kinds on the decision. Recovery requires each declared
+ID in the copy ledger. Only the owner of the corresponding physical segment
+can supply a filesystem retirement receipt. Independent backup and replica
+obligations remain blocked until their own evidence can be authenticated.
 
 **Breaking archive copy history lookup.** Implement `history_archive_copy_history`
 under operator database authority. This replaces the unreleased
@@ -107,6 +111,16 @@ checkpoint to `HistoryArchiveRetrievalSnapshot::provider_wait_audit_event`.
 Append the returned event in the transaction that releases execution capacity.
 A later poll or worker reopening the same checkpoint preserves the original
 wait fact. Older checkpoints retain their original audit coverage.
+
+On a worker's terminal archive failure, use the task's retained logical
+identity evidence to call `archive_request_failed_event` and append the returned
+fact in the same lease-fenced transaction. Preserve ordinary failure settlement
+when legacy evidence cannot resolve the original scope. Keep diagnostic text
+in the task event.
+Record `archive_request_stopped_event` with actual terminal settlement,
+the authoritative stop reason and the immediate actor kind. A pending stop
+request may still race the worker. Publish the terminal fact with the same
+transaction as the stopped task and its ordinary task event.
 
 When appending acceptance, provider-wait or readiness events, resolve the
 original collection UUID in the same transaction. Pass its current

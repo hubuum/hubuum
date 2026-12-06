@@ -8940,7 +8940,9 @@
           "created",
           "queued",
           "updated",
-          "succeeded"
+          "succeeded",
+          "failed",
+          "cancelled"
         ]
       }
     ],
@@ -12643,6 +12645,45 @@
               "archive_copy_target",
               "expect_archive_catalog_window"
             ]
+          ]
+        },
+        {
+          "id": "archive_declared_copy",
+          "long": "archive-declared-copy",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "verify_archive_segments"
+          ]
+        },
+        {
+          "id": "expect_archive_declared_copies",
+          "long": "expect-archive-declared-copies",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "withdraw_archive_catalog",
+            "archive_declared_copy"
           ]
         },
         {

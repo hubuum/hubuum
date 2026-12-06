@@ -18,8 +18,11 @@ pub(super) struct SurvivorFixture {
 }
 
 impl SurvivorFixture {
-    pub(super) async fn publish(runtime: StorageHandle) -> Self {
-        let mut ctx = TestContext::start(runtime).await;
+    pub(super) async fn publish(
+        runtime: StorageHandle,
+        isolation: Option<RuntimeIsolationDomain>,
+    ) -> Self {
+        let mut ctx = TestContext::start_isolated(runtime, isolation).await;
         // The second review later reclaims these exact, short-lived query inputs.
         let ttl = TimeDelta::seconds(3);
         let rows = [
@@ -83,6 +86,8 @@ impl SurvivorFixture {
                 &repository.directory,
                 &repository.key,
                 ArchiveWithdrawalOptions {
+                    declared_copies: Default::default(),
+                    expected_declared_copies: None,
                     intent,
                     retire_copy,
                     selection: ArchiveErasureSelection::Exact(

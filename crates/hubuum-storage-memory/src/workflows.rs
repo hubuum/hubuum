@@ -1145,7 +1145,8 @@ impl TaskExecutionStorage for MemoryStorage {
 
     async fn fail_task(&self, failure: StorageTaskFailure) -> Result<StorageTask, StorageError> {
         let (lease, summary, event) = failure.into_parts();
-        let mut state = self.state.write_control().await;
+        let mut guard = self.state.write_control().await;
+        let mut state = guard.clone();
         let now = Utc::now();
         let task = state
             .tasks
@@ -1155,7 +1156,9 @@ impl TaskExecutionStorage for MemoryStorage {
             return Err(invalid_task_lease());
         }
         if task.control.stop_reason(now).is_some() {
-            return state.finish_stopped_task(lease.task_id(), now, None);
+            let stopped = state.finish_stopped_task(lease.task_id(), now, None)?;
+            *guard = state;
+            return Ok(stopped);
         }
         let succeeded = task.progress.succeeded();
         let processed = task.progress.processed().max(1);
@@ -1186,7 +1189,16 @@ impl TaskExecutionStorage for MemoryStorage {
                 .expect("schema work exists")
                 .finish(StorageSchemaWorkStatus::Failed, epoch);
         }
+        if projection.kind() == StorageTaskKind::ArchiveQuery {
+            let evidence = state
+                .logical_identities
+                .record(StorageIdentityTarget::Task(lease.task_id()))?;
+            if let Some(event) = evidence.archive_request_failed_event(now)? {
+                state.append_archive_request_event(event)?;
+            }
+        }
         state.append_task_event_record(lease.task_id(), event)?;
+        *guard = state;
         Ok(projection)
     }
 
