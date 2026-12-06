@@ -1,0 +1,31 @@
+[package]
+name = "hubuum-auth-oidc"
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata.hubuum]
+rust-api = "workspace-internal"
+
+[dependencies]
+base64 = "0.22"
+chrono = "0.4"
+hubuum-auth-core = { path = "../hubuum-auth-core" }
+hubuum-domain = { version = "=0.11.0", path = "../hubuum-domain" }
+hubuum-outbound-http = { path = "../hubuum-outbound-http" }
+hubuum-secrets = { path = "../hubuum-secrets" }
+jose4rs = { version = "0.9", default-features = false, features = ["base64", "pq-ml-dsa"] }
+sha3 = "0.10"
+oauth2 = { version = "5", default-features = false, features = ["timing-resistant-secret-traits"] }
+openidconnect = { version = "4.1", default-features = false, features = ["timing-resistant-secret-traits"] }
+rsa = { version = "0.9", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time"] }
+url = "2.5.9"
+
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }
+rstest = "0.28"
+tokio = { version = "1", features = ["macros", "rt"] }

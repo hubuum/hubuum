@@ -1,6 +1,27 @@
 // @generated automatically by Diesel CLI.
 
 diesel::table! {
+    auth_interaction_capacity (singleton) {
+        singleton -> Bool,
+        retained -> Int8,
+    }
+}
+
+diesel::table! {
+    auth_interactions (id) {
+        id -> Uuid,
+        client_id -> Text,
+        actor_id -> Nullable<Int4>,
+        user_code_digest -> Nullable<Text>,
+        created_at -> Timestamptz,
+        expires_at -> Timestamptz,
+        retain_until -> Timestamptz,
+        document -> Jsonb,
+        active_until -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
     auth_sessions (id) {
         id -> Uuid,
         principal_id -> Int4,
@@ -15,6 +36,25 @@ diesel::table! {
         retain_until -> Timestamp,
         revoked_at -> Nullable<Timestamp>,
         revocation_reason -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    auth_upstream_credentials (session_id) {
+        session_id -> Uuid,
+        principal_id -> Int4,
+        provider_id -> Uuid,
+        revision -> Int8,
+        document -> Jsonb,
+    }
+}
+
+diesel::table! {
+    authentication_provider_bindings (name) {
+        name -> Text,
+        provider_id -> Uuid,
+        kind -> Text,
+        namespace -> Text,
     }
 }
 
@@ -187,6 +227,7 @@ diesel::table! {
         authenticated_at -> Timestamp,
         expires_at -> Timestamp,
         consumed_at -> Nullable<Timestamp>,
+        security_candidate_id -> Nullable<Uuid>,
     }
 }
 
@@ -625,6 +666,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    ldap_refresh_claims (principal_id) {
+        principal_id -> Int4,
+        owner -> Uuid,
+        expires_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     object_computed_data (object_id) {
         object_id -> Int4,
         class_id -> Int4,
@@ -948,6 +997,16 @@ diesel::table! {
 }
 
 diesel::table! {
+    security_candidates (id) {
+        id -> Uuid,
+        actor_id -> Int4,
+        token_id -> Int4,
+        expires_at -> Timestamptz,
+        document -> Jsonb,
+    }
+}
+
+diesel::table! {
     server_instances (instance_id) {
         instance_id -> Uuid,
         maintenance_generation -> Int8,
@@ -1092,6 +1151,7 @@ diesel::table! {
 }
 
 diesel::joinable!(auth_sessions -> users (principal_id));
+diesel::joinable!(auth_upstream_credentials -> principals (principal_id));
 diesel::joinable!(backup_task_outputs -> tasks (task_id));
 diesel::joinable!(class_computation_state -> hubuumclass (class_id));
 diesel::joinable!(class_computation_state -> tasks (active_task_id));
@@ -1127,6 +1187,7 @@ diesel::joinable!(hubuumobject -> collections (collection_id));
 diesel::joinable!(hubuumobject -> hubuumclass (hubuum_class_id));
 diesel::joinable!(hubuumobject_relation -> hubuumclass_relation (class_relation_id));
 diesel::joinable!(import_task_results -> tasks (task_id));
+diesel::joinable!(ldap_refresh_claims -> principals (principal_id));
 diesel::joinable!(object_computed_data -> hubuumclass (class_id));
 diesel::joinable!(object_computed_data -> hubuumobject (object_id));
 diesel::joinable!(object_schema_evidence -> hubuumobject (object_id));
@@ -1161,7 +1222,11 @@ diesel::joinable!(token_scopes -> tokens (token_id));
 diesel::joinable!(tokens -> principals (principal_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    auth_interaction_capacity,
+    auth_interactions,
     auth_sessions,
+    auth_upstream_credentials,
+    authentication_provider_bindings,
     backup_task_outputs,
     class_computation_state,
     class_schema_history,
@@ -1201,6 +1266,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     hubuumobject_relation_history,
     identity_scopes,
     import_task_results,
+    ldap_refresh_claims,
     object_computed_data,
     object_schema_evidence,
     permissions,
@@ -1223,6 +1289,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     schema_profile_outputs,
     schema_repair_reports,
     schema_validation_work,
+    security_candidates,
     server_instances,
     service_accounts,
     system_maintenance,

@@ -163,12 +163,14 @@ fn preflight_failure_kind(error: &ApiError) -> FailureKind {
         | ApiError::PayloadTooLarge(_)
         | ApiError::OperatorMismatch(_)
         | ApiError::InvalidIntegerRange(_) => FailureKind::Validation,
-        ApiError::TaskStopped(_)
+        ApiError::AuthenticationInteraction(_)
+        | ApiError::TaskStopped(_)
         | ApiError::InternalServerError(_)
         | ApiError::DatabaseError(_)
         | ApiError::NotImplemented(_)
         | ApiError::PermissionBackendUnavailable(_)
         | ApiError::TooManyRequests(_)
+        | ApiError::DirectoryRefreshUnavailable { .. }
         | ApiError::ServiceUnavailable(_)
         | ApiError::DbConnectionError(_)
         | ApiError::HashError(_) => FailureKind::Runtime,

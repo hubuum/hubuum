@@ -374,11 +374,14 @@ struct MemoryState {
     users: BTreeMap<i32, MemoryUserRecord>,
     groups: BTreeMap<i32, StorageIdentityGroup>,
     memberships: BTreeMap<(i32, i32), StoragePrincipalGroup>,
+    ldap_claims: BTreeMap<i32, (Uuid, DateTime<Utc>)>,
     external_memberships: BTreeSet<(i32, i32)>,
     membership_sources: Vec<StorageBackupRow>,
     authorization_revisions: BTreeMap<i32, ResourceRevision>,
     tokens: BTreeMap<i32, MemoryTokenRecord>,
     sessions: BTreeMap<Uuid, auth_sessions::MemorySession>,
+    auth_interactions: BTreeMap<Uuid, hubuum_storage_core::StorageInteractionRecord>,
+    upstream_sessions: BTreeMap<Uuid, hubuum_storage_core::StorageUpstreamSession>,
     credential_activity:
         BTreeMap<credential_activity::ActivityOwner, credential_activity::MemoryActivity>,
     credential_approvals: credential_approval::CredentialApprovals,
@@ -804,6 +807,7 @@ pub mod regex_compiler;
 mod support;
 use support::*;
 
+mod auth_interactions;
 mod auth_sessions;
 mod backup;
 mod computed_history;

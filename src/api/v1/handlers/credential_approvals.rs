@@ -34,10 +34,28 @@ pub async fn create_approval(
     let actor = CredentialActor::resolve(&context, &authenticated).await?;
     let input = body.into_inner();
     let operation_kind = input.operation.kind().as_str();
-    let login = actor.password_login(&context, input.password).await?;
+    let proof = reauthenticate(&context, &actor, input.password, &req, operation_kind).await?;
+    let response = credential_approvals::issue(
+        &context,
+        &actor,
+        input.operation,
+        proof,
+        &authenticated.event_context(&req),
+    )
+    .await?;
+    Ok(ApiResponse::new_no_store(response, StatusCode::CREATED))
+}
+
+pub(super) async fn reauthenticate(
+    context: &AppContext,
+    actor: &CredentialActor,
+    password: String,
+    req: &HttpRequest,
+    operation_kind: &str,
+) -> Result<credential_approvals::FreshCredentialAuthentication, ApiError> {
+    let login = actor.password_login(context, password).await?;
     let scope = login.identity_scope();
-    let Some(permit) =
-        begin_login_attempt(scope, login.name(), client_ip_for_request(&req)).await?
+    let Some(permit) = begin_login_attempt(scope, login.name(), client_ip_for_request(req)).await?
     else {
         tracing::warn!(
             message = "Credential reauthentication throttled",
@@ -48,7 +66,7 @@ pub async fn create_approval(
             "Too many authentication attempts. Please try again later.".into(),
         ));
     };
-    let proof = match credential_approvals::verify_password(&context, &actor, login).await {
+    let proof = match credential_approvals::verify_password(context, actor, login).await {
         Ok(proof) => {
             finish_login_attempt(permit, LoginAttemptOutcome::Succeeded).await?;
             proof
@@ -69,15 +87,7 @@ pub async fn create_approval(
             return Err(error);
         }
     };
-    let response = credential_approvals::issue(
-        &context,
-        &actor,
-        input.operation,
-        proof,
-        &authenticated.event_context(&req),
-    )
-    .await?;
-    Ok(ApiResponse::new_no_store(response, StatusCode::CREATED))
+    Ok(proof)
 }
 
 #[utoipa::path(get, path = "/api/v1/iam/credential-approvals/{approval_id}", tag = "auth", security(("bearer_auth" = [])),

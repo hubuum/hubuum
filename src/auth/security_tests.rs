@@ -90,25 +90,33 @@ enum RefreshFailure {
 struct FailingDirectory {
     failure: RefreshFailure,
     calls: Arc<AtomicUsize>,
+    gate: Option<Arc<DirectoryGate>>,
+}
+
+#[derive(Default)]
+struct DirectoryGate {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
 }
 
 impl AuthProviderBackend for FailingDirectory {
     fn authenticate<'a>(
         &'a self,
         _storage: &'a crate::storage::StorageHandle,
+        _revision: ResourceRevision,
         _login: ValidatedLogin,
     ) -> AuthProviderFuture<'a, StorageUser> {
         Box::pin(async { Err(auth_failure()) })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        _storage: &'a crate::storage::StorageHandle,
-        _state: &'a ExternalUserState,
-    ) -> AuthProviderRefreshFuture<'a> {
+    fn refresh<'a>(&'a self, _state: &'a ExternalUserState) -> AuthProviderRefreshFuture<'a> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::Relaxed);
-            Err(AuthProviderRefreshError::Provider(match self.failure {
+            if let Some(gate) = &self.gate {
+                gate.started.notify_one();
+                gate.release.notified().await;
+            }
+            Err(match self.failure {
                 RefreshFailure::Unavailable => AuthProviderError::Unavailable("offline".into()),
                 RefreshFailure::Rejected => AuthProviderError::AuthenticationFailed,
                 RefreshFailure::Protocol => {
@@ -117,9 +125,102 @@ impl AuthProviderBackend for FailingDirectory {
                 RefreshFailure::Config => {
                     AuthProviderError::Config("invalid service credentials".into())
                 }
-            }))
+            })
         })
     }
+}
+
+fn directory_registry(
+    scope: &str,
+    failure: RefreshFailure,
+    calls: Arc<AtomicUsize>,
+    gate: Option<Arc<DirectoryGate>>,
+) -> AuthProviderRegistry {
+    let mut registry =
+        AuthProviderRegistry::from_config(AuthProvidersConfig { ldap: vec![] }).unwrap();
+    registry.revision = Some(ResourceRevision::INITIAL);
+    registry
+        .register(RegisteredAuthProvider {
+            ldap_namespace: None,
+            name: scope.to_owned(),
+            kind: "ldap".into(),
+            display_order: 100,
+            refresh_policy: Some(RefreshPolicy::new(300, 3600).unwrap()),
+            backend: Box::new(FailingDirectory {
+                failure,
+                calls,
+                gate,
+            }),
+        })
+        .unwrap();
+    registry
+}
+
+#[actix_web::test]
+async fn two_replicas_share_one_due_directory_lookup() {
+    use actix_web::ResponseError;
+
+    let context = TestContext::new().await;
+    let first = storage_handle(&context.pool);
+    let second = storage_handle(&context.pool);
+    let scope = context.scoped_name("competing_replicas");
+    let principal: PrincipalId = first
+        .sync_external_user(
+            ResourceRevision::INITIAL,
+            StorageExternalUserSync::builder(&scope, "ldap", "subject", "alice").build(),
+        )
+        .await
+        .unwrap()
+        .into_value()
+        .id()
+        .into();
+    with_transaction(&context.pool, async |connection| {
+        diesel::sql_query("UPDATE principals SET last_sync_success_at = now() - interval '10 minutes', last_sync_attempted_at = now() - interval '10 minutes' WHERE id = $1")
+            .bind::<diesel::sql_types::Integer, _>(principal.id()).execute(connection).await?;
+        Ok::<_, diesel::result::Error>(())
+    }).await.unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(DirectoryGate::default());
+    let owner = directory_registry(
+        &scope,
+        RefreshFailure::Unavailable,
+        calls.clone(),
+        Some(gate.clone()),
+    );
+    let peer = directory_registry(&scope, RefreshFailure::Unavailable, calls.clone(), None);
+    let observed = first
+        .get_external_principal_state(principal)
+        .await
+        .unwrap()
+        .unwrap();
+    let (result, _) = tokio::join!(
+        refresh_principal_with_registry(&first, principal, observed.clone(), &owner),
+        async {
+            gate.started.notified().await;
+            let error = refresh_principal_with_registry(&second, principal, observed, &peer)
+                .await
+                .unwrap_err();
+            let response = error.error_response();
+            assert_eq!(response.status().as_u16(), 503);
+            assert_eq!(response.headers().get("Retry-After").unwrap(), "1");
+            gate.release.notify_one();
+        }
+    );
+    result.unwrap();
+    assert_eq!(calls.as_ref().load(Ordering::Relaxed), 1);
+    with_transaction(&context.pool, async |connection| {
+        diesel::sql_query("DELETE FROM principals WHERE id = $1")
+            .bind::<diesel::sql_types::Integer, _>(principal.id())
+            .execute(connection)
+            .await?;
+        diesel::sql_query("DELETE FROM identity_scopes WHERE name = $1")
+            .bind::<diesel::sql_types::Text, _>(&scope)
+            .execute(connection)
+            .await?;
+        Ok::<_, diesel::result::Error>(())
+    })
+    .await
+    .unwrap();
 }
 
 #[rstest]
@@ -137,26 +238,14 @@ async fn only_temporary_outages_allow_cached_authority(
     let scope = context.scoped_name("refresh_denial");
     let user = storage
         .sync_external_user(
+            ResourceRevision::INITIAL,
             StorageExternalUserSync::builder(&scope, "ldap", "subject", "alice").build(),
         )
         .await
         .unwrap()
         .into_value();
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut registry =
-        AuthProviderRegistry::from_config(AuthProvidersConfig { ldap: vec![] }).unwrap();
-    registry
-        .register(RegisteredAuthProvider {
-            name: scope.clone(),
-            kind: "ldap".into(),
-            display_order: 100,
-            refresh_policy: Some(RefreshPolicy::new(300, 3600).unwrap()),
-            backend: Box::new(FailingDirectory {
-                failure,
-                calls: calls.clone(),
-            }),
-        })
-        .unwrap();
+    let registry = directory_registry(&scope, failure, calls.clone(), None);
     with_transaction(&context.pool, async |connection| {
         diesel::sql_query("UPDATE principals SET last_sync_success_at = now() - interval '10 minutes', last_sync_attempted_at = now() - interval '10 minutes' WHERE id = $1")
             .bind::<diesel::sql_types::Integer, _>(user.id().id()).execute(connection).await?;
@@ -166,8 +255,9 @@ async fn only_temporary_outages_allow_cached_authority(
         assert_eq!(
             refresh_principal_with_registry(
                 &storage,
-                user.id().id(),
-                get_external_principal_state(&storage, user.id().id())
+                user.id().into(),
+                storage
+                    .get_external_principal_state(user.id().into())
                     .await
                     .unwrap()
                     .unwrap(),
@@ -196,4 +286,79 @@ async fn only_temporary_outages_allow_cached_authority(
     })
     .await
     .unwrap();
+}
+
+#[rstest]
+#[case::current("/api/v1/auth/logout", false)]
+#[case::all("/api/v1/auth/logout_all", true)]
+#[actix_web::test]
+async fn local_logout_revokes_session_when_provider_authority_is_unavailable(
+    #[case] path: &str,
+    #[case] revoke_other: bool,
+) {
+    use crate::tests::api_operations::post_request;
+    use actix_web::http::StatusCode;
+    let context = TestContext::new().await;
+    let app = app_context(&context.pool);
+    let scope = context.scoped_name("logout_offline");
+    let credential = StorageUser::from(
+        storage_handle(&context.pool)
+            .sync_external_user(
+                ResourceRevision::INITIAL,
+                StorageExternalUserSync::builder(&scope, "ldap", "subject", "alice").build(),
+            )
+            .await
+            .unwrap()
+            .into_value(),
+    );
+    let login = AuthenticatedLogin {
+        user: crate::services::identity::user_from_storage(credential.clone()),
+        credential,
+        identity_scope: scope.clone(),
+        provider_kind: "ldap".into(),
+        authentication_revision: Some(ResourceRevision::INITIAL),
+    };
+    let event = EventContext::system();
+    let issued = issue_login_token(app.get_ref(), &login, event.clone())
+        .await
+        .unwrap();
+    let other = issue_login_token(app.get_ref(), &login, event)
+        .await
+        .unwrap();
+    assert!(
+        refresh_principal_if_needed(&context.pool, login.user.id)
+            .await
+            .is_err()
+    );
+    let result = post_request(
+        &context.pool,
+        issued.token().as_str(),
+        path,
+        &serde_json::json!({}),
+    )
+    .await;
+    let revoked =
+        crate::services::authentication::authenticate_bearer_token(&context.pool, issued.token())
+            .await
+            .is_err();
+    let other_revoked =
+        crate::services::authentication::authenticate_bearer_token(&context.pool, other.token())
+            .await
+            .is_err();
+    with_transaction(&context.pool, async |connection| {
+        diesel::sql_query("DELETE FROM principals WHERE id=$1")
+            .bind::<diesel::sql_types::Integer, _>(login.user.id)
+            .execute(connection)
+            .await?;
+        diesel::sql_query("DELETE FROM identity_scopes WHERE name=$1")
+            .bind::<diesel::sql_types::Text, _>(&scope)
+            .execute(connection)
+            .await?;
+        Ok::<_, diesel::result::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.status(), StatusCode::OK);
+    assert!(revoked);
+    assert_eq!(other_revoked, revoke_other);
 }

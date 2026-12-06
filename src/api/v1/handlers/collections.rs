@@ -4,7 +4,7 @@ use crate::api::response::{ApiErrorResponse, ApiResponse};
 use crate::api::v1::handlers::history::HistoryResponse;
 use crate::can;
 use crate::errors::ApiError;
-use crate::extractors::{AccessEventContext, AdminAccess, Authenticated};
+use crate::extractors::{AccessEventContext, AdminAccess, Authenticated, CatalogAccess};
 use crate::models::collection as collection_model;
 use crate::models::search::parse_query_parameter;
 use crate::models::{
@@ -47,7 +47,7 @@ fn collection_precondition(
 
 async fn visible_hierarchy_collections(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     collections: Vec<Collection>,
 ) -> Result<Vec<Collection>, ApiError> {
     let principal = PrincipalRef::load(context, &requestor.principal).await?;
@@ -66,7 +66,7 @@ async fn visible_hierarchy_collections(
     get,
     path = "/api/v1/collections",
     tag = "collections",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     responses(
         (status = 200, description = "Collections matching optional query filters", body = [Collection]),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
@@ -78,7 +78,7 @@ async fn visible_hierarchy_collections(
 #[get("/")]
 pub async fn get_collections(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
     let user = &requestor.principal;
@@ -184,7 +184,7 @@ pub async fn create_collection(
     get,
     path = "/api/v1/collections/{collection_id}",
     tag = "collections",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("collection_id" = i32, Path, description = "Collection ID")
     ),
@@ -197,7 +197,7 @@ pub async fn create_collection(
 #[get("/{collection_id}")]
 pub async fn get_collection(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     collection_id: web::Path<CollectionID>,
 ) -> Result<impl Responder, ApiError> {
     debug!(
@@ -223,7 +223,7 @@ pub async fn get_collection(
     patch,
     path = "/api/v1/collections/{collection_id}",
     tag = "collections",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("collection_id" = i32, Path, description = "Collection ID")
     ),
@@ -238,7 +238,7 @@ pub async fn get_collection(
 #[patch("/{collection_id}")]
 pub async fn update_collection(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     collection_id: web::Path<CollectionID>,
     update_data: web::Json<UpdateCollection>,
     req: HttpRequest,
@@ -279,7 +279,7 @@ pub async fn update_collection(
     delete,
     path = "/api/v1/collections/{collection_id}",
     tag = "collections",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("collection_id" = i32, Path, description = "Collection ID")
     ),
@@ -292,7 +292,7 @@ pub async fn update_collection(
 #[delete("/{collection_id}")]
 pub async fn delete_collection(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     collection_id: web::Path<CollectionID>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -329,7 +329,7 @@ pub async fn delete_collection(
     get,
     path = "/api/v1/collections/{collection_id}/children",
     tag = "collections",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("collection_id" = i32, Path, description = "Collection ID")
     ),
@@ -342,7 +342,7 @@ pub async fn delete_collection(
 #[get("/{collection_id}/children")]
 pub async fn get_collection_children(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     collection_id: web::Path<CollectionID>,
 ) -> Result<impl Responder, ApiError> {
     let collection = context.collection_service().get(*collection_id).await?;
@@ -366,7 +366,7 @@ pub async fn get_collection_children(
     get,
     path = "/api/v1/collections/{collection_id}/ancestors",
     tag = "collections",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("collection_id" = i32, Path, description = "Collection ID")
     ),
@@ -379,7 +379,7 @@ pub async fn get_collection_children(
 #[get("/{collection_id}/ancestors")]
 pub async fn get_collection_ancestors(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     collection_id: web::Path<CollectionID>,
 ) -> Result<impl Responder, ApiError> {
     let collection = context.collection_service().get(*collection_id).await?;
@@ -403,7 +403,7 @@ pub async fn get_collection_ancestors(
     put,
     path = "/api/v1/collections/{collection_id}/parent",
     tag = "collections",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("collection_id" = i32, Path, description = "Collection ID")
     ),
@@ -420,7 +420,7 @@ pub async fn get_collection_ancestors(
 #[put("/{collection_id}/parent")]
 pub async fn move_collection_parent(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     collection_id: web::Path<CollectionID>,
     update_parent: web::Json<UpdateCollectionParent>,
     req: HttpRequest,

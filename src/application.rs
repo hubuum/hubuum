@@ -11,7 +11,7 @@ use utoipa::OpenApi;
 #[cfg(feature = "swagger-ui")]
 use utoipa_swagger_ui::SwaggerUi;
 
-use hubuum_storage_core::RuntimeSettingsStorage;
+use hubuum_storage_core::{RuntimeSettingsStorage, StorageRuntimeSettingsGroup};
 use std::{net::ToSocketAddrs, sync::Arc, time::Duration};
 use tracing::{error, info, warn};
 
@@ -94,17 +94,16 @@ pub async fn run_runtime_from_environment() -> std::io::Result<()> {
             let effective = crate::config::runtime::resolve(config.clone(), Some(&snapshot))
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             login_rate_limit_store_settings(&effective).map_err(std::io::Error::other)?;
-            match snapshot.authorization() {
-                Some(selected) => {
-                    crate::permissions::build_permission_backend_for_runtime(
-                        &effective, storage, selected,
-                    )
-                    .await
-                }
-                None => build_permission_backend(&effective, storage).await,
-            }
+            crate::permissions::build_permission_backend_for_assignment(
+                &effective,
+                storage.clone(),
+                snapshot
+                    .record(StorageRuntimeSettingsGroup::Authorization)
+                    .assignment(),
+            )
+            .await
             .map_err(|error| std::io::Error::other(error.to_string()))?;
-            crate::auth::validate_authentication_settings(snapshot.authentication())
+            crate::auth::validate_authentication_settings(&storage, snapshot.authentication())
                 .await
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             println!(

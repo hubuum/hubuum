@@ -3,7 +3,8 @@ use hubuum_domain::PrincipalId;
 use hubuum_events_core::EventEntityId;
 use hubuum_query::QueryOptions;
 use hubuum_storage_core::{
-    AuditEventStorage, StorageAuditEventFilters, StorageAuditEventListQuery,
+    AuditEventStorage, RuntimeSettingsStorage, StorageAuditEventFilters,
+    StorageAuditEventListQuery, StorageRuntimeSettingsGroup,
 };
 use hubuum_storage_postgres::diesel_async_prelude::*;
 use hubuum_storage_postgres::with_transaction;
@@ -49,6 +50,7 @@ impl AuthProviderBackend for DirectoryProvider {
     fn authenticate<'a>(
         &'a self,
         storage: &'a crate::storage::StorageHandle,
+        revision: ResourceRevision,
         login: ValidatedLogin,
     ) -> AuthProviderFuture<'a, StorageUser> {
         Box::pin(async move {
@@ -57,6 +59,7 @@ impl AuthProviderBackend for DirectoryProvider {
             }
             sync_external_user_from_backend(
                 storage,
+                revision,
                 &self.scope,
                 LDAP_PROVIDER_KIND,
                 self.identity(login.name(), true),
@@ -65,23 +68,83 @@ impl AuthProviderBackend for DirectoryProvider {
         })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        storage: &'a crate::storage::StorageHandle,
-        state: &'a ExternalUserState,
-    ) -> AuthProviderRefreshFuture<'a> {
-        Box::pin(async move {
-            sync_external_user_from_backend(
-                storage,
-                &self.scope,
-                LDAP_PROVIDER_KIND,
-                self.identity(state.refresh_request.username(), false),
-            )
-            .await
-            .map(|_| ())
-            .map_err(AuthProviderRefreshError::Internal)
-        })
+    fn refresh<'a>(&'a self, state: &'a ExternalUserState) -> AuthProviderRefreshFuture<'a> {
+        Box::pin(async move { Ok(self.identity(state.refresh_request.username(), false)) })
     }
+}
+
+#[test]
+fn external_login_cannot_use_an_old_provider_with_a_new_settings_revision() {
+    const CHILD: &str = "AUTH_REVISION_RACE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "auth::login_events::external_login_cannot_use_an_old_provider_with_a_new_settings_revision"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            use crate::storage::StorageHandle;
+            use hubuum_storage_core::{
+                StorageRuntimeSettingsAssignment, StorageRuntimeSettingsUpdate,
+                StorageRuntimeSettingsValue,
+            };
+
+            let storage = StorageHandle::memory();
+            let scope = "retired_directory";
+            let mut registry =
+                AuthProviderRegistry::from_config(AuthProvidersConfig { ldap: vec![] }).unwrap();
+            registry.revision = Some(ResourceRevision::INITIAL);
+            registry
+                .register(RegisteredAuthProvider {
+                    ldap_namespace: None,
+                    name: scope.into(),
+                    kind: LDAP_PROVIDER_KIND.into(),
+                    display_order: 100,
+                    refresh_policy: Some(RefreshPolicy::new(300, 3600).unwrap()),
+                    backend: Box::new(DirectoryProvider {
+                        scope: scope.into(),
+                    }),
+                })
+                .unwrap();
+            *AUTH_PROVIDER_REGISTRY.write().unwrap() = Some(Arc::new(registry));
+            storage
+                .update_runtime_settings(StorageRuntimeSettingsUpdate::new(
+                    StorageRuntimeSettingsAssignment::Managed(
+                        StorageRuntimeSettingsValue::Authentication(
+                            StorageAuthenticationProviders::try_new(vec![]).unwrap(),
+                        ),
+                    ),
+                    ResourceRevision::INITIAL,
+                    EventContext::system(),
+                ))
+                .await
+                .unwrap();
+            // Reproduce the reconciliation window: the shared snapshot is new,
+            // but building/replacing its provider registry has not finished.
+            storage.refresh_runtime_settings().await.unwrap();
+            let result = login(
+                &storage,
+                LoginUser {
+                    identity_scope: Some(scope.into()),
+                    name: "stale_login".into(),
+                    password: "directory-password".into(),
+                }
+                .validate()
+                .unwrap(),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(ApiError::ServiceUnavailable(_))),
+                "stale provider must not authenticate against a new revision"
+            );
+        });
 }
 
 #[rstest]
@@ -96,6 +159,7 @@ async fn configured_external_login_snapshots_synced_identity_and_policy(#[case] 
         AuthProviderRegistry::from_config(AuthProvidersConfig { ldap: vec![] }).unwrap();
     registry
         .register(RegisteredAuthProvider {
+            ldap_namespace: None,
             name: scope.clone(),
             kind: LDAP_PROVIDER_KIND.into(),
             display_order: 100,
@@ -105,6 +169,13 @@ async fn configured_external_login_snapshots_synced_identity_and_policy(#[case] 
             }),
         })
         .unwrap();
+    let authentication_revision = storage_handle(&context.pool)
+        .load_runtime_settings()
+        .await
+        .unwrap()
+        .record(StorageRuntimeSettingsGroup::Authentication)
+        .revision();
+    registry.revision = Some(authentication_revision);
     let authenticated = login_with_registry(
         &context.pool,
         LoginUser {
@@ -141,19 +212,35 @@ async fn configured_external_login_snapshots_synced_identity_and_policy(#[case] 
 
     // A provider refresh removes membership after login. It must neither emit
     // another login event nor alter the original subject snapshot.
-    let state = get_external_principal_state(&storage, user.id)
+    let principal = PrincipalId::new(user.id).unwrap();
+    let observed = storage
+        .get_external_principal_state(principal)
         .await
         .unwrap()
         .unwrap();
-    let state = ExternalUserState::new(state, RefreshPolicy::new(300, 3600).unwrap()).unwrap();
+    let state =
+        ExternalUserState::from_registry(external_state_from_storage(observed.clone()), &registry)
+            .unwrap();
+    let claim = storage
+        .claim_ldap_refresh(authentication_revision, principal, observed)
+        .await
+        .unwrap()
+        .unwrap();
+    let refreshed = registry
+        .provider(&scope)
+        .unwrap()
+        .backend
+        .refresh(&state)
+        .await
+        .unwrap();
     assert!(
-        registry
-            .provider(&scope)
-            .unwrap()
-            .backend
-            .refresh(&storage, &state)
+        storage
+            .finish_ldap_refresh(
+                claim,
+                Ok(external_sync_request(&scope, LDAP_PROVIDER_KIND, refreshed))
+            )
             .await
-            .is_ok()
+            .unwrap()
     );
     let events = storage
         .list_audit_events(StorageAuditEventListQuery::new(
