@@ -659,9 +659,54 @@ per invocation and reports `expired_source_inputs_reclaimed` before attempting
 filesystem removal on a later invocation. Live inputs retain their availability
 window. Existing reader pins and publication claims continue to fence removal.
 
+For a mixed segment on a registered filesystem, supply
+`--history-archive-filesystem` when first withdrawing the catalog. The signed
+decision reserves one replacement for the surviving frames before opening a
+producer. Running `--retire-archive-segment` for that copy reopens the original
+source, verifies its membership against the entire erasure selection, and
+publishes the surviving frames to the reserved replacement. A retry checks
+the same producer and published bytes at the original filesystem. The report's
+`retirement_step.verified_surviving_frames` counts the verified replacement
+records. The signed checkpoint retains the exact published manifest. A later
+erasure of a surviving version must account for that replacement. Each invocation
+moves a bounded batch of current descriptors and records the old locations.
+The report exposes `survivor_handoff.moved_descriptors` and
+`survivor_handoff.remaining_descriptors` under `retirement_step`. Repeat the
+command until the remaining count reaches zero. A subsequent invocation checks
+reader drain and retrieves a fresh proof of the replacement from its original
+issuer before retiring the old source. The source must have an authenticated
+creation intent, including when it was itself a replacement published by a
+previous protected erasure. Retries after physical removal recheck the replacement
+and the old issuer's removal receipt. A decision recorded without a replacement
+keeps its original scope after recovery.
+
+A later erasure can include a displaced segment already removed by an earlier
+decision. During review, the original filesystem must authenticate the same
+owner and operation, find its synced tombstone, and verify that the payload
+directory is empty. The review reports these as `verified_prior_removals`.
+The new decision keeps a separate copy obligation with the original
+`prior_removal.intent` and `prior_removal.copy`. Use
+`--retire-archive-segment` with the **new** copy ID to record its absence under
+the new decision. If a restore brings the old bytes back, reapply the original
+decision and retry. The later decision only reads the earlier tombstone.
+Restore checks that each decision names the original removal already completed
+when the decision was recorded. Overlapping decisions recorded before that
+removal keep their original obligations.
+When replaying an older removal, a replacement may itself have been retired.
+Recovery verifies each later tombstone and the last surviving publication, if
+one remains. It can then remove restored source bytes without recreating
+erased history. A new decision leaves a mixed source blocked if its proposed
+replacement would publish a previously restricted version or dependency.
+This check includes deletions committed since the last independent checkpoint.
+Review, withdrawal and recovery reject a different manifest for an archive
+identity already recorded in a source obligation or survivor publication.
+
 The report counts pending and blocked segments separately. A mixed segment
-reports `survivor_handoff_required`. A whole segment without an authenticated
-creation intent reports `publication_owner_unverified`. The authorized
+reports `survivor_handoff_required` before replacement publication.
+An owned source with a protected replacement reports `catalog_and_reader_check_required`
+until the catalog and reader checks authorize its retirement.
+A protected replacement with an unverified original source owner, or a whole
+segment without an authenticated creation intent, reports `publication_owner_unverified`. The authorized
 erasure receipt carries the original `archive_rewrite_fingerprint` and,
 after withdrawal, `archive_descriptors_withdrawn`. These fields let an
 operator match the review and catalog result after a restart. The receipt

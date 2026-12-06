@@ -178,10 +178,18 @@ impl HistoryArchiveReaders {
             .map(|(destination, _)| *destination)
     }
 
+    pub(crate) fn filesystem_for_reference(
+        &self,
+        reference: &ArtifactReference,
+    ) -> Option<&Arc<RegisteredHistoryStore>> {
+        self.filesystem
+            .as_ref()
+            .filter(|(id, _)| *id == reference.identity().destination())
+            .map(|(_, store)| store)
+    }
+
     pub fn for_reference(&self, reference: &ArtifactReference) -> Arc<dyn ArtifactStore> {
-        if let Some((id, store)) = &self.filesystem
-            && *id == reference.identity().destination()
-        {
+        if let Some(store) = self.filesystem_for_reference(reference) {
             return store.clone();
         }
         self.primary.clone()

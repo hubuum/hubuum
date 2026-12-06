@@ -64,7 +64,7 @@ impl SegmentRewriteSelection {
 
     /// Project the batch onto the source being rewritten. Every surviving frame
     /// is still checked against dependency targets anywhere in the original batch.
-    pub(super) fn for_source(
+    pub(crate) fn for_source(
         &self,
         members: impl IntoIterator<Item = StorageRecordIdentity>,
     ) -> ArtifactResult<Self> {
@@ -256,23 +256,9 @@ impl VerifiedSegmentRewrite {
 impl RetainedHistorySegment {
     /// Bind an output intent to the exact published source and selected identities.
     pub fn rewrite_commitment(&self, selection: &SegmentRewriteSelection) -> [u8; 32] {
-        let mut hash = Sha256::new();
-        let single_source = selection.source_versions.len() == selection.targets.versions().len();
-        if single_source {
-            // Preserve existing single-source intents across a worker upgrade.
-            hash.update(b"hubuum/history/subset-rewrite/v1\0");
-        } else {
-            hash.update(b"hubuum/history/subset-rewrite/v2\0");
-        }
-        hash.update(self.manifest.manifest_digest());
-        for (version, resource) in selection.targets.versions() {
-            if !single_source {
-                hash.update([u8::from(selection.source_versions.contains(version))]);
-            }
-            hash.update(resource.as_bytes());
-            hash.update(version.as_bytes());
-        }
-        hash.finalize().into()
+        selection
+            .targets
+            .source_rewrite_commitment(&self.manifest.manifest_digest(), &selection.source_versions)
     }
 
     /// Scan a published segment expected to stay intact. A matching target or
@@ -319,6 +305,35 @@ impl RetainedHistorySegment {
             ),
             selection_commitment: self.rewrite_commitment(selection),
         })
+    }
+
+    /// Another independently protected erasure can cover a frame or dependency
+    /// since this attempt was reserved. Check before admitting a filesystem writer.
+    pub(crate) async fn verify_protected_survivors<S: ArtifactStore + ?Sized>(
+        &self,
+        source: &S,
+        selection: &SegmentRewriteSelection,
+        attempt: &hubuum_storage_core::ArchiveSurvivorAttempt,
+        restrictions: &hubuum_storage_core::ArchiveSurvivorRestrictions,
+        budget: &mut ByteBudget,
+    ) -> ArtifactResult<()> {
+        self.visit_survivors(source, selection, budget, async |record, _| {
+            let member =
+                StorageRecordIdentity::new(record.interval.resource, record.interval.version);
+            if !attempt.contains_survivor(member.version()) {
+                return Err(ArtifactError::Conflict(
+                    "Surviving frame is outside the protected replacement membership".into(),
+                ));
+            }
+            if restrictions.permits(member, &record.dependencies) {
+                Ok(())
+            } else {
+                Err(ArtifactError::Conflict(
+                    "Another protected erasure covers a survivor or its dependency".into(),
+                ))
+            }
+        })
+        .await
     }
 
     /// Stage or recover the original owned attempt. On recovery, compare every

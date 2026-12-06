@@ -1,3 +1,4 @@
+mod survivors;
 use super::*;
 use crate::services::deletion_recovery::tests::{Fixture, erasure_receipt_http_context};
 use crate::services::deletion_recovery::{
@@ -36,6 +37,7 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
             .await
             .unwrap();
 
+        let mixed = survivors::SurvivorFixture::publish(runtime.clone()).await;
         let repository = Fixture::with_storage(operator.clone()).await;
         let (http_context, token) =
             erasure_receipt_http_context(&runtime, &repository.directory, &repository.key, false)
@@ -173,6 +175,7 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
         expected["archive_rewrite_fingerprint"] = value["archive_rewrite_fingerprint"].clone();
         assert_eq!(receipt, expected);
         assert_whole_source_retirement(&operator, &repository, owned, filesystem, provider).await;
+        mixed.verify_after_restart(&operator, &repository).await;
         let fence = operator.read_application_control().await.unwrap().fence();
         assert_eq!(
             operator

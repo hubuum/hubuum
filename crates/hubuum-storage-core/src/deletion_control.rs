@@ -11,6 +11,7 @@ use uuid::{Uuid, Variant};
 use crate::{
     ArchiveInventoryFingerprint, StorageError, StorageIdentityResourceKind, StorageValidationError,
 };
+use crate::{HistoryArchiveCatalogGeneration, HistoryArchiveDescriptor};
 
 mod archive;
 pub use archive::*;
@@ -74,6 +75,8 @@ pub struct DeletionIntent {
     catalog_withdrawal: Option<ArchiveCatalogWithdrawalReceipt>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     archive_retirements: BTreeMap<Uuid, ArchiveSegmentRetirement>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    survivor_publications: BTreeMap<Uuid, ArchiveSurvivorPublication>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +97,8 @@ struct IntentInput {
     catalog_withdrawal: Option<ArchiveCatalogWithdrawalReceipt>,
     #[serde(default)]
     archive_retirements: BTreeMap<Uuid, ArchiveSegmentRetirement>,
+    #[serde(default)]
+    survivor_publications: BTreeMap<Uuid, ArchiveSurvivorPublication>,
 }
 
 impl TryFrom<IntentInput> for DeletionIntent {
@@ -129,6 +134,7 @@ impl TryFrom<IntentInput> for DeletionIntent {
             ));
         }
         validate_archive_retirements(&value)?;
+        validate_survivor_publications(&value)?;
         for (copy, binding) in &value.bindings {
             if !value.copies.contains_key(copy)
                 || value.subject
@@ -188,6 +194,7 @@ impl TryFrom<IntentInput> for DeletionIntent {
             audit: value.audit,
             catalog_withdrawal: value.catalog_withdrawal,
             archive_retirements: value.archive_retirements,
+            survivor_publications: value.survivor_publications,
         })
     }
 }
@@ -273,6 +280,10 @@ impl TryFrom<ControlInput> for DeletionControlState {
             if id.is_nil()
                 || intent.generation > value.revision
                 || intent
+                    .survivor_publications
+                    .values()
+                    .any(|r| r.revision() > value.revision)
+                || intent
                     .archive_retirements
                     .values()
                     .any(|r| r.latest_revision() > value.revision)
@@ -306,13 +317,18 @@ impl TryFrom<ControlInput> for DeletionControlState {
                 ));
             }
         }
-        Ok(Self {
+        let state = Self {
             format: value.format,
             lineage: value.lineage,
             epoch: value.epoch,
             revision: value.revision,
             intents: value.intents,
-        })
+        };
+        if state.format == 4 {
+            state.confirm_archive_manifests([])?;
+            state.validate_archive_removal_history()?;
+        }
+        Ok(state)
     }
 }
 
@@ -400,7 +416,7 @@ impl DeletionControlState {
     pub fn record_intent(
         &self,
         id: Uuid,
-        subject: DeletionSubject,
+        mut subject: DeletionSubject,
         copies: Vec<Uuid>,
     ) -> Result<DeletionControlChange, StorageValidationError> {
         if id.is_nil()
@@ -420,6 +436,19 @@ impl DeletionControlState {
         if copies.len() != count {
             return Err(invalid("Duplicate deletion copy identity"));
         }
+        let existing = self.intents.get(&id);
+        if existing.is_none_or(|original| original.subject != subject)
+            && let DeletionSubject::ArchiveCatalog { decision } = &mut subject
+        {
+            // Idempotent replays see only decisions that already existed at admission.
+            let original = existing.map(DeletionIntent::generation);
+            decision.account_for_prior_replacements(
+                self.intents.values().filter(|prior| {
+                    original.is_none_or(|generation| prior.generation() < generation)
+                }),
+                original,
+            )?;
+        }
         if let Some(existing) = self.intents.get(&id) {
             if existing.subject != subject || !existing.copies.keys().eq(copies.keys()) {
                 return Err(invalid(
@@ -437,7 +466,26 @@ impl DeletionControlState {
             ));
         }
         let mut next = self.successor()?;
-        if matches!(subject, DeletionSubject::ArchiveCatalog { .. }) {
+        if let DeletionSubject::ArchiveCatalog { decision } = &subject {
+            self.confirm_archive_manifests(
+                decision
+                    .copies()
+                    .values()
+                    .map(ArchiveSegmentObligation::location),
+            )?;
+            let removed = self.completed_archive_removals();
+            for source in decision.copies().values() {
+                if removed
+                    .get(source.location())
+                    .map(CompletedArchiveRemoval::origin)
+                    != source.prior_removal()
+                {
+                    return Err(invalid(
+                        "A prior removal needs fresh verification at the original archive issuer",
+                    ));
+                }
+            }
+            decision.validate_prior_removals(&self.intents, next.revision, &BTreeMap::new())?;
             next.format = next.format.max(4);
         }
         next.intents.insert(
@@ -452,6 +500,7 @@ impl DeletionControlState {
                 audit: None,
                 catalog_withdrawal: None,
                 archive_retirements: BTreeMap::new(),
+                survivor_publications: BTreeMap::new(),
             },
         );
         Ok(DeletionControlChange {
@@ -544,6 +593,10 @@ impl DeletionControlState {
                         && current.generation == old.generation
                         && current.copies.keys().eq(old.copies.keys())
                         && current.bindings == old.bindings
+                        && old
+                            .survivor_publications
+                            .iter()
+                            .all(|(id, old)| current.survivor_publications.get(id) == Some(old))
                         && old.archive_retirements.iter().all(|(id, required)| {
                             current
                                 .archive_retirements
@@ -789,6 +842,18 @@ pub trait DeletionControlStorage: Send + Sync {
         &self,
         request: ArchiveCatalogWithdrawal,
     ) -> Result<ArchiveCatalogWithdrawalOutcome, StorageError>;
+    /// Read a bounded prefix of the current protected source under the application fence.
+    async fn observe_archive_survivors(
+        &self,
+        request: &ArchiveSurvivorHandoff,
+    ) -> Result<ArchiveSurvivorCatalogBatch, StorageError>;
+    /// Move only verified survivors and record displaced locations in the same transaction.
+    async fn handoff_archive_survivors(
+        &self,
+        request: ArchiveSurvivorHandoff,
+        expected: HistoryArchiveCatalogGeneration,
+        replacements: Vec<HistoryArchiveDescriptor>,
+    ) -> Result<(), StorageError>;
     /// Recheck the current catalog, readers, holds and application image under the
     /// control lock before authorizing one issuer-bound physical retirement.
     async fn authorize_archive_segment_retirement(

@@ -6,6 +6,10 @@ use hubuum_storage_core::{
     DeletionAuditObservation, DeletionCheckpointIdentity, HistoryArchiveRewriteTargets,
     HotObjectHistoryCleanup, HotObjectHistoryDeletion, RuntimeIsolationDomain, RuntimeRegistration,
 };
+use hubuum_storage_core::{
+    ArchiveSurvivorCatalogBatch, ArchiveSurvivorHandoff, HistoryArchiveCatalogGeneration,
+    HistoryArchiveDescriptor,
+};
 
 #[async_trait]
 impl DeletionControlStorage for StorageHandle {
@@ -226,6 +230,40 @@ impl DeletionControlStorage for StorageHandle {
         .await
     }
 
+    async fn observe_archive_survivors(
+        &self,
+        request: &ArchiveSurvivorHandoff,
+    ) -> Result<ArchiveSurvivorCatalogBatch, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::DeletionControl,
+            "observe_archive_survivors",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .observe_archive_survivors(request)
+                    .await)
+            },
+        )
+        .await
+    }
+    async fn handoff_archive_survivors(
+        &self,
+        request: ArchiveSurvivorHandoff,
+        expected: HistoryArchiveCatalogGeneration,
+        replacements: Vec<HistoryArchiveDescriptor>,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::DeletionControl,
+            "handoff_archive_survivors",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .handoff_archive_survivors(request, expected, replacements)
+                    .await)
+            },
+        )
+        .await
+    }
     async fn authorize_archive_segment_retirement(
         &self,
         request: ArchiveSegmentRetirementRequest,

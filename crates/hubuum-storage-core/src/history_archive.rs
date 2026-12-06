@@ -419,6 +419,16 @@ impl HistoryArchiveDescriptor {
         Ok(replacement)
     }
 
+    pub(crate) fn same_relocated_version(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.valid_from == other.valid_from
+            && self.valid_to == other.valid_to
+            && self.payload_digest == other.payload_digest
+            && self.primary_commitment_v1 == other.primary_commitment_v1
+            && self.dependencies == other.dependencies
+            && other.supported_format()
+    }
+
     fn matches_payload(&self, payload: &Value) -> Result<bool, StorageError> {
         Ok(self.matches_primary_commitment(payload)?
             && self.payload_digest

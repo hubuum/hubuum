@@ -1,6 +1,14 @@
 //! Exact archive versions and their managed physical copies retained by an erasure decision.
 use super::*;
+mod handoff;
+pub use handoff::{ArchiveSurvivorCatalogBatch, ArchiveSurvivorHandoff};
+mod prior_removal;
 mod retirement;
+pub use prior_removal::{
+    CompletedArchiveRemoval, PriorArchiveRemoval, RetiredArchiveSurvivors,
+    VerifiedPriorArchiveRemoval,
+};
+mod survivor;
 use crate::artifacts::{ArtifactIdentity, ArtifactReference};
 use crate::{
     ArchiveRewriteFingerprint, HistoryArchiveCatalog, HistoryArchiveCatalogUpdate,
@@ -10,6 +18,10 @@ use crate::{
 pub(super) use retirement::validate_archive_retirements;
 pub use retirement::*;
 use std::{collections::btree_map::Entry, num::NonZeroUsize};
+pub(super) use survivor::validate_survivor_publications;
+pub use survivor::{
+    ArchiveSurvivorAttempt, ArchiveSurvivorPublication, ArchiveSurvivorRestrictions,
+};
 
 /// Once recorded, the scope survives a primary restore. The keys in `copies` are
 /// receipt identities, independent of provider object names and subject versions.
@@ -29,12 +41,19 @@ pub struct ArchiveSegmentObligation {
     physical_frames: NonZeroUsize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     creation_intent_digest: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prior_removal: Option<PriorArchiveRemoval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    survivor_attempt: Option<ArchiveSurvivorAttempt>,
 }
 
-/// Frame counts obtained by reading every immutable source in one reviewed selection.
+/// A reviewed inventory accounts for each source with either a read of its frames
+/// or fresh issuer evidence of an earlier protected removal.
 pub struct ArchiveErasureInspection {
     review: ArchiveRewriteFingerprint,
     frames: BTreeMap<ArtifactReference, NonZeroUsize>,
+    survivor_attempts: BTreeMap<ArtifactReference, ArchiveSurvivorAttempt>,
+    prior_removals: BTreeMap<ArtifactReference, VerifiedPriorArchiveRemoval>,
 }
 
 impl ArchiveErasureInspection {
@@ -51,7 +70,50 @@ impl ArchiveErasureInspection {
                 "Inspected archive segments exceed the source or frame limit",
             ));
         }
-        Ok(Self { review, frames })
+        Ok(Self {
+            review,
+            frames,
+            survivor_attempts: BTreeMap::new(),
+            prior_removals: BTreeMap::new(),
+        })
+    }
+
+    pub fn with_survivor_attempt(
+        mut self,
+        source: &ArtifactReference,
+        attempt: ArchiveSurvivorAttempt,
+    ) -> Result<Self, StorageError> {
+        if self.prior_removals.contains_key(source)
+            || !self.frames.contains_key(source)
+            || self
+                .survivor_attempts
+                .insert(source.clone(), attempt)
+                .is_some()
+        {
+            return Err(StorageError::conflict(
+                "Survivor attempt must name a distinct inspected source",
+            ));
+        }
+        Ok(self)
+    }
+
+    pub fn with_prior_removal(
+        mut self,
+        verified: VerifiedPriorArchiveRemoval,
+    ) -> Result<Self, StorageError> {
+        let reference = verified.location.clone();
+        if self
+            .frames
+            .insert(reference.clone(), verified.frames)
+            .is_some()
+            || self.frames.len() > HistoryExpiryManifest::MAX_MEMBERS
+        {
+            return Err(StorageError::conflict(
+                "Prior removal overlaps or exceeds the inspected sources",
+            ));
+        }
+        self.prior_removals.insert(reference, verified);
+        Ok(self)
     }
 
     pub fn fingerprint(&self) -> &ArchiveRewriteFingerprint {
@@ -81,6 +143,7 @@ impl TryFrom<ArchiveDecisionInput> for ArchiveErasureDecision {
             ));
         }
         let mut physical = BTreeSet::new();
+        let mut replacements = BTreeSet::new();
         let mut frames = 0;
         for (id, copy) in &input.copies {
             if id.is_nil()
@@ -89,6 +152,8 @@ impl TryFrom<ArchiveDecisionInput> for ArchiveErasureDecision {
                 || copy.versions.len() > copy.physical_frames.get()
                 || copy.physical_frames.get() > crate::HISTORY_ARCHIVE_MAX_SEGMENT_RECORDS
                 || copy.creation_intent_digest == Some([0; 32])
+                || (copy.prior_removal.is_some()
+                    && (copy.survivor_attempt.is_some() || copy.creation_intent_digest.is_none()))
                 || copy
                     .versions
                     .iter()
@@ -106,12 +171,23 @@ impl TryFrom<ArchiveDecisionInput> for ArchiveErasureDecision {
             {
                 return Err(invalid("A protected archive segment cannot span resources"));
             }
+            if let Some(attempt) = &copy.survivor_attempt {
+                attempt.validate(copy, &targets)?;
+                if !replacements.insert(attempt.replacement()) {
+                    return Err(invalid("Multiple archive sources share a survivor attempt"));
+                }
+            }
             frames += copy.versions.len();
             if frames > HistoryExpiryManifest::MAX_MEMBERS {
                 return Err(invalid(
                     "Protected archive selection exceeds its frame budget",
                 ));
             }
+        }
+        if replacements.iter().any(|id| physical.contains(*id)) {
+            return Err(invalid(
+                "Survivor replacement aliases a reviewed archive source",
+            ));
         }
         if input.copies.is_empty() {
             return Err(invalid(
@@ -147,16 +223,21 @@ impl ArchiveErasureDecision {
                 let owner_digest = observation.retirement_intent_digest(location);
                 let source = match physical.entry(location.identity().clone()) {
                     Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => entry.insert(ArchiveSegmentObligation {
+                    Entry::Vacant(entry) => {
+                        let prior = inspected.prior_removals.remove(location);
+                        entry.insert(ArchiveSegmentObligation {
                         location: location.clone(),
                         versions: BTreeSet::new(),
-                        creation_intent_digest: None,
+                        creation_intent_digest: prior.as_ref().map(|proof| proof.owner),
+                        prior_removal: prior.map(|proof| proof.origin),
+                        survivor_attempt: inspected.survivor_attempts.remove(location),
                         physical_frames: inspected.frames.remove(location).ok_or_else(|| {
                             StorageError::conflict(
                                 "A protected archive source lacks a physical frame inspection",
                             )
                         })?,
-                    }),
+                    })
+                    }
                 };
                 if &source.location != location {
                     return Err(StorageError::conflict(
@@ -304,6 +385,14 @@ impl ArchiveSegmentObligation {
         self.creation_intent_digest
     }
 
+    pub fn prior_removal(&self) -> Option<PriorArchiveRemoval> {
+        self.prior_removal
+    }
+
+    pub fn survivor_attempt(&self) -> Option<&ArchiveSurvivorAttempt> {
+        self.survivor_attempt.as_ref()
+    }
+
     pub fn surviving_frames(&self) -> usize {
         self.physical_frames.get() - self.versions.len()
     }
@@ -322,6 +411,41 @@ impl DeletionSubject {
 }
 
 impl DeletionControlState {
+    /// A physical archive identity must name the same manifest in the catalog,
+    /// every protected source obligation, and every survivor publication.
+    pub fn confirm_archive_manifests<'a>(
+        &'a self,
+        observed: impl IntoIterator<Item = &'a ArtifactReference>,
+    ) -> Result<(), StorageValidationError> {
+        let protected = self.intents.values().flat_map(|intent| {
+            let decision = match intent.subject() {
+                DeletionSubject::ArchiveCatalog { decision } => Some(decision),
+                _ => None,
+            };
+            decision
+                .into_iter()
+                .flat_map(|d| d.copies.values().map(ArchiveSegmentObligation::location))
+                .chain(
+                    intent
+                        .survivor_publications
+                        .values()
+                        .map(ArchiveSurvivorPublication::reference),
+                )
+        });
+        let mut manifests = BTreeMap::new();
+        for reference in protected.chain(observed) {
+            if manifests
+                .insert(reference.identity(), reference.manifest_digest())
+                .is_some_and(|previous| previous != reference.manifest_digest())
+            {
+                return Err(invalid(
+                    "Conflicting manifests for the same immutable archive identity",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn record_archive_erasure(
         &self,
         id: Uuid,

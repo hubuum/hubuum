@@ -230,6 +230,14 @@ impl TestContext {
         self.storage.run_in_scope(scope, future).await
     }
     async fn capture(&self, point: HistoryArchivePoint) -> HistoryArchiveCapture {
+        self.capture_with_ttl(point, TimeDelta::hours(1)).await
+    }
+
+    async fn capture_with_ttl(
+        &self,
+        point: HistoryArchivePoint,
+        ttl: TimeDelta,
+    ) -> HistoryArchiveCapture {
         let catalog = self
             .with_archive(
                 self.storage
@@ -246,7 +254,7 @@ impl TestContext {
                     point,
                 ),
                 catalog.generation(),
-                Utc::now() + TimeDelta::hours(1),
+                Utc::now() + ttl,
             ),
             &self.archive_permit,
         ))
@@ -284,16 +292,23 @@ impl TestContext {
             .into_value();
     }
     async fn closed(&self) -> HistoryArchiveRow {
+        self.closed_with_capture_ttl(TimeDelta::hours(1)).await
+    }
+
+    async fn closed_with_capture_ttl(&self, ttl: TimeDelta) -> HistoryArchiveRow {
         let initial = self
-            .capture(HistoryArchivePoint::AsOf { at: Utc::now() })
+            .capture_with_ttl(HistoryArchivePoint::AsOf { at: Utc::now() }, ttl)
             .await
             .hot()
             .unwrap()
             .identity();
         self.close().await;
-        self.capture(HistoryArchivePoint::Exact {
-            version: initial.version(),
-        })
+        self.capture_with_ttl(
+            HistoryArchivePoint::Exact {
+                version: initial.version(),
+            },
+            ttl,
+        )
         .await
         .hot()
         .unwrap()

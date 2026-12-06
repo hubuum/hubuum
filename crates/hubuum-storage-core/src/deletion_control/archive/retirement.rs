@@ -47,15 +47,23 @@ impl ArchiveSegmentRetirement {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArchiveSegmentRetirementBlocker {
+    PriorRemovalReadbackRequired,
     SurvivorHandoffRequired,
+    CatalogAndReaderCheckRequired,
     PublicationOwnerUnverified,
 }
 
 impl From<ArchiveSegmentRetirementBlocker> for StorageError {
     fn from(reason: ArchiveSegmentRetirementBlocker) -> Self {
         StorageError::conflict(match reason {
+            ArchiveSegmentRetirementBlocker::PriorRemovalReadbackRequired => {
+                "Verify the original issuer's completed removal for this archive source"
+            }
             ArchiveSegmentRetirementBlocker::SurvivorHandoffRequired => {
                 "The selected segment needs a verified survivor handoff before physical retirement"
+            }
+            ArchiveSegmentRetirementBlocker::CatalogAndReaderCheckRequired => {
+                "The original catalog references and readers must be checked before retiring the published source"
             }
             ArchiveSegmentRetirementBlocker::PublicationOwnerUnverified => {
                 "The segment has no authenticated publication owner"
@@ -66,20 +74,46 @@ impl From<ArchiveSegmentRetirementBlocker> for StorageError {
 
 impl ArchiveSegmentObligation {
     pub fn whole_segment_owner(&self) -> Result<[u8; 32], ArchiveSegmentRetirementBlocker> {
+        if self.prior_removal.is_some() {
+            return Err(ArchiveSegmentRetirementBlocker::PriorRemovalReadbackRequired);
+        }
         if self.surviving_frames() != 0 {
             return Err(ArchiveSegmentRetirementBlocker::SurvivorHandoffRequired);
         }
         self.creation_intent_digest()
             .ok_or(ArchiveSegmentRetirementBlocker::PublicationOwnerUnverified)
     }
+}
 
-    /// Describe what can proceed under the protected review, including older
-    /// snapshots which recorded every outstanding obligation as pending.
-    pub fn retirement_state(&self, recorded: DeletionCopyState) -> DeletionCopyState {
-        if recorded == DeletionCopyState::Pending && self.whole_segment_owner().is_err() {
-            DeletionCopyState::Blocked
+impl DeletionIntent {
+    pub fn archive_retirement_blocker(
+        &self,
+        copy: Uuid,
+    ) -> Option<ArchiveSegmentRetirementBlocker> {
+        let DeletionSubject::ArchiveCatalog { decision } = self.subject() else {
+            return None;
+        };
+        let source = decision.copies().get(&copy)?;
+        if self.archive_retirement(copy).is_some() {
+            return None;
+        }
+        if self.survivor_publication(copy).is_some() {
+            return Some(if source.creation_intent_digest().is_some() {
+                ArchiveSegmentRetirementBlocker::CatalogAndReaderCheckRequired
+            } else {
+                ArchiveSegmentRetirementBlocker::PublicationOwnerUnverified
+            });
+        }
+        source.whole_segment_owner().err()
+    }
+
+    pub fn effective_copy_state(&self, copy: Uuid) -> Option<DeletionCopyState> {
+        let recorded = *self.copies().get(&copy)?;
+        if recorded == DeletionCopyState::Pending && self.archive_retirement_blocker(copy).is_some()
+        {
+            Some(DeletionCopyState::Blocked)
         } else {
-            recorded
+            Some(recorded)
         }
     }
 }
@@ -101,11 +135,18 @@ pub(in crate::deletion_control) fn validate_archive_retirements(
             .catalog_withdrawal
             .as_ref()
             .ok_or_else(|| invalid("Segment retirement requires a catalog withdrawal"))?;
-        if decision
-            .copies
-            .get(id)
-            .and_then(|copy| copy.whole_segment_owner().ok())
-            .is_none()
+        let owner_is_bound = decision.copies.get(id).is_some_and(|source| {
+            source.creation_intent_digest().is_some()
+                && (source.prior_removal.is_some()
+                    || source.surviving_frames() == 0
+                    || value
+                        .survivor_publications
+                        .get(id)
+                        .is_some_and(|publication| {
+                            publication.revision() < retirement.authorized_revision
+                        }))
+        });
+        if !owner_is_bound
             || retirement.commitment == [0; 32]
             || retirement.authorized_revision <= original.revision()
             || retirement.completion.as_ref().is_some_and(|receipt| {
@@ -167,18 +208,97 @@ impl ArchiveSegmentRetirementRequest {
         copy: Uuid,
         commitment: [u8; 32],
     ) -> Result<Self, StorageError> {
-        let intent = &withdrawal.expected.intents[&withdrawal.intent];
-        if intent.catalog_withdrawal.is_none() || commitment == [0; 32] {
-            return Err(StorageError::conflict(
-                "A protected withdrawal and issuer challenge are required",
-            ));
-        }
         withdrawal
             .decision()
             .copies()
             .get(&copy)
             .ok_or_else(|| StorageError::conflict("Unknown physical archive copy"))?
             .whole_segment_owner()?;
+        Self::with_bound_owner(withdrawal, copy, commitment)
+    }
+
+    /// A prior decision already retired this source. Authorization here is for
+    /// confirming its continued absence under the original operation.
+    pub fn with_prior_removal(
+        withdrawal: ArchiveCatalogWithdrawal,
+        copy: Uuid,
+        receipt: &crate::artifacts::ArtifactRetirementReceipt,
+    ) -> Result<Self, StorageError> {
+        let decision = withdrawal.decision();
+        let source = decision
+            .copies
+            .get(&copy)
+            .ok_or_else(|| StorageError::conflict("Unknown archive source"))?;
+        let completed = source
+            .prior_removal
+            .ok_or_else(|| StorageError::conflict("Archive source has no prior removal"))?
+            .resolve(withdrawal.expected())?;
+        let members: Vec<_> = decision
+            .targets
+            .iter()
+            .copied()
+            .filter(|t| source.versions.contains(&t.version()))
+            .collect();
+        completed.verify(receipt, &members)?;
+        let challenge = completed.commitment();
+        Self::with_bound_owner(withdrawal, copy, challenge)
+    }
+
+    /// The original issuer has freshly verified the replacement bound to this decision.
+    /// The adapter still checks every old catalog reference and reader before authorization.
+    pub fn with_survivors(
+        withdrawal: ArchiveCatalogWithdrawal,
+        copy: Uuid,
+        commitment: [u8; 32],
+        receipt: &crate::artifacts::ArtifactPublicationReceipt,
+    ) -> Result<Self, StorageError> {
+        let handoff = ArchiveSurvivorHandoff::new(withdrawal, copy, receipt)?;
+        let withdrawal = handoff.into_withdrawal();
+        if withdrawal.decision().copies()[&copy]
+            .creation_intent_digest()
+            .is_none()
+        {
+            return Err(ArchiveSegmentRetirementBlocker::PublicationOwnerUnverified.into());
+        }
+        Self::with_bound_owner(withdrawal, copy, commitment)
+    }
+
+    /// All successors have fresh issuer evidence. The storage adapter must
+    /// still exclude active catalog references and retained source readers.
+    pub fn with_retired_survivors(
+        withdrawal: ArchiveCatalogWithdrawal,
+        copy: Uuid,
+        commitment: [u8; 32],
+        tombstones: &[crate::artifacts::ArtifactRetirementReceipt],
+        retained: Option<&crate::artifacts::ArtifactPublicationReceipt>,
+    ) -> Result<Self, StorageError> {
+        let state = withdrawal.expected();
+        state
+            .retired_archive_survivors(withdrawal.intent, copy)?
+            .ok_or_else(|| {
+                StorageError::conflict("Missing later physical retirement of protected survivors")
+            })?
+            .confirm(tombstones, retained)?;
+        if withdrawal.decision().copies[&copy]
+            .creation_intent_digest
+            .is_none()
+        {
+            return Err(ArchiveSegmentRetirementBlocker::PublicationOwnerUnverified.into());
+        }
+        Self::with_bound_owner(withdrawal, copy, commitment)
+    }
+
+    fn with_bound_owner(
+        withdrawal: ArchiveCatalogWithdrawal,
+        copy: Uuid,
+        commitment: [u8; 32],
+    ) -> Result<Self, StorageError> {
+        let intent = &withdrawal.expected.intents[&withdrawal.intent];
+        if intent.catalog_withdrawal.is_none() || commitment == [0; 32] {
+            return Err(StorageError::conflict(
+                "A protected withdrawal and issuer challenge are required",
+            ));
+        }
         if intent
             .archive_retirement(copy)
             .is_some_and(|entry| entry.commitment != commitment)

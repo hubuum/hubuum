@@ -5,10 +5,11 @@ use hubuum_budget::ByteLimit;
 
 use hubuum_storage_core::{
     ApplicationControlState, ArchiveInventoryFingerprint, ArchiveRewriteFingerprint,
-    ControlCheckpointCapture, DeletionAudit, DeletionControlStorage, DeletionCopyState,
-    HistoryArchiveCatalogGeneration, HistoryArchiveCopyHistory, HistoryArchiveHandoffAudit,
-    HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets, HistoryArchiveSourceRetirement,
-    HistoryArchiveStorage, StorageError, StorageRecordIdentity, TaskRetentionStorage,
+    ControlCheckpointCapture, DeletionAudit, DeletionControlState, DeletionControlStorage,
+    DeletionCopyState, HistoryArchiveCatalogGeneration, HistoryArchiveCopyHistory,
+    HistoryArchiveHandoffAudit, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,
+    HistoryArchiveSourceRetirement, HistoryArchiveStorage, StorageError, StorageRecordIdentity,
+    TaskRetentionStorage,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -213,6 +214,11 @@ pub(crate) async fn status(
                         "Archive observation differs from the requested version or fence".into(),
                     ));
                 }
+                current
+                    .deletion()
+                    .state()
+                    .confirm_archive_manifests(history.locations())
+                    .map_err(|e| ApiError::Conflict(e.to_string()))?;
                 report.archive_rewrite_fingerprint = Some(history.rewrite_fingerprint());
                 report.archive_copy_inventory = Some(history.into());
             }
@@ -220,6 +226,7 @@ pub(crate) async fn status(
                 let inventory = storage
                     .history_archive_rewrite_inventory(&targets, fence)
                     .await?;
+                inventory.confirm_manifests(current.deletion().state())?;
                 report.record_rewrite_inventory(inventory, &targets, fence)?;
             }
             ArchiveCopyReview::VerifySegments {
@@ -235,6 +242,18 @@ pub(crate) async fn status(
                     &expected,
                     max_read_bytes,
                     filesystem.as_ref(),
+                    ArchiveReviewAuthority {
+                        committed: current.deletion().state(),
+                        protected: required
+                            .as_ref()
+                            .ok_or_else(|| {
+                                super::unavailable(
+                                    "Independent archive erasure evidence is unavailable",
+                                )
+                            })?
+                            .state(),
+                        intent: None,
+                    },
                 )
                 .await?;
                 report.record_rewrite_inventory(latest, &targets, fence)?;
@@ -245,6 +264,12 @@ pub(crate) async fn status(
     Ok(report)
 }
 
+pub(super) struct ArchiveReviewAuthority<'a> {
+    pub(super) committed: &'a DeletionControlState,
+    pub(super) protected: &'a DeletionControlState,
+    pub(super) intent: Option<Uuid>,
+}
+
 pub(super) async fn verify_segments(
     storage: &crate::storage::StorageHandle,
     targets: &HistoryArchiveRewriteTargets,
@@ -252,18 +277,33 @@ pub(super) async fn verify_segments(
     expected: &ArchiveRewriteFingerprint,
     max_read_bytes: NonZeroUsize,
     filesystem: Option<&HistoryArchiveFilesystem>,
+    authority: ArchiveReviewAuthority<'_>,
 ) -> Result<(HistoryArchiveRewriteInventory, VerifiedArchiveSegments), ApiError> {
     let inventory = storage
         .history_archive_rewrite_inventory(targets, fence)
         .await?;
     inventory.fingerprint().require_match(expected)?;
+    inventory.confirm_manifests(authority.committed)?;
     let mut readers = HistoryArchiveReaders::new(storage.artifact_store());
     readers.configure_filesystem(filesystem).await?;
     let mut budget = ByteLimit::new(max_read_bytes.get()).start();
     let plan = SegmentRewriteSelection::from(targets.clone())
-        .admit_reviewed_inventory(inventory, &readers, fence, expected, &mut budget)
+        .admit_reviewed_inventory(
+            inventory,
+            &readers,
+            fence,
+            expected,
+            &mut budget,
+            Some(authority.protected),
+        )
         .await?;
-    let verified = plan.verify_contents(&readers, &mut budget).await?;
+    let erasure = authority.intent.map(|id| {
+        (
+            id,
+            authority.committed.prior_archive_survivor_restrictions(),
+        )
+    });
+    let verified = plan.verify_contents(&readers, &mut budget, erasure).await?;
     let latest = storage
         .history_archive_rewrite_inventory(targets, fence)
         .await?;
@@ -397,11 +437,11 @@ fn observe(
                 _ => None,
             };
             let (mut pending, mut blocked, mut removed) = (0, 0, 0);
-            for (id, &recorded) in intent.copies() {
-                let state = archive_decision.map_or(recorded, |decision| {
-                    decision.copies()[id].retirement_state(recorded)
-                });
-                match state {
+            for &id in intent.copies().keys() {
+                match intent
+                    .effective_copy_state(id)
+                    .expect("copy is in the protected intent")
+                {
                     DeletionCopyState::Pending => pending += 1,
                     DeletionCopyState::Blocked => blocked += 1,
                     DeletionCopyState::Removed => removed += 1,

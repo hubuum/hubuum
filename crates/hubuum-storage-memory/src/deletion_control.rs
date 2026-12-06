@@ -9,6 +9,10 @@ use hubuum_storage_core::{
     StorageIdentityResourceKind, StorageIdentitySubject, StorageIdentityTarget,
     StorageRecordIdentity,
 };
+use hubuum_storage_core::{
+    ArchiveSurvivorCatalogBatch, ArchiveSurvivorHandoff, HistoryArchiveCatalogGeneration,
+    HistoryArchiveDescriptor,
+};
 
 #[async_trait]
 impl DeletionControlStorage for MemoryStorage {
@@ -366,6 +370,44 @@ impl DeletionControlStorage for MemoryStorage {
         Ok(state.deletion_control.clone())
     }
 
+    async fn observe_archive_survivors(
+        &self,
+        request: &ArchiveSurvivorHandoff,
+    ) -> Result<ArchiveSurvivorCatalogBatch, StorageError> {
+        let state = self.state.read_control().await;
+        let inventory = state.archive_withdrawal_inventory(request.withdrawal())?;
+        request
+            .withdrawal()
+            .decision()
+            .confirm_locations(inventory, request.withdrawal().fence())?;
+        let empty = HistoryArchiveCatalog::empty(request.resource());
+        let catalog = state
+            .history_archive
+            .protected_catalog(request.resource())
+            .unwrap_or(&empty);
+        request.observe(catalog)
+    }
+    async fn handoff_archive_survivors(
+        &self,
+        request: ArchiveSurvivorHandoff,
+        expected: HistoryArchiveCatalogGeneration,
+        replacements: Vec<HistoryArchiveDescriptor>,
+    ) -> Result<(), StorageError> {
+        let mut state = self.state.write_control().await;
+        let inventory = state.archive_withdrawal_inventory(request.withdrawal())?;
+        request
+            .withdrawal()
+            .decision()
+            .confirm_locations(inventory, request.withdrawal().fence())?;
+        let empty = HistoryArchiveCatalog::empty(request.resource());
+        let catalog = state
+            .history_archive
+            .protected_catalog(request.resource())
+            .unwrap_or(&empty);
+        let update = request.update(catalog, expected, replacements)?;
+        state.history_archive.commit_catalog_update(update);
+        Ok(())
+    }
     async fn authorize_archive_segment_retirement(
         &self,
         request: ArchiveSegmentRetirementRequest,

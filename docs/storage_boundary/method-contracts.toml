@@ -356,6 +356,19 @@ snapshot = "one observation of the expected application incarnation and deletion
 invalid_error = "InvalidInput"
 unsupported_error = "InvalidInput"
 
+[collection_profiles.archive_survivor_batch]
+shape = "batch"
+ordering = "current catalog order for a single protected source"
+duplicate_inputs = "exactly one protected source per request"
+missing_inputs = "a missing catalog returns zero remaining members"
+multiplicity = "one descriptor per still-current version at the original location"
+completeness = "bounded prefix plus the full number of current source members under this generation"
+bounds = "at most 1000 descriptors and 16 MiB per batch; catalog validation bounds the scan"
+visibility = "offline operator with independently protected publication and fresh issuer proof"
+snapshot = "one operator transaction under the application fence, lifecycle holds and inventory lock"
+invalid_error = "InvalidInput"
+unsupported_error = "InvalidInput"
+
 [collection_profiles.archive_rewrite_inventory]
 shape = "complete"
 ordering = "resource and version UUID ascending, with immutable physical references ordered within each target"
@@ -1216,3 +1229,8 @@ profile = "archive_copy_history"
 effect = "complete_read"
 carrier = "HistoryArchiveRewriteTargets and ApplicationFence"
 profile = "archive_rewrite_inventory"
+
+[methods."DeletionControlStorage::observe_archive_survivors"]
+effect = "batch_read"
+carrier = "ArchiveSurvivorHandoff"
+profile = "archive_survivor_batch"

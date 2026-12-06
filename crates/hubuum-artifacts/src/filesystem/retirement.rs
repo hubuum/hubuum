@@ -8,35 +8,6 @@ pub(super) struct RetirementKey {
     pub(super) operation: [u8; 16],
 }
 
-/// A fresh observation from the original root of a synced retirement tombstone
-/// and an empty payload directory. It describes only this managed object.
-pub struct FilesystemRetirementReceipt {
-    intent_digest: [u8; 32],
-    reference: ArtifactReference,
-    operation: [u8; 16],
-    issuer_response: [u8; 32],
-}
-
-impl FilesystemRetirementReceipt {
-    /// Match against the original issuer-bound creation intent in protected storage.
-    pub const fn intent_digest(&self) -> &[u8; 32] {
-        &self.intent_digest
-    }
-
-    pub fn reference(&self) -> &ArtifactReference {
-        &self.reference
-    }
-
-    pub const fn operation(&self) -> &[u8; 16] {
-        &self.operation
-    }
-
-    /// Release to the trusted coordinator after fresh verification of physical absence.
-    pub const fn issuer_response(&self) -> &[u8; 32] {
-        &self.issuer_response
-    }
-}
-
 impl FilesystemArtifactStore {
     /// Commit to the receipt the original issuing root can return only after
     /// retiring this exact publication for the supplied stable operation.
@@ -49,29 +20,81 @@ impl FilesystemArtifactStore {
         let reference = reference.clone();
         self.run(move |store| {
             let (directory, state) = store.state(reference.identity())?;
-            let intent = state.owner.as_ref().ok_or_else(conflict)?;
-            if state.phase != Phase::Published
-                || operation == [0; 16]
-                || intent.identity() != reference.identity()
-                || intent.filesystem().is_none()
-                || <[u8; 32]>::from(Sha256::digest(intent.encode()?)) != intent_digest
-                || !store
-                    .destinations()?
-                    .iter()
-                    .any(|(id, _)| *id == state.identity.destination())
-            {
+            if state.phase != Phase::Published {
                 return Err(conflict());
             }
-            store.check_binding(intent)?;
-            store.check_identities(&state.identity, true)?;
-            let key = RetirementKey {
-                manifest: *reference.manifest_digest(),
-                operation,
-            };
+            let key =
+                store.retained_retirement_key(&state, &reference, intent_digest, operation)?;
             retirement_manifest(&directory, &state, &key)?;
             Ok(Sha256::digest(store.retirement_response(&intent_digest, &key)?).into())
         })
         .await
+    }
+
+    fn retained_retirement_key(
+        &self,
+        state: &State,
+        reference: &ArtifactReference,
+        intent_digest: [u8; 32],
+        operation: [u8; 16],
+    ) -> Result<RetirementKey> {
+        let intent = state.owner.as_ref().ok_or_else(conflict)?;
+        if operation == [0; 16]
+            || intent.identity() != reference.identity()
+            || intent.filesystem().is_none()
+            || <[u8; 32]>::from(Sha256::digest(intent.encode()?)) != intent_digest
+            || !self
+                .destinations()?
+                .iter()
+                .any(|(id, _)| *id == state.identity.destination())
+        {
+            return Err(conflict());
+        }
+        self.check_binding(intent)?;
+        self.check_identities(&state.identity, true)?;
+        Ok(RetirementKey {
+            manifest: *reference.manifest_digest(),
+            operation,
+        })
+    }
+
+    /// Recheck a completed retirement without advancing cleanup. A restored
+    /// publication, partial retirement or missing tombstone requires recovery.
+    pub async fn verify_retained_retirement(
+        &self,
+        reference: &ArtifactReference,
+        intent_digest: [u8; 32],
+        operation: [u8; 16],
+    ) -> ArtifactResult<FilesystemRetirementReceipt> {
+        let reference = reference.clone();
+        self.run(move |store| {
+            let (directory, state) = store.state(reference.identity())?;
+            let key =
+                store.retained_retirement_key(&state, &reference, intent_digest, operation)?;
+            store.retirement_receipt(&directory, &state, reference, intent_digest, key)
+        })
+        .await
+    }
+
+    fn retirement_receipt(
+        &self,
+        directory: &File,
+        state: &State,
+        reference: ArtifactReference,
+        intent_digest: [u8; 32],
+        key: RetirementKey,
+    ) -> Result<FilesystemRetirementReceipt> {
+        if state.phase != Phase::Retired(key) || state.cleanup_next != state.blocks {
+            return Err(conflict());
+        }
+        self.check_cleanup_directory(directory, state)?;
+        self.sync(directory)?;
+        Ok(FilesystemRetirementReceipt::from_provider(
+            reference,
+            intent_digest,
+            key.operation,
+            self.retirement_response(&intent_digest, &key)?,
+        ))
     }
 
     fn retirement_response(&self, creation: &[u8; 32], key: &RetirementKey) -> Result<[u8; 32]> {
@@ -162,15 +185,10 @@ impl FilesystemArtifactStore {
             {
                 return Ok(None);
             }
-            store.check_cleanup_directory(&directory, &state)?;
-            store.sync(&directory)?;
             let intent_digest = Sha256::digest(intent.encode()?).into();
-            Ok(Some(FilesystemRetirementReceipt {
-                issuer_response: store.retirement_response(&intent_digest, &key)?,
-                intent_digest,
-                reference,
-                operation,
-            }))
+            store
+                .retirement_receipt(&directory, &state, reference, intent_digest, key)
+                .map(Some)
         })
         .await
     }
