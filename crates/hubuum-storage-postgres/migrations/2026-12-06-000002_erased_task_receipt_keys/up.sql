@@ -56,7 +56,7 @@ CREATE TABLE hubuum_control.erased_task_key_reservations (
         AND jsonb_typeof(material->'predecessor_protected')='boolean') IS TRUE)
 );
 CREATE INDEX erased_task_key_expiry ON hubuum_control.erased_task_key_reservations (expires_at,generation)
-    WHERE material->'predecessor_protected'='true'::jsonb;
+    WHERE material->'predecessor_protected'='true'::jsonb; -- hubuum-compat: bounded-transactional-index
 REVOKE ALL ON hubuum_control.erased_task_key_reservations FROM PUBLIC;
 
 CREATE FUNCTION public.hubuum_reserved_task_key(key TEXT) RETURNS JSONB
