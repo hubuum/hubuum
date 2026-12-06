@@ -129,6 +129,17 @@ the authoritative stop reason and the immediate actor kind. A pending stop
 request may still race the worker. Publish the terminal fact with the same
 transaction as the stopped task and its ordinary task event.
 
+**Breaking archive result publication change.** Supply the worker's
+`HistoryArchiveReadOutcome` when constructing `HistoryArchiveTaskResultPublication`.
+Use that same outcome for the encoded document's coverage. Preserve a confirmed
+missing pinned artifact separately from other unavailable reads.
+Implement `ArtifactStore::confirm_missing_publication` when the adapter can check
+the original destination registration and physical absence together. The default
+reports no confirmation.
+Append all of `HistoryArchiveResultWindow::publication_events(output.outcome())`
+in order in the terminal transaction. A failed commit rolls back the integrity
+fact, readiness and result together.
+
 At publication, retain the original request UUID, principal, collection and
 verified download window alongside the readiness event. Preserve this work
 across task-detail purge, expiry of the source pin and physical cleanup after

@@ -116,6 +116,15 @@ Every retained admitted batch must also have complete receipts before workers
 stop. Shared runs retain native database round-trip samples and require their
 p95 to remain within the profile's 2 ms ceiling.
 
+The coordinator records PostgreSQL WAL insertion positions immediately before
+task admission and after all replica processes report completion. The
+`worker_window_wal` byte difference includes concurrent tasks, HTTP activity,
+checkpoint publication and cleanup on that isolated instance. Fixture seeding
+and the later restore fall outside the interval. The report preserves both
+positions and summarizes measured repetitions using median and p95. A single
+completed batch gives a conservative upper bound for that batch. For
+overlapping batches the difference applies to the whole interval.
+
 The row shape reaches 1,000 scanned native source rows, recorded in committed
 task events. Ineligible baseline rows still consume the scan budget, so selected
 membership may be smaller. The byte shape approaches 16 MiB using full

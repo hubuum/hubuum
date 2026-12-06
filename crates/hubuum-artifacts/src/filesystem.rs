@@ -461,7 +461,10 @@ impl FilesystemArtifactStore {
     fn state(&self, identity: &ArtifactIdentity) -> Result<(File, State)> {
         let artifacts = open_dir(&self.root, "artifacts")?;
         private(&artifacts, true)?;
-        let directory = open_dir(&artifacts, key(identity.artifact().as_bytes()))?;
+        Self::state_in(&artifacts, identity)
+    }
+    fn state_in(artifacts: &File, identity: &ArtifactIdentity) -> Result<(File, State)> {
+        let directory = open_dir(artifacts, key(identity.artifact().as_bytes()))?;
         private(&directory, true)?;
         let state = State::decode(&read(&directory, "state", STATE_LIMIT)?)?;
         if &state.identity != identity {
@@ -588,6 +591,40 @@ fn remove(directory: &File, name: &str) -> Result<bool> {
 
 #[async_trait]
 impl ArtifactStore for FilesystemArtifactStore {
+    async fn confirm_missing_publication(
+        &self,
+        reference: &ArtifactReference,
+    ) -> ArtifactResult<bool> {
+        let identity = reference.identity().clone();
+        self.run(move |store| {
+            if !store
+                .destinations()?
+                .iter()
+                .any(|(id, _)| *id == identity.destination())
+            {
+                return Ok(false);
+            }
+            let artifacts = open_dir(&store.root, "artifacts")?;
+            private(&artifacts, true)?;
+            // Check the container separately so a missing layout cannot stand in
+            // for an observation about the specific artifact or its manifest.
+            let published = Self::state_in(&artifacts, &identity).and_then(|(directory, state)| {
+                if state.phase == Phase::Published {
+                    open_file(&directory, "manifest", OFlags::RDONLY)?;
+                }
+                Ok(())
+            });
+            match published {
+                Ok(()) => Ok(false),
+                Err(FilesystemError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    Ok(true)
+                }
+                Err(error) => Err(error),
+            }
+        })
+        .await
+    }
+
     async fn register_destination(&self, destination: &Destination) -> ArtifactResult<()> {
         let destination = destination.clone();
         self.run(move |store| {

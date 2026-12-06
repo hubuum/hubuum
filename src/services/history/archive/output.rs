@@ -46,7 +46,7 @@ impl ArchiveTaskDocument<'_> {
             selection: capture.selection(),
             catalog_generation: capture.generation(),
             captured_at: capture.captured_at(),
-            coverage: prepared.coverage,
+            coverage: prepared.outcome.coverage(),
             row: prepared.row.as_ref().map(|row| ArchiveCollectionVersion {
                 version: row.identity().version(),
                 valid_from: row.valid_from(),
@@ -114,6 +114,7 @@ impl StagedArchiveTaskResult {
                     let payload = HistoryArchiveTaskResultPublication::new(
                         &capture,
                         window,
+                        self.result.prepared.outcome,
                         &query.permit,
                         self.verified,
                         retention_seconds,
@@ -203,7 +204,7 @@ impl HistoryArchiveResult {
                     .read_window
                     .map_or(capture.available_until(), ArchiveReadWindow::until);
                 if expires <= Utc::now()
-                    || self.prepared.coverage == HistoryArchiveCoverageState::Expired
+                    || self.prepared.outcome.coverage() == HistoryArchiveCoverageState::Expired
                 {
                     return Err(ApiError::Gone(
                         "Archive input expired before result staging".into(),

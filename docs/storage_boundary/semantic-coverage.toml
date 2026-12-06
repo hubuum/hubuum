@@ -510,8 +510,8 @@ shared_scenarios = ["src/tests/storage_contract/imports.rs::every_available_stor
 
 [traits.ExportTemplateStorage]
 source = "crates/hubuum-storage-core/src/export_template_lifecycle.rs"
-methods = ["get_export_template", "list_export_templates", "list_export_templates_in_collection", "create_export_template", "replace_export_template", "delete_export_template"]
-effects = { point_read = ["get_export_template"], page_read = ["list_export_templates"], complete_read = ["list_export_templates_in_collection"], audited_mutation = ["create_export_template", "replace_export_template", "delete_export_template"] }
+methods = ["get_export_template", "get_export_template_run", "list_export_templates", "list_export_templates_in_collection", "create_export_template", "replace_export_template", "delete_export_template"]
+effects = { point_read = ["get_export_template", "get_export_template_run"], page_read = ["list_export_templates"], complete_read = ["list_export_templates_in_collection"], audited_mutation = ["create_export_template", "replace_export_template", "delete_export_template"] }
 shared_scenarios = ["src/tests/storage_contract/artifacts.rs::every_available_storage_backend_supplies_export_template_lifecycle"]
 
 [traits.ExecutionStorage]
@@ -661,9 +661,9 @@ shared_scenarios = ["src/tests/storage_contract/logical_identity.rs::every_backe
 
 [traits.ArtifactStore]
 source = "crates/hubuum-storage-core/src/artifacts/mod.rs"
-methods = ["register_destination", "stage", "append", "seal", "manifest", "published_manifest", "block", "publish", "abort", "cleanup"]
-effects = { point_read = ["manifest", "published_manifest", "block"], workflow_mutation = ["register_destination", "stage", "append", "seal", "publish", "abort", "cleanup"] }
-shared_scenarios = ["src/tests/storage_contract/artifacts.rs::published_bytes_are_immutable_and_repeatedly_verifiable", "src/tests/storage_contract/artifacts.rs::admitted_artifact_cannot_be_rebound_to_another_task", "src/tests/storage_contract/artifacts.rs::replica_can_verify_and_atomically_publish_without_the_producer_spool", "src/tests/storage_contract/artifacts.rs::cancellation_fences_each_publication_boundary", "tests/restore_contract/artifacts.rs::portable_export_restore_uses_fresh_identity_and_preserves_cleanup"]
+methods = ["register_destination", "stage", "append", "seal", "manifest", "published_manifest", "confirm_missing_publication", "block", "publish", "abort", "cleanup"]
+effects = { point_read = ["manifest", "published_manifest", "confirm_missing_publication", "block"], workflow_mutation = ["register_destination", "stage", "append", "seal", "publish", "abort", "cleanup"] }
+shared_scenarios = ["src/tests/storage_contract/artifacts.rs::absent_publication_requires_registered_destination", "src/tests/storage_contract/artifacts.rs::published_bytes_are_immutable_and_repeatedly_verifiable", "src/tests/storage_contract/artifacts.rs::admitted_artifact_cannot_be_rebound_to_another_task", "src/tests/storage_contract/artifacts.rs::replica_can_verify_and_atomically_publish_without_the_producer_spool", "src/tests/storage_contract/artifacts.rs::cancellation_fences_each_publication_boundary", "tests/restore_contract/artifacts.rs::portable_export_restore_uses_fresh_identity_and_preserves_cleanup"]
 native_scenarios = ["src/tests/storage_contract/artifacts.rs::artifact_publication_rolls_back_with_task_finalization"]
 
 [traits.TaskArtifactStore]

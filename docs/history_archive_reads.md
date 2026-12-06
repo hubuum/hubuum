@@ -73,6 +73,16 @@ verified result and terminal task transition. Its `availability` records the
 actual publication time and result deadline. Rolled-back publication leaves
 the request without a ready event.
 
+A verified result can describe a source that could not be verified. When a
+pinned artifact is missing, a check detects corrupt data, or a dependency is
+unresolved, the same transaction also records `lifecycle.archive.integrity_failed`
+under the original request and collection. Its reason is `verification_failed`
+for corrupt data or `evidence_unavailable` for missing evidence. The result
+still reports its own coverage. A missing publication requires confirmation from
+its registered destination. An unregistered destination or a provider unable to
+confirm absence yields unavailable coverage. An unknown exact version, unavailable service,
+unsupported format or exhausted read allowance supplies no integrity finding.
+
 When a worker commits a terminal failure, the collection audit records
 `lifecycle.data_request.failed` with the original task UUID. The event omits
 private task diagnostics and provider details. A retry by the former lease

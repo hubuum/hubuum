@@ -166,6 +166,15 @@ pub trait ArtifactStore: Send + Sync {
     /// A user-facing reader must additionally prove durable publication, even
     /// if it knows the identities and digest of an unpublished sealed attempt.
     async fn published_manifest(&self, reference: &ArtifactReference) -> ArtifactResult<Vec<u8>>;
+    /// Confirm that this registered destination is missing the referenced publication.
+    /// A reader can use this evidence after a failed lookup. An unregistered
+    /// destination or a provider without independent evidence returns false.
+    async fn confirm_missing_publication(
+        &self,
+        _reference: &ArtifactReference,
+    ) -> ArtifactResult<bool> {
+        Ok(false)
+    }
     /// Read at most one block of a sealed or published attempt. None is exact
     /// EOF; missing interior blocks are diagnosed by the verifier.
     async fn block(

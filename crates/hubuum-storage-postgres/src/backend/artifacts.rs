@@ -4,6 +4,15 @@ use hubuum_storage_core::{StorageTaskLease, artifacts::*};
 
 #[async_trait]
 impl ArtifactStore for PostgresStorage {
+    async fn confirm_missing_publication(
+        &self,
+        reference: &ArtifactReference,
+    ) -> ArtifactResult<bool> {
+        self.artifact_store()
+            .confirm_missing_publication(reference)
+            .await
+    }
+
     async fn register_destination(&self, destination: &Destination) -> ArtifactResult<()> {
         self.artifact_store()
             .register_destination(destination)

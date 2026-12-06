@@ -9,6 +9,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Collection audit readers can find verified archive results that reported
+  missing pinned data, corrupt content or incomplete dependencies by the
+  original archive request UUID. **Breaking for storage SDK users.** Pass the
+  observed outcome to `HistoryArchiveTaskResultPublication::new` and persist
+  both audit facts when the result has an integrity finding.
+
 - Submitting a saved export template now reads only its authorization identity
   and run defaults. The worker loads the rendering text when it executes the
   export. **Breaking for storage adapters.** Implement

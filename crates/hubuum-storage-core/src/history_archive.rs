@@ -1817,7 +1817,8 @@ pub use receipt::HistoryArchiveReceiptScope;
 
 mod result;
 pub use result::{
-    HistoryArchiveReadWindow, HistoryArchiveReadyResult, HistoryArchiveTaskResultPublication,
+    HistoryArchiveReadOutcome, HistoryArchiveReadWindow, HistoryArchiveReadyResult,
+    HistoryArchiveTaskResultPublication,
 };
 
 mod task;

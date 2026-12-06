@@ -361,6 +361,20 @@ def summarize(manifest, samples, failures):
         summary[shape] = {"runs": len(seconds), "timed_stage": field,
                           "seconds_median": statistics.median(seconds) if seconds else None,
                           "seconds_p95": percentile(seconds, 95) if seconds else None}
+        shape_samples = [sample for sample in samples if sample["shape"] == shape]
+        if any("worker_window_wal" in sample["report"] for sample in shape_samples):
+            values = []
+            for sample in shape_samples:
+                window = sample["report"].get("worker_window_wal", {})
+                start, end, size = (window.get(key) for key in ("before_admission", "after_workers", "bytes"))
+                if (any(type(value) is not int for value in (start, end, size))
+                        or not 0 < start < end or end - start != size):
+                    raise ValueError("Inconsistent worker WAL insertion positions")
+                if not sample["warmup"]:
+                    values.append(size)
+            if values:
+                summary[shape]["worker_window_wal_bytes_median"] = statistics.median(values)
+                summary[shape]["worker_window_wal_bytes_p95"] = percentile(values, 95)
     return summary
 
 

@@ -2,6 +2,34 @@ use super::*;
 use crate::StorageOutputAvailability;
 use crate::artifacts::VerifiedArtifact;
 
+/// The outcome encoded in a prepared result. A missing pinned artifact has
+/// unavailable public coverage and also carries evidence of an integrity failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HistoryArchiveReadOutcome {
+    Coverage(HistoryArchiveCoverageState),
+    MissingPinnedArtifact,
+}
+
+impl HistoryArchiveReadOutcome {
+    pub const fn coverage(self) -> HistoryArchiveCoverageState {
+        match self {
+            Self::Coverage(coverage) => coverage,
+            Self::MissingPinnedArtifact => HistoryArchiveCoverageState::Unavailable,
+        }
+    }
+
+    pub(super) const fn integrity_reasons(self) -> Option<&'static [&'static str]> {
+        match self {
+            Self::Coverage(HistoryArchiveCoverageState::Corrupt) => Some(&["verification_failed"]),
+            Self::MissingPinnedArtifact
+            | Self::Coverage(HistoryArchiveCoverageState::DependencyIncomplete) => {
+                Some(&["evidence_unavailable"])
+            }
+            Self::Coverage(_) => None,
+        }
+    }
+}
+
 /// The source lifetime a reader verified before preparing a result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HistoryArchiveReadWindow {
@@ -32,6 +60,7 @@ pub struct HistoryArchiveTaskResultPublication {
     actor: PrincipalIdentity,
     scope: HistoryArchiveReceiptScope,
     window: HistoryArchiveReadWindow,
+    outcome: HistoryArchiveReadOutcome,
     permit: HistoryArchiveExecutionPermit,
     artifact: VerifiedArtifact,
     availability: StorageOutputAvailability,
@@ -41,6 +70,7 @@ impl HistoryArchiveTaskResultPublication {
     pub fn new(
         capture: &HistoryArchiveCapture,
         window: HistoryArchiveReadWindow,
+        outcome: HistoryArchiveReadOutcome,
         permit: &HistoryArchiveExecutionPermit,
         artifact: VerifiedArtifact,
         retention_seconds: u64,
@@ -58,6 +88,7 @@ impl HistoryArchiveTaskResultPublication {
             actor: capture.principal(),
             scope,
             window,
+            outcome,
             permit: permit.clone(),
             artifact,
             availability: StorageOutputAvailability::after_ready_seconds(retention_seconds)?,
@@ -69,6 +100,9 @@ impl HistoryArchiveTaskResultPublication {
     }
     pub fn actor(&self) -> PrincipalIdentity {
         self.actor
+    }
+    pub const fn outcome(&self) -> HistoryArchiveReadOutcome {
+        self.outcome
     }
     pub fn source_until(&self) -> DateTime<Utc> {
         self.window.until()

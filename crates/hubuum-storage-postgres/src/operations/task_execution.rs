@@ -808,11 +808,10 @@ async fn publish_archive_result_on(
         ready_at,
         expires,
     )?;
-    super::event_record::append_archive_request_event(
-        connection,
-        ready.ready_audit_event(snapshot.capture())?,
-    )
-    .await?;
+    let window = ready.audit_window(snapshot.capture())?;
+    for event in window.publication_events(output.outcome())? {
+        super::event_record::append_archive_request_event(connection, event).await?;
+    }
     Ok(())
 }
 

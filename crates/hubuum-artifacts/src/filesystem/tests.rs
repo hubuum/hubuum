@@ -111,6 +111,53 @@ async fn sealed_attempt_resumes_on_another_instance() {
     assert_eq!(drain(&fixture.store, &reference).await, b"abcdefghij");
 }
 
+#[derive(Clone, Copy)]
+enum MissingPublicationFixture {
+    Unregistered,
+    UnknownArtifact,
+    MissingManifest,
+    Published,
+}
+
+#[rstest]
+#[case::unregistered(MissingPublicationFixture::Unregistered, false)]
+#[case::unknown_artifact(MissingPublicationFixture::UnknownArtifact, true)]
+#[case::missing_manifest(MissingPublicationFixture::MissingManifest, true)]
+#[case::published(MissingPublicationFixture::Published, false)]
+#[tokio::test]
+async fn missing_publication_evidence_requires_the_registered_filesystem(
+    #[case] case: MissingPublicationFixture,
+    #[case] expected: bool,
+) {
+    let fixture = Fixture::new().await;
+    let reference = match case {
+        MissingPublicationFixture::Unregistered => ArtifactReference::from_catalog(
+            ArtifactIdentity::new(DestinationId::generate()),
+            [1; 32],
+        ),
+        MissingPublicationFixture::UnknownArtifact => {
+            ArtifactReference::from_catalog(fixture.identity(), [1; 32])
+        }
+        MissingPublicationFixture::MissingManifest | MissingPublicationFixture::Published => {
+            let manifest = fixture.sealed(b"abcd").await;
+            let reference = verify_and_publish(&fixture.store, &manifest).await.unwrap();
+            if matches!(case, MissingPublicationFixture::MissingManifest) {
+                std::fs::remove_file(fixture.directory(reference.identity()).join("manifest"))
+                    .unwrap();
+            }
+            reference
+        }
+    };
+    assert_eq!(
+        fixture
+            .store
+            .confirm_missing_publication(&reference)
+            .await
+            .unwrap(),
+        expected
+    );
+}
+
 #[tokio::test]
 async fn sealed_bytes_are_not_downloadable() {
     let fixture = Fixture::new().await;

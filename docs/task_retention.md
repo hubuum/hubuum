@@ -261,9 +261,12 @@ deduplication has its own independently protected window.
 
 Restoring a recorded result preserves its original deadline. Retrieval does not
 extend source-version retention or override erasure, holds, or current
-authorization. This change covers existing export/backup results; warm/cold
-retrieval workflows and their full cross-login, next-day acceptance are owned by
-the coordinated #545, #516 and #517 contracts.
+authorization. For exact-version and as-of collection archive requests,
+`HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS` defaults to 172800 seconds (48 hours)
+from publication. A new authorized session can rediscover the task by UUID and
+download its result until the original deadline. The delayed-provider test covers
+next-day access across API and worker restarts. Live AWS retrieval remains disabled.
+See [archive result availability](history_archive_reads.md).
 
 Receipt authority has independent limits of 16,384 records and 12 MiB. Admission
 reserves each record's worst-case terminal growth, so the byte limit can be reached

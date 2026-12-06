@@ -401,7 +401,9 @@ impl MemoryState {
             expires,
         )?;
         let window = ready.audit_window(source.capture())?;
-        self.append_archive_request_event(window.ready_event()?)?;
+        for event in window.publication_events(output.outcome())? {
+            self.append_archive_request_event(event)?;
+        }
         self.artifacts
             .result_expiries
             .insert((expires, identity), window);
@@ -443,6 +445,19 @@ impl MemoryState {
 
 #[async_trait]
 impl ArtifactStore for MemoryStorage {
+    async fn confirm_missing_publication(
+        &self,
+        reference: &ArtifactReference,
+    ) -> ArtifactResult<bool> {
+        let state = self.state.read().await.map_err(boundary)?;
+        let identity = reference.identity();
+        Ok(state
+            .artifacts
+            .destinations
+            .contains_key(&identity.destination())
+            && !state.artifacts.attempts.contains_key(&identity.artifact()))
+    }
+
     async fn register_destination(&self, destination: &Destination) -> ArtifactResult<()> {
         let mut state = self.state.write().await.map_err(boundary)?;
         if let Some(name) = state.artifacts.destinations.get(&destination.id()) {

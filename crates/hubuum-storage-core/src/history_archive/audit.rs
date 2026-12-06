@@ -13,6 +13,10 @@ enum RequestTransition<'a> {
         retrieved: bool,
     },
     ProviderWait(DateTime<Utc>),
+    IntegrityFailure {
+        at: DateTime<Utc>,
+        reasons: &'static [&'static str],
+    },
     Ready(&'a HistoryArchiveResultWindow),
     ResultExpired(&'a HistoryArchiveResultWindow),
     Failed(DateTime<Utc>),
@@ -139,6 +143,7 @@ impl ArchiveRequestAudit {
             _ => None,
         };
         let (outcome, reasons): (_, &[&str]) = match transition {
+            RequestTransition::IntegrityFailure { reasons, .. } => ("failed", reasons),
             RequestTransition::Failed(_) => ("failed", &[]),
             RequestTransition::Stopped {
                 reason: TaskStopReason::Cancelled,
@@ -204,6 +209,15 @@ impl ArchiveRequestAudit {
                     actor
                 },
                 "6",
+                at,
+                None,
+            ),
+            RequestTransition::IntegrityFailure { at, .. } => (
+                "lifecycle.archive.integrity_failed",
+                "Archive read found incomplete integrity evidence",
+                Action::Failed,
+                ActorKind::Worker,
+                "5",
                 at,
                 None,
             ),
@@ -360,6 +374,24 @@ impl HistoryArchiveResultWindow {
 
     fn availability(&self) -> Value {
         json!({"ready_at":self.ready_at, "available_until":self.available_until})
+    }
+
+    /// Record a confirmed source integrity problem in the same transaction as
+    /// the verified result that reports its restricted coverage.
+    pub fn publication_events(
+        &self,
+        outcome: HistoryArchiveReadOutcome,
+    ) -> Result<impl Iterator<Item = HistoryArchiveRequestEvent>, StorageError> {
+        let integrity = outcome
+            .integrity_reasons()
+            .map(|reasons| {
+                self.origin.event(RequestTransition::IntegrityFailure {
+                    at: self.ready_at,
+                    reasons,
+                })
+            })
+            .transpose()?;
+        Ok(integrity.into_iter().chain([self.ready_event()?]))
     }
 
     pub fn ready_event(&self) -> Result<HistoryArchiveRequestEvent, StorageError> {

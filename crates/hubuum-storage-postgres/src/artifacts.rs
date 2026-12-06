@@ -153,6 +153,32 @@ struct Content {
 
 #[async_trait]
 impl ArtifactStore for PostgresArtifactStore {
+    async fn confirm_missing_publication(
+        &self,
+        reference: &ArtifactReference,
+    ) -> ArtifactResult<bool> {
+        #[derive(QueryableByName)]
+        struct Observation {
+            #[diesel(sql_type = Bool)]
+            missing: bool,
+        }
+        let identity = reference.identity();
+        self.runtime
+            .with_connection(async |connection| {
+                let observed = diesel::sql_query(
+                    "SELECT EXISTS (SELECT 1 FROM artifact_destinations WHERE id=$1)
+                 AND NOT EXISTS (SELECT 1 FROM artifact_attempts WHERE artifact_id=$2) AS missing",
+                )
+                .bind::<SqlUuid, _>(Uuid::from_bytes(*identity.destination().as_bytes()))
+                .bind::<SqlUuid, _>(artifact_id(identity))
+                .get_result::<Observation>(connection)
+                .await?;
+                Ok::<_, PostgresStorageError>(observed.missing)
+            })
+            .await
+            .map_err(boundary)
+    }
+
     async fn register_destination(&self, destination: &Destination) -> ArtifactResult<()> {
         self.runtime.with_transaction(async |connection| {
             let id = Uuid::from_bytes(*destination.id().as_bytes());

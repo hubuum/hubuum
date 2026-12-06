@@ -658,6 +658,93 @@ async fn archive_audit_follows_one_request_across_replay_and_worker_publication(
     .await;
 }
 
+#[derive(Clone, Copy)]
+enum ArchiveIntegrityInput {
+    MissingArtifact,
+    UnregisteredDestination,
+    ChangedFrame,
+    MissingDependency,
+    UnknownVersion,
+}
+
+#[rstest]
+#[case::missing_artifact(ArchiveIntegrityInput::MissingArtifact, Some("evidence_unavailable"))]
+#[case::unregistered_destination(ArchiveIntegrityInput::UnregisteredDestination, None)]
+#[case::changed_frame(ArchiveIntegrityInput::ChangedFrame, Some("verification_failed"))]
+#[case::missing_dependency(ArchiveIntegrityInput::MissingDependency, Some("evidence_unavailable"))]
+#[case::unknown_version(ArchiveIntegrityInput::UnknownVersion, None)]
+#[actix_web::test]
+async fn published_archive_integrity_audit_requires_a_source_observation(
+    #[case] input: ArchiveIntegrityInput,
+    #[case] reason: Option<&'static str>,
+) {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let mut version = row.identity().version();
+        match input {
+            ArchiveIntegrityInput::MissingArtifact => {
+                let registered = ctx.descriptor(&row, false, vec![]).await;
+                let missing = ArtifactReference::from_catalog(
+                    ArtifactIdentity::new(registered.location().identity().destination()),
+                    [1; 32],
+                );
+                ctx.publish(HistoryArchiveDescriptor::new(&row, vec![], 1, missing).unwrap())
+                    .await;
+            }
+            ArchiveIntegrityInput::UnregisteredDestination => {
+                let location = ArtifactReference::from_catalog(
+                    ArtifactIdentity::new(DestinationId::generate()),
+                    [1; 32],
+                );
+                ctx.publish(HistoryArchiveDescriptor::new(&row, vec![], 1, location).unwrap())
+                    .await;
+            }
+            ArchiveIntegrityInput::ChangedFrame => {
+                ctx.publish(ctx.descriptor(&row, true, vec![]).await).await;
+            }
+            ArchiveIntegrityInput::MissingDependency => {
+                ctx.publish(
+                    ctx.descriptor(&row, false, vec![VersionIdentity::generate()])
+                        .await,
+                )
+                .await;
+            }
+            ArchiveIntegrityInput::UnknownVersion => version = VersionIdentity::generate(),
+        }
+        let task = reviewed_result_task(ctx, version).await;
+        let runtime = ctx.storage.register_runtime().await.unwrap();
+        let worker =
+            task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
+        let finished = process_archive_request(&ctx.storage, &worker, &task).await;
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+        assert_eq!(
+            finished.status(),
+            StorageTaskStatus::Succeeded,
+            "{:?}",
+            finished.summary()
+        );
+        let facts = request_audit_facts(
+            ctx,
+            task.identity().unwrap(),
+            "lifecycle.archive.integrity_failed",
+            Some(ctx.fixture.collection.id()),
+        )
+        .await;
+        let states: Vec<_> = facts
+            .into_iter()
+            .map(|fact| fact["state"].clone())
+            .collect();
+        assert_eq!(
+            states,
+            reason
+                .map(|value| json!({"outcome":"failed","reasons":[value]}))
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    })
+    .await;
+}
+
 #[rstest]
 #[case::original_collection(true)]
 #[case::outside_collection(false)]
@@ -2065,11 +2152,21 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
     .await;
 }
 
+#[rstest]
+#[case::complete(false)]
+#[case::integrity_failure(true)]
 #[actix_web::test]
-async fn archive_finalization_rollback_keeps_its_unpublished_copy_in_erasure_inventory() {
+async fn archive_finalization_rollback_keeps_its_unpublished_copy_in_erasure_inventory(
+    #[case] corrupt: bool,
+) {
     let runtime_url = crate::test_support::archive_test_runtime_database_url();
     with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime_url, async |ctx| {
-        let source = ctx.closed().await.identity();
+        let row = ctx.closed().await;
+        let source = row.identity();
+        if corrupt {
+            ctx.publish(ctx.descriptor(&row, true, Vec::new()).await)
+                .await;
+        }
         let task = reviewed_result_task(ctx, source.version()).await;
         let claimed = claim_archive_task(ctx, &task).await;
         let stable = task.identity().unwrap();
@@ -2111,16 +2208,17 @@ async fn archive_finalization_rollback_keeps_its_unpublished_copy_in_erasure_inv
             ))
             .await
             .unwrap();
-        assert!(
-            request_audit_facts(
-                ctx,
-                stable,
-                "lifecycle.data_request.ready",
-                Some(ctx.fixture.collection.id())
-            )
-            .await
-            .is_empty()
-        );
+        for name in [
+            "lifecycle.archive.integrity_failed",
+            "lifecycle.data_request.ready",
+        ] {
+            assert!(
+                request_audit_facts(ctx, stable, name, Some(ctx.fixture.collection.id()))
+                    .await
+                    .is_empty(),
+                "{name} survived a rolled-back archive result"
+            );
+        }
         assert!(result.is_none());
         assert!(
             ctx.storage

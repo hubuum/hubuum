@@ -33,7 +33,7 @@ use hubuum_storage_core::{
     StorageIdentitySubject, StorageIdentityTarget, StorageRecordIdentity,
 };
 use hubuum_storage_core::{
-    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as ATTEMPT_BYTES,
+    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as ATTEMPT_BYTES, HistoryArchiveReadOutcome,
     HistoryArchiveReadWindow as ArchiveReadWindow, HistoryArchiveReceiptScope,
     HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState,
@@ -918,10 +918,11 @@ impl HistoryArchiveQuery {
     ) -> Result<PreparedArchiveRead, ApiError> {
         let mut capture = self.checked(context, subject, scopes).await?;
         self.bind_current_subscription(&capture).await?;
-        let mut coverage = capture.coverage(Utc::now());
+        use HistoryArchiveReadOutcome::{Coverage, MissingPinnedArtifact};
+        let mut outcome = Coverage(capture.coverage(Utc::now()));
         let mut row = None;
         let mut charged = 0;
-        if coverage == HistoryArchiveCoverageState::Complete {
+        if outcome.coverage() == HistoryArchiveCoverageState::Complete {
             if capture.archive().is_some() {
                 let reservation = if let Some(window) = self.read_window {
                     self.resumed_capture(HistoryArchiveRetrievalAccess::ReserveRead, window)
@@ -946,7 +947,7 @@ impl HistoryArchiveQuery {
                         return Ok(PreparedArchiveRead {
                             query: self,
                             row: None,
-                            coverage: HistoryArchiveCoverageState::BudgetLimited,
+                            outcome: Coverage(HistoryArchiveCoverageState::BudgetLimited),
                             charged_read_bytes: 0,
                         });
                     }
@@ -1005,12 +1006,23 @@ impl HistoryArchiveQuery {
                 match read {
                     Ok(value) => row = Some(value),
                     Err(ArtifactError::Limit(_)) => {
-                        coverage = HistoryArchiveCoverageState::BudgetLimited
+                        outcome = Coverage(HistoryArchiveCoverageState::BudgetLimited)
                     }
                     Err(ArtifactError::Corrupt(_)) => {
-                        coverage = HistoryArchiveCoverageState::Corrupt
+                        outcome = Coverage(HistoryArchiveCoverageState::Corrupt)
                     }
-                    Err(_) => coverage = HistoryArchiveCoverageState::Unavailable,
+                    Err(ArtifactError::NotFound) => {
+                        outcome = if store
+                            .confirm_missing_publication(descriptor.location())
+                            .await
+                            .unwrap_or(false)
+                        {
+                            MissingPinnedArtifact
+                        } else {
+                            Coverage(HistoryArchiveCoverageState::Unavailable)
+                        };
+                    }
+                    Err(_) => outcome = Coverage(HistoryArchiveCoverageState::Unavailable),
                 }
             } else {
                 row = capture.hot().cloned();
@@ -1018,13 +1030,13 @@ impl HistoryArchiveQuery {
         }
         let latest = self.checked(context, subject, scopes).await?;
         if latest.coverage(Utc::now()) == HistoryArchiveCoverageState::Expired {
-            coverage = HistoryArchiveCoverageState::Expired;
+            outcome = Coverage(HistoryArchiveCoverageState::Expired);
             row = None;
         }
         Ok(PreparedArchiveRead {
             query: self,
             row,
-            coverage,
+            outcome,
             charged_read_bytes: charged,
         })
     }
@@ -1053,7 +1065,7 @@ pub struct HistoryArchiveResult {
 struct PreparedArchiveRead {
     query: HistoryArchiveQuery,
     row: Option<HistoryArchiveRow>,
-    coverage: HistoryArchiveCoverageState,
+    outcome: HistoryArchiveReadOutcome,
     charged_read_bytes: usize,
 }
 /// Authorized projection, deliberately distinct from the opaque retained result.
@@ -1158,7 +1170,7 @@ impl HistoryArchiveResult {
                     coverage: if expired {
                         HistoryArchiveCoverageState::Expired
                     } else {
-                        prepared.coverage
+                        prepared.outcome.coverage()
                     },
                     row: if expired { None } else { prepared.row },
                     charged_read_bytes: prepared.charged_read_bytes,

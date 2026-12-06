@@ -69,6 +69,23 @@ class HistoryExpiryQualificationTests(unittest.TestCase):
         report["batches"][0]["size_authorized_rows"] = 1
         self.assertFalse(assess(report, resources)["census_fallback_pass"])
 
+    def test_worker_wal_summary_excludes_warmup_and_verifies_positions(self):
+        settings = {"profile": "lifecycle-local-v1", "shapes": ["rows"]}
+        samples = []
+        for repeat, size in enumerate([1000, 10, 20, 30, 40, 50]):
+            report, resources = self.fixture()
+            report["worker_window_wal"] = {"before_admission": 256, "after_workers": 256 + size, "bytes": size}
+            samples.append({"repeat": repeat, "warmup": repeat == 0, "shape": "rows", "report": report,
+                            "resources": resources, "checks": assess(report, resources)})
+        summary = summarize(settings, samples, [])["rows"]
+        self.assertEqual(summary["worker_window_wal_bytes_median"], 30)
+        self.assertEqual(summary["worker_window_wal_bytes_p95"], 50)
+        for window in ({}, {"before_admission": 1, "after_workers": 257, "bytes": 255}):
+            with self.subTest(window=window):
+                samples[1]["report"]["worker_window_wal"] = window
+                with self.assertRaisesRegex(ValueError, "WAL insertion positions"):
+                    summarize(settings, samples, [])
+
     def test_complete_evidence_passes(self):
         self.assertTrue(all(assess(*self.fixture()).values()))
 
