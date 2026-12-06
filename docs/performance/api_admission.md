@@ -16,8 +16,8 @@ separately from worker execution and coordinate its integration with #508.
 | Operation | Existing execution and cost | Existing bound and measurement gap |
 | --- | --- | --- |
 | Class object aggregates | `src/services/object_aggregates.rs` delegates to the PostgreSQL aggregate operation. Locally authorized plain values use SQL aggregation; computed values and delegated authorization use candidate batches. Grouping and exact totals can process more source rows than the returned page. | At most three grouping dimensions and four measures. Production candidate pages target 500 rows, with one-row lookahead and an 8 MiB encoded batch bound; delegated intermediate aggregates have an 8 MiB bound. A request admits up to 10,000 source identities in the target class and token scope before applying item filters. Candidate reads across batches, including repeated lookahead, share a 64 MiB compact JSON ceiling. Local SQL grouping reserves 64 MiB against saved object charges across grouping, counted continuations and computed-predicate source checks. The PostgreSQL work table below measures buffer accesses independently. |
-| Retained resource history | `src/services/history.rs` and `history/navigation.rs` authorize history reads. PostgreSQL list operations optionally count matching retained versions before fetching a cursor page; handlers enrich captured principal identities. | Configured pagination bounds returned rows. Resource lists and object-name history count at most 10,001 matching visible version IDs. A count above 10,000 rejects the request. Measure selective predicate scans separately. |
-| Class population as of an instant | `src/api/v1/handlers/classes/history_population.rs` resolves the historical class, loads retained object versions and enriches names. Its cursor binds the instant, filters and authorization context. | Pagination limits the returned population, not the work needed to select effective versions or compute an exact total. An empty retained result does not establish historical emptiness. |
+| Retained resource history | `src/services/history.rs` and `history/navigation.rs` authorize history reads. PostgreSQL list operations optionally count matching retained versions before fetching a cursor page; handlers enrich captured principal identities. | The six ordinary history lists share 10,000 selected versions and 64 MiB of logical input across page lookahead and delegated authorization fetches in one request. Exact counts separately stop at 10,001 visible matches. Selective predicate scans still need measurement. |
+| Class population as of an instant | `src/api/v1/handlers/classes/history_population.rs` resolves the historical class, loads retained object versions and enriches names. Its cursor binds the instant, filters and authorization context. | Fetched object versions share the request’s row and byte allowance across authorization batches. Exact totals stop above 10,000. Effective-version selection and retained-gap correspondence need separate measurement. |
 | Audit events | `src/api/v1/handlers/events.rs` resolves visible collections before `list_audit_events`; PostgreSQL counts, pages and enriches events within a read snapshot. | The page charges 256 bytes per event plus text, metadata, identity evidence, authorized snapshots and each use of a resolved principal name. PostgreSQL reads stored byte counts before selecting payloads. Related readers exclude source snapshots. The 64 MiB allowance covers cursor lookahead. Exact totals and unpaged selections stop after 10,001 visible matches. Predicate scan cost still requires measurement. |
 | Import submission | `src/api/v1/handlers/imports.rs` validates the decoded request, handles credential approval when applicable, serializes/hashes it and captures scope before task submission. | Existing task admission applies when creating the durable task. It does not account for all preparation already performed by the HTTP request. Measure input size and preparation separately. |
 | Export submission | `src/services/exports/submission.rs` serializes/hashes the request, prepares the runtime and validates it before finding or creating a task. After checking for a protected retry, template submission authorizes the stored name and collection, then reads the matching run settings in one snapshot. The 64 MiB allowance counts accepted request-body chunks, UTF-8 settings text, a four-byte class ID when present, and serialized JSON. PostgreSQL measures its JSONB text representation when a template is written. Submission reads the stored count before it selects the settings. The memory adapter measures compact JSON. The worker loads rendering text. | Task idempotency can avoid a second task reservation, but request preparation has already done work. Cumulative preparation costs across physical attempts still require workload qualification. |
@@ -343,6 +343,30 @@ same four shapes on the updated binary. The median matching import retry moved
 from 293.64 to 265.45 ms and from 33.25 to 33.31 MiB. The complete trials
 and binary identities accompany the
 [request memory measurements](api_admission_process_memory.json).
+
+### Ordinary history pages and continuation
+
+A native PostgreSQL 18.7 fixture recorded 10,000 versions of one collection
+using the installed history triggers. Five rounds alternated which server binary
+ran first. An authenticated administrator fetched two consecutive 25-row pages
+with exact totals enabled and disabled. All 40 responses preserved row content,
+ordering and continuation, with a total of 10,000 on every counted response.
+The application ran on an ARM64 macOS development host alongside other tests.
+These observations verify paging behavior under the new allowance. Timing on
+this shared host cannot establish a production latency change.
+
+A second collection held 30 versions with 2.25 MiB descriptions, an initial
+version and a small latest version. A one-row page returned the latest version
+and an exact total of 32. A 30-row page crossed the 64 MiB allowance and
+returned HTTP 413 with `api_capacity_source_bytes`. The next one-row request
+succeeded. Database-side predicate work and peak process memory for the
+oversized selection remain unmeasured.
+
+A separate native fixture returned a 9 MiB historical class schema and a
+one-object page from a population of 31, with the correct exact count. With
+`limit=25`, the selected object versions and lookahead fit within 64 MiB on
+their own. Including the class snapshot crossed the limit and returned
+`api_capacity_source_bytes`. A fresh one-row request succeeded.
 
 ### H5 and physical work
 

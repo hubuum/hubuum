@@ -1,11 +1,13 @@
 use super::*;
+use crate::backup::bounded_encoded_bytes;
 use crate::object_filters::ValueFilter;
-use hubuum_storage_core::ApiRequestExactTotal;
+use hubuum_storage_core::{ApiRequestExactTotal, ApiRequestRejection, StorageHistoryPageBudget};
 
 fn project_resource_history<'a, R>(
     entries: impl Iterator<Item = &'a MemoryHistoryEntry>,
     options: &QueryOptions,
-    project: impl FnMut(&'a MemoryHistoryEntry) -> Result<R, StorageError>,
+    budget: Option<StorageHistoryPageBudget>,
+    mut project: impl FnMut(&'a MemoryHistoryEntry) -> Result<R, StorageError>,
 ) -> Result<StoragePage<R>, StorageError> {
     let filters = options
         .filters()
@@ -28,7 +30,27 @@ fn project_resource_history<'a, R>(
                 .all(|filter| filter.matches_value(Some(&revision)))
         }
     });
-    project_page(matches, options, project)
+    project_page(matches, options, |entry| {
+        charge_history_entry(budget.as_ref(), entry)?;
+        project(entry)
+    })
+}
+
+fn charge_history_entry(
+    budget: Option<&StorageHistoryPageBudget>,
+    entry: &MemoryHistoryEntry,
+) -> Result<(), StorageError> {
+    let Some(budget) = budget else {
+        return Ok(());
+    };
+    let too_large = || StorageError::api_request(ApiRequestRejection::SourceBytes);
+    let resource = entry.resource_size.encoded.ok_or_else(too_large)?;
+    let metadata = bounded_encoded_bytes(
+        &entry.history_metadata(),
+        StorageHistoryPageBudget::MAX_BYTES - resource,
+    )?
+    .ok_or_else(too_large)?;
+    budget.charge(1, resource + metadata)
 }
 
 #[async_trait]
@@ -205,13 +227,18 @@ impl HistoryStorage for MemoryStorage {
                     && matches!(entry.value, MemoryHistoryValue::Collection(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
             });
-        project_resource_history(entries, &options, |entry| match &entry.value {
-            MemoryHistoryValue::Collection(record) => {
-                StorageCollectionHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                    .map_err(invalid_contract_value)
-            }
-            _ => unreachable!("collection history filter guarantees the variant"),
-        })
+        project_resource_history(
+            entries,
+            &options,
+            self.current_execution_scope().history_page_budget(),
+            |entry| match &entry.value {
+                MemoryHistoryValue::Collection(record) => {
+                    StorageCollectionHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                        .map_err(invalid_contract_value)
+                }
+                _ => unreachable!("collection history filter guarantees the variant"),
+            },
+        )
     }
 
     async fn get_collection_history_as_of(
@@ -251,6 +278,12 @@ impl HistoryStorage for MemoryStorage {
         if entry.operation == StorageHistoryOperation::Delete {
             return Ok(None);
         }
+        charge_history_entry(
+            self.current_execution_scope()
+                .history_page_budget()
+                .as_ref(),
+            entry,
+        )?;
         match &entry.value {
             MemoryHistoryValue::Collection(record) => {
                 StorageCollectionHistoryRecord::try_new(record.clone(), entry.metadata()?)
@@ -277,13 +310,18 @@ impl HistoryStorage for MemoryStorage {
                     && matches!(entry.value, MemoryHistoryValue::Class(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
             });
-        project_resource_history(entries, &options, |entry| match &entry.value {
-            MemoryHistoryValue::Class(record) => {
-                StorageClassHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                    .map_err(invalid_contract_value)
-            }
-            _ => unreachable!("class history filter guarantees the variant"),
-        })
+        project_resource_history(
+            entries,
+            &options,
+            self.current_execution_scope().history_page_budget(),
+            |entry| match &entry.value {
+                MemoryHistoryValue::Class(record) => {
+                    StorageClassHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                        .map_err(invalid_contract_value)
+                }
+                _ => unreachable!("class history filter guarantees the variant"),
+            },
+        )
     }
 
     async fn get_class_history_as_of(
@@ -323,6 +361,12 @@ impl HistoryStorage for MemoryStorage {
         if entry.operation == StorageHistoryOperation::Delete {
             return Ok(None);
         }
+        charge_history_entry(
+            self.current_execution_scope()
+                .history_page_budget()
+                .as_ref(),
+            entry,
+        )?;
         match &entry.value {
             MemoryHistoryValue::Class(record) => {
                 StorageClassHistoryRecord::try_new(record.clone(), entry.metadata()?)
@@ -352,13 +396,18 @@ impl HistoryStorage for MemoryStorage {
                 }
                 _ => false,
             });
-        project_resource_history(entries, &options, |entry| match &entry.value {
-            MemoryHistoryValue::Object(record) => {
-                StorageObjectHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                    .map_err(invalid_contract_value)
-            }
-            _ => unreachable!("object history filter guarantees the variant"),
-        })
+        project_resource_history(
+            entries,
+            &options,
+            self.current_execution_scope().history_page_budget(),
+            |entry| match &entry.value {
+                MemoryHistoryValue::Object(record) => {
+                    StorageObjectHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                        .map_err(invalid_contract_value)
+                }
+                _ => unreachable!("object history filter guarantees the variant"),
+            },
+        )
     }
 
     async fn list_object_history_by_name(
@@ -394,7 +443,11 @@ impl HistoryStorage for MemoryStorage {
             })
             .transpose()?;
         let state = self.state.read().await?;
+        let budget = self.current_execution_scope().history_page_budget();
         let limit = options.limit().unwrap_or(usize::MAX);
+        let limit = budget.as_ref().map_or(limit, |_| {
+            limit.min(ApiRequestExactTotal::MAX_MATCHES as usize + 1)
+        });
         let mut selected = BinaryHeap::new();
         let mut total = 0;
         for (index, entry) in state.history.iter().enumerate() {
@@ -451,6 +504,7 @@ impl HistoryStorage for MemoryStorage {
             .into_iter()
             .map(|(_, index)| {
                 let entry = &state.history[index];
+                charge_history_entry(budget.as_ref(), entry)?;
                 let MemoryHistoryValue::Object(record) = &entry.value else {
                     unreachable!()
                 };
@@ -497,7 +551,11 @@ impl HistoryStorage for MemoryStorage {
         let state = self.state.read().await?;
         state.require_population_class_binding(&query)?;
         state.require_population_gap_authorization(&query)?;
+        let budget = self.current_execution_scope().history_page_budget();
         let limit = options.limit().unwrap_or(usize::MAX);
+        let limit = budget.as_ref().map_or(limit, |_| {
+            limit.min(ApiRequestExactTotal::MAX_MATCHES as usize + 1)
+        });
         let mut selected = BinaryHeap::new();
         let mut total = 0;
         for (index, entry) in state.history.iter().enumerate() {
@@ -577,6 +635,7 @@ impl HistoryStorage for MemoryStorage {
             .into_iter()
             .map(|(_, index)| {
                 let entry = &state.history[index];
+                charge_history_entry(budget.as_ref(), entry)?;
                 let MemoryHistoryValue::Object(record) = &entry.value else {
                     unreachable!()
                 };
@@ -628,6 +687,12 @@ impl HistoryStorage for MemoryStorage {
         if entry.operation == StorageHistoryOperation::Delete {
             return Ok(None);
         }
+        charge_history_entry(
+            self.current_execution_scope()
+                .history_page_budget()
+                .as_ref(),
+            entry,
+        )?;
         match &entry.value {
             MemoryHistoryValue::Object(record) => {
                 StorageObjectHistoryRecord::try_new(record.clone(), entry.metadata()?)
@@ -654,13 +719,18 @@ impl HistoryStorage for MemoryStorage {
                     && matches!(entry.value, MemoryHistoryValue::ExportTemplate(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
             });
-        project_resource_history(entries, &options, |entry| match &entry.value {
-            MemoryHistoryValue::ExportTemplate(record) => {
-                StorageExportTemplateHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                    .map_err(invalid_contract_value)
-            }
-            _ => unreachable!("export-template history filter guarantees the variant"),
-        })
+        project_resource_history(
+            entries,
+            &options,
+            self.current_execution_scope().history_page_budget(),
+            |entry| match &entry.value {
+                MemoryHistoryValue::ExportTemplate(record) => {
+                    StorageExportTemplateHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                        .map_err(invalid_contract_value)
+                }
+                _ => unreachable!("export-template history filter guarantees the variant"),
+            },
+        )
     }
 
     async fn get_export_template_history_as_of(
@@ -700,6 +770,12 @@ impl HistoryStorage for MemoryStorage {
         if entry.operation == StorageHistoryOperation::Delete {
             return Ok(None);
         }
+        charge_history_entry(
+            self.current_execution_scope()
+                .history_page_budget()
+                .as_ref(),
+            entry,
+        )?;
         match &entry.value {
             MemoryHistoryValue::ExportTemplate(record) => {
                 StorageExportTemplateHistoryRecord::try_new(record.clone(), entry.metadata()?)
@@ -726,13 +802,18 @@ impl HistoryStorage for MemoryStorage {
                     && matches!(entry.value, MemoryHistoryValue::RemoteTarget(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
             });
-        project_resource_history(entries, &options, |entry| match &entry.value {
-            MemoryHistoryValue::RemoteTarget(record) => {
-                StorageRemoteTargetHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                    .map_err(invalid_contract_value)
-            }
-            _ => unreachable!("remote-target history filter guarantees the variant"),
-        })
+        project_resource_history(
+            entries,
+            &options,
+            self.current_execution_scope().history_page_budget(),
+            |entry| match &entry.value {
+                MemoryHistoryValue::RemoteTarget(record) => {
+                    StorageRemoteTargetHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                        .map_err(invalid_contract_value)
+                }
+                _ => unreachable!("remote-target history filter guarantees the variant"),
+            },
+        )
     }
 
     async fn get_remote_target_history_as_of(
@@ -772,6 +853,12 @@ impl HistoryStorage for MemoryStorage {
         if entry.operation == StorageHistoryOperation::Delete {
             return Ok(None);
         }
+        charge_history_entry(
+            self.current_execution_scope()
+                .history_page_budget()
+                .as_ref(),
+            entry,
+        )?;
         match &entry.value {
             MemoryHistoryValue::RemoteTarget(record) => {
                 StorageRemoteTargetHistoryRecord::try_new(record.clone(), entry.metadata()?)

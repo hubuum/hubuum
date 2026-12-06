@@ -784,17 +784,30 @@ impl Modify for OperationDefaults {
                                 path.as_str(),
                                 "/api/v1/classes/{class_id}/history"
                                     | "/api/v1/classes/{class_id}/objects/history"
-                                    | "/api/v1/classes/{class_id}/{object_id}/history"
-                                    | "/api/v1/classes/{class_id}/history/timeline"
-                                    | "/api/v1/classes/{class_id}/{object_id}/history/timeline"
                                     | "/api/v1/classes/{class_id}/objects/history/as-of"
+                                    | "/api/v1/classes/{class_id}/{object_id}/history"
+                                    | "/api/v1/collections/{collection_id}/history"
+                                    | "/api/v1/export-templates/{template_id}/history"
+                                    | "/api/v1/remote-targets/{remote_target_id}/history"
+                            ) {
+                                "The history request exceeds 10,000 fetched candidates or exact matches (api_capacity_candidates), 64 MiB of cumulative page source (api_capacity_source_bytes), or its input/output byte allowance. Reduce the page size, narrow the filter, or omit the exact total. Cache-Control: no-store. No Retry-After."
+                            } else if matches!(
+                                path.as_str(),
+                                "/api/v1/classes/{class_id}/history/as-of"
+                                    | "/api/v1/classes/{class_id}/{object_id}/history/as-of"
+                                    | "/api/v1/collections/{collection_id}/history/as-of"
+                                    | "/api/v1/export-templates/{template_id}/history/as-of"
+                                    | "/api/v1/remote-targets/{remote_target_id}/history/as-of"
+                            ) {
+                                "The selected version exceeds the remaining 64 MiB history source allowance (api_capacity_source_bytes), or input or output exceeds its byte allowance. Cache-Control: no-store. No Retry-After."
+                            } else if matches!(
+                                path.as_str(),
+                                "/api/v1/classes/{class_id}/history/timeline"
+                                    | "/api/v1/classes/{class_id}/{object_id}/history/timeline"
                                     | "/api/v1/classes/{class_id}/relations/history"
                                     | "/api/v1/classes/{class_id}/relations/history/as-of"
                                     | "/api/v1/classes/{class_id}/{object_id}/relations/history"
                                     | "/api/v1/classes/{class_id}/{object_id}/relations/history/as-of"
-                                    | "/api/v1/collections/{collection_id}/history"
-                                    | "/api/v1/export-templates/{template_id}/history"
-                                    | "/api/v1/remote-targets/{remote_target_id}/history"
                             ) {
                                 "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After."
                             } else if path.ends_with("/events") {

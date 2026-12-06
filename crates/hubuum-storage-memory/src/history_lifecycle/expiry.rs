@@ -34,7 +34,8 @@ impl<'a> ExpirySource<'a> {
         let limit = u64::from(HistoryExpiryInputBytes::MAX_BATCH_BYTES);
         match self {
             Self::History(entry) => {
-                let Some(resource) = entry.resource_size.encoded else {
+                let Some(resource) = entry.resource_size.encoded.filter(|&bytes| bytes <= limit)
+                else {
                     return Ok(None);
                 };
                 // Merging two nonempty objects replaces their adjacent braces with a comma.

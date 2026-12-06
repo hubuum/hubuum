@@ -705,6 +705,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking for large synchronous history lists.** Collection, class, object,
+  export-template and remote-target history, including the object population
+  of a class at a requested instant and individual as-of versions, can return
+  HTTP 413 above 64 MiB of source or 10,000 fetched rows in one request.
+  Reduce the page size or narrow the history filter. An individual version
+  larger than the allowance exceeds it even when selected on its own.
+
 - Large imports reuse their prepared JSON when matching protected task receipts.
   Requests issued before an upgrade keep their original idempotency fingerprints.
 

@@ -56,6 +56,13 @@ directly visible snapshots. Return `api_capacity_source_bytes` if the page
 exceeds the allowance. Preserve cursor order and use the same snapshot for
 measurements, row contents and enriched names.
 
+For synchronous history reads, obtain the optional page budget from the current
+execution scope. Charge selected versions before returning variable-width data,
+including as-of lookups, class population, lookahead and repeated authorization
+batches. A lookup used to establish the historical class shares the subsequent
+object population's allowance. Retain the original visibility outcome for an
+expired or mismatched version. Measure and load each version in one snapshot.
+
 When loading a webhook preview for a lifecycle event, verify the sink grant
 and the direct collection's stable UUID against the protected movement
 membership. Use `StorageEventNotificationInput::for_movement_preview` to build
