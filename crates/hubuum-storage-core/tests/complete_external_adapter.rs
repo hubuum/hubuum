@@ -2544,7 +2544,7 @@ impl ExportTemplateStorage for CompleteExternalAdapter {
 
     async fn get_export_template_run(
         &self,
-        template_id: ExportTemplateId,
+        target: &StorageExportTemplateRunTarget,
     ) -> Result<StorageExportTemplateRun, StorageError> {
         fixture_result()
     }

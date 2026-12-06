@@ -85,3 +85,9 @@ DROP TRIGGER guard_reserved_task_key ON hubuum_control.task_receipts;
 DROP FUNCTION hubuum_control.guard_reserved_task_key();
 DROP FUNCTION public.hubuum_reserved_task_key(TEXT);
 DROP TABLE hubuum_control.erased_task_key_reservations;
+
+DROP TRIGGER record_export_template_run_size ON public.export_templates;
+DROP FUNCTION hubuum_control.record_export_template_run_size();
+DROP FUNCTION public.hubuum_export_template_run_source_bytes(integer);
+DROP TABLE hubuum_control.export_template_run_sizes;
+DROP FUNCTION hubuum_control.export_template_run_size(public.export_templates);

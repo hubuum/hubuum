@@ -1,6 +1,8 @@
 use hubuum_domain::{ClassId, CollectionId};
 use hubuum_storage_core::{
-    StorageExportTemplateRun, StorageExportTemplateRunDefaults, StorageIdentityEvidence,
+    AuthorizationDataStorage, StorageAuthorizationResource, StorageAuthorizationResourceKey,
+    StorageAuthorizationResourcesQuery, StorageExportTemplateRunDefaults,
+    StorageExportTemplateRunTarget, StorageIdentityEvidence,
 };
 use std::str::FromStr;
 
@@ -238,10 +240,9 @@ fn storage_definition(
     .with_default_limits(to_optional_json(template.default_limits.clone())?))
 }
 
-/// The original authorization target and the settings needed to admit one export.
+/// The attributes needed to authorize a template before reading its run settings.
 pub(crate) struct ExportTemplateRunSource {
-    id: ExportTemplateID,
-    run: StorageExportTemplateRun,
+    target: StorageExportTemplateRunTarget,
 }
 
 impl ExportTemplateRunSource {
@@ -249,15 +250,37 @@ impl ExportTemplateRunSource {
         context: &impl StorageContext,
         id: ExportTemplateID,
     ) -> Result<Self, ApiError> {
-        let run = storage_handle(context).get_export_template_run(id).await?;
-        Ok(Self { id, run })
+        let resources = storage_handle(context)
+            .load_authorization_resources(StorageAuthorizationResourcesQuery::new([
+                StorageAuthorizationResourceKey::ExportTemplate(id),
+            ]))
+            .await?;
+        resources
+            .into_iter()
+            .find_map(|resource| match resource {
+                StorageAuthorizationResource::ExportTemplate {
+                    id: found,
+                    collection_id,
+                    name,
+                } if found == id => Some(Self {
+                    target: StorageExportTemplateRunTarget::new(id, collection_id, name),
+                }),
+                _ => None,
+            })
+            .ok_or_else(|| ApiError::NotFound(format!("Export template {} was not found", id.id())))
     }
 
-    pub(crate) fn build_export_request(
+    pub(crate) async fn build_export_request(
         self,
+        context: &impl StorageContext,
         run: ExportTemplateRunRequest,
+        captured_input: u64,
     ) -> Result<ExportRequest, ApiError> {
-        ExportRunDefaults::try_from(self.run.defaults())?.build(run)
+        let target = self.target.after_request_input(captured_input)?;
+        let source = storage_handle(context)
+            .get_export_template_run(&target)
+            .await?;
+        ExportRunDefaults::try_from(source.defaults())?.build(run)
     }
 }
 
@@ -268,9 +291,9 @@ impl AuthzTarget for ExportTemplateRunSource {
         _context: &impl StorageContext,
     ) -> Result<ResourceRef, ApiError> {
         Ok(ResourceRef::template(
-            self.id.id(),
-            self.run.collection().id(),
-            Some(self.run.name().to_owned()),
+            self.target.id().id(),
+            self.target.collection().id(),
+            Some(self.target.name().to_owned()),
         ))
     }
 }
@@ -280,13 +303,13 @@ impl CollectionAdapter for ExportTemplateRunSource {
         &self,
         context: &impl StorageContext,
     ) -> Result<Collection, ApiError> {
-        self.run.collection().collection_adapter(context).await
+        self.target.collection().collection_adapter(context).await
     }
     async fn collection_id_adapter(
         &self,
         _context: &impl StorageContext,
     ) -> Result<CollectionID, ApiError> {
-        Ok(self.run.collection())
+        Ok(self.target.collection())
     }
 }
 

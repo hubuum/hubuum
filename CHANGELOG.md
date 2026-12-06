@@ -37,9 +37,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   before downgrade. See [task receipts and retention](docs/task_retention.md).
 
 - Submitting a saved export template now reads only its authorization identity
-  and run defaults. The worker loads the rendering text when it executes the
-  export. **Breaking for storage adapters.** Implement
-  `ExportTemplateStorage::get_export_template_run` when upgrading to SDK 0.20.
+  before authorizing the caller. Actual request bytes and saved settings share a
+  64 MiB allowance per submission attempt. Larger requests return HTTP 413 with
+  `api_capacity_source_bytes`. The worker reads the rendering text.
+  **Breaking for storage adapters.** Implement
+  `ExportTemplateStorage::get_export_template_run` with the new
+  `StorageExportTemplateRunTarget` argument. Match its ID, name and collection
+  in the same snapshot before returning settings.
 
 - Unscoped human administrators can list the registered warm archive filesystems
   on each replica by destination UUID and check which accepts new publications.

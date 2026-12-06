@@ -6,7 +6,10 @@ use hubuum_events_core::EventContext;
 use hubuum_query::QueryOptions;
 use serde_json::Value;
 
-use crate::{StorageError, StorageMutationOutcome, StoragePage, StorageRecordMetadata};
+use crate::{
+    ApiRequestRejection, StorageError, StorageMutationOutcome, StoragePage, StorageRecordMetadata,
+};
+use hubuum_budget::ByteLimit;
 
 /// Backend-neutral definition of an export template.
 ///
@@ -94,6 +97,48 @@ impl StorageExportTemplateDefinitionParts {
 }
 
 impl StorageExportTemplateRunDefaults {
+    /// Source allowance for the template settings captured by one saved export submission.
+    pub const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+
+    fn measure_source(&self, limit: ByteLimit) -> Result<(), StorageError> {
+        let exceeded = || StorageError::api_request(ApiRequestRejection::SourceBytes);
+        let mut budget = limit.start();
+        for text in [
+            Some(self.kind.as_str()),
+            self.scope_kind(),
+            self.default_query(),
+            self.default_missing_data_policy(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            budget.consume(text.len()).map_err(|_| exceeded())?;
+        }
+        if self.class_id.is_some() {
+            budget.consume(size_of::<i32>()).map_err(|_| exceeded())?;
+        }
+        for json in [
+            self.include(),
+            self.relation_context(),
+            self.default_limits(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let mut writer = budget.writer(std::io::sink(), limit);
+            serde_json::to_writer(&mut writer, json).map_err(|error| {
+                if writer.budget().exceeded() {
+                    exceeded()
+                } else {
+                    StorageError::internal(format!(
+                        "Failed to measure saved export settings: {error}"
+                    ))
+                }
+            })?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn new(kind: impl Into<String>) -> Self {
         Self {
@@ -176,6 +221,48 @@ impl StorageExportTemplateRunDefaults {
     #[must_use]
     pub const fn default_limits(&self) -> Option<&Value> {
         self.default_limits.as_ref()
+    }
+}
+
+/// The identity and attributes checked by the template authorization policy.
+pub struct StorageExportTemplateRunTarget {
+    id: ExportTemplateId,
+    collection: CollectionId,
+    name: String,
+    remaining: ByteLimit,
+}
+
+impl StorageExportTemplateRunTarget {
+    pub fn new(id: ExportTemplateId, collection: CollectionId, name: String) -> Self {
+        Self {
+            id,
+            collection,
+            name,
+            remaining: ByteLimit::new(StorageExportTemplateRunDefaults::MAX_SOURCE_BYTES),
+        }
+    }
+
+    /// Debit wire bytes already consumed while decoding this physical request.
+    pub fn after_request_input(mut self, captured: u64) -> Result<Self, StorageError> {
+        let remaining = (self.remaining.bytes() as u64)
+            .checked_sub(captured)
+            .ok_or_else(|| StorageError::api_request(ApiRequestRejection::SourceBytes))?;
+        self.remaining = ByteLimit::new(remaining as usize);
+        Ok(self)
+    }
+
+    pub const fn remaining_source_bytes(&self) -> ByteLimit {
+        self.remaining
+    }
+
+    pub const fn id(&self) -> ExportTemplateId {
+        self.id
+    }
+    pub const fn collection(&self) -> CollectionId {
+        self.collection
+    }
+    pub fn name(&self) -> &str {
+        &self.name
     }
 }
 
@@ -305,6 +392,17 @@ pub struct StorageExportTemplate {
 }
 
 impl StorageExportTemplate {
+    /// Check the source allowance before copying stored run settings into a submission.
+    pub fn bounded_run(
+        &self,
+        target: &StorageExportTemplateRunTarget,
+    ) -> Result<StorageExportTemplateRun, StorageError> {
+        self.definition
+            .run
+            .measure_source(target.remaining_source_bytes())?;
+        Ok(self.run())
+    }
+
     pub fn run(&self) -> StorageExportTemplateRun {
         StorageExportTemplateRun::new(
             self.collection_id,
@@ -587,10 +685,10 @@ pub trait ExportTemplateStorage: Send + Sync {
         template_id: ExportTemplateId,
     ) -> Result<StorageExportTemplate, StorageError>;
 
-    /// Load the authorization identity and run defaults without reading rendering content.
+    /// Read run defaults while the previously authorized template attributes still match.
     async fn get_export_template_run(
         &self,
-        template_id: ExportTemplateId,
+        target: &StorageExportTemplateRunTarget,
     ) -> Result<StorageExportTemplateRun, StorageError>;
 
     async fn list_export_templates(
@@ -623,6 +721,30 @@ pub trait ExportTemplateStorage: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[rstest::rstest]
+    #[case::exact(19, true)]
+    #[case::one_byte_short(18, false)]
+    fn source_allowance_charges_text_class_and_json_together(
+        #[case] limit: usize,
+        #[case] fits: bool,
+    ) {
+        let settings = StorageExportTemplateRunDefaults::new("run")
+            .with_scope(None, Some(ClassId::new(1).unwrap()))
+            .with_default_query(Some("ø".to_owned()))
+            .with_include(Some(serde_json::json!([1, 2])))
+            .with_relation_context(Some(serde_json::json!("a")))
+            .with_default_limits(Some(serde_json::json!({})));
+        let result = settings.measure_source(ByteLimit::new(limit));
+        if fits {
+            result.unwrap();
+        } else {
+            assert_eq!(
+                result.unwrap_err().api_request_rejection(),
+                Some(ApiRequestRejection::SourceBytes)
+            );
+        }
+    }
 
     #[test]
     fn debug_output_redacts_template_content() {

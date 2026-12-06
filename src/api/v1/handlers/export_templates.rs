@@ -278,7 +278,10 @@ pub async fn run_template_export(
             &template
         );
 
-        let export = template.build_export_request(run)?;
+        let captured_input = crate::middlewares::api_request_admission::captured_input_bytes(&req)?;
+        let export = template
+            .build_export_request(&context, run, captured_input)
+            .await?;
         ExportTaskSubmission::new(export, Some(template_id))?
             .submit(
                 &context,

@@ -20390,7 +20390,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The captured request body and saved run settings exceed 64 MiB (api_capacity_source_bytes), or input or output exceeds its admitted byte allowance. Reduce the body or saved settings before trying again. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {

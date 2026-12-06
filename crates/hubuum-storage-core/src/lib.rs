@@ -199,7 +199,7 @@ pub use export_template_lifecycle::{
     ExportTemplateStorage, StorageExportTemplate, StorageExportTemplateCreate,
     StorageExportTemplateDefinition, StorageExportTemplateDefinitionParts,
     StorageExportTemplateDelete, StorageExportTemplateListQuery, StorageExportTemplateReplace,
-    StorageExportTemplateRun, StorageExportTemplateRunDefaults,
+    StorageExportTemplateRun, StorageExportTemplateRunDefaults, StorageExportTemplateRunTarget,
 };
 pub use families::{
     EventStorage, IdentityStorage, OperationalStorage, QueryStorage, ResourceStorage,

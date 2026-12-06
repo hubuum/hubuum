@@ -4,7 +4,7 @@ use hubuum_domain::{CollectionId, ExportTemplateId};
 use hubuum_storage_core::{
     ExportTemplateStorage, StorageError, StorageExportTemplate, StorageExportTemplateCreate,
     StorageExportTemplateDelete, StorageExportTemplateListQuery, StorageExportTemplateReplace,
-    StorageExportTemplateRun, StorageMutationOutcome, StoragePage,
+    StorageExportTemplateRun, StorageExportTemplateRunTarget, StorageMutationOutcome, StoragePage,
 };
 
 use super::PostgresStorage;
@@ -22,14 +22,11 @@ impl ExportTemplateStorage for PostgresStorage {
 
     async fn get_export_template_run(
         &self,
-        template_id: ExportTemplateId,
+        target: &StorageExportTemplateRunTarget,
     ) -> Result<StorageExportTemplateRun, StorageError> {
-        crate::operations::export_template::get_export_template_run(
-            self.runtime(),
-            template_id.id(),
-        )
-        .await
-        .map_err(StorageError::from)
+        crate::operations::export_template::get_export_template_run(self.runtime(), target)
+            .await
+            .map_err(StorageError::from)
     }
 
     async fn list_export_templates(

@@ -1,6 +1,47 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '600s';
 
+-- Admission reads only a scalar before loading saved settings. Build the same
+-- measurement for existing templates and future writes while writers are stopped.
+LOCK TABLE public.export_templates IN SHARE ROW EXCLUSIVE MODE;
+CREATE TABLE hubuum_control.export_template_run_sizes (
+    template_id integer PRIMARY KEY REFERENCES public.export_templates(id) ON DELETE CASCADE,
+    source_bytes bigint NOT NULL CHECK (source_bytes >= 0)
+);
+REVOKE ALL ON hubuum_control.export_template_run_sizes FROM PUBLIC;
+
+CREATE FUNCTION hubuum_control.export_template_run_size(t public.export_templates) RETURNS bigint
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog AS $$
+    SELECT octet_length(t.kind)::bigint + COALESCE(octet_length(t.scope_kind), 0)
+        + CASE WHEN t.class_id IS NULL THEN 0 ELSE 4 END
+        + COALESCE(octet_length(t.default_query), 0) + COALESCE(octet_length(t.default_missing_data_policy), 0)
+        + COALESCE(octet_length(t.include::text), 0) + COALESCE(octet_length(t.relation_context::text), 0)
+        + COALESCE(octet_length(t.default_limits::text), 0)
+$$;
+REVOKE ALL ON FUNCTION hubuum_control.export_template_run_size(public.export_templates) FROM PUBLIC;
+INSERT INTO hubuum_control.export_template_run_sizes(template_id, source_bytes)
+    SELECT t.id, hubuum_control.export_template_run_size(t) FROM public.export_templates t;
+
+CREATE FUNCTION hubuum_control.record_export_template_run_size() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+    INSERT INTO hubuum_control.export_template_run_sizes(template_id, source_bytes)
+        VALUES (NEW.id, hubuum_control.export_template_run_size(NEW))
+        ON CONFLICT (template_id) DO UPDATE SET source_bytes = EXCLUDED.source_bytes;
+    RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION hubuum_control.record_export_template_run_size() FROM PUBLIC;
+CREATE TRIGGER record_export_template_run_size AFTER INSERT OR UPDATE OF
+    kind, scope_kind, class_id, default_query, default_missing_data_policy, include, relation_context, default_limits
+    ON public.export_templates FOR EACH ROW EXECUTE FUNCTION hubuum_control.record_export_template_run_size();
+
+CREATE FUNCTION public.hubuum_export_template_run_source_bytes(selected_id integer) RETURNS bigint
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+    SELECT source_bytes FROM hubuum_control.export_template_run_sizes WHERE template_id = selected_id
+$$;
+REVOKE ALL ON FUNCTION public.hubuum_export_template_run_source_bytes(integer) FROM PUBLIC;
+
 -- Offline upgrade. Keep protected keys charged until independently covered expiry.
 CREATE TABLE hubuum_control.erased_task_key_reservations (
     protected_key TEXT PRIMARY KEY CHECK (protected_key ~ '^[0-9a-f]{64}$'),
@@ -218,7 +259,15 @@ BEGIN
       AND a.policy_id::text=fact #>> '{authority,policy_id}' AND a.policy_revision::text=fact #>> '{authority,policy_revision}'
       AND a.review_id::text IS NOT DISTINCT FROM fact #>> '{authority,review_id}'
       AND a.run_uuid::text=fact->>'operation_id' AND a.run_uuid::text=fact->>'run_id'
-      AND a.resource_uuid::text=fact #>> '{scope,collection_uuid}';
+      AND a.resource_uuid::text=fact #>> '{scope,collection_uuid}'
+      AND fact #>> '{evidence,membership,count}'='1'
+      AND fact #>> '{evidence,membership,sha256}'=encode(sha256(convert_to(
+          format(E'hubuum-lifecycle-membership-v1\n%s\n%s\n%s\n%s\t%s\n',
+                 a.publication_id,a.resource_uuid,a.run_uuid,a.resource_uuid,a.version_uuid),'UTF8')), 'hex')
+      AND (fact #>> '{evidence,verification_id}') IS NOT DISTINCT FROM
+          CASE WHEN a.verified_manifest_digest IS NOT NULL THEN a.publication_id::text END
+      AND (fact #>> '{evidence,receipt_id}') IS NOT DISTINCT FROM
+          CASE WHEN a.name IN ('lifecycle.archive.published','lifecycle.archive.source_retired') THEN a.publication_id::text END;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Warm archive event requires its original transition in this transaction' USING ERRCODE='55000';
     END IF;
