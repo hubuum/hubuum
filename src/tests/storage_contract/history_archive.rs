@@ -1579,7 +1579,12 @@ async fn publish_shared_segment_to(
         .await
         .unwrap();
         let reference = store.publish(segment.proof()).await.unwrap();
-        let mut generation = HistoryArchiveCatalogGeneration::default();
+        let mut generation = ctx
+            .storage
+            .history_archive_catalog(ctx.resource, &ctx.archive_permit)
+            .await
+            .unwrap()
+            .generation();
         let mut batch = Vec::new();
         let mut budget = hubuum_storage_core::HistoryArchivePublicationBudget::default();
         for row in rows {

@@ -38,11 +38,11 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
         JOIN selected_batches b ON b.intent_uuid=(i #>> '{manifest,identity}')::uuid
         WHERE c.id=1
     ), members AS MATERIALIZED (
-        SELECT DISTINCT i.batch, s.collection, m #>> '{target,resource}' AS r, m #>> '{target,version}' AS v
+        SELECT DISTINCT i.batch, a->>'collection' AS collection, m #>> '{target,resource}' AS r, m #>> '{target,version}' AS v
         FROM intents i
         CROSS JOIN LATERAL jsonb_array_elements(i.intent #> '{manifest,members}') m
         CROSS JOIN LATERAL jsonb_array_elements(m->'attributions') a
-        JOIN scope s ON s.collection=a->>'collection'
+        WHERE include_system OR EXISTS (SELECT 1 FROM scope s WHERE s.collection=a->>'collection')
     ), affected AS MATERIALIZED (
         SELECT DISTINCT m.batch,m.collection,
                hubuum_control.history_audit_identity(m.batch,'operation:' || m.collection) AS operation

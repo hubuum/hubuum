@@ -1336,8 +1336,11 @@ for scheduler_driver in tests/python/integration/scheduling_benchmark.py \
   assert_flag "$scheduler_driver_output" scale_benchmark true
 done
 
-archive_test_output="$(bash "$classifier" src/tests/storage_contract/history_archive.rs)"
-assert_flag "$archive_test_output" code true
-assert_flag "$archive_test_output" rust true
+for archive_test in src/tests/storage_contract/history_archive.rs \
+  src/tests/storage_contract/history_archive/filesystem/timeline.rs; do
+  archive_test_output="$(bash "$classifier" "$archive_test")"
+  assert_flag "$archive_test_output" code true
+  assert_flag "$archive_test_output" rust true
+done
 
 echo "CI change classifier tests passed."

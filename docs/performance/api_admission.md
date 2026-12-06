@@ -15,7 +15,7 @@ separately from worker execution and coordinate its integration with #508.
 
 | Operation | Existing execution and cost | Existing bound and measurement gap |
 | --- | --- | --- |
-| Class object aggregates | `src/services/object_aggregates.rs` delegates to the PostgreSQL aggregate operation. Locally authorized plain values use SQL aggregation; computed values and delegated authorization use candidate batches. Grouping and exact totals can process more source rows than the returned page. | At most three grouping dimensions and four measures. Production candidate pages target 500 rows, with one-row lookahead and an 8 MiB encoded batch bound; delegated intermediate aggregates have an 8 MiB bound. A request admits up to 10,000 source identities in the target class and token scope before applying item filters. Candidate reads across batches, including repeated lookahead, share a 64 MiB compact JSON ceiling. SQL-side scans and pushed-down aggregation still need measurement. |
+| Class object aggregates | `src/services/object_aggregates.rs` delegates to the PostgreSQL aggregate operation. Locally authorized plain values use SQL aggregation; computed values and delegated authorization use candidate batches. Grouping and exact totals can process more source rows than the returned page. | At most three grouping dimensions and four measures. Production candidate pages target 500 rows, with one-row lookahead and an 8 MiB encoded batch bound; delegated intermediate aggregates have an 8 MiB bound. A request admits up to 10,000 source identities in the target class and token scope before applying item filters. Candidate reads across batches, including repeated lookahead, share a 64 MiB compact JSON ceiling. The PostgreSQL work table below measures buffer accesses for local SQL aggregation. Logical input bytes still need measurement. |
 | Retained resource history | `src/services/history.rs` and `history/navigation.rs` authorize history reads. PostgreSQL list operations optionally count matching retained versions before fetching a cursor page; handlers enrich captured principal identities. | Configured pagination bounds returned rows. Resource lists and object-name history count at most 10,001 matching visible version IDs. A count above 10,000 rejects the request. Measure selective predicate scans separately. |
 | Class population as of an instant | `src/api/v1/handlers/classes/history_population.rs` resolves the historical class, loads retained object versions and enriches names. Its cursor binds the instant, filters and authorization context. | Pagination limits the returned population, not the work needed to select effective versions or compute an exact total. An empty retained result does not establish historical emptiness. |
 | Audit events | `src/api/v1/handlers/events.rs` resolves visible collections before `list_audit_events`; PostgreSQL counts, pages and enriches events within a read snapshot. | The page charges 256 bytes per event plus text, metadata, identity evidence, authorized snapshots and each use of a resolved principal name. PostgreSQL reads stored byte counts before selecting payloads. Related readers exclude source snapshots. The 64 MiB allowance covers cursor lookahead. Exact totals and unpaged selections stop after 10,001 visible matches. Predicate scan cost still requires measurement. |
@@ -74,7 +74,8 @@ collection history and collection-filtered audit events. Each uses an ordinary
 locally authorized principal, a page size of 25, 1,000 or 10,000 source rows,
 and `include_total=false` or `true`. Each case has five fresh fixture rounds,
 with two warm-up requests and ten measured requests per round. The emitted
-evidence records those settings under recipe `api-admission-v1`, format version 1.
+evidence records those settings under recipe `api-admission-v1`. Format version 2
+adds optional PostgreSQL statement counters to each measured request.
 
 Seeding, `ANALYZE` and removal of retained fixture rows use the runner's migration
 authority; timed requests use the runtime database role and ordinary user token.
@@ -100,8 +101,25 @@ Preserve the `API_ADMISSION_EVIDENCE` JSON lines with the source revision and
 environment. Reports include elapsed samples through response-body reads,
 SQL/control/domain query counts, connection checkouts, returned rows and response
 body bytes. Fixture counts and `row_to_json` encoded source bytes are separate
-from physical scan measurements, which remain unknown. Do not label fixture
+from measured buffer activity. The number of distinct scanned rows and their logical bytes remain unknown. Do not label fixture
 size as scanned work or use a small response body to claim H5 compliance.
+
+For PostgreSQL statement counters, start an isolated disposable cluster with
+`shared_preload_libraries=pg_stat_statements` and use the split-role fixture.
+Set `HUBUUM_TEST_PG_STAT_STATEMENTS=true` when running the diagnostic. The
+runner creates the extension in its disposable test database. A separate login
+samples counters immediately before and after each measured request, outside
+the timer. Keep other clients off the runtime login for that database while
+sampling. The probe rejects a statistics reset, entry eviction, or a sample
+without runtime calls.
+
+Each `postgres_statement_work` record contains top-level calls, shared buffer
+hits and reads, temporary blocks read and written, and the database block size.
+The measurements include authentication, authorization, admission and settlement.
+A buffer can be visited repeatedly, and the operating system may satisfy a
+shared-buffer miss from its own cache. Report these counters separately from
+logical input size, unique pages and device I/O.
+[PostgreSQL statement statistics](https://www.postgresql.org/docs/18/pgstatstatements.html)
 
 This test executes the real application request path in-process; it does not
 exercise a TCP connection, client disconnects or multiple server replicas. Its
@@ -150,6 +168,39 @@ statement-count allowance alone cannot bound these operations. Actual scanned
 work, memory, delegated authorization, larger payloads and concurrent replicas
 remain relevant to production sizing. The packaged replica test separately
 exercises the shared occupancy ceiling, disconnect, crash and restore.
+
+### PostgreSQL work per authenticated request
+
+On 6 December 2026, the diagnostic exercised 600 requests on PostgreSQL 18.7
+in a Docker container with two CPUs, 3 GiB of memory, 128 MiB of shared buffers
+and 8 KiB blocks. The unoptimized Rust 1.99.1 Actix application ran on the macOS
+arm64 host. Each row covers 50 measured requests across five fresh fixtures.
+Every response returned 25 rows. The table reports the median and the 48th
+ordered observation (nearest-rank p95). The [sample data](api_admission_postgres_work.json)
+include all 60 rounds, source and binary checksums and the pinned database image.
+
+| Operation | Source rows | Exact total | Calls | Shared hits, median / p95 | Shared reads, median / p95 | Elapsed ms, median / p95 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Object aggregates | 1,000 | No | 72 | 880 / 890 | 0 / 0 | 34.0 / 51.3 |
+| Object aggregates | 1,000 | Yes | 73 | 2,380 / 3,132 | 0 / 0 | 38.0 / 50.6 |
+| Object aggregates | 10,000 | No | 72 | 7,131 / 9,630 | 19 / 8,470 | 51.7 / 58.3 |
+| Object aggregates | 10,000 | Yes | 73 | 10,694.5 / 13,389 | 22,030.5 / 32,433 | 85.7 / 96.6 |
+| Collection history | 1,000 | No | 107 | 233 / 237 | 0 / 0 | 50.8 / 55.9 |
+| Collection history | 1,000 | Yes | 108 | 2,496 / 3,737 | 0 / 0 | 53.7 / 58.2 |
+| Collection history | 10,000 | No | 107 | 739 / 2,245 | 0 / 0 | 51.3 / 56.9 |
+| Collection history | 10,000 | Yes | 108 | 28,120 / 29,272 | 0 / 0 | 76.4 / 111.9 |
+| Collection audit | 1,000 | No | 82 | 220 / 222 | 0 / 0 | 37.7 / 41.8 |
+| Collection audit | 1,000 | Yes | 83 | 348 / 350 | 0 / 0 | 52.5 / 55.4 |
+| Collection audit | 10,000 | No | 82 | 220 / 222 | 0 / 0 | 37.6 / 41.6 |
+| Collection audit | 10,000 | Yes | 83 | 1,486 / 1,541 | 0 / 0 | 206.8 / 231.1 |
+
+At 10,000 source rows, asking for the exact total added one database call in
+each operation. The median number of shared reads for aggregates rose from 19 to
+22,030.5. Collection history served all measured reads from PostgreSQL's shared
+buffers, but the median hit count rose from 739 to 28,120. For collection
+audit, the median rose from 220 to 1,486 hits. No measured statement used
+temporary blocks. These visits include repeated work. H5 still needs a bound
+on logical bytes and unique candidate identities for each operation.
 
 ### H5 and physical work
 

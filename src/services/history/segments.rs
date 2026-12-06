@@ -32,7 +32,7 @@ pub use rewrite::{
     RewriteSourceAdmission, SegmentRewriteSelection, SurvivorHandoffProgress,
     VerifiedSegmentRewrite,
 };
-pub use timeline::SegmentTimelineBudget;
+pub use timeline::{SegmentTimelineBudget, VerifiedCatalogWindow};
 
 const MARKER_BYTES: usize = 5 + size_of::<u32>();
 // Retained format v1 must not follow future artifact write-policy defaults.
@@ -511,6 +511,19 @@ impl RetainedHistorySegment {
         Ok(segment)
     }
 
+    pub(in crate::services::history) fn require_format_and_scope(
+        &self,
+        format: u16,
+        scope: &SegmentScope,
+    ) -> ArtifactResult<()> {
+        if self.format_version() != format {
+            return Err(ArtifactError::Corrupt("Archive format mismatch".into()));
+        }
+        if self.scope() != scope {
+            return Err(ArtifactError::Corrupt("Archive scope mismatch".into()));
+        }
+        Ok(())
+    }
     pub fn scope(&self) -> &SegmentScope {
         &self.scope
     }

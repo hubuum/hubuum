@@ -638,7 +638,7 @@
           "admin"
         ],
         "summary": "Preview closed archive versions for one resource.",
-        "description": "Select versions whose validity overlaps the half-open interval from `from` to `until`.\nThe operator can confirm the returned fingerprint during offline erasure review.\nAn empty selection covers only the current archive catalog for this resource.",
+        "description": "Select versions whose validity overlaps the half-open interval from `from` to `until`.\nThe operator can confirm the returned fingerprint during offline erasure review.\nAn empty selection covers only the current archive catalog for this resource.\nThe interval summary lists gaps in that catalog or identifies overlapping versions.",
         "operationId": "postApiV1AdminHistoryLifecycleArchiveCatalogPreview",
         "requestBody": {
           "content": {
@@ -1572,7 +1572,7 @@
         },
         "responses": {
           "200": {
-            "description": "Current catalog location for each closed version intersecting the requested window. Read-only review using the source reader and active replacement registered on this replica.",
+            "description": "Current catalog locations, uncovered intervals and overlap status for the requested window. The source reader and active replacement must be registered on this replica.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -30921,6 +30921,64 @@
           "api_capacity_reconciliation_required"
         ]
       },
+      "ArchiveCatalogGap": {
+        "type": "object",
+        "required": [
+          "from",
+          "until"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ArchiveCatalogIntervals": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "gaps",
+              "state"
+            ],
+            "properties": {
+              "gaps": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ArchiveCatalogGap"
+                },
+                "maxItems": 1001
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "non_overlapping"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state"
+            ],
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "overlapping"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Coverage of the selected catalog intervals. Hot-history coverage is independent."
+      },
       "ArchiveColdRetrieval": {
         "type": "string",
         "description": "Cold retrieval modes supported by this server release.",
@@ -35975,13 +36033,17 @@
           "window",
           "catalog_generation",
           "selection_fingerprint",
-          "targets"
+          "targets",
+          "catalog_intervals"
         ],
         "properties": {
           "catalog_generation": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "catalog_intervals": {
+            "$ref": "#/components/schemas/ArchiveCatalogIntervals"
           },
           "selection_fingerprint": {
             "type": "string",
@@ -36020,13 +36082,17 @@
           "selection",
           "catalog_generation",
           "fingerprint",
-          "members"
+          "members",
+          "catalog_intervals"
         ],
         "properties": {
           "catalog_generation": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "catalog_intervals": {
+            "$ref": "#/components/schemas/ArchiveCatalogIntervals"
           },
           "fingerprint": {
             "type": "string",

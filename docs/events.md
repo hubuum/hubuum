@@ -85,7 +85,10 @@ On the global event list, supply both historical UUIDs to match a single
 resource/version pair. They can identify a removed resource or a purged task's
 source. Results include visible canonical events still within ordinary event
 retention. The index covers collection warm movement, online expiry and
-unscoped administrator erasure. An online removal with the older batch encoding
+offline erasure. Online expiry records the historical collection UUID in its
+evidence. Its canonical events retain system-only visibility. An unscoped
+administrator can filter them even after the collection disappears. A grant on
+the original collection alone does not expose them. An online removal with the older batch encoding
 matches the original scoped batch. A canonical v1 removal matches the one
 version it removed. Copies of unrelated members cannot satisfy a paired filter.
 

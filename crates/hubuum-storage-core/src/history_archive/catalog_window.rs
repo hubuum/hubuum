@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use hubuum_domain::ResourceIdentity;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::ops::Range;
 use std::str::FromStr;
 
 use super::{
@@ -68,6 +69,84 @@ pub struct HistoryArchiveCatalogWindowReview {
     selection_fingerprint: ArchiveCatalogWindowFingerprint,
     #[cfg_attr(feature = "openapi", schema(max_items = 1000))]
     targets: Vec<StorageRecordIdentity>,
+    catalog_intervals: ArchiveCatalogIntervals,
+}
+
+/// Coverage of the selected catalog intervals. Hot-history coverage is independent.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub(super) enum ArchiveCatalogIntervals {
+    NonOverlapping {
+        #[cfg_attr(feature = "openapi", schema(max_items = 1001))]
+        gaps: Vec<ArchiveCatalogGap>,
+    },
+    Overlapping,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub(super) struct ArchiveCatalogGap {
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+}
+
+/// Immutable catalog assignments observed for the archived portion of a collection timeline.
+/// A gap between descriptors requires independent hot-history or removal evidence.
+pub struct HistoryArchiveWindowPlan<'a> {
+    window: HistoryArchiveCatalogWindow,
+    generation: HistoryArchiveCatalogGeneration,
+    members: Vec<&'a HistoryArchiveDescriptor>,
+}
+
+impl<'a> HistoryArchiveWindowPlan<'a> {
+    fn ordered(
+        window: HistoryArchiveCatalogWindow,
+        generation: HistoryArchiveCatalogGeneration,
+        mut members: Vec<&'a HistoryArchiveDescriptor>,
+    ) -> Option<Self> {
+        members.sort_unstable_by_key(|member| member.valid_from());
+        if members
+            .windows(2)
+            .any(|pair| pair[0].valid_to() > pair[1].valid_from())
+        {
+            return None;
+        }
+        Some(Self {
+            window,
+            generation,
+            members,
+        })
+    }
+
+    pub const fn window(&self) -> HistoryArchiveCatalogWindow {
+        self.window
+    }
+
+    pub const fn generation(&self) -> HistoryArchiveCatalogGeneration {
+        self.generation
+    }
+
+    pub fn members(&self) -> &[&'a HistoryArchiveDescriptor] {
+        &self.members
+    }
+
+    /// Portions of the requested half-open interval requiring another source.
+    /// A predicate that excludes a verified version does not create a catalog gap.
+    pub fn gaps(&self) -> Vec<Range<DateTime<Utc>>> {
+        let mut gaps = Vec::new();
+        let mut next = self.window.from;
+        for member in &self.members {
+            if next < member.valid_from() {
+                gaps.push(next..member.valid_from());
+            }
+            next = member.valid_to();
+        }
+        if next < self.window.until {
+            gaps.push(next..self.window.until);
+        }
+        gaps
+    }
 }
 
 impl HistoryArchiveCatalogWindow {
@@ -97,14 +176,47 @@ impl HistoryArchiveCatalogWindow {
         self.from..self.until
     }
 
+    /// Capture the original locations in chronological order. Ambiguous intervals
+    /// cannot define a collection timeline, even when a predicate would hide one.
+    pub fn plan(
+        self,
+        catalog: &HistoryArchiveCatalog,
+    ) -> Result<HistoryArchiveWindowPlan<'_>, StorageError> {
+        HistoryArchiveWindowPlan::ordered(self, catalog.generation(), self.selected(catalog)?)
+            .ok_or_else(|| {
+                StorageError::conflict("Archive timeline has overlapping catalog intervals")
+            })
+    }
+
+    pub(super) fn catalog_intervals(
+        self,
+        generation: HistoryArchiveCatalogGeneration,
+        selected: Vec<&HistoryArchiveDescriptor>,
+    ) -> ArchiveCatalogIntervals {
+        match HistoryArchiveWindowPlan::ordered(self, generation, selected) {
+            Some(plan) => ArchiveCatalogIntervals::NonOverlapping {
+                gaps: plan
+                    .gaps()
+                    .into_iter()
+                    .map(|gap| ArchiveCatalogGap {
+                        from: gap.start,
+                        until: gap.end,
+                    })
+                    .collect(),
+            },
+            None => ArchiveCatalogIntervals::Overlapping,
+        }
+    }
+
     pub fn review(
         self,
         catalog: &HistoryArchiveCatalog,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveCatalogWindowReview, StorageError> {
-        let targets: Vec<_> = self
-            .selected(catalog)?
-            .into_iter()
+        let selected = self.selected(catalog)?;
+        let targets: Vec<_> = selected
+            .iter()
+            .copied()
             .map(HistoryArchiveDescriptor::identity)
             .collect();
         let selection_fingerprint = self.fingerprint(catalog.generation(), fence, &targets);
@@ -114,6 +226,7 @@ impl HistoryArchiveCatalogWindow {
             catalog_generation: catalog.generation(),
             selection_fingerprint,
             targets,
+            catalog_intervals: self.catalog_intervals(catalog.generation(), selected),
         })
     }
 

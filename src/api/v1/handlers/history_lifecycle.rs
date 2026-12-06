@@ -230,6 +230,7 @@ pub async fn operation(
 /// Select versions whose validity overlaps the half-open interval from `from` to `until`.
 /// The operator can confirm the returned fingerprint during offline erasure review.
 /// An empty selection covers only the current archive catalog for this resource.
+/// The interval summary lists gaps in that catalog or identifies overlapping versions.
 #[utoipa::path(post, path = "/api/v1/admin/history-lifecycle/archive-catalog-preview", tag = "admin", security(("bearer_auth" = [])),
     request_body = HistoryArchiveCatalogWindow, responses(
         (status = 200, description = "Exact versions in the current archive catalog overlapping the window", body = HistoryArchiveCatalogWindowReview, headers(("Cache-Control" = String, description = "no-store"))),
@@ -259,7 +260,7 @@ pub async fn archive_catalog_preview(
 
 #[utoipa::path(post, path = "/api/v1/admin/history-lifecycle/warm-migration-preview", tag = "admin", security(("bearer_auth" = [])),
     request_body = HistoryArchiveMigrationSelection,
-    responses((status = 200, description = "Current catalog location for each closed version intersecting the requested window. Read-only review using the source reader and active replacement registered on this replica.", body = HistoryArchiveMigrationPreview, headers(("Cache-Control" = String, description = "no-store"))),
+    responses((status = 200, description = "Current catalog locations, uncovered intervals and overlap status for the requested window. The source reader and active replacement must be registered on this replica.", body = HistoryArchiveMigrationPreview, headers(("Cache-Control" = String, description = "no-store"))),
               (status = 400, description = "Invalid window or matching source and replacement", body = ApiErrorResponse),
               (status = 401, description = "Authentication required", body = ApiErrorResponse),
               (status = 403, description = "Unscoped human administrator required", body = ApiErrorResponse),

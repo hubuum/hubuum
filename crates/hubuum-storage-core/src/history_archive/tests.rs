@@ -104,6 +104,88 @@ fn catalog_window_returns_overlapping_versions(
 }
 
 #[rstest]
+#[case::adjacent(20, true)]
+#[case::gap(21, true)]
+#[case::overlap(19, false)]
+fn catalog_timeline_plan_validates_the_intervals_before_filtering(
+    #[case] second_start: i64,
+    #[case] valid: bool,
+) {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let source =
+        ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [1; 32]);
+    let first = segment_member(empty.resource(), &source);
+    let mut second = row_in(empty.resource());
+    second.valid_from = at(second_start);
+    second.valid_to = Some(at(30));
+    let second = HistoryArchiveDescriptor::new(&second, vec![], 1, source).unwrap();
+    let catalog = empty
+        .publish(empty.generation(), vec![second, first])
+        .unwrap();
+    let window = HistoryArchiveCatalogWindow::new(empty.resource(), at(9), at(31)).unwrap();
+    match window.plan(&catalog) {
+        Ok(plan) => {
+            assert!(valid);
+            assert_eq!(
+                plan.members()
+                    .iter()
+                    .map(|m| m.valid_from())
+                    .collect::<Vec<_>>(),
+                [at(10), at(second_start)]
+            );
+        }
+        Err(error) => {
+            assert!(!valid);
+            assert_eq!(error.kind(), crate::StorageErrorKind::Conflict);
+            let review = window
+                .review(&catalog, ApplicationFence::new(Uuid::new_v4(), 0).unwrap())
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(review).unwrap()["catalog_intervals"],
+                json!({"state":"overlapping"})
+            );
+        }
+    }
+}
+
+#[rstest]
+#[case::inside_one_member(11, 19, &[])]
+#[case::internal_gap(10, 40, &[(20, 30)])]
+#[case::both_edges(8, 42, &[(8, 10), (20, 30), (40, 42)])]
+#[case::entire_window(20, 30, &[(20, 30)])]
+fn catalog_timeline_keeps_uncovered_intervals(
+    #[case] from: i64,
+    #[case] until: i64,
+    #[case] gaps: &[(i64, i64)],
+) {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let source =
+        ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [1; 32]);
+    let first = segment_member(empty.resource(), &source);
+    let mut second = row_in(empty.resource());
+    second.valid_from = at(30);
+    second.valid_to = Some(at(40));
+    let catalog = empty
+        .publish(
+            empty.generation(),
+            vec![
+                first,
+                HistoryArchiveDescriptor::new(&second, vec![], 1, source).unwrap(),
+            ],
+        )
+        .unwrap();
+    let plan = HistoryArchiveCatalogWindow::new(empty.resource(), at(from), at(until))
+        .unwrap()
+        .plan(&catalog)
+        .unwrap();
+    let expected: Vec<_> = gaps
+        .iter()
+        .map(|&(from, until)| at(from)..at(until))
+        .collect();
+    assert_eq!(plan.gaps(), expected);
+}
+
+#[rstest]
 #[case::draining_source("source")]
 #[case::already_replaced("replacement")]
 #[case::other_destination("other")]

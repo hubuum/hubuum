@@ -3,6 +3,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::catalog_window::ArchiveCatalogIntervals;
 use super::{
     ArchiveInventoryFingerprint, DestinationId, HistoryArchiveCatalog,
     HistoryArchiveCatalogGeneration, HistoryArchiveCatalogWindow,
@@ -74,6 +75,7 @@ pub struct HistoryArchiveMigrationPreview {
     fingerprint: ArchiveInventoryFingerprint,
     #[cfg_attr(feature = "openapi", schema(max_items = 1000))]
     members: Vec<WarmMigrationMember>,
+    catalog_intervals: ArchiveCatalogIntervals,
 }
 
 impl HistoryArchiveMigrationSelection {
@@ -100,7 +102,8 @@ impl HistoryArchiveMigrationSelection {
         digest.update(self.source.as_bytes());
         digest.update(self.replacement.as_bytes());
         let members = selected
-            .into_iter()
+            .iter()
+            .copied()
             .map(|descriptor| {
                 let destination = descriptor.location().identity().destination();
                 digest.update(descriptor.identity().version().as_bytes());
@@ -124,6 +127,9 @@ impl HistoryArchiveMigrationSelection {
             catalog_generation: catalog.generation(),
             fingerprint: ArchiveInventoryFingerprint::from_digest(digest.finalize().into()),
             members,
+            catalog_intervals: self
+                .window
+                .catalog_intervals(catalog.generation(), selected),
         })
     }
 }

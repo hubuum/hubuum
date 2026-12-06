@@ -256,6 +256,15 @@ export HUBUUM_RETENTION_TEST_MIGRATION_DATABASE_URL="postgres://$fixture_migrato
 export HUBUUM_RECEIPT_TEST_DATABASE_URL="postgres://$fixture_reader:$DB_PASSWORD@$DB_HOST:$DB_PORT/$RECEIPT_TEST_DB_NAME$SSL_MODE"
 export HUBUUM_RECEIPT_TEST_MIGRATION_DATABASE_URL="postgres://$fixture_migrator:$DB_PASSWORD@$DB_HOST:$DB_PORT/$RECEIPT_TEST_DB_NAME$SSL_MODE"
 
+if [ "${HUBUUM_TEST_PG_STAT_STATEMENTS:-false}" = true ]; then
+    if [ "$HUBUUM_DATABASE_ROLE_TESTS" != true ]; then
+        echo "The statement-work measurement requires a separate runtime and observer login." >&2
+        exit 1
+    fi
+    PGPASSWORD="$DB_PASSWORD" psql "$ROOT_URL" -v ON_ERROR_STOP=1 \
+        -c "\\connect $TEST_DB_NAME" -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements WITH SCHEMA public' > /dev/null
+fi
+
 # Run adapter-native tests before the application suite while the isolated,
 # migrated database is available.
 "${CARGO_TEST_ENV[@]}" cargo test --workspace --exclude hubuum --exclude hubuum-storage-postgres "$@"

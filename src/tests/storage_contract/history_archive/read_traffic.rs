@@ -90,7 +90,7 @@ impl WireTraffic {
 
 const REVISIONS: usize = 100;
 
-async fn publish_collection_segment(
+pub(super) async fn publish_collection_segment(
     ctx: &TestContext,
     low_compression: Option<&str>,
 ) -> Vec<HistoryArchiveRow> {

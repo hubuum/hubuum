@@ -1575,7 +1575,7 @@ pub use declared_copies::{
 mod rewrite_inventory;
 pub use catalog_window::{
     ArchiveCatalogWindowConfirmation, ArchiveCatalogWindowFingerprint, HistoryArchiveCatalogWindow,
-    HistoryArchiveCatalogWindowReview,
+    HistoryArchiveCatalogWindowReview, HistoryArchiveWindowPlan,
 };
 pub use rewrite_inventory::{
     HistoryArchiveInventoryScan, HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets,

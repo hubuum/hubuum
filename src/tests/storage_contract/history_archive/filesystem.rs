@@ -3,6 +3,9 @@ use crate::services::archive::ClaimedFilesystemHistory;
 use hubuum_artifacts::{ArtifactStore, FilesystemArtifactStore};
 use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
 
+#[cfg(feature = "integration-test-support")]
+mod timeline;
+
 pub(super) struct ArchiveRoot(pub(super) PathBuf);
 
 impl ArchiveRoot {
@@ -96,10 +99,12 @@ async fn warm_migration_review_uses_the_current_replica_assignment(
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .unwrap();
+        let from_time = row.valid_from() - TimeDelta::seconds(1);
+        let until_time = row.valid_to().unwrap() + TimeDelta::seconds(1);
         let window = json!({
             "resource": ctx.resource,
-            "from": row.valid_from(),
-            "until": row.valid_to().unwrap()
+            "from": from_time,
+            "until": until_time
         });
         let response = client
             .post(format!(
@@ -124,6 +129,13 @@ async fn warm_migration_review_uses_the_current_replica_assignment(
                 "location": "source"
             });
             assert_eq!(body["members"], json!([member]));
+            assert_eq!(
+                body["catalog_intervals"],
+                json!({"state":"non_overlapping","gaps":[
+                    {"from":from_time,"until":row.valid_from()},
+                    {"from":row.valid_to().unwrap(),"until":until_time}
+                ]})
+            );
             let wire = body.to_string();
             assert!(!wire.contains("private-draining-fs"));
             assert!(!wire.contains(source_root.0.to_str().unwrap()));

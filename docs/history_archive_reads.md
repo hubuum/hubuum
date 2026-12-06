@@ -375,6 +375,12 @@ incarnation, deletion fence, catalog generation and selected assignments.
 An empty selection still has a fingerprint. A larger selection returns HTTP
 413. A missing source reader returns 404 and an inactive replacement returns
 409. The preview reads the catalog. Moving data requires a separate transfer.
+Both archive window previews report `catalog_intervals`. With
+`state=non_overlapping`, `gaps` lists the half-open `from` and `until`
+intervals where the catalog has no member. An empty selection returns the
+whole requested interval as one gap. With `state=overlapping`, the members
+have ambiguous validity intervals and remain visible for operator review.
+Hot-history availability and physical verification require independent checks.
 Before removing a reader, also account for displaced copies, pinned reads,
 provider retrievals, pending publications and erasure obligations across all
 resources.

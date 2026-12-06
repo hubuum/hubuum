@@ -969,17 +969,13 @@ impl HistoryArchiveQuery {
                         &mut budget,
                     )
                     .await?;
-                    if segment.format_version() != descriptor.format_version() {
-                        return Err(ArtifactError::Corrupt("Archive format mismatch".into()));
-                    }
-                    if segment.scope()
-                        != &SegmentScope::new(
+                    segment.require_format_and_scope(
+                        descriptor.format_version(),
+                        &SegmentScope::new(
                             StorageBackupHistorySection::CollectionHistory,
                             self.resource,
-                        )
-                    {
-                        return Err(ArtifactError::Corrupt("Archive scope mismatch".into()));
-                    }
+                        ),
+                    )?;
                     let record = segment
                         .exact(
                             store.as_ref(),
