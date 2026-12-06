@@ -77,6 +77,50 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
 $$;
 REVOKE ALL ON FUNCTION public.hubuum_lifecycle_member_events(UUID,UUID,INTEGER[],BOOLEAN) FROM PUBLIC;
 
+-- Bound a grouped request before PostgreSQL evaluates user filters or touches
+-- large object values. The fixed charge covers scalar IDs, timestamps and
+-- field framing. Text and JSONB are measured before physical TOAST compression.
+LOCK TABLE public.hubuumobject IN SHARE ROW EXCLUSIVE MODE;
+CREATE TABLE hubuum_control.object_aggregate_sizes (
+    object_id integer PRIMARY KEY REFERENCES public.hubuumobject(id) ON DELETE CASCADE,
+    source_bytes bigint NOT NULL CHECK (source_bytes >= 256)
+);
+REVOKE ALL ON hubuum_control.object_aggregate_sizes FROM PUBLIC;
+
+CREATE FUNCTION hubuum_control.object_aggregate_size(n text, description text, data jsonb)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog AS $$
+    SELECT 256::bigint + octet_length(to_json(n)::text) + octet_length(to_json(description)::text)
+           + octet_length(data::text)
+$$;
+REVOKE ALL ON FUNCTION hubuum_control.object_aggregate_size(text,text,jsonb) FROM PUBLIC;
+
+INSERT INTO hubuum_control.object_aggregate_sizes(object_id,source_bytes)
+    SELECT id,hubuum_control.object_aggregate_size(name,description,data) FROM public.hubuumobject;
+
+CREATE FUNCTION hubuum_control.record_object_aggregate_size() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+    INSERT INTO hubuum_control.object_aggregate_sizes(object_id,source_bytes)
+        VALUES (NEW.id,hubuum_control.object_aggregate_size(NEW.name,NEW.description,NEW.data))
+        ON CONFLICT (object_id) DO UPDATE SET source_bytes=EXCLUDED.source_bytes;
+    RETURN NULL;
+END
+$$;
+REVOKE ALL ON FUNCTION hubuum_control.record_object_aggregate_size() FROM PUBLIC;
+CREATE TRIGGER record_object_aggregate_size AFTER INSERT OR UPDATE OF name,description,data
+    ON public.hubuumobject FOR EACH ROW EXECUTE FUNCTION hubuum_control.record_object_aggregate_size();
+
+-- The caller builds the bounded ID subquery using the same class, collection
+-- and token scope as the grouped query, in the same repeatable-read snapshot.
+CREATE FUNCTION public.hubuum_aggregate_source_work(ids integer[], OUT candidates integer, OUT source_bytes bigint)
+RETURNS record LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path = pg_catalog AS $$
+    SELECT cardinality(ids), CASE WHEN cardinality(ids) <= 10000 THEN (
+        SELECT CASE WHEN count(*)=cardinality(ids) THEN coalesce(sum(s.source_bytes),0)::bigint END
+        FROM hubuum_control.object_aggregate_sizes s WHERE s.object_id=ANY(ids)
+    ) END
+$$;
+REVOKE ALL ON FUNCTION public.hubuum_aggregate_source_work(integer[]) FROM PUBLIC;
+
 -- Measure variable-width event fields at write time. Dispatch bookkeeping
 -- never changes these fields. Retention removes the measurement with its row.
 LOCK TABLE public.events IN SHARE ROW EXCLUSIVE MODE;

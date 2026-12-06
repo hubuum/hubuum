@@ -59,7 +59,9 @@ measurements, row contents and enriched names.
 When loading a webhook preview for a lifecycle event, verify the sink grant
 and the direct collection's stable UUID against the protected movement
 membership. Use `StorageEventNotificationInput::for_movement_preview` to build
-the allowlisted template input. Test delivery admission continues to use
+the allowlisted movement template input. For archive data requests, resolve
+the subscription collection’s current stable UUID under the grant check and
+pass it to `StorageEventNotificationInput::for_archive_request_preview`. Test delivery admission continues to use
 `StorageEventNotificationInput::try_new` so privileged audit documents cannot
 reach the delivery queue.
 

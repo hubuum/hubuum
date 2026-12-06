@@ -15,7 +15,7 @@ separately from worker execution and coordinate its integration with #508.
 
 | Operation | Existing execution and cost | Existing bound and measurement gap |
 | --- | --- | --- |
-| Class object aggregates | `src/services/object_aggregates.rs` delegates to the PostgreSQL aggregate operation. Locally authorized plain values use SQL aggregation; computed values and delegated authorization use candidate batches. Grouping and exact totals can process more source rows than the returned page. | At most three grouping dimensions and four measures. Production candidate pages target 500 rows, with one-row lookahead and an 8 MiB encoded batch bound; delegated intermediate aggregates have an 8 MiB bound. A request admits up to 10,000 source identities in the target class and token scope before applying item filters. Candidate reads across batches, including repeated lookahead, share a 64 MiB compact JSON ceiling. The PostgreSQL work table below measures buffer accesses for local SQL aggregation. Logical input bytes still need measurement. |
+| Class object aggregates | `src/services/object_aggregates.rs` delegates to the PostgreSQL aggregate operation. Locally authorized plain values use SQL aggregation; computed values and delegated authorization use candidate batches. Grouping and exact totals can process more source rows than the returned page. | At most three grouping dimensions and four measures. Production candidate pages target 500 rows, with one-row lookahead and an 8 MiB encoded batch bound; delegated intermediate aggregates have an 8 MiB bound. A request admits up to 10,000 source identities in the target class and token scope before applying item filters. Candidate reads across batches, including repeated lookahead, share a 64 MiB compact JSON ceiling. Local SQL grouping reserves 64 MiB against saved object charges across grouping, counted continuations and computed-predicate source checks. The PostgreSQL work table below measures buffer accesses independently. |
 | Retained resource history | `src/services/history.rs` and `history/navigation.rs` authorize history reads. PostgreSQL list operations optionally count matching retained versions before fetching a cursor page; handlers enrich captured principal identities. | Configured pagination bounds returned rows. Resource lists and object-name history count at most 10,001 matching visible version IDs. A count above 10,000 rejects the request. Measure selective predicate scans separately. |
 | Class population as of an instant | `src/api/v1/handlers/classes/history_population.rs` resolves the historical class, loads retained object versions and enriches names. Its cursor binds the instant, filters and authorization context. | Pagination limits the returned population, not the work needed to select effective versions or compute an exact total. An empty retained result does not establish historical emptiness. |
 | Audit events | `src/api/v1/handlers/events.rs` resolves visible collections before `list_audit_events`; PostgreSQL counts, pages and enriches events within a read snapshot. | The page charges 256 bytes per event plus text, metadata, identity evidence, authorized snapshots and each use of a resolved principal name. PostgreSQL reads stored byte counts before selecting payloads. Related readers exclude source snapshots. The 64 MiB allowance covers cursor lookahead. Exact totals and unpaged selections stop after 10,001 visible matches. Predicate scan cost still requires measurement. |
@@ -201,6 +201,70 @@ buffers, but the median hit count rose from 739 to 28,120. For collection
 audit, the median rose from 220 to 1,486 hits. No measured statement used
 temporary blocks. These visits include repeated work. H5 still needs a bound
 on logical bytes and unique candidate identities for each operation.
+
+#### Counting the first aggregate page
+
+PostgreSQL can count the groups formed by the first page inside the same query.
+The first page applies all source and authorization filters before grouping, then
+counts groups before applying the limit. An empty first page reports zero.
+Cursor pages still compute the full total separately because the continuation
+predicate excludes earlier groups. Omitting the total skips both counting paths.
+
+A fresh run of the four aggregate shapes used the same settings, two warm-ups
+and 50 timed requests per shape. Each returned 25 rows and 2,251 response bytes.
+At 10,000 objects with an exact total, median latency fell from 85.7 to 64.5 ms
+and median shared reads from 22,030.5 to 14,508. PostgreSQL recorded 72 calls
+per request in all four shapes. Every sample recorded zero temporary blocks.
+Fixture allocation and cache reuse vary across rounds.
+
+| Source rows | Exact total | Shared hits, median / p95 | Shared reads, median / p95 | Elapsed ms, median / p95 |
+| --- | --- | --- | --- | --- |
+| 1,000 | No | 888 / 1,390 | 0 / 0 | 34.9 / 39.7 |
+| 1,000 | Yes | 2,138 / 2,380 | 0 / 0 | 38.3 / 41.2 |
+| 10,000 | No | 7,018 / 8,772 | 0 / 6,188 | 49.1 / 56.9 |
+| 10,000 | Yes | 6,264 / 7,764 | 14,508 / 20,466 | 64.5 / 75.9 |
+
+The [sample file](api_admission_postgres_work.json) includes the follow-up
+rounds, implementation checksum and executable checksum under
+`aggregate_first_page_comparison`.
+
+#### Reserving the SQL source passes
+
+The same four aggregate shapes ran again with the 64 MiB conservative input
+check. The request read stored sizes for the scoped candidate IDs in its
+existing admission statement. Every response returned 25 rows and 2,251 bytes.
+All 200 requests used 72 top-level PostgreSQL calls and zero temporary blocks.
+
+| Source rows | Exact total | Shared hits, median / p95 | Shared reads, median / p95 | Elapsed ms, median / p95 |
+| --- | --- | --- | --- | --- |
+| 1,000 | No | 900 / 1,402 | 0 / 0 | 39.7 / 47.3 |
+| 1,000 | Yes | 2,149 / 2,652 | 0 / 0 | 40.3 / 44.2 |
+| 10,000 | No | 7,710.5 / 7,790 | 0 / 4,386 | 66.8 / 75.8 |
+| 10,000 | Yes | 6,878.5 / 8,449 | 4,290 / 7,218 | 61.1 / 66.4 |
+
+At 10,000 rows without a total, median time rose from 49.1 to 66.8 ms.
+With a total it moved from 64.5 to 61.1 ms. Cache state and physical
+allocation differ between rounds. The [sample file](api_admission_postgres_work.json)
+retains each request under `aggregate_logical_input_comparison`.
+
+The write-side measurement used native PostgreSQL 18.7. Each pair inserted
+1,000 objects with 256-byte JSON strings in separate rolled-back transactions
+on the same host. The original object and history triggers ran for both
+variants. Only the size trigger changed. One pair warmed the database.
+Execution order alternated, and other builds ran on the host.
+Each time comes from PostgreSQL `EXPLAIN ANALYZE`.
+
+| Pair | Trigger disabled, ms | Trigger enabled, ms | Time in size trigger, ms |
+| ---: | ---: | ---: | ---: |
+| 1 | 394.009 | 420.434 | 15.322 |
+| 2 | 392.472 | 407.138 | 14.744 |
+| 3 | 388.317 | 408.940 | 14.620 |
+| 4 | 398.291 | 427.290 | 15.029 |
+| 5 | 1219.992 | 1231.316 | 41.465 |
+
+Median insert time was 394.0 ms without the size trigger and
+420.4 ms with it. The 10,000-object lifecycle scale fixture
+loaded all 10,000 object, 1,000 audit event and 16 export template measurements.
 
 ### H5 and physical work
 

@@ -98,7 +98,12 @@ settling an earlier stop records its own actor kind.
 These events retain the original collection and submitting principal UUIDs.
 The ordinary audit retention policy applies. The ready event describes result
 availability. Download still requires current source and caller authorization.
-Lifecycle sink delivery is disabled for these events.
+Administrators can preview the accepted, ready, failed, cancelled and expired
+transitions using a granted webhook template for the original live collection.
+The preview includes the scoped request UUID and the original availability
+window for ready or expired results. It omits principal identities, provider
+diagnostics, result locations and access credentials. Preparation and provider
+wait are audit-only. Live delivery stays disabled.
 
 Filter by the warm movement task UUID to follow a closed collection version.
 The collection audit records four distinct transitions.

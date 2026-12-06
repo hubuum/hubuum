@@ -156,6 +156,19 @@ async fn load_raw_dataset_with_pool(
             load_authorization(connection, &transaction_profile).await?;
             load_history_and_operations(connection, &transaction_profile).await?;
             load_history_baselines(connection).await?;
+            // The bulk loader suppresses normal triggers. Populate the same
+            // input measurements that production queries require before admission.
+            connection.batch_execute(
+                "INSERT INTO hubuum_control.object_aggregate_sizes(object_id,source_bytes)
+                     SELECT id,hubuum_control.object_aggregate_size(name,description,data) FROM hubuumobject;
+                 INSERT INTO hubuum_control.export_template_run_sizes(template_id,source_bytes)
+                     SELECT t.id,hubuum_control.export_template_run_size(t) FROM export_templates t
+                     ON CONFLICT (template_id) DO NOTHING;
+                 INSERT INTO hubuum_control.audit_event_sizes(event_seq,base_bytes,snapshot_bytes)
+                     SELECT e.id,s.base_bytes,s.snapshot_bytes FROM events e
+                     CROSS JOIN LATERAL hubuum_control.audit_event_sizes(e) s
+                     ON CONFLICT (event_seq) DO NOTHING;",
+            ).await?;
             reset_sequences(connection).await?;
             Ok(())
         },
@@ -986,6 +999,11 @@ async fn verify_loaded_dataset(
             profile.totals.objects,
         ),
         (
+            "object aggregate input measurements",
+            "SELECT count(*) AS value FROM hubuum_control.object_aggregate_sizes",
+            profile.totals.objects,
+        ),
+        (
             "schema revision baselines",
             "SELECT count(*) AS value FROM class_schema_revisions",
             profile.totals.classes,
@@ -1671,6 +1689,19 @@ mod tests {
                 assert!(verify_backup_revision_invariants(connection).await.is_err(),
                     "the incomplete fixture must fail even when backup generation is over its ceiling");
                 load_history_baselines(connection).await?;
+            // The bulk loader suppresses normal triggers. Populate the same
+            // input measurements that production queries require before admission.
+            connection.batch_execute(
+                "INSERT INTO hubuum_control.object_aggregate_sizes(object_id,source_bytes)
+                     SELECT id,hubuum_control.object_aggregate_size(name,description,data) FROM hubuumobject;
+                 INSERT INTO hubuum_control.export_template_run_sizes(template_id,source_bytes)
+                     SELECT t.id,hubuum_control.export_template_run_size(t) FROM export_templates t
+                     ON CONFLICT (template_id) DO NOTHING;
+                 INSERT INTO hubuum_control.audit_event_sizes(event_seq,base_bytes,snapshot_bytes)
+                     SELECT e.id,s.base_bytes,s.snapshot_bytes FROM events e
+                     CROSS JOIN LATERAL hubuum_control.audit_event_sizes(e) s
+                     ON CONFLICT (event_seq) DO NOTHING;",
+            ).await?;
                 verify_backup_revision_invariants(connection).await.expect("complete history");
                 let rows = diesel::sql_query(format!(
                     "SELECT concat(id, ':', revision, ':', data->>'value', ':',

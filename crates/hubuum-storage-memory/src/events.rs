@@ -912,15 +912,45 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
         let (sink, subscription, event) = memory_notification(&state, selection)?;
         if event.entity_type() == EntityType::Lifecycle {
             let collection = subscription.scope().collection_id().ok_or_else(|| {
-                StorageError::invalid_input("Archive movement preview unavailable")
+                StorageError::invalid_input("Lifecycle notification preview unavailable")
             })?;
             ensure_memory_sink_allowed(&state, subscription.scope(), sink.id())?;
+            if event.metadata()["lifecycle"]["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("lifecycle.data_request."))
+            {
+                let current = state
+                    .collections
+                    .get(&collection.id())
+                    .and_then(|_| {
+                        state
+                            .logical_identities
+                            .record_ref(StorageIdentityTarget::Resource {
+                                kind: StorageIdentityResourceKind::Collection,
+                                id: collection.into(),
+                            })
+                            .ok()?
+                            .subject()?
+                            .record_identity()
+                    })
+                    .ok_or_else(|| {
+                        StorageError::invalid_input("Lifecycle notification preview unavailable")
+                    })?;
+                return StorageEventNotificationInput::for_archive_request_preview(
+                    sink,
+                    subscription,
+                    &event,
+                    current.resource(),
+                );
+            }
             let member = visible_movement_member(
                 &state,
                 event.event_id(),
                 &StorageHistoryCollectionScope::Visible(vec![collection]),
             )
-            .ok_or_else(|| StorageError::invalid_input("Archive movement preview unavailable"))?;
+            .ok_or_else(|| {
+                StorageError::invalid_input("Lifecycle notification preview unavailable")
+            })?;
             return StorageEventNotificationInput::for_movement_preview(
                 sink,
                 subscription,

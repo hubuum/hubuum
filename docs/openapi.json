@@ -19130,7 +19130,7 @@
         },
         "responses": {
           "200": {
-            "description": "Rendered webhook preview, including eligible warm archive movements in their original collection",
+            "description": "Rendered webhook preview, including eligible warm archive movements and archive data requests in their original collection",
             "content": {
               "application/json": {
                 "schema": {

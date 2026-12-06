@@ -86,9 +86,20 @@ each scoped object's fields as a compact JSON array before evaluating filters
 or cloning the object. Crossing the aggregate capture ceiling returns HTTP
 413 with `api_capacity_source_bytes`. Narrow the source scope or use an export.
 
-This counter covers candidate data read into the adapter. PostgreSQL index
-and table scans, pushed-down SQL aggregates and execution of SQL predicates
-require database-side measurement.
+Locally authorized PostgreSQL grouping also checks its 64 MiB input allowance
+before applying item filters. The database stores a conservative charge for
+each current object at insertion or update. It includes 256 bytes for scalars
+and field framing, the JSON-escaped name and description, and the JSONB text
+before compression. The request charges all scoped candidates, including
+objects later excluded by the filter. An exact total on a continuation incurs
+another pass over those candidates. A computed predicate also reserves a pass
+for its visibility check. The initial grouped page can count its own groups.
+
+Narrow the token or class scope, or omit the exact total on a continuation, to
+reduce the charge. Missing size evidence fails the request. Apply the grouped
+migration offline and reconcile runtime grants before deploying the API. The
+migration builds the measurements for existing objects. PostgreSQL buffer
+activity, query-planner scans and intermediate memory are measured separately.
 
 ## Audit event totals
 
@@ -250,7 +261,7 @@ Scanned-byte qualification is still open.
 
 | Path | Current estimate/charging | Allocation before checks | Required remaining evidence/enforcement |
 | --- | --- | --- | --- |
-| Aggregates | Shared occupancy/time; up to 10,000 scoped source objects before item filters; 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | 64 MiB cumulative adapter captures including rereads; qualify SQL-side scan work and unknown-cost shapes against H5 |
+| Aggregates | Shared occupancy/time; up to 10,000 scoped source objects before item filters; 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | 64 MiB cumulative adapter captures or conservative SQL input per source pass; qualify physical work and intermediate memory against H5 |
 | History lists, population and navigation | Shared occupancy/time; returned page count | Diesel can retain a complete page, including large JSON values, before publication checking | Bound retained source production and cumulative candidates/bytes before accepting results; qualify predicate scan work and as-of selection |
 | Audit | Shared occupancy/time, 10,000 visible matches for exact totals, 64 MiB of authorized source per page including lookahead | PostgreSQL measures projected fields before fetching them and omits hidden snapshots | Qualify predicate scan cost and visibility work under load |
 | Import submission | Actual ingress chunks, shared time allowance and 10,000 graph preparation candidates per attempt | JSON decoding precedes the candidate check | Measure and bound scanned bytes and intermediate allocations, including duplicate preparation |

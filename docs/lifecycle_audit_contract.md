@@ -21,8 +21,9 @@ completion. Their original identities, times and exact membership survive recove
 through the protected control lineage. This introduces the `lifecycle` catalog
 entity, while subscription creation, updates and test delivery reject it.
 Unscoped administrators can retrieve minimum membership by event UUID after the
-canonical audit row expires. Webhook previews implement the safe view for committed warm publication and
-hot-source retirement. The remaining catalog, protected evidence endpoints,
+canonical audit row expires. Collection webhook previews cover warm publication,
+hot-source retirement, and accepted, ready, failed, cancelled or expired archive
+data requests. Ready and expiry previews show the original result window. The remaining catalog, protected evidence endpoints,
 bounded live delivery and catch-up require implementation and qualification.
 
 The audit schema groups the exact updated-action names by family in one anchored

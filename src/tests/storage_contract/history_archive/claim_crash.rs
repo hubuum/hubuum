@@ -2392,6 +2392,42 @@ async fn claimed_segment_rejects_substituted_sealed_bytes() {
     ));
 }
 
+#[rstest]
+#[case::live_seal(true)]
+#[case::recovered_claim(false)]
+#[tokio::test]
+async fn warm_publication_rechecks_sealed_bytes_before_handoff(#[case] live: bool) {
+    let (fixture, source) = memory_source().await;
+    let attempt = source.reserve().await;
+    let sealed = attempt.seal(&source.store).await.unwrap();
+    let intent =
+        ArtifactCreationIntent::decode(attempt.claim().request().intent().encoded()).unwrap();
+    let id = Uuid::from_bytes(*intent.identity().artifact().as_bytes());
+    let block = fixture
+        .root
+        .join("provider")
+        .join("artifacts")
+        .join(id.simple().to_string())
+        .join("00000000.block");
+    let mut bytes = fs::read(&block).unwrap();
+    bytes[0] ^= 1;
+    fs::write(block, bytes).unwrap();
+
+    let result = if live {
+        sealed.publish(&source.store).await.map(|_| ())
+    } else {
+        attempt.handoff(&source.store).await.map(|_| ())
+    };
+    assert!(result.is_err());
+    assert!(matches!(
+        source.store.resolve_owned(&intent).await.unwrap(),
+        OwnedArtifactResolution::Established {
+            phase: OwnedArtifactPhase::Sealed,
+            ..
+        }
+    ));
+}
+
 #[tokio::test]
 async fn claimed_segment_refuses_a_different_store_before_creating_bytes() {
     let (fixture, source) = memory_source().await;

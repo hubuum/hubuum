@@ -3,6 +3,7 @@ use super::*;
 use crate::services::archive::ArchiveTaskSubmission;
 use hubuum_domain::TokenId;
 
+mod notification_preview;
 #[cfg(unix)]
 mod receipt_erasure;
 #[cfg(unix)]

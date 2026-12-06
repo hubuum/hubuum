@@ -21,7 +21,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Administrators can preview a committed warm archive publication or hot-source
   retirement through a webhook template for the original collection. The
   payload includes the scoped operation and counts. Preview checks the
-  current sink grant and the original protected membership. Live lifecycle
+  current sink grant and the original protected membership. Previews also
+  support accepted, ready, failed, cancelled and expired archive data requests
+  for the original live collection. Ready and expiry show the original result
+  window. Actor identities and result locations stay private. Live lifecycle
   subscriptions and test deliveries remain unavailable.
 
 - Audit readers can filter `GET /api/v1/events` by `resource_uuid`,
@@ -697,6 +700,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `--history-archive-filesystem-reader` for each draining destination.
 
 ### Changed
+
+- **Breaking for large synchronous aggregates.** PostgreSQL now charges the
+  scoped objects before filtering and grouping under the 64 MiB source limit.
+  Counted continuations reserve a second pass. Requests over budget receive
+  HTTP 413 with `api_capacity_source_bytes`. Narrow the class or token scope
+  or omit the continuation total. Apply the grouped offline migration and
+  reconcile runtime grants before starting the new server.
+
+- PostgreSQL counts groups in the first page of a locally authorized object
+  aggregate using the same grouped query. Cursor pages retain the total across
+  the complete filtered result.
 
 - A warm archive worker can retire a closed hot version on its publication
   lease once earlier readers have drained and the published copy passes an

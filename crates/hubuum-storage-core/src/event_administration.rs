@@ -1,5 +1,5 @@
 use crate::StorageHistoryCollectionScope;
-mod movement_preview;
+mod lifecycle_preview;
 mod page_budget;
 pub use page_budget::StorageAuditPageBudget;
 pub(super) mod sink;

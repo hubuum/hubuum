@@ -221,6 +221,27 @@ Median logical throughput was 1.398 MiB/s. The p95 WAL delta was 3,546,920
 bytes and p95 process RSS was 106,708,992 bytes. All five used executable
 SHA-256 `03404da5304519285a0ae942295e740266e37e0642839059697cf30c6e06e367`.
 
+On the same host, the worker then reused the verified manifest from its own
+seal while reading and checking the sealed bytes again before publication.
+Recovery from a lost seal still reconstructs the expected manifest from the
+original capture. The same optimized fixture used a fresh database for each
+run. The native correctness suite was active on the host.
+
+| Run | Elapsed seconds | Logical MiB/s | WAL bytes | Process peak RSS (bytes) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.713 | 1.751 | 3,546,896 | 98,598,912 |
+| 2 | 1.697 | 1.768 | 3,546,296 | 98,516,992 |
+| 3 | 1.862 | 1.612 | 3,546,880 | 99,713,024 |
+| 4 | 3.876 | 0.774 | 3,546,896 | 100,253,696 |
+| 5 | 1.730 | 1.735 | 3,546,912 | 100,761,600 |
+
+Median elapsed time was 1.730 seconds and nearest-rank p95 was 3.876 seconds.
+The median transfer rate was 1.735 MiB/s. The lower median and higher p95
+than the preceding five runs leave sustained throughput unqualified. Median
+WAL was 3,546,896 bytes and p95 process RSS was 100,761,600 bytes.
+Executable SHA-256 was
+`d575141393cede286e5b59a98a6a6b0a6c1e9b38efe3452a74fd3135348a9d33`.
+
 This command reproduces one transfer on an isolated, idle PostgreSQL instance.
 
 ```bash

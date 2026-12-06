@@ -17,6 +17,12 @@ ALTER TABLE hubuum_control.archive_retrieval_capacity DROP COLUMN released_bytes
 ALTER TABLE hubuum_control.archive_retrieval_attempts DROP COLUMN release_ready, DROP COLUMN latest_copy_until,
     DROP COLUMN dispatch_confirmed, DROP COLUMN dispatch_owner;
 
+DROP FUNCTION public.hubuum_aggregate_source_work(integer[]);
+DROP TRIGGER record_object_aggregate_size ON public.hubuumobject;
+DROP FUNCTION hubuum_control.record_object_aggregate_size();
+DROP FUNCTION hubuum_control.object_aggregate_size(text,text,jsonb);
+DROP TABLE hubuum_control.object_aggregate_sizes;
+
 DROP FUNCTION public.hubuum_audit_event_source_bytes(bigint,boolean);
 DROP TRIGGER capture_audit_event_sizes ON public.events;
 DROP FUNCTION hubuum_control.capture_audit_event_sizes();

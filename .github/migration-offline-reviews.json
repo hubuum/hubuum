@@ -199,9 +199,9 @@
     },
     {
       "migration": "crates/hubuum-storage-postgres/migrations/2026-12-06-000003_lifecycle_audit_and_retrieval_accounting/up.sql",
-      "sha256": "6a2cec852b6ec4184da9c39ed08cd1a3ddc2c1281fc40318c5c33c76802167c5",
-      "reason": "The audit API gains indexes over historical membership and backfills sizes of retained events. Retrieval accounting also binds positive provider acknowledgements to the unique original dispatch owner. Older binaries cannot confirm a dispatch.",
-      "upgrade_action": "Stop API, worker and other event writers. Back up PostgreSQL, budget for the retained-event backfill, migrate, reconcile runtime grants and restart matching binaries. Legacy and ambiguous retrievals retain their charges. Downgrade refuses after the first physical settlement to preserve cumulative accounting. See docs/events.md and docs/history_archive_reads.md.",
+      "sha256": "106a76d42ad9273c43afdf0ba14ae32cc80cdf040d6bc9f3954434cf04fca859",
+      "reason": "The audit API gains indexes over historical membership and backfills sizes of retained events. SQL aggregate admission backfills and maintains a conservative input charge per current object before filtering and grouping. Retrieval accounting also binds positive provider acknowledgements to the unique original dispatch owner. Older binaries cannot confirm a dispatch.",
+      "upgrade_action": "Stop API, workers and other object or event writers. Back up PostgreSQL, budget time and storage for the retained-event and current-object backfills, migrate, reconcile runtime grants and restart matching binaries. Legacy and ambiguous retrievals retain their charges. Downgrade refuses after the first physical settlement to preserve cumulative accounting. See docs/events.md, docs/api_request_admission.md and docs/history_archive_reads.md.",
       "drop_constraints": {}
     }
   ]

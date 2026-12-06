@@ -36,6 +36,7 @@ async fn unblocked_source(
     let directory = root.join("provider");
     fs::DirBuilder::new()
         .mode(0o700)
+        .recursive(true)
         .create(&directory)
         .unwrap();
     let mut source =
@@ -92,27 +93,17 @@ async fn submit(source: &ArchiveSource, submission: HistoryWarmArchiveSubmission
     submitted.task().id()
 }
 
-#[rstest::rstest]
-#[case::memory(false)]
-#[case::postgres(true)]
 #[actix_web::test]
-async fn warm_worker_retires_an_unblocked_source_on_its_publication_lease(#[case] postgres: bool) {
-    let _guard = if postgres {
-        Some(crate::test_support::RESTORE_TEST_LOCK.lock().await)
-    } else {
-        None
-    };
-    let (observer, runtime) = if postgres {
-        let (pool, runtime) = isolated_claim_database(Arc::new(Observations::default())).await;
-        (StorageHandle::postgres(pool), runtime)
-    } else {
-        let runtime = StorageHandle::memory();
-        (runtime.clone(), runtime)
-    };
-    let fixture = Fixture::with_storage(observer).await;
-    let (source, context) = unblocked_source(&fixture, runtime.clone()).await;
+async fn warm_worker_retires_an_unblocked_source_on_its_publication_lease() {
+    let runtime = StorageHandle::memory();
+    let fixture = Fixture::with_storage(runtime.clone()).await;
+    assert_unblocked_retirement(&fixture, runtime).await;
+}
+
+pub(super) async fn assert_unblocked_retirement(fixture: &Fixture, runtime: StorageHandle) {
+    let (source, context) = unblocked_source(fixture, runtime.clone()).await;
     let target = source.capture.hot().unwrap().identity();
-    let id = submit(&source, scheduled(&fixture, &source, target).await).await;
+    let id = submit(&source, scheduled(fixture, &source, target).await).await;
     assert!(
         crate::tasks::qualify_history_expiry_iteration(&context)
             .await
@@ -126,7 +117,7 @@ async fn warm_worker_retires_an_unblocked_source_on_its_publication_lease(#[case
         finished.summary()
     );
     assert_eq!(finished.progress().succeeded(), 1);
-    let inventory = archive_inventory(&fixture, target).await;
+    let inventory = archive_inventory(fixture, target).await;
     assert!(inventory["settled_handoff"]["publication"].is_string());
     assert_eq!(
         inventory["source_retirement"]["publication"],

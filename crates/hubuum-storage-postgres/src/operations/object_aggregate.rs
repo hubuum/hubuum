@@ -7,6 +7,8 @@ mod expressions;
 mod filters;
 mod sql;
 
+use std::num::NonZeroUsize;
+
 use hubuum_query::QueryOptions;
 use hubuum_storage_core::{
     ObjectAggregateAuthorizer, StorageAuthorizationPermission, StorageObjectAggregateAuthorization,
@@ -85,6 +87,18 @@ impl ObjectAggregatePaging {
             .filters()
             .iter()
             .any(|filter| filter.field().computed_query().is_some())
+    }
+
+    /// Computed dimensions use streamed batches with their own running charge.
+    /// Plain SQL groups once, counts again on counted continuations and probes
+    /// for visible sources before resolving a computed predicate.
+    fn grouped_source_passes(&self) -> Option<NonZeroUsize> {
+        (!self.spec.has_computed_field()).then(|| {
+            NonZeroUsize::MIN.saturating_add(
+                usize::from(self.query_options.include_total() && self.decoded_cursor.is_some())
+                    + usize::from(self.has_computed_filter()),
+            )
+        })
     }
 
     async fn resolve_computed_filters(
@@ -211,6 +225,7 @@ async fn aggregate_objects_with_local_authorization(
                 connection,
                 &execution.target,
                 execution.visibility.resources(),
+                execution.paging.grouped_source_passes(),
             )
             .await?;
             let mut execution = execution;
@@ -336,7 +351,7 @@ async fn aggregate_visible_filtered_objects_with_external_batches(
                 return empty_aggregate_page(&paging.query_options);
             }
 
-            admit_aggregate_sources(connection, &target, visibility.resources()).await?;
+            admit_aggregate_sources(connection, &target, visibility.resources(), None).await?;
             let mut computed_definitions =
                 (!paging.spec.has_computed_field()).then(ComputedAggregateDefinitions::default);
             let mut accumulator = ExternalAggregateAccumulator::default();

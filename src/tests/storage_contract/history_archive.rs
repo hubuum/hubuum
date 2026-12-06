@@ -2504,6 +2504,8 @@ mod claim_crash;
 mod http;
 
 #[cfg(feature = "integration-test-support")]
+mod preview_sink;
+#[cfg(feature = "integration-test-support")]
 mod retrieval;
 #[cfg(feature = "integration-test-support")]
 mod task;

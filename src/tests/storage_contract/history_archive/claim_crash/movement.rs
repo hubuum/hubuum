@@ -38,6 +38,13 @@ pub(super) async fn assert_native_worker_publishes(
         #[diesel(sql_type = sql_types::Bool)]
         valid: bool,
     }
+    // This database and its independent repository stay paired for the entire
+    // crash test. Exercise clean first-lease retirement before injecting failures.
+    Box::pin(measurement::assert_unblocked_retirement(
+        fixture,
+        runtime.clone(),
+    ))
+    .await;
     with_connection(admin, async |c| {
         c.batch_execute(r#"
             CREATE TABLE public.archive_lease_probe(fault text PRIMARY KEY);

@@ -377,6 +377,74 @@ async fn exact_total_limits_only_matching_visible_records(
     }
 }
 
+/// Compressed JSON can be physically small while the grouped/filter input is large.
+#[rstest]
+#[case::filtered_empty(64, false, false, StatusCode::PAYLOAD_TOO_LARGE)]
+#[case::one_pass(33, false, true, StatusCode::OK)]
+#[case::counted_continuation(33, true, true, StatusCode::PAYLOAD_TOO_LARGE)]
+#[actix_web::test]
+async fn sql_aggregate_admits_all_logical_input_before_its_source_passes(
+    #[case] mib: i32,
+    #[case] include_total: bool,
+    #[case] continuation: bool,
+    #[case] expected: StatusCode,
+) {
+    let fixture = Fixture::new(Operation::Aggregate, 64).await;
+    with_transaction(&fixture.fixture_pool, async |connection| {
+        assume_fixture_owner(connection).await?;
+        diesel::sql_query(
+            "UPDATE hubuumobject SET data=jsonb_build_object('pad',repeat('x',$2*16384))
+             WHERE hubuum_class_id=$1",
+        )
+        .bind::<Integer, _>(fixture.resource_id)
+        .bind::<Integer, _>(mib)
+        .execute(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(())
+    })
+    .await
+    .unwrap();
+    let app = test::init_service(
+        App::new()
+            .app_data(crate::tests::app_context(&fixture.context.pool))
+            .wrap(from_fn(crate::middlewares::actor_context))
+            .configure(crate::api::config),
+    )
+    .await;
+    let request = |url: &str| {
+        test::TestRequest::get().uri(url).insert_header((
+            "Authorization",
+            format!("Bearer {}", fixture.context.normal_token),
+        ))
+    };
+    let mut url = fixture.endpoint(include_total);
+    if continuation {
+        let first = request(&url).send_request(&app).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let cursor = first
+            .headers()
+            .get("x-next-cursor")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        url.push_str("&cursor=");
+        url.push_str(cursor);
+    } else {
+        url.push_str("&name=absent");
+    }
+    let response = request(&url).send_request(&app).await;
+    let status = response.status();
+    let body: Value = test::read_body_json(response).await;
+    fixture.cleanup().await;
+    assert_eq!(status, expected, "{body}");
+    if expected == StatusCode::PAYLOAD_TOO_LARGE {
+        assert_eq!(body["reason"], "api_capacity_source_bytes");
+        assert_eq!(body["retryable"], false);
+    } else {
+        assert_eq!(body.as_array().unwrap().len(), PAGE_SIZE);
+    }
+}
+
 #[rstest]
 #[case::source_owner(true, StatusCode::PAYLOAD_TOO_LARGE)]
 #[case::related_reader(false, StatusCode::OK)]

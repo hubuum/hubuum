@@ -1101,8 +1101,11 @@ pub(crate) async fn load_event_notification(
             let (sink, subscription, event) =
                 notification_on_connection(connection, selection).await?;
             if event.entity_type() == EntityType::Lifecycle {
-                let unavailable =
-                    || PostgresStorageError::invalid_input("Archive movement preview unavailable");
+                let unavailable = || {
+                    PostgresStorageError::invalid_input(
+                        "Lifecycle notification preview unavailable",
+                    )
+                };
                 let collection = subscription
                     .scope()
                     .collection_id()
@@ -1120,6 +1123,32 @@ pub(crate) async fn load_event_notification(
                     return Err(PostgresStorageError::permission_denied(
                         "Event sink is unavailable for this collection",
                     ));
+                }
+                if event.metadata()["lifecycle"]["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("lifecycle.data_request."))
+                {
+                    use crate::schema::collections;
+                    let evidence = collections::table
+                        .find(collection.id())
+                        .for_share()
+                        .select(collections::logical_identity)
+                        .first::<Option<Value>>(connection)
+                        .await
+                        .optional()?
+                        .flatten()
+                        .ok_or_else(unavailable)?;
+                    let current = super::history::history_identity(Some(evidence))?
+                        .subject()
+                        .and_then(|subject| subject.record_identity())
+                        .ok_or_else(unavailable)?;
+                    return StorageEventNotificationInput::for_archive_request_preview(
+                        sink,
+                        subscription,
+                        &event,
+                        current.resource(),
+                    )
+                    .map_err(PostgresStorageError::from);
                 }
                 let member =
                     movement_member_on(connection, event.event_id(), Some(&[collection.id()]))

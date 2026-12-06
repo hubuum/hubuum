@@ -33,7 +33,7 @@ pub struct ClaimedFilesystemHistory {
     claim: HistoryArchivePublicationClaim,
 }
 
-struct PublishedFilesystemHistory {
+pub(crate) struct PublishedFilesystemHistory {
     verified: VerifiedArtifact,
     catalog: HistoryArchiveCatalog,
     format_version: u16,
@@ -70,16 +70,24 @@ impl DrainedFilesystemHistory {
 /// Exact bytes independently read back from this claim's sealed destination.
 /// Catalog handoff still needs its own live transaction and publication fence.
 pub struct SealedFilesystemHistory<'a> {
-    claim: &'a HistoryArchivePublicationClaim,
+    attempt: &'a ClaimedFilesystemHistory,
     artifact: VerifiedArtifact,
 }
 
 impl SealedFilesystemHistory<'_> {
     pub fn claim(&self) -> &HistoryArchivePublicationClaim {
-        self.claim
+        self.attempt.claim()
     }
     pub fn artifact(&self) -> &VerifiedArtifact {
         &self.artifact
+    }
+    pub(crate) async fn publish(
+        self,
+        store: &FilesystemArtifactStore,
+    ) -> Result<PublishedFilesystemHistory, ApiError> {
+        self.attempt
+            .publish_verified(store, Some(self.artifact.manifest().clone()))
+            .await
     }
 }
 
@@ -266,8 +274,8 @@ impl ClaimedFilesystemHistory {
                         manifest,
                     )
                     .await?;
-                    attempt.seal(&worker_store).await?;
-                    let published = attempt.publish_verified(&worker_store).await?;
+                    let sealed = attempt.seal(&worker_store).await?;
+                    let published = sealed.publish(&worker_store).await?;
                     Ok::<_, ApiError>((attempt, capture, published))
                 })
                 .await;
@@ -408,12 +416,13 @@ impl ClaimedFilesystemHistory {
         &self,
         store: &FilesystemArtifactStore,
     ) -> Result<HistoryArchiveCatalog, ApiError> {
-        Ok(self.publish_verified(store).await?.catalog)
+        Ok(self.publish_verified(store, None).await?.catalog)
     }
 
     async fn publish_verified(
         &self,
         store: &FilesystemArtifactStore,
+        sealed_manifest: Option<ArtifactManifest>,
     ) -> Result<PublishedFilesystemHistory, ApiError> {
         let permit = self.claim.permit();
         let scope = permit.reenter_scope(&self.storage.current_execution_scope())?;
@@ -444,16 +453,26 @@ impl ClaimedFilesystemHistory {
                         ));
                     }
                 };
-                let location = intent.identity().clone();
-                let limits = intent.limits();
-                let (capture, manifest) = tokio::task::spawn_blocking(move || {
-                    let (_, manifest) = encode_attempt(location, limits, &capture)?;
-                    Ok::<_, ApiError>((capture, manifest))
-                })
-                .await
-                .map_err(|_| {
-                    ApiError::ServiceUnavailable("History segment encoding was interrupted".into())
-                })??;
+                // A live seal owns the original expected manifest. A resumed claim
+                // reconstructs it from the same fenced capture. Both paths read
+                // back the physical bytes again before making them queryable.
+                let (capture, manifest) = match sealed_manifest {
+                    Some(manifest) => (capture, manifest),
+                    None => {
+                        let location = intent.identity().clone();
+                        let limits = intent.limits();
+                        tokio::task::spawn_blocking(move || {
+                            let (_, manifest) = encode_attempt(location, limits, &capture)?;
+                            Ok::<_, ApiError>((capture, manifest))
+                        })
+                        .await
+                        .map_err(|_| {
+                            ApiError::ServiceUnavailable(
+                                "History segment encoding was interrupted".into(),
+                            )
+                        })??
+                    }
+                };
                 let verified = verify(&receipt.session(store), &manifest)
                     .await
                     .map_err(artifact_error)?;
@@ -619,7 +638,7 @@ impl ClaimedFilesystemHistory {
                     .checkpoint_verified_history_archive(self.claim.verified_checkpoint(&artifact)?)
                     .await?;
                 Ok(SealedFilesystemHistory {
-                    claim: &self.claim,
+                    attempt: self,
                     artifact,
                 })
             })
