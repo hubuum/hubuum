@@ -1,16 +1,18 @@
 use chrono::NaiveDateTime;
 use diesel::SelectableHelper;
 use diesel::prelude::{ExpressionMethods, QueryDsl};
+use diesel::sql_types::{BigInt, Integer, Jsonb, Nullable, Text};
 use diesel::{AsChangeset, Insertable, Queryable, Selectable};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{ClassId, CollectionId};
 use hubuum_events_core::{Action, AuditDocument, EntityType, EventContext, NewEvent};
 use hubuum_query::{FilterField, QueryOptions, SortParam};
 use hubuum_storage_core::{
-    StorageAuditReceipt, StorageExportTemplate, StorageExportTemplateCreate,
-    StorageExportTemplateDefinition, StorageExportTemplateDelete, StorageExportTemplateListQuery,
-    StorageExportTemplateReplace, StorageExportTemplateRun, StorageExportTemplateRunDefaults,
-    StorageMutationOutcome, StoragePage,
+    ApiRequestRejection, StorageAuditReceipt, StorageError, StorageExportTemplate,
+    StorageExportTemplateCreate, StorageExportTemplateDefinition, StorageExportTemplateDelete,
+    StorageExportTemplateListQuery, StorageExportTemplateReplace, StorageExportTemplateRun,
+    StorageExportTemplateRunDefaults, StorageExportTemplateRunTarget, StorageMutationOutcome,
+    StoragePage,
 };
 use serde_json::{Value, json};
 
@@ -258,34 +260,53 @@ pub async fn get_export_template(
         .await
 }
 
-#[derive(Queryable, Selectable)]
-#[diesel(table_name = crate::schema::export_templates)]
+#[derive(diesel::QueryableByName)]
 struct ExportTemplateRunRow {
-    collection_id: i32,
-    name: String,
-    kind: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    kind: Option<String>,
+    #[diesel(sql_type = Nullable<Text>)]
     scope_kind: Option<String>,
+    #[diesel(sql_type = Nullable<Integer>)]
     class_id: Option<i32>,
+    #[diesel(sql_type = Nullable<Text>)]
     default_query: Option<String>,
+    #[diesel(sql_type = Nullable<Jsonb>)]
     include: Option<Value>,
+    #[diesel(sql_type = Nullable<Jsonb>)]
     relation_context: Option<Value>,
+    #[diesel(sql_type = Nullable<Text>)]
     default_missing_data_policy: Option<String>,
+    #[diesel(sql_type = Nullable<Jsonb>)]
     default_limits: Option<Value>,
 }
 
 pub async fn get_export_template_run(
     runtime: &PostgresRuntime,
-    template_id: i32,
+    target: &StorageExportTemplateRunTarget,
 ) -> Result<StorageExportTemplateRun, PostgresStorageError> {
-    use crate::schema::export_templates::dsl as templates;
+    const LOAD: &str = "
+        WITH measured AS MATERIALIZED (
+            SELECT id, public.hubuum_export_template_run_source_bytes(id) <= $4 AS fits
+            FROM public.export_templates WHERE id = $1 AND collection_id = $2 AND name = $3
+        )
+        SELECT t.kind, t.scope_kind, t.class_id, t.default_query, t.include,
+               t.relation_context, t.default_missing_data_policy, t.default_limits
+        FROM measured m LEFT JOIN public.export_templates t ON m.fits AND t.id = m.id";
     runtime
         .with_connection(async |connection| {
-            let row = templates::export_templates
-                .filter(templates::id.eq(template_id))
-                .select(ExportTemplateRunRow::as_select())
-                .first(connection)
+            // An unmatched authorization identity returns no row. Missing or
+            // oversized measurements suppress every settings column in this snapshot.
+            let row = diesel::sql_query(LOAD)
+                .bind::<Integer, _>(target.id().id())
+                .bind::<Integer, _>(target.collection().id())
+                .bind::<Text, _>(target.name())
+                .bind::<BigInt, _>(target.remaining_source_bytes().bytes() as i64)
+                .get_result::<ExportTemplateRunRow>(connection)
                 .await?;
-            let defaults = StorageExportTemplateRunDefaults::new(row.kind)
+            let kind = row
+                .kind
+                .ok_or_else(|| StorageError::api_request(ApiRequestRejection::SourceBytes))?;
+            let defaults = StorageExportTemplateRunDefaults::new(kind)
                 .with_scope(row.scope_kind, row.class_id.map(ClassId::new).transpose()?)
                 .with_default_query(row.default_query)
                 .with_include(row.include)
@@ -293,8 +314,8 @@ pub async fn get_export_template_run(
                 .with_default_missing_data_policy(row.default_missing_data_policy)
                 .with_default_limits(row.default_limits);
             Ok::<_, PostgresStorageError>(StorageExportTemplateRun::new(
-                CollectionId::new(row.collection_id)?,
-                row.name,
+                target.collection(),
+                target.name().to_owned(),
                 defaults,
             ))
         })

@@ -24,8 +24,8 @@ use hubuum_storage_core::{
 
 use hubuum_storage_core::{
     DeletionAuditObservation, DeletionControlState, HotObjectHistoryCleanup,
-    HotObjectHistoryDeletion, ProtectedErasureMembership, RuntimeRegistration,
-    StorageExternalSyncFailure,
+    HotObjectHistoryDeletion, LifecycleAuditMembership, ProtectedErasureMembership,
+    RuntimeRegistration, StorageExternalSyncFailure,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -1329,6 +1329,14 @@ impl RelationQueryStorage for CompleteExternalAdapter {
 
 #[async_trait]
 impl AuditEventStorage for CompleteExternalAdapter {
+    async fn read_archive_movement_membership(
+        &self,
+        event: Uuid,
+        scope: StorageHistoryCollectionScope,
+    ) -> Result<Option<LifecycleAuditMembership>, StorageError> {
+        fixture_result()
+    }
+
     async fn read_protected_erasure_membership(
         &self,
         event: Uuid,
@@ -2034,6 +2042,12 @@ impl TaskRetentionStorage for CompleteExternalAdapter {
     ) -> Result<TaskControlRevision, StorageError> {
         fixture_result()
     }
+    async fn advance_task_receipt_erasure(
+        &self,
+        request: ProtectedReceiptErasure,
+    ) -> Result<TaskControlRevision, StorageError> {
+        fixture_result()
+    }
     async fn select_expired_task_receipts(
         &self,
         request: ReceiptExpirySelection,
@@ -2531,7 +2545,7 @@ impl ExportTemplateStorage for CompleteExternalAdapter {
 
     async fn get_export_template_run(
         &self,
-        template_id: ExportTemplateId,
+        target: &StorageExportTemplateRunTarget,
     ) -> Result<StorageExportTemplateRun, StorageError> {
         fixture_result()
     }

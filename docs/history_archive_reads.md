@@ -100,6 +100,25 @@ The ordinary audit retention policy applies. The ready event describes result
 availability. Download still requires current source and caller authorization.
 Lifecycle sink delivery is disabled for these events.
 
+Filter by the warm movement task UUID to follow a closed collection version.
+The collection audit records four distinct transitions.
+
+| Transition | What committed |
+| --- | --- |
+| `lifecycle.archive.transfer_started` | The worker claimed the original version and destination before writing the file. |
+| `lifecycle.archive.verified` | The worker recorded the destination verification checkpoint. |
+| `lifecycle.archive.published` | The catalog accepted the verified destination under the expected generation. Readers may still need the hot copy. |
+| `lifecycle.archive.source_retired` | The worker removed the hot row after reviewing the source, policy and readers again. |
+
+Each event identifies the original task, initiating principal, trigger, policy
+revision, warm destination and artifact. The events share the original
+publication's one-member manifest. After ordinary audit retention, a reader
+with `ReadAudit` on the original live collection can still retrieve the exact
+resource and version by event UUID. If the collection has been removed, an
+unscoped administrator can retrieve the member.
+A retry of an already recorded checkpoint or publication keeps the original
+revision. A blocked retirement leaves the hot row in place.
+
 ## Supported mode
 
 Catalog reads, initial captures and reads through the submitting handle require

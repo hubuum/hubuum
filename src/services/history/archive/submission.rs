@@ -195,7 +195,9 @@ impl ArchiveTaskSubmission {
                             .map_err(replay_access_error)?;
                         return Err(ApiError::TaskDetailsExpired(response));
                     }
-                    Err(ApiError::LegacyTaskRequestUnverifiable) => {
+                    Err(
+                        ApiError::LegacyTaskRequestUnverifiable | ApiError::IdempotencyKeyReserved,
+                    ) => {
                         return Err(archive_unavailable());
                     }
                     Err(error) => return Err(error),

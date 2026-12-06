@@ -1,8 +1,10 @@
+use hubuum_storage_core::StorageHistoryCollectionScope;
 mod audit_filters;
 use super::*;
 use crate::event_deliveries::{rebuild_event_delivery, with_deferred_reason};
 use audit_filters::AuditFilters;
 use hubuum_events_core::EventSubscriptionScope;
+use hubuum_storage_core::LifecycleAuditMembership;
 use hubuum_storage_core::StorageEventDeliveryDisposition;
 use hubuum_storage_core::{
     EventSinkGrantAction, StorageAuditSubject, StorageAuthorizedEventSink,
@@ -16,6 +18,35 @@ use std::time::Instant;
 
 #[async_trait]
 impl AuditEventStorage for MemoryStorage {
+    async fn read_archive_movement_membership(
+        &self,
+        event: uuid::Uuid,
+        scope: StorageHistoryCollectionScope,
+    ) -> Result<Option<LifecycleAuditMembership>, StorageError> {
+        let state = match &scope {
+            StorageHistoryCollectionScope::All => self.state.read_control().await,
+            StorageHistoryCollectionScope::Visible(_) => self.state.read().await?,
+        };
+        let membership = state.history_archive.movement_membership.get(&event);
+        Ok(membership
+            .filter(|member| match scope {
+                StorageHistoryCollectionScope::All => true,
+                StorageHistoryCollectionScope::Visible(ref ids) => ids.iter().any(|id| {
+                    state.collections.contains_key(&id.id())
+                        && state
+                            .logical_identities
+                            .record_ref(StorageIdentityTarget::Resource {
+                                kind: StorageIdentityResourceKind::Collection,
+                                id: (*id).into(),
+                            })
+                            .ok()
+                            .and_then(|evidence| evidence.subject()?.record_identity())
+                            .is_some_and(|current| current.resource() == member.collection())
+                }),
+            })
+            .cloned())
+    }
+
     async fn read_protected_erasure_membership(
         &self,
         event: uuid::Uuid,
@@ -73,6 +104,12 @@ impl AuditEventStorage for MemoryStorage {
         };
         let matches = state.events.iter().enumerate().filter(|(_, recorded)| {
             let (event, _, _) = recorded.as_parts();
+            if filters
+                .event_id_value()
+                .is_some_and(|id| id.as_uuid() != event.event_id())
+            {
+                return false;
+            }
             let visible = directly_visible(recorded)
                 || (event.entity_type() != EntityType::Lifecycle
                     && event

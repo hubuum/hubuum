@@ -31,7 +31,7 @@ use crate::tasks::{ensure_task_worker_running, idempotency_key_from_headers};
         (status = 202, description = "Import task accepted", body = TaskResponse),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 410, description = "Submission recognized; no new work created and task details expired. Do not resubmit with a new key.", body = TaskDetailsExpiredResponse, headers(("Cache-Control" = String, description = "no-store; no automatic retry is implied"))),
-        (status = 409, description = "Conflict; reason idempotency_key_conflict identifies a changed protected request", body = ApiErrorResponse, headers(("Cache-Control" = String, description = "no-store for protected request conflicts; no Retry-After"))),
+        (status = 409, description = "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased", body = ApiErrorResponse, headers(("Cache-Control" = String, description = "no-store for protected request conflicts; no Retry-After"))),
         (status = 429, description = "Shared task admission or byte capacity exhausted", body = ApiErrorResponse),
         (status = 503, description = "Task identity, control reconciliation or credential import encryption unavailable", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),

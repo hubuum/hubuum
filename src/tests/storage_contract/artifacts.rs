@@ -2,7 +2,10 @@ use super::task_control::Fixture;
 use super::*;
 use chrono::Utc;
 use hubuum_storage_core::artifacts::*;
-use hubuum_storage_core::{StorageExportTaskArtifactContent, TaskCapacityStorage};
+use hubuum_storage_core::{
+    StorageExportTaskArtifactContent, StorageExportTemplateRunDefaults,
+    StorageExportTemplateRunTarget, TaskCapacityStorage,
+};
 use rstest::rstest;
 
 async fn stage(
@@ -658,7 +661,12 @@ async fn every_available_storage_backend_supplies_export_template_lifecycle() {
             .into_value();
         assert_eq!(replaced.into_parts().2, replacement_name);
 
-        let run = backend.get_export_template_run(template_id).await.unwrap();
+        let target = StorageExportTemplateRunTarget::new(
+            template_id,
+            storage_collection_id,
+            replacement_name.clone(),
+        );
+        let run = backend.get_export_template_run(&target).await.unwrap();
         assert_eq!(run.name(), replacement_name);
         assert_eq!(run.collection(), storage_collection_id);
         assert_eq!(run.defaults().kind(), "fragment");
@@ -672,6 +680,65 @@ async fn every_available_storage_backend_supplies_export_template_lifecycle() {
             .expect("certified backend should delete an export template")
             .into_value();
         assert!(backend.get_export_template(template_id).await.is_err());
+        delete_backend_user(&backend, owner).await;
+    }
+}
+
+#[rstest]
+#[case::exact(true, 1, 8, None)]
+#[case::one_byte_short(true, 1, 7, Some(StorageErrorKind::InputTooLarge))]
+#[case::renamed(false, 1, 0, Some(StorageErrorKind::NotFound))]
+#[case::collection_changed(true, 2, 0, Some(StorageErrorKind::NotFound))]
+#[actix_web::test]
+async fn saved_export_settings_require_the_authorized_identity_and_remaining_budget(
+    #[case] same_name: bool,
+    #[case] collection: i32,
+    #[case] remaining: usize,
+    #[case] rejected: Option<StorageErrorKind>,
+) {
+    let _permit = postgres_permit().await;
+    for backend in available_backends() {
+        let owner = create_backend_user(&backend, &prefix("bounded_export_owner")).await;
+        let actor = EventContext::user(owner.principal_id, None, None);
+        let name = prefix("bounded_export_template");
+        let row = backend
+            .create_export_template(StorageExportTemplateCreate::new(
+                collection_id(1),
+                name.clone(),
+                StorageExportTemplateDefinition::new(
+                    "",
+                    "text/plain",
+                    "rendered in worker",
+                    "fragment",
+                ),
+                actor.clone(),
+            ))
+            .await
+            .unwrap()
+            .into_value();
+        let id = hubuum_domain::ExportTemplateId::from(row.metadata().id());
+        let target = StorageExportTemplateRunTarget::new(
+            id,
+            collection_id(collection),
+            if same_name { name } else { prefix("renamed") },
+        )
+        .after_request_input(
+            (StorageExportTemplateRunDefaults::MAX_SOURCE_BYTES - remaining) as u64,
+        )
+        .unwrap();
+        let result = backend.get_export_template_run(&target).await;
+        match rejected {
+            Some(kind) => assert_eq!(
+                result.err().expect("settings must be withheld").kind(),
+                kind
+            ),
+            None => assert_eq!(result.unwrap().defaults().kind(), "fragment"),
+        }
+        backend
+            .delete_export_template(StorageExportTemplateDelete::new(id, actor))
+            .await
+            .unwrap()
+            .into_value();
         delete_backend_user(&backend, owner).await;
     }
 }

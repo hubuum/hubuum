@@ -199,7 +199,7 @@ pub use export_template_lifecycle::{
     ExportTemplateStorage, StorageExportTemplate, StorageExportTemplateCreate,
     StorageExportTemplateDefinition, StorageExportTemplateDefinitionParts,
     StorageExportTemplateDelete, StorageExportTemplateListQuery, StorageExportTemplateReplace,
-    StorageExportTemplateRun, StorageExportTemplateRunDefaults,
+    StorageExportTemplateRun, StorageExportTemplateRunDefaults, StorageExportTemplateRunTarget,
 };
 pub use families::{
     EventStorage, IdentityStorage, OperationalStorage, QueryStorage, ResourceStorage,
@@ -424,6 +424,8 @@ pub enum StorageErrorKind {
     Conflict,
     /// A retained idempotency key identifies a different request or task kind.
     IdempotencyConflict,
+    /// A reviewed key still suppresses duplicates after its matching evidence was erased.
+    IdempotencyKeyReserved,
     /// The adapter's persistence service or driver failed.
     Backend,
     /// The authenticated caller lacks the required permission.
@@ -450,13 +452,14 @@ pub enum StorageErrorKind {
 }
 
 impl StorageErrorKind {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::TaskCancelled,
         Self::TaskDeadlineExceeded,
         Self::AuthorizationUnavailable,
         Self::InvalidInput,
         Self::Conflict,
         Self::IdempotencyConflict,
+        Self::IdempotencyKeyReserved,
         Self::Backend,
         Self::PermissionDenied,
         Self::Internal,
@@ -480,6 +483,7 @@ impl StorageErrorKind {
             Self::InvalidInput => "invalid_input",
             Self::Conflict => "conflict",
             Self::IdempotencyConflict => "idempotency_key_conflict",
+            Self::IdempotencyKeyReserved => "idempotency_key_reserved",
             Self::Backend => "backend",
             Self::PermissionDenied => "permission_denied",
             Self::Internal => "internal",
@@ -630,6 +634,11 @@ impl StorageError {
     #[must_use]
     pub fn idempotency_conflict(message: impl Into<String>) -> Self {
         Self::new(StorageErrorKind::IdempotencyConflict, message, None)
+    }
+
+    #[must_use]
+    pub fn idempotency_key_reserved(message: impl Into<String>) -> Self {
+        Self::new(StorageErrorKind::IdempotencyKeyReserved, message, None)
     }
 
     #[must_use]

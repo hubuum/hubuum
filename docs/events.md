@@ -54,6 +54,12 @@ GET /api/v1/events?entity_type=collection&action=created&limit=50&sort=-occurred
 Authorization: Bearer <token>
 ```
 
+Use `GET /api/v1/events/{event_uuid}` to open a retained event directly.
+It returns the same fields and snapshot redaction as the caller's event list.
+The route returns HTTP 404 when the event has expired or the caller lacks
+access. Protected lifecycle membership has its own retention window at
+`GET /api/v1/events/{event_uuid}/members`.
+
 Supported audit filters are:
 
 | Filter | Meaning |

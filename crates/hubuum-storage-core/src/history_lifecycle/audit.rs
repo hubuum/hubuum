@@ -78,7 +78,7 @@ impl HistoryAuditRecord {
     }
 }
 impl HistoryPolicyCatalog {
-    fn audit_policy_id(&self, key: HistoryPolicyKey) -> Option<Uuid> {
+    pub(crate) fn audit_policy_id(&self, key: HistoryPolicyKey) -> Option<Uuid> {
         self.records()
             .iter()
             .find(|record| record.proposal().key() == key)

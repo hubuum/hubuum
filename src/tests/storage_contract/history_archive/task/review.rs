@@ -4,6 +4,8 @@ use crate::services::archive::ArchiveTaskSubmission;
 use hubuum_domain::TokenId;
 
 #[cfg(unix)]
+mod receipt_erasure;
+#[cfg(unix)]
 mod reconnect;
 
 fn review_request(ctx: &TestContext, point: &HistoryArchivePoint) -> HistoryArchiveCaptureRequest {
@@ -1201,26 +1203,18 @@ async fn standard_worker_publishes_the_reviewed_archive_without_provider_wait(
 }
 
 #[cfg(unix)]
-#[rstest]
-#[case::memory(StorageBackendKind::Memory)]
-#[case::postgres(StorageBackendKind::Postgres)]
-#[actix_web::test]
-async fn detail_purge_preserves_the_available_archive_result(#[case] backend: StorageBackendKind) {
-    use crate::services::archive::ArchiveTaskDownload;
-    use crate::services::deletion_recovery::{
-        TaskReceiptService, TaskRetentionAdminAction, administer_task_retention,
-        tests::after_repository_release,
-    };
-    use crate::test_support::{archive_retention_test_database_urls, postgres_test_pool};
-    use std::time::Duration;
-
-    let (runtime, operator) = match backend {
+async fn retention_handles(
+    backend: StorageBackendKind,
+    urls: fn() -> (String, String),
+) -> (StorageHandle, StorageHandle) {
+    use crate::test_support::postgres_test_pool;
+    match backend {
         StorageBackendKind::Memory => {
             let storage = StorageHandle::memory();
             (storage.clone(), storage)
         }
         StorageBackendKind::Postgres => {
-            let (runtime, operator) = archive_retention_test_database_urls();
+            let (runtime, operator) = urls();
             let storage = StorageHandle::postgres(postgres_test_pool(&runtime, 8));
             storage
                 .bootstrap_default_admin(StorageDefaultAdminBootstrap::new(
@@ -1234,7 +1228,25 @@ async fn detail_purge_preserves_the_available_archive_result(#[case] backend: St
                 StorageHandle::postgres(postgres_test_pool(&operator, 4)),
             )
         }
+    }
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::memory(StorageBackendKind::Memory)]
+#[case::postgres(StorageBackendKind::Postgres)]
+#[actix_web::test]
+async fn detail_purge_preserves_the_available_archive_result(#[case] backend: StorageBackendKind) {
+    use crate::services::archive::ArchiveTaskDownload;
+    use crate::services::deletion_recovery::{
+        TaskReceiptService, TaskRetentionAdminAction, administer_task_retention,
+        tests::after_repository_release,
     };
+    use crate::test_support::archive_retention_test_database_urls;
+    use std::time::Duration;
+
+    let (runtime, operator) =
+        retention_handles(backend, archive_retention_test_database_urls).await;
     TestContext::run(runtime, async |ctx| {
         let fixture = enable_receipts_with_operator(ctx, &operator).await;
         let options = fixture.options();

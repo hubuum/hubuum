@@ -771,3 +771,14 @@ pub(crate) fn archive_retention_test_database_urls() -> (String, String) {
             .expect("The test runner must provide isolated retention fixture authority"),
     )
 }
+
+/// Runtime and operator connections to the isolated receipt erasure database.
+#[cfg(all(test, unix))]
+pub(crate) fn receipt_erasure_test_database_urls() -> (String, String) {
+    (
+        std::env::var("HUBUUM_RECEIPT_TEST_DATABASE_URL")
+            .expect("The test runner must provide isolated receipt fixture storage"),
+        std::env::var("HUBUUM_RECEIPT_TEST_MIGRATION_DATABASE_URL")
+            .expect("The test runner must provide isolated receipt fixture authority"),
+    )
+}

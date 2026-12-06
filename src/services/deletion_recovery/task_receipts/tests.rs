@@ -25,6 +25,7 @@ use crate::services::deletion_recovery::tests::after_lock_release;
 use crate::storage::StorageHandle;
 
 mod admission_batches;
+mod erasure;
 mod legacy_restore;
 
 struct Fixture {

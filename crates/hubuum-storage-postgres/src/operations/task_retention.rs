@@ -116,16 +116,48 @@ pub(crate) async fn task_identity_evidence_on(
     decode(row.material)
 }
 
+pub(crate) enum TaskKeySlot {
+    Fresh,
+    Receipt(Box<TaskReceipt>),
+    Erased(ErasedReceiptReservation),
+}
+
+pub(crate) async fn task_key_slot_on(
+    connection: &mut PostgresConnection,
+    identity: &TaskSubmissionIdentity,
+) -> Result<TaskKeySlot, PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct KeySlot {
+        #[diesel(sql_type = Nullable<Jsonb>)]
+        receipt: Option<Value>,
+        #[diesel(sql_type = Nullable<Jsonb>)]
+        reservation: Option<Value>,
+    }
+    let row = diesel::sql_query("SELECT public.hubuum_task_receipt_read($1,$2) AS receipt, public.hubuum_reserved_task_key($2) AS reservation")
+        .bind::<SqlUuid, _>(Uuid::from_bytes(*identity.principal().as_bytes()))
+        .bind::<Text, _>(identity.protected_key().as_str())
+        .get_result::<KeySlot>(connection).await?;
+    match (row.receipt, row.reservation) {
+        (None, None) => Ok(TaskKeySlot::Fresh),
+        (Some(receipt), None) => Ok(TaskKeySlot::Receipt(Box::new(decode(receipt)?))),
+        (None, Some(reserved)) => Ok(TaskKeySlot::Erased(decode(reserved)?)),
+        _ => Err(PostgresStorageError::unavailable(
+            "The protected key has conflicting retention records",
+        )),
+    }
+}
+
 pub(crate) async fn receipt_on(
     connection: &mut PostgresConnection,
     identity: &TaskSubmissionIdentity,
 ) -> Result<Option<TaskReceipt>, PostgresStorageError> {
-    let row = diesel::sql_query("SELECT public.hubuum_task_receipt_read($1,$2) AS material")
-        .bind::<SqlUuid, _>(Uuid::from_bytes(*identity.principal().as_bytes()))
-        .bind::<Text, _>(identity.protected_key().as_str())
-        .get_result::<OptionalMaterialRow>(connection)
-        .await?;
-    row.material.map(decode).transpose()
+    match task_key_slot_on(connection, identity).await? {
+        TaskKeySlot::Fresh => Ok(None),
+        TaskKeySlot::Receipt(receipt) => Ok(Some(*receipt)),
+        TaskKeySlot::Erased(_) => Err(PostgresStorageError::idempotency_key_reserved(
+            "The original receipt matching material has been erased",
+        )),
+    }
 }
 
 pub(crate) async fn receipt_for_task_on(
@@ -173,15 +205,24 @@ pub(crate) async fn resolve_on(
         }
         TaskReceiptActivation::Protected { .. } => {}
     }
-    let Some(receipt) = receipt_on(connection, lookup.identity()).await? else {
-        return Ok(TaskSubmissionResolution::Fresh);
+    let receipt = match task_key_slot_on(connection, lookup.identity()).await? {
+        TaskKeySlot::Fresh => return Ok(TaskSubmissionResolution::Fresh),
+        TaskKeySlot::Receipt(receipt) => receipt,
+        TaskKeySlot::Erased(reserved) => {
+            let now = super::task_execution::database_now(connection)
+                .await?
+                .and_utc();
+            return reserved
+                .resolve_submission(now)
+                .map_err(PostgresStorageError::from);
+        }
     };
     let now = super::task_execution::database_now(connection)
         .await?
         .and_utc();
     if receipt.expires_at().is_some_and(|expiry| expiry <= now) {
         return Ok(TaskSubmissionResolution::ExpiryProtectionRequired(
-            receipt.reference().clone(),
+            receipt.reference().generation(),
         ));
     }
     if lookup.kind() != receipt.kind() {

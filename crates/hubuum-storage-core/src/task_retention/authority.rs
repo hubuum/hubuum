@@ -16,6 +16,8 @@ pub struct TaskControlState {
     receipt_expiry_floor: DateTime<Utc>,
     hold_release_revision: TaskControlRevision,
     receipts: Vec<TaskReceipt>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reserved_keys: BTreeMap<ProtectedTaskKey, ErasedReceiptReservation>,
     policies: BTreeMap<TaskRetentionPolicyRevision, TaskRetentionPolicy>,
     holds: BTreeMap<TaskHoldId, TaskRetentionHold>,
     purge_batches: BTreeMap<TaskPurgeBatchId, TaskPurgeDecision>,
@@ -31,6 +33,8 @@ struct StateInput {
     receipt_expiry_floor: DateTime<Utc>,
     hold_release_revision: TaskControlRevision,
     receipts: Vec<TaskReceipt>,
+    #[serde(default)]
+    reserved_keys: BTreeMap<ProtectedTaskKey, ErasedReceiptReservation>,
     policies: BTreeMap<TaskRetentionPolicyRevision, TaskRetentionPolicy>,
     holds: BTreeMap<TaskHoldId, TaskRetentionHold>,
     purge_batches: BTreeMap<TaskPurgeBatchId, TaskPurgeDecision>,
@@ -93,6 +97,7 @@ impl TaskControlState {
                 receipt_expiry_floor: DateTime::<Utc>::UNIX_EPOCH,
                 hold_release_revision: TaskControlRevision::new(0).expect("zero revision"),
                 receipts: Vec::new(),
+                reserved_keys: BTreeMap::new(),
                 policies: BTreeMap::from([(initial_policy.revision(), initial_policy)]),
                 holds: BTreeMap::new(),
                 purge_batches: BTreeMap::new(),
@@ -148,6 +153,13 @@ impl TaskControlState {
             .ok()
             .map(|index| &self.receipts[index])
     }
+    pub fn reserved_keys(&self) -> &BTreeMap<ProtectedTaskKey, ErasedReceiptReservation> {
+        &self.reserved_keys
+    }
+    pub fn receipt_count(&self) -> usize {
+        self.receipts.len() + self.reserved_keys.len()
+    }
+
     pub fn receipt_for_task(&self, task: TaskIdentity) -> Option<&TaskReceipt> {
         self.receipts
             .iter()
@@ -284,6 +296,77 @@ impl TaskControlState {
         }
         next.finish_change()
     }
+    /// Review the fixed reservation that would replace a terminal receipt.
+    pub fn review_receipt_erasure(
+        &self,
+        task: TaskIdentity,
+        at: DateTime<Utc>,
+    ) -> Result<Option<ErasedReceiptReservation>, StorageValidationError> {
+        self.receipt_for_task(task)
+            .map(|receipt| self.review_erasure(receipt, at))
+            .transpose()
+    }
+    fn review_erasure(
+        &self,
+        receipt: &TaskReceipt,
+        at: DateTime<Utc>,
+    ) -> Result<ErasedReceiptReservation, StorageValidationError> {
+        let task = receipt.reference().task();
+        if self.holds_task(task, at) || !self.detail_removal_recorded(task) {
+            return Err(invalid(
+                "Receipt erasure requires completed task detail removal and no active hold",
+            ));
+        }
+        ErasedReceiptReservation::from_receipt(receipt)
+    }
+    pub fn advance_receipt_erasure(
+        &self,
+        request: &ProtectedReceiptErasure,
+        at: DateTime<Utc>,
+    ) -> Result<Self, StorageValidationError> {
+        if !self.validates_checkpoint(request.checkpoint()) {
+            return Err(invalid(
+                "The protected receipt belongs to different task authority",
+            ));
+        }
+        if let Some(reserved) = self.reserved_keys.get(request.key()) {
+            if !reserved.covers(request.reservation()) {
+                return Err(invalid(
+                    "The reviewed receipt key now has a different reservation",
+                ));
+            }
+            if reserved.predecessor_protected() || !request.replaces_protected_reservation() {
+                return Ok(self.clone());
+            }
+            let mut next = self.clone();
+            next.reserved_keys
+                .get_mut(request.key())
+                .expect("matched reservation")
+                .protect_predecessor();
+            return next.finish_change();
+        }
+        let index = self
+            .receipts
+            .iter()
+            .position(|receipt| {
+                receipt.reference().generation() == request.reservation().generation()
+            })
+            .ok_or_else(|| invalid("The reviewed receipt generation is no longer available"))?;
+        let receipt = &self.receipts[index];
+        if request.replaces_protected_reservation()
+            || receipt.reference().submission().protected_key() != request.key()
+            || self.review_erasure(receipt, at)? != *request.reservation()
+        {
+            return Err(invalid(
+                "Recover the independently protected receipt before erasure",
+            ));
+        }
+        let mut next = self.clone();
+        next.receipts.remove(index);
+        next.reserved_keys
+            .insert(request.key().clone(), *request.reservation());
+        next.finish_change()
+    }
     pub fn with_purge(&self, decision: TaskPurgeDecision) -> Result<Self, StorageValidationError> {
         let id = decision.ticket().manifest().id();
         if let Some(old) = self.purge_batches.get(&id) {
@@ -332,6 +415,23 @@ impl TaskControlState {
                 ));
             }
             next.receipts.remove(index);
+        }
+        for (key, expected) in batch.reservations() {
+            match next.reserved_keys.get(key) {
+                Some(current) if current == expected && current.expires_at() <= batch.floor() => {
+                    next.reserved_keys.remove(key);
+                }
+                _ if self.receipt_expiry_floor >= batch.floor()
+                    && next
+                        .reserved_keys
+                        .get(key)
+                        .is_none_or(|value| value.generation() != expected.generation()) => {}
+                _ => {
+                    return Err(invalid(
+                        "Receipt expiry does not cover the selected erased key reservation",
+                    ));
+                }
+            }
         }
         next.receipt_expiry_floor = batch.floor().max(self.receipt_expiry_floor);
         if next == *self {
@@ -424,21 +524,59 @@ impl TaskControlState {
         {
             return false;
         }
-        old.receipts.iter().all(
-            |receipt| match self.receipt(receipt.reference().submission()) {
-                Some(current)
-                    if current.reference().generation() == receipt.reference().generation() =>
-                {
-                    current.covers(receipt)
-                }
+        let live_generations: BTreeSet<_> = if old.reserved_keys.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.receipts
+                .iter()
+                .map(|receipt| receipt.reference().generation())
+                .collect()
+        };
+        if !old
+            .reserved_keys
+            .iter()
+            .all(|(key, before)| match self.reserved_keys.get(key) {
+                Some(after) if after.generation() == before.generation() => after.covers(before),
                 _ => {
-                    authenticated_supersession
-                        || receipt
-                            .expires_at()
-                            .is_some_and(|expiry| expiry <= self.receipt_expiry_floor)
+                    (before.predecessor_protected() || authenticated_supersession)
+                        && before.expires_at() <= self.receipt_expiry_floor
+                        && !live_generations.contains(&before.generation())
                 }
-            },
-        )
+            })
+        {
+            return false;
+        }
+        old.receipts.iter().all(|receipt| {
+            let reference = receipt.reference();
+            if let Some(current) = self.receipt(reference.submission())
+                && current.reference().generation() == reference.generation()
+            {
+                return current.covers(receipt);
+            }
+            if let Some(reserved) = self
+                .reserved_keys
+                .get(reference.submission().protected_key())
+                && reserved.generation() == reference.generation()
+            {
+                return (authenticated_supersession || !reserved.predecessor_protected())
+                    && self.detail_removal_recorded(reference.task())
+                    && (receipt.expires_at() == Some(reserved.expires_at())
+                        || (authenticated_supersession && receipt.expires_at().is_none()));
+            }
+            authenticated_supersession
+                || receipt
+                    .expires_at()
+                    .is_some_and(|expiry| expiry <= self.receipt_expiry_floor)
+        })
+    }
+
+    fn detail_removal_recorded(&self, task: TaskIdentity) -> bool {
+        self.purge_batches.values().any(|batch| {
+            let manifest = batch.ticket().manifest();
+            batch.removed().is_some()
+                && manifest.scope() == TaskPurgeScope::TaskDetails
+                && manifest.tasks().binary_search(&task).is_ok()
+        })
     }
     pub fn validate(&self) -> Result<(), StorageValidationError> {
         if self.lineage.is_nil()
@@ -447,7 +585,7 @@ impl TaskControlState {
             || self.policies.len() > TASK_CONTROL_MAX_POLICIES
             || self.holds.len() > TASK_CONTROL_MAX_HOLDS
             || self.purge_batches.len() > TASK_CONTROL_MAX_PURGE_BATCHES
-            || self.receipts.len() > self.policy().max_receipts() as usize
+            || self.receipt_count() > self.policy().max_receipts() as usize
             || self.hold_release_revision > self.revision
             || (self.hold_release_revision.value() == 0
                 && self.holds.values().any(|hold| hold.released_at().is_some()))
@@ -475,8 +613,16 @@ impl TaskControlState {
         }
         let mut tasks = BTreeSet::new();
         let mut generations = BTreeSet::new();
+        for reservation in self.reserved_keys.values() {
+            if !generations.insert(reservation.generation()) {
+                return Err(invalid("Erased receipt generations must be unique"));
+            }
+        }
         for receipt in &self.receipts {
-            if !tasks.insert(receipt.reference().task())
+            if self
+                .reserved_keys
+                .contains_key(receipt.reference().submission().protected_key())
+                || !tasks.insert(receipt.reference().task())
                 || !generations.insert(receipt.reference().generation())
                 || receipt.ticket().created_revision() > self.revision
                 || !self.policies.contains_key(&receipt.policy_revision())
@@ -511,15 +657,23 @@ impl TaskControlState {
                 return Err(invalid("Task purge receipt refers to different authority"));
             }
         }
-        let reserved_bytes = 2 + self.receipts.len() * (TASK_CONTROL_MAX_RECEIPT_BYTES + 1);
+        let reserved_bytes = 2 + self.receipt_count() * (TASK_CONTROL_MAX_RECEIPT_BYTES + 1);
         if reserved_bytes > self.policy().max_receipt_bytes() as usize {
             return Err(invalid(
                 "Task receipt capacity must reserve terminal growth",
             ));
         }
-        let receipt_bytes = serde_json::to_vec(&self.receipts)
-            .map_err(|_| invalid("Cannot encode task receipts"))?
-            .len();
+        let reservation_bytes = if self.reserved_keys.is_empty() {
+            0
+        } else {
+            serde_json::to_vec(&self.reserved_keys)
+                .map_err(|_| invalid("Cannot encode erased key reservations"))?
+                .len()
+        };
+        let receipt_bytes = reservation_bytes
+            + serde_json::to_vec(&self.receipts)
+                .map_err(|_| invalid("Cannot encode task receipts"))?
+                .len();
         if receipt_bytes > self.policy().max_receipt_bytes() as usize
             || receipt_bytes > TASK_CONTROL_MAX_RECEIPTS_BYTES
         {
@@ -557,6 +711,7 @@ impl TryFrom<StateInput> for TaskControlState {
             receipt_expiry_floor: v.receipt_expiry_floor,
             hold_release_revision: v.hold_release_revision,
             receipts: v.receipts,
+            reserved_keys: v.reserved_keys,
             policies: v.policies,
             holds: v.holds,
             purge_batches: v.purge_batches,

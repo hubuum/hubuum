@@ -1,3 +1,4 @@
+use hubuum_domain::{PrincipalId, TokenId};
 use std::fs;
 use std::future::Future;
 use std::os::unix::fs::PermissionsExt;
@@ -7,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use hubuum_storage_core::{
     DeletionControlCapture, DeletionSubject, HistoryPublicationKind, OperationalStateStorage,
+    StorageAuthenticationTokenScope,
 };
 use rstest::rstest;
 use uuid::Uuid;
@@ -99,11 +101,31 @@ pub(crate) async fn erasure_receipt_http_context(
     scoped: bool,
 ) -> (crate::permissions::AppContext, String) {
     use crate::models::identity::LOCAL_IDENTITY_SCOPE;
+    use hubuum_storage_core::UserStorage;
+    let administrator = storage
+        .get_user_by_name(LOCAL_IDENTITY_SCOPE.into(), "admin".into())
+        .await
+        .unwrap()
+        .into_parts()
+        .id()
+        .into();
+    let scope = scoped.then(|| StorageAuthenticationTokenScope::new(Some(Vec::new()), None));
+    let (context, token, _) =
+        lifecycle_http_context(storage, directory, key, administrator, scope).await;
+    (context, token)
+}
+
+pub(crate) async fn lifecycle_http_context(
+    storage: &StorageHandle,
+    directory: &std::path::Path,
+    key: &std::path::Path,
+    principal: PrincipalId,
+    scope: Option<StorageAuthenticationTokenScope>,
+) -> (crate::permissions::AppContext, String, TokenId) {
     use crate::permissions::{AppContext, LocalPermissionBackend};
     use hubuum_events_core::EventContext;
     use hubuum_storage_core::{
-        StorageAuthenticationTokenScope, StorageTokenCreate, StorageTokenDigest,
-        StorageTokenIssuancePolicy, TokenStorage, UserStorage,
+        StorageTokenCreate, StorageTokenDigest, StorageTokenIssuancePolicy, TokenStorage,
     };
     use std::sync::Arc;
 
@@ -118,28 +140,21 @@ pub(crate) async fn erasure_receipt_http_context(
     let context = context.with_history_retention(options);
     let raw = Uuid::new_v4().to_string();
     let digest = crate::models::Token::storage_hash_from_raw(&raw);
-    let administrator = storage
-        .get_user_by_name(LOCAL_IDENTITY_SCOPE.into(), "admin".into())
-        .await
-        .unwrap()
-        .into_parts()
-        .id()
-        .into();
     let token = storage
         .create_token(
             StorageTokenCreate::new(
-                administrator,
+                principal,
                 StorageTokenDigest::legacy_unidentified(&digest),
                 StorageTokenIssuancePolicy::try_new(24, 24).unwrap(),
                 EventContext::system(),
             )
-            .scope(scoped.then(|| StorageAuthenticationTokenScope::new(Some(Vec::new()), None))),
+            .scope(scope),
         )
         .await
         .unwrap()
         .into_value();
-    assert_eq!(token.principal_id(), administrator);
-    (context, raw)
+    assert_eq!(token.principal_id(), principal);
+    (context, raw, token.id())
 }
 
 impl Drop for Fixture {

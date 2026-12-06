@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use actix_web::body::{BoxBody, MessageBody, to_bytes_limited};
@@ -53,7 +55,7 @@ pub(crate) fn operation(method: &Method, path: &str) -> Option<ApiRequestClass> 
     let suffix = match &parts[2..] {
         // A receipt authenticates the independent checkpoint and reads protected
         // task and deletion authority even though the response names one intent.
-        ["lifecycle-receipts", _] | ["events", _, "members"] => {
+        ["lifecycle-receipts", _] | ["events", _] | ["events", _, "members"] => {
             return Some(ApiRequestClass::Audit);
         }
         ["classes", "by-name", _, "object-aggregates"] => {
@@ -105,10 +107,25 @@ async fn wait_for_request_stop(execution: &TaskExecutionContext) -> TaskStopReas
     }
 }
 
+/// Actual accepted chunks, including whitespace and bodies sent without a length header.
+#[derive(Clone, Default)]
+struct AdmittedPayloadBytes(Rc<Cell<u64>>);
+
+pub(crate) fn captured_input_bytes(req: &actix_web::HttpRequest) -> Result<u64, ApiError> {
+    req.extensions()
+        .get::<AdmittedPayloadBytes>()
+        .map(|bytes| bytes.0.get())
+        .ok_or(ApiError::ApiRequestAdmission(
+            ApiRequestRejection::ReconciliationRequired,
+        ))
+}
+
 fn bound_payload(req: &mut ServiceRequest, limit: u64, execution: TaskExecutionContext) {
+    let used = AdmittedPayloadBytes::default();
+    req.extensions_mut().insert(used.clone());
     let payload = req.take_payload();
     let stream = futures::stream::unfold(
-        (payload, 0_u64, false, execution),
+        (payload, used, false, execution),
         move |(mut payload, used, stopped, execution)| async move {
             if stopped {
                 return None;
@@ -119,9 +136,10 @@ fn bound_payload(req: &mut ServiceRequest, limit: u64, execution: TaskExecutionC
                 item = payload.next() => item?,
             };
             match item {
-                Ok(bytes) => match used.checked_add(bytes.len() as u64) {
+                Ok(bytes) => match used.0.get().checked_add(bytes.len() as u64) {
                     Some(total) if total <= limit => {
-                        Some((Ok(bytes), (payload, total, false, execution)))
+                        used.0.set(total);
+                        Some((Ok(bytes), (payload, used, false, execution)))
                     }
                     _ => Some((
                         Err(PayloadError::Overflow),
@@ -348,6 +366,10 @@ mod tests {
         ApiRequestClass::History
     )]
     #[case("/api/v1/events", ApiRequestClass::Audit)]
+    #[case(
+        "/api/v1/events/11000000-0000-4000-8000-000000000001",
+        ApiRequestClass::Audit
+    )]
     #[case(
         "/api/v1/events/11000000-0000-4000-8000-000000000001/members",
         ApiRequestClass::Audit

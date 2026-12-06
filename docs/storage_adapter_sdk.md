@@ -5,11 +5,14 @@ Status: accepted; current experimental release train is `0.20`.
 ## Upgrading from 0.19 to 0.20
 
 **Breaking export submission change.** Implement
-`ExportTemplateStorage::get_export_template_run` for each adapter. Read the
-template name, owning collection and run defaults in one snapshot. The route
-uses the original resource identity for authorization before interpreting the
-defaults. Keep rendering text, content type and description out of this read.
-Workers still use the full template when producing the export.
+`ExportTemplateStorage::get_export_template_run` with a
+`StorageExportTemplateRunTarget`. The server first loads the template's name and
+owning collection through the authorization resource lookup. When returning
+settings, match the target ID, name and collection in the same snapshot. A
+changed identity returns `NotFound`. Check the target's remaining source-byte
+allowance before copying or decoding settings. Return `api_capacity_source_bytes`
+when the settings exceed it. The request body has already been charged.
+The worker reads rendering text, content type and description during execution.
 
 Implement `AuditEventStorage::read_protected_erasure_membership` using the
 offline erasure authority. A successful lookup binds an event UUID to its
@@ -17,10 +20,24 @@ original operation, membership, historical collection and exact resource/version
 pair. Keep the lookup available after ordinary events expire and update its
 index atomically with control recovery and replacement.
 
+Implement `AuditEventStorage::read_archive_movement_membership` for committed
+warm archive movements. Store the original publication, execution revision,
+resource and version alongside each event. A retry returns the original
+membership, including after ordinary event cleanup. Transfer start, verified
+readback, catalog publication and hot-source retirement each commit with their
+own scoped audit event. For `StorageHistoryCollectionScope::Visible`, resolve
+the allowed collection IDs and match the original collection UUID in the same
+snapshot as the member. Missing or rebound collections grant no access.
+`StorageHistoryCollectionScope::All` supports the unscoped administrator lookup
+after collection deletion.
+
 For `list_audit_events`, apply visibility and the requested filters before
 counting. With an exact total, stop at 10,001 matching events and return
 `api_capacity_candidates`. Count before seeking the page cursor. Without a
 total, a page remains available even when more than 10,000 events match.
+Apply `StorageAuditEventFilters::event_id_value` before limiting or counting.
+The event detail route uses the same visibility checks and snapshot redaction
+as a list and reads at most one retained event.
 
 Recheck clock-dependent review protection while holding the policy commit lock
 after verifying the predecessor and fence. Use

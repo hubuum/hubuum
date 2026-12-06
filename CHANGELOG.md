@@ -9,16 +9,46 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Warm archive workers record transfer start, successful verification, catalog
+  publication and hot-source retirement for each assigned collection version.
+  Collection audit readers can follow the original task UUID and resolve its
+  exact movement membership after ordinary event cleanup. Unscoped
+  administrators retain access after collection deletion.
+  `GET /api/v1/events/{event_uuid}` returns a retained audit event with the
+  same visibility and redaction as the caller's audit list.
+  **Breaking for storage adapters and downgrade.** Implement
+  `AuditEventStorage::read_archive_movement_membership` with the current
+  collection visibility scope. Match the historical collection UUID before
+  returning membership to scoped audit readers. Commit each fact
+  and its membership with its transition. Stop older writers and apply the
+  grouped offline migration. Once a movement receipt exists, roll forward
+  to retain its membership.
+
 - Collection audit readers can find verified archive results that reported
   missing pinned data, corrupt content or incomplete dependencies by the
   original archive request UUID. **Breaking for storage SDK users.** Pass the
   observed outcome to `HistoryArchiveTaskResultPublication::new` and persist
   both audit facts when the result has an integrity finding.
 
+- Operators can erase a purged task's matching and ownership evidence while its
+  key continues to suppress duplicates through the original deadline. Ordinary
+  keyed submissions return HTTP 409 with reason `idempotency_key_reserved`.
+  Archive queries return HTTP 404 after their original scope is erased.
+  **Breaking for recovery readers and storage SDK adapters.** Stop old binaries,
+  migrate, reconcile grants, and upgrade checkpoint readers before first use.
+  Implement `TaskRetentionStorage::advance_task_receipt_erasure`, handle
+  `StorageErrorKind::IdempotencyKeyReserved`, and consume the generation carried
+  by `ExpiryProtectionRequired`. Complete and expire outstanding reservations
+  before downgrade. See [task receipts and retention](docs/task_retention.md).
+
 - Submitting a saved export template now reads only its authorization identity
-  and run defaults. The worker loads the rendering text when it executes the
-  export. **Breaking for storage adapters.** Implement
-  `ExportTemplateStorage::get_export_template_run` when upgrading to SDK 0.20.
+  before authorizing the caller. Actual request bytes and saved settings share a
+  64 MiB allowance per submission attempt. Larger requests return HTTP 413 with
+  `api_capacity_source_bytes`. The worker reads the rendering text.
+  **Breaking for storage adapters.** Implement
+  `ExportTemplateStorage::get_export_template_run` with the new
+  `StorageExportTemplateRunTarget` argument. Match its ID, name and collection
+  in the same snapshot before returning settings.
 
 - Unscoped human administrators can list the registered warm archive filesystems
   on each replica by destination UUID and check which accepts new publications.

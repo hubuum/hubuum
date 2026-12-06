@@ -6,6 +6,7 @@ use hubuum_events_core::EventSubscriptionScope;
 use hubuum_storage_core::{EventSinkGrantAction, StorageAuditSubject, StorageEventSinkGrantChange};
 use hubuum_storage_core::{
     HistoryLifecycleStorage, LifecycleAuditFilter, LifecycleAuditMembership,
+    StorageHistoryCollectionScope,
 };
 use std::collections::HashMap;
 use std::str::FromStr;
@@ -86,10 +87,15 @@ pub(crate) async fn protected_lifecycle_membership(
     if let Some(evidence) = storage.read_protected_erasure_membership(event).await? {
         return Ok(Some(evidence.into()));
     }
-    // Online expiry uses deterministic UUIDv8 event identities. Other misses
-    // need no access to the retained history authority.
+    // Online expiry and warm movement use deterministic UUIDv8 event identities.
     if event.get_version_num() != 8 {
         return Ok(None);
+    }
+    if let Some(evidence) = storage
+        .read_archive_movement_membership(event, StorageHistoryCollectionScope::All)
+        .await?
+    {
+        return Ok(Some(evidence));
     }
     let snapshot = storage.capture_history_lifecycle().await?;
     Ok(snapshot
@@ -97,6 +103,24 @@ pub(crate) async fn protected_lifecycle_membership(
         .authority()
         .expiry()
         .audit_membership(event))
+}
+
+/// A scoped reader may resolve the single collection bound to a warm movement.
+pub(crate) async fn scoped_movement_membership(
+    backend: &impl StorageContext,
+    visible: Vec<i32>,
+    event: Uuid,
+) -> Result<Option<LifecycleAuditMembership>, ApiError> {
+    if visible.is_empty() || event.get_version_num() != 8 {
+        return Ok(None);
+    }
+    let ids = visible
+        .into_iter()
+        .map(CollectionId::new)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(storage_handle(backend)
+        .read_archive_movement_membership(event, StorageHistoryCollectionScope::Visible(ids))
+        .await?)
 }
 
 pub(crate) async fn list_audit_events(

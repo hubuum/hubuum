@@ -19,7 +19,10 @@ use crate::models::{
     BackupRequest, ExportRequest, ExportTemplateRunRequest, ImportRequest,
     RemoteTargetInvokeRequest, Token,
 };
-use crate::services::deletion_recovery::TaskReceiptService;
+use crate::services::deletion_recovery::{
+    TaskReceiptService, TaskRetentionAdminAction, administer_task_retention,
+    tests::after_repository_release,
+};
 use crate::services::tasks::TaskSubmissionOperation;
 
 struct Fixture {
@@ -226,6 +229,7 @@ enum Retry {
     Retained,
     Changed,
     Expired,
+    Erased,
 }
 
 #[rstest]
@@ -238,18 +242,42 @@ enum Retry {
 #[actix_web::test]
 async fn protected_retry_precedes_approval_and_mutable_dependency_reads(
     #[case] operation: TaskSubmissionOperation,
-    #[values(Retry::Retained, Retry::Changed, Retry::Expired)] retry: Retry,
+    #[values(Retry::Retained, Retry::Changed, Retry::Expired, Retry::Erased)] retry: Retry,
 ) {
     let fixture = Fixture::new(matches!(retry, Retry::Expired)).await;
     let (_, body) = request(operation, false);
     let (identity, task_id) = fixture.admit(operation, &body).await;
-    if matches!(retry, Retry::Expired) {
+    if matches!(retry, Retry::Expired | Retry::Erased) {
         fixture
             .context
             .task_receipts()
             .sweep_task_retention(&fixture.context)
             .await
             .unwrap();
+    }
+    if matches!(retry, Retry::Erased) {
+        let options = serde_json::from_value(
+            json!({"directory": fixture.root.join("repository"), "key": fixture.root.join("key")}),
+        )
+        .unwrap();
+        let state = storage_handle(&fixture.context)
+            .read_task_control()
+            .await
+            .unwrap();
+        let generation = state
+            .receipt_for_task(identity)
+            .unwrap()
+            .reference()
+            .generation();
+        after_repository_release(|| {
+            administer_task_retention(
+                &fixture.context,
+                &options,
+                TaskRetentionAdminAction::EraseReceipt { generation },
+            )
+        })
+        .await
+        .unwrap();
     }
     let before = storage_handle(&fixture.context)
         .read_task_control()
@@ -274,7 +302,7 @@ async fn protected_retry_precedes_approval_and_mutable_dependency_reads(
     .await;
     let expected = match retry {
         Retry::Retained => 202,
-        Retry::Changed => 409,
+        Retry::Changed | Retry::Erased => 409,
         Retry::Expired => 410,
     };
     let status = response.status().as_u16();
@@ -290,12 +318,17 @@ async fn protected_retry_precedes_approval_and_mutable_dependency_reads(
             assert_eq!(body["task_identity"], json!(identity));
         }
         Retry::Expired => assert_eq!(body["task_identity"], json!(identity)),
-        Retry::Changed => {
+        Retry::Changed | Retry::Erased => {
             let fixture: Value = serde_json::from_str(include_str!(
                 "../../../../../tests/fixtures/lifecycle/task_submission_outcomes.json"
             ))
             .unwrap();
-            assert_eq!(body, fixture["changed_request"]["body"]);
+            let reason = if matches!(retry, Retry::Erased) {
+                "reserved_key"
+            } else {
+                "changed_request"
+            };
+            assert_eq!(body, fixture[reason]["body"]);
         }
     }
     assert_eq!(

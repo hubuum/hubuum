@@ -1,3 +1,4 @@
+use crate::StorageHistoryCollectionScope;
 pub(super) mod sink;
 use hubuum_domain::EventDeliveryPurpose;
 use hubuum_events_core::EventSubscriptionScope;
@@ -14,7 +15,7 @@ use hubuum_domain::{
     ObjectId, PrincipalId, ResourceRevision,
 };
 use hubuum_events_core::{
-    Action, ActorKind, EntityType, EventContext, EventEntityId, EventSequence,
+    Action, ActorKind, EntityType, EventContext, EventEntityId, EventId, EventSequence,
     EventSubscriptionFilter, is_valid_pair,
 };
 use hubuum_query::QueryOptions;
@@ -22,8 +23,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    ApiRequestRejection, ProtectedErasureMembership, StorageError, StorageMutationOutcome,
-    StoragePage, StorageValidationError,
+    ApiRequestRejection, LifecycleAuditMembership, ProtectedErasureMembership, StorageError,
+    StorageMutationOutcome, StoragePage, StorageValidationError,
 };
 
 fn validate_non_empty(field: &str, value: &str) -> Result<(), StorageValidationError> {
@@ -219,6 +220,7 @@ impl LifecycleAuditFilter {
 /// Typed audit filters interpreted by the selected backend.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct StorageAuditEventFilters {
+    event_id: Option<EventId>,
     lifecycle: Option<LifecycleAuditFilter>,
     entity_type: Option<EntityType>,
     entity_id: Option<EventEntityId>,
@@ -236,6 +238,7 @@ impl StorageAuditEventFilters {
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            event_id: None,
             lifecycle: None,
             entity_type: None,
             entity_id: None,
@@ -248,6 +251,17 @@ impl StorageAuditEventFilters {
             occurred_after: None,
             occurred_before: None,
         }
+    }
+
+    /// Look up a canonical event with the same visibility and redaction rules as a list.
+    #[must_use]
+    pub const fn event_id(mut self, id: EventId) -> Self {
+        self.event_id = Some(id);
+        self
+    }
+
+    pub const fn event_id_value(&self) -> Option<EventId> {
+        self.event_id
     }
 
     #[must_use]
@@ -486,6 +500,15 @@ pub trait AuditEventStorage: Send + Sync {
         &self,
         event: Uuid,
     ) -> Result<Option<ProtectedErasureMembership>, StorageError>;
+
+    /// Resolve the original warm-movement receipt after the ordinary audit event
+    /// or task expires. Restrict scoped reads to current authorized collections
+    /// whose stable identity matches the original receipt in the same snapshot.
+    async fn read_archive_movement_membership(
+        &self,
+        event: Uuid,
+        scope: StorageHistoryCollectionScope,
+    ) -> Result<Option<LifecycleAuditMembership>, StorageError>;
 
     /// Apply visibility before filtering, counting, and paging; enrich durable
     /// provenance; redact indirectly visible payloads; and return an optional

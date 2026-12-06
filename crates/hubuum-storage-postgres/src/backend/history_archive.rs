@@ -6,6 +6,7 @@ mod packed;
 mod submission;
 use super::*;
 use crate::PostgresConnection;
+use crate::operations::event_record::append_archive_request_event;
 use crate::operations::task_execution::require_archive_task_lease;
 use chrono::{DateTime, Utc};
 use diesel::sql_types::{
@@ -22,9 +23,13 @@ use hubuum_storage_core::{
     HistoryArchiveRetiredSource, HistoryArchiveSettledPublication, HistoryArchiveSubmissionKey,
     HistoryWarmArchiveTask,
 };
-use hubuum_storage_core::{HistoryArchiveTaskOutcome, HistoryWarmArchiveReadback};
+use hubuum_storage_core::{
+    HistoryArchiveMovementPolicy, HistoryArchiveMovementTransition, HistoryArchiveTaskOutcome,
+    HistoryPolicyRevision, HistoryWarmArchiveReadback,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::num::NonZeroU64;
 use uuid::Uuid;
 
 #[derive(QueryableByName)]
@@ -285,8 +290,52 @@ async fn save_on(
     .await?;
     Ok(saved.allowed)
 }
-// Returns metadata only inside the transaction; a usable affine claim is
-// constructed by the adapter AFTER with_history_archive_claim_transaction commits.
+async fn record_movement_on(
+    connection: &mut PostgresConnection,
+    transition: HistoryArchiveMovementTransition<'_>,
+) -> Result<(), PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct TransitionReceipt {
+        #[diesel(sql_type = Timestamptz)]
+        recorded_at: DateTime<Utc>,
+        #[diesel(sql_type = BigInt)]
+        revision: i64,
+        #[diesel(sql_type = SqlUuid)]
+        policy_id: Uuid,
+        #[diesel(sql_type = BigInt)]
+        policy_revision: i64,
+        #[diesel(sql_type = Nullable<SqlUuid>)]
+        review_id: Option<Uuid>,
+    }
+    let receipt = sql_query(
+        "SELECT recorded_at,revision,policy_id,policy_revision,review_id FROM public.hubuum_history_current_archive_movement($1,$2)",
+    )
+    .bind::<SqlUuid, _>(transition.publication())
+    .bind::<Text, _>(transition.name())
+    .get_result::<TransitionReceipt>(connection)
+    .await
+    .optional()?;
+    let Some(receipt) = receipt else {
+        return Ok(());
+    };
+    let revision = u64::try_from(receipt.revision)
+        .ok()
+        .and_then(NonZeroU64::new)
+        .ok_or_else(|| PostgresStorageError::database("Invalid archive movement revision"))?;
+    let policy = HistoryArchiveMovementPolicy::new(
+        receipt.policy_id,
+        HistoryPolicyRevision::new(
+            u64::try_from(receipt.policy_revision)
+                .map_err(|_| PostgresStorageError::database("Invalid archive policy revision"))?,
+        )?,
+        receipt.review_id,
+    )?;
+    let (event, _) = transition.event(policy, revision, receipt.recorded_at)?;
+    append_archive_request_event(connection, event).await?;
+    Ok(())
+}
+
+// A usable claim is constructed only after the claim transaction commits.
 async fn publication_claim_on(
     connection: &mut PostgresConnection,
     request: HistoryArchivePublicationRequest,
@@ -323,6 +372,9 @@ async fn publication_claim_on(
         return Err(PostgresStorageError::conflict(
             "Publication claim is unavailable or already assigned",
         ));
+    }
+    if let Some(transition) = request.movement_started() {
+        record_movement_on(connection, transition).await?;
     }
     Ok::<_, PostgresStorageError>(request)
 }
@@ -372,6 +424,9 @@ async fn checkpoint_on(
         return Err(PostgresStorageError::conflict(
             "Verified archive checkpoint differs or is no longer current",
         ));
+    }
+    if let Some(transition) = checkpoint.movement_verified() {
+        record_movement_on(connection, transition).await?;
     }
     Ok(())
 }
@@ -816,6 +871,7 @@ impl HistoryArchiveStorage for PostgresStorage {
             if !result.allowed {
                 return Err(PostgresStorageError::conflict("Warm archive removal evidence changed"));
             }
+            record_movement_on(connection, readback.movement_retired()?).await?;
             Ok(())
         }).await.map_err(Into::into)
     }
@@ -1134,6 +1190,9 @@ impl HistoryArchiveStorage for PostgresStorage {
                 .get_result::<Allowed>(connection).await?;
             if !result.allowed {
                 return Err(PostgresStorageError::conflict("Original verified archive handoff is unavailable"));
+            }
+            if successor.is_none() && let Some(transition) = handoff.movement_published() {
+                record_movement_on(connection, transition).await?;
             }
             require_archive_task_lease(connection, permit.execution_scope().task_lease()).await?;
             Ok(next)

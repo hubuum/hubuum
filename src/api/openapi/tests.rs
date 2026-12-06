@@ -252,6 +252,7 @@ fn openapi_paths_match_mounted_routes() {
         "/api/v1/tasks/{task_id}/events",
         "/api/v1/tasks/{task_id}/cancel",
         "/api/v1/events",
+        "/api/v1/events/{event_uuid}",
         "/api/v1/events/{event_uuid}/members",
         "/api/v1/event-deliveries",
         "/api/v1/event-deliveries/health",

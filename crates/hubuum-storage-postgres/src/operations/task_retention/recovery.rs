@@ -120,7 +120,7 @@ pub async fn reapply_task_retention(
         if exposed || application.fence()!=request.fence() { return Err(PostgresStorageError::conflict("Task reapplication requires the exact quarantined application")); }
         require_drained(connection,request.fence()).await?;
         diesel::sql_query("SELECT public.hubuum_task_capacity_lock()").execute(connection).await?;
-        if !request.expected().receipts().is_empty() {
+        if request.expected().receipt_count() != 0 {
             let unknown = diesel::select(diesel::dsl::sql::<Bool>("EXISTS(SELECT 1 FROM public.principals WHERE logical_identity #>> '{subject,kind}' IS DISTINCT FROM 'principal' OR logical_identity #>> '{subject,identity,state}' IS DISTINCT FROM 'known' OR logical_identity #>> '{subject,identity,identity}' IS NULL)")).get_result::<bool>(connection).await?;
             if unknown { return Ok(TaskReapplicationProgress::Blocked(TaskPurgeBlock::UnknownIdentity)); }
             // A reminted legacy owner would otherwise create a new receipt

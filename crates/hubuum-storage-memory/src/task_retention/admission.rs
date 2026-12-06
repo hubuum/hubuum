@@ -11,6 +11,13 @@ impl MemoryState {
         ) {
             return Ok(TaskSubmissionResolution::ProtectionDisabled);
         }
+        if let Some(reserved) = self
+            .task_control
+            .reserved_keys()
+            .get(lookup.identity().protected_key())
+        {
+            return reserved.resolve_submission(Utc::now());
+        }
         let Some(receipt) = self.task_control.receipt(lookup.identity()) else {
             return if matches!(
                 self.task_control.activation(),
@@ -25,7 +32,7 @@ impl MemoryState {
         };
         if receipt.expires_at().is_some_and(|at| at <= Utc::now()) {
             return Ok(TaskSubmissionResolution::ExpiryProtectionRequired(
-                receipt.reference().clone(),
+                receipt.reference().generation(),
             ));
         }
         if receipt.kind() != lookup.kind() {

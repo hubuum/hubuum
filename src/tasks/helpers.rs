@@ -53,6 +53,7 @@ pub(super) fn sanitize_error_for_storage(err: &ApiError) -> String {
         | ApiError::ApiRequestAdmission(_)
         | ApiError::TaskCapacity(_)
         | ApiError::TaskDetailsExpired(_)
+        | ApiError::IdempotencyKeyReserved
         | ApiError::IdempotencyConflict
         | ApiError::LegacyTaskRequestUnverifiable => err.public_message().to_string(),
         ApiError::TaskStopped(reason) => reason.to_string(),

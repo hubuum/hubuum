@@ -17,6 +17,8 @@ artifact downloads are outside this request lane. Artifact producers and durable
 task admission retain their own accounting. The audit class also covers
 `GET /api/v1/lifecycle-receipts/{receipt_uuid}`, which reads the independent
 checkpoint and current control state to verify a single erasure receipt.
+`GET /api/v1/events/{event_uuid}` reserves audit capacity for the current
+visibility check and the indexed event lookup.
 `GET /api/v1/events/{event_uuid}/members` reserves the same shared audit
 capacity before resolving the event against protected deletion or history
 authority. Each continuation reserves its own capacity.
@@ -97,6 +99,17 @@ request `include_total=false` to continue paging a larger result. PostgreSQL
 counts a limited subquery in the page’s read snapshot. A structured search
 that has already started streaming reports a terminal error event. This ceiling measures
 matching rows and excludes the database work to find them.
+
+## Saved export preparation
+
+After checking for a protected retry, the server authorizes the saved template
+by its ID, name and collection. The captured request body and stored run settings share a 64 MiB
+allowance per physical attempt. An oversized template returns HTTP 413 with
+`api_capacity_source_bytes` before a task is created. Reduce the saved settings
+before trying again. A rename or collection move during authorization returns
+HTTP 404. PostgreSQL measures existing templates during the offline upgrade and
+records the new count whenever settings change. Rendering text and description
+are outside this projection.
 
 ## Import preparation
 
@@ -235,7 +248,7 @@ Scanned-byte qualification is still open.
 | History lists, population and navigation | Shared occupancy/time; returned page count | Diesel can retain a complete page, including large JSON values, before publication checking | Bound retained source production and cumulative candidates/bytes before accepting results; qualify exact totals and as-of selection |
 | Audit | Shared occupancy/time; authorization discovery has its existing candidate bound and exact totals admit 10,000 visible matches | Complete stored-event page and enrichment precede publication checking | Bound actual audit-source production and visibility work; qualify exact totals, source bytes and large event documents |
 | Import submission | Actual ingress chunks, shared time allowance and 10,000 graph preparation candidates per attempt | JSON decoding precedes the candidate check | Measure and bound scanned bytes and intermediate allocations, including duplicate preparation |
-| Export submission | Direct and template submissions share ingress, time and occupancy limits | Submission decodes the request and reads the selected template's name, collection and run defaults. The worker loads rendering text | Bound stored run defaults and cumulative preparation bytes, including repeated physical attempts |
+| Export submission | Direct and template submissions share ingress, time and occupancy limits | Saved export submission authorizes the template name and collection before reading stored settings. The actual body and saved settings share a 64 MiB allowance. The worker loads rendering text | Qualify cumulative preparation bytes across repeated physical attempts |
 
 H5 remains 10,000 candidates, 64 MiB captured/scanned input and 16 MiB results.
 SQL statement counts, response sizes and planner estimates cannot substitute for

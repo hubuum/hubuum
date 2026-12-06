@@ -3518,7 +3518,7 @@
             }
           },
           "409": {
-            "description": "Conflict; reason idempotency_key_conflict identifies a changed protected request",
+            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -10896,7 +10896,7 @@
             }
           },
           "409": {
-            "description": "Changed protected request; reason idempotency_key_conflict",
+            "description": "Changed protected request (idempotency_key_conflict) or reserved key following receipt erasure (idempotency_key_reserved)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -19398,19 +19398,146 @@
         ]
       }
     },
+    "/api/v1/events/{event_uuid}": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Get Api V1 Events By Event Uuid",
+        "description": "Auto-generated documentation for GET /api/v1/events/{event_uuid}.",
+        "operationId": "getApiV1EventsByEventUuid",
+        "parameters": [
+          {
+            "name": "event_uuid",
+            "in": "path",
+            "description": "Canonical audit event UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Retained audit event with the current caller's visibility and redaction",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No visible retained event with this UUID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Finite request execution allowance exhausted (api_capacity_deadline_exceeded); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Shared expensive-request capacity exhausted (api_capacity_deployment or api_capacity_principal); retryable after capacity drains. No other principal workload is disclosed. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Request admission identity or control state unavailable (api_capacity_identity_unavailable or api_capacity_reconciliation_required); retryable after recovery. Cache-Control: no-store; no Retry-After estimate is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiRequestAdmissionErrorResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/api/v1/events/{event_uuid}/members": {
       "get": {
         "tags": [
           "events"
         ],
         "summary": "Get Api V1 Events By Event Uuid Members",
-        "description": "Read the protected, collection-scoped version identities for an original audit event. The JSON document contains the members and an optional next_cursor for the same credential.",
+        "description": "Read the protected, collection-scoped version identities for an original audit event. Collection audit readers may read warm movement membership while they can read the original live collection. Other protected membership requires an unscoped administrator. Each page checks the credential again.",
         "operationId": "getApiV1EventsByEventUuidMembers",
         "parameters": [
           {
             "name": "event_uuid",
             "in": "path",
-            "description": "Event UUID from protected offline erasure or retained hot-history expiry",
+            "description": "Event UUID from protected offline erasure, hot-history expiry, or a warm archive movement",
             "required": true,
             "schema": {
               "type": "string",
@@ -19441,7 +19568,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Complete protected membership for an unscoped administrator",
+            "description": "Protected membership for an unscoped administrator, or warm movement membership for an authorized collection audit reader",
             "content": {
               "application/json": {
                 "schema": {
@@ -20354,7 +20481,7 @@
             }
           },
           "409": {
-            "description": "Conflict; reason idempotency_key_conflict identifies a changed protected request",
+            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -20390,7 +20517,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The captured request body and saved run settings exceed 64 MiB (api_capacity_source_bytes), or input or output exceeds its admitted byte allowance. Reduce the body or saved settings before trying again. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20866,7 +20993,7 @@
             }
           },
           "409": {
-            "description": "Conflict; reason idempotency_key_conflict identifies a changed protected request",
+            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -26063,7 +26190,7 @@
             }
           },
           "409": {
-            "description": "Conflict; reason idempotency_key_conflict identifies a changed protected request",
+            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -28406,7 +28533,7 @@
             }
           },
           "409": {
-            "description": "Conflict; reason idempotency_key_conflict identifies a changed protected request",
+            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
             "headers": {
               "Cache-Control": {
                 "schema": {

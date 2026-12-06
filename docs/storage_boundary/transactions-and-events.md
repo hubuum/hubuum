@@ -509,6 +509,7 @@ instead of ordinary domain mutation event contexts:
 - `TaskRetentionStorage::recover_task_control`
 - `TaskRetentionStorage::replace_task_retention_policy`
 - `TaskRetentionStorage::change_task_hold`
+- `TaskRetentionStorage::advance_task_receipt_erasure`
 - `TaskRetentionStorage::expire_task_receipts`
 - `TaskRetentionStorage::prepare_task_details_purge`
 - `TaskRetentionStorage::purge_task_details_batch`
@@ -696,13 +697,24 @@ under the resource lock. The durable receipt and the release of the original
 parent, child, capture pin and reservation commit together. A retry can confirm
 that receipt using the original ownership and intent commitments.
 
+The initial movement claim, first verified checkpoint and first catalog handoff
+each retain their own canonical event and exact membership in the transaction
+that advances the producer. Replaying a verified checkpoint or catalog handoff
+preserves its first audit revision and occurrence time. PostgreSQL checks for
+the canonical event before committing an assigned transfer.
+
 Under a replacement worker lease, `HistoryArchiveStorage::review_warm_archive_retirement`
 reads the original assignment and waits for readers admitted through the handoff.
 The worker verifies the retained file after the transaction ends.
 `HistoryArchiveStorage::retire_warm_archive_source` then rechecks the lease,
 source, governing policy, catalog member and original issuer response. The
-transaction removes the exact hot version and records its archive authorization
-and removal receipt together. Completion counts this receipt on the original task.
+transaction removes the exact hot version and records its archive authorization,
+removal receipt and collection-scoped `lifecycle.archive.source_retired` event.
+PostgreSQL checks the audit membership at commit, including calls issued directly
+to the removal function. The receipt supplies the event time.
+`AuditEventStorage::read_archive_movement_membership`
+resolves its original resource and version after ordinary audit retention.
+Completion counts this receipt on the original task.
 
 During isolated offline recovery, `HistoryArchiveStorage::load_history_archive_cleanup`
 reads the original claim, pinned capture and target version’s copy history under

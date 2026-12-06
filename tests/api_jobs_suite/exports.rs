@@ -987,13 +987,18 @@ mod tests {
         // Task evidence can fetch the template's identity separately. Inspect every
         // template query issued by the request, including that evidence read.
         assert_eq!(
-            queries.queries_matching(r#""export_templates"."default_query""#),
+            queries.queries_matching("hubuum_export_template_run_source_bytes"),
             1
         );
         for query in queries.query_counts().keys() {
-            if let Some((columns, _)) = query.split_once(r#" FROM "export_templates""#) {
+            if query.contains("hubuum_export_template_run_source_bytes") {
+                assert!(query.contains("t.default_query"), "{query}");
+                for excluded in ["t.template", "t.description", "t.content_type", "t.*"] {
+                    assert!(!query.contains(excluded), "{query}");
+                }
+            } else if let Some((columns, _)) = query.split_once(r#" FROM "export_templates""#) {
                 assert!(!columns.contains('*'), "{columns}");
-                for column in ["template", "description", "content_type"] {
+                for column in ["template", "description", "content_type", "default_query"] {
                     assert!(!columns.contains(&format!(r#""{column}""#)), "{columns}");
                 }
             }
@@ -1659,15 +1664,19 @@ mod tests {
         )
         .await;
 
-        let resp = post_request_with_headers(
+        let (resp, queries) = capture_queries(post_request_with_headers(
             &context.pool,
             &context.normal_token,
             &format!("/api/v1/export-templates/{template_id}/exports"),
             &serde_json::json!({}),
             vec![],
-        )
+        ))
         .await;
         assert_response_status(resp, StatusCode::FORBIDDEN).await;
+        assert_eq!(
+            queries.queries_matching("hubuum_export_template_run_source_bytes"),
+            0
+        );
 
         cleanup(&classes).await;
     }

@@ -126,7 +126,8 @@ impl TaskRetentionStorage for MemoryStorage {
         if &state.task_control != change.expected() {
             return Err(StorageError::conflict("Task control changed"));
         }
-        if change.next().receipts() != change.expected().receipts()
+        if change.next().reserved_keys() != change.expected().reserved_keys()
+            || change.next().receipts() != change.expected().receipts()
             || change.next().purge_batches() != change.expected().purge_batches()
             || change.next().holds() != change.expected().holds()
             || change.next().receipt_expiry_floor() != change.expected().receipt_expiry_floor()
@@ -227,6 +228,18 @@ impl TaskRetentionStorage for MemoryStorage {
             .map_err(invalid_contract_value)?;
         Ok(state.task_control.revision())
     }
+    async fn advance_task_receipt_erasure(
+        &self,
+        request: ProtectedReceiptErasure,
+    ) -> Result<TaskControlRevision, StorageError> {
+        let mut state = self.state.write_control().await;
+        state.require_task_checkpoint(request.checkpoint())?;
+        state.task_control = state
+            .task_control
+            .advance_receipt_erasure(&request, Utc::now())
+            .map_err(invalid_contract_value)?;
+        Ok(state.task_control.revision())
+    }
     async fn select_expired_task_receipts(
         &self,
         request: ReceiptExpirySelection,
@@ -241,13 +254,22 @@ impl TaskRetentionStorage for MemoryStorage {
             .take(request.limit() as usize)
             .map(|receipt| receipt.reference().clone())
             .collect::<Vec<_>>();
-        if receipts.is_empty() {
+        let reservations = state
+            .task_control
+            .reserved_keys()
+            .iter()
+            .filter(|(_, value)| value.predecessor_protected() && value.expires_at() <= now)
+            .take(request.limit() as usize - receipts.len())
+            .map(|(key, value)| (key.clone(), *value))
+            .collect::<BTreeMap<_, _>>();
+        if receipts.is_empty() && reservations.is_empty() {
             return Ok(None);
         }
-        ReceiptExpiryBatch::new(
+        ReceiptExpiryBatch::with_reservations(
             state.task_control.revision(),
             now.max(state.task_control.receipt_expiry_floor()),
             receipts,
+            reservations,
         )
         .map(Some)
         .map_err(invalid_contract_value)

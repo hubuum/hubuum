@@ -1,6 +1,7 @@
 //! Exercise normal lifecycle claim and publication under a protected runtime.
 use super::super::{http, task::process_archive_request};
 use super::*;
+mod retirement_audit;
 
 #[rstest::rstest]
 #[case::manual(false)]
@@ -373,6 +374,19 @@ async fn assert_worker_publishes(
         .unwrap();
     assert_eq!(archived.location().identity(), assignment.location());
     let inventory = archive_inventory(fixture, target).await;
+    source
+        .storage
+        .run_in_scope(
+            source.permit.execution_scope().clone(),
+            Box::pin(retirement_audit::check_published_phases(
+                &source,
+                &assignment,
+                submitted.task_identity.unwrap(),
+                serde_json::from_value(inventory["settled_handoff"]["publication"].clone())
+                    .unwrap(),
+            )),
+        )
+        .await;
     assert_eq!(
         inventory["settled_handoff"]["movement"],
         json!({
@@ -486,6 +500,21 @@ async fn assert_worker_publishes(
             inventory["settled_handoff"]["publication"]
         );
         assert_eq!(retired["source_retirement"]["authorization_retained"], true);
+        source
+            .storage
+            .run_in_scope(
+                later.permit().execution_scope().clone(),
+                retirement_audit::check_committed_fact(
+                    &source,
+                    &assignment,
+                    submitted.task_identity.unwrap(),
+                    &retired["source_retirement"],
+                    admin,
+                    fixture,
+                    user.principal_id,
+                ),
+            )
+            .await;
         let user = source
             .storage
             .run_in_scope(
@@ -687,6 +716,20 @@ async fn assert_worker_retires_and_recovers(
         .with_application_access(storage.admit_application_work().await.unwrap())
         .with_task_execution(Some(execution))
         .with_task_lease(claim.lease().clone());
+    retirement_audit::set_retirement_index(admin, false).await;
+    let refused = storage
+        .run_in_scope(
+            scope.clone(),
+            context.history_archive_readers().retire_selected(
+                storage,
+                assignment,
+                claim.task().identity().unwrap(),
+            ),
+        )
+        .await;
+    retirement_audit::set_retirement_index(admin, true).await;
+    assert!(refused.is_err());
+    retirement_audit::check_hot_row_survived(admin, assignment.sample().target()).await;
     assert!(
         storage
             .run_in_scope(

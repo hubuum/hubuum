@@ -705,7 +705,7 @@ async fn runtime_has_only_operation_shaped_access_to_protected_receipts() {
     }
     let pool = integration_test_pool(1);
     let allowed=with_transaction(&pool,async |connection| {
-        Ok::<_,PostgresStorageError>(sql_query("SELECT NOT has_table_privilege(current_user,(SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='hubuum_control' AND c.relname='task_receipts'),'SELECT,INSERT,UPDATE,DELETE') AND has_function_privilege(current_user,'public.hubuum_task_receipt_read(uuid,text)','EXECUTE') AND NOT has_function_privilege(current_user,'public.hubuum_task_purge_block(uuid,text,timestamptz)','EXECUTE') AS allowed").get_result::<Flag>(connection).await?.allowed)
+        Ok::<_,PostgresStorageError>(sql_query("SELECT NOT has_table_privilege(current_user,(SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='hubuum_control' AND c.relname='task_receipts'),'SELECT,INSERT,UPDATE,DELETE') AND NOT has_table_privilege(current_user,(SELECT c.oid FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='hubuum_control' AND c.relname='erased_task_key_reservations'),'SELECT,INSERT,UPDATE,DELETE') AND has_function_privilege(current_user,'public.hubuum_reserved_task_key(text)','EXECUTE') AND has_function_privilege(current_user,'public.hubuum_task_receipt_read(uuid,text)','EXECUTE') AND NOT has_function_privilege(current_user,'public.hubuum_task_purge_block(uuid,text,timestamptz)','EXECUTE') AS allowed").get_result::<Flag>(connection).await?.allowed)
     }).await.unwrap();
     assert!(allowed);
 }
@@ -1694,4 +1694,38 @@ async fn generic_control_change_cannot_bypass_hold_protocol(#[case] release: boo
     fixture.finish().await;
     assert_eq!(result.unwrap_err().kind(), StorageErrorKind::InvalidInput);
     assert_eq!(after, before);
+}
+
+#[rstest]
+#[case::interrupted(false)]
+#[case::completed(true)]
+#[tokio::test]
+async fn native_expiry_keeps_an_erased_key_until_its_checkpoint_rotation_finishes(
+    #[case] completed: bool,
+) {
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let pool = integration_test_migration_pool(1);
+    with_transaction(&pool, async |connection| {
+        setup(connection).await?;
+        let key = "a".repeat(64);
+        let generation = Uuid::new_v4();
+        let target = json!({"reserved_key":key, "reservation":{
+            "generation":generation,"expires_at":"2001-01-01T00:00:00Z","predecessor_protected":completed
+        }});
+        sql_query("INSERT INTO hubuum_control.erased_task_key_reservations(protected_key,generation,expires_at,material,encoded_bytes) VALUES($1,$2,'2001-01-01',$3,100)")
+            .bind::<Text,_>(&key).bind::<SqlUuid,_>(generation).bind::<Jsonb,_>(&target["reservation"]).execute(connection).await?;
+        sql_query("UPDATE hubuum_control.task_retention_control SET receipt_bytes=receipt_bytes+100, receipt_count=receipt_count+1 WHERE id=1").execute(connection).await?;
+        let selected = sql_query("SELECT public.hubuum_task_receipts_expired(100) AS material").load::<Material>(connection).await?;
+        assert_eq!(selected.iter().any(|row| row.material == target), completed);
+        let applied = sql_query("SELECT to_jsonb(public.hubuum_task_receipts_expire(c.revision,clock_timestamp(),$1,c.revision,(a.material->>'lineage')::uuid,(a.material->>'epoch')::uuid)) AS material FROM hubuum_control.task_retention_control c CROSS JOIN hubuum_control.deletion_authority a WHERE c.id=1 AND a.id=1")
+            .bind::<Jsonb,_>(json!([target])).get_result::<Material>(connection).await;
+        assert_eq!(applied.is_ok(), completed);
+        if completed {
+            let stored = sql_query("SELECT public.hubuum_reserved_task_key($1) IS NULL AS allowed")
+                .bind::<Text,_>(key).get_result::<Flag>(connection).await?;
+            assert!(stored.allowed);
+        }
+        connection.batch_execute("ROLLBACK TO SAVEPOINT retention_fixture").await?;
+        Ok::<_,PostgresStorageError>(())
+    }).await.unwrap();
 }

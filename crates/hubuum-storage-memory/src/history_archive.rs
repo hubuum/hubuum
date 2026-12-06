@@ -19,12 +19,14 @@ use hubuum_storage_core::{
     HistoryArchiveKeyResolution, HistoryArchiveKeySource, HistoryArchiveSettledPublication,
     HistoryArchiveSubmissionKey, HistoryReaderCutoff, HistoryWarmArchiveTask,
 };
+use hubuum_storage_core::{HistoryArchiveMovementTransition, LifecycleAuditMembership};
 use hubuum_storage_core::{
     HistoryArchiveRetrievalAdmission, HistoryArchiveRetrievalBlock,
     HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalRequest, HistoryArchiveTaskOutcome,
 };
 use serde_json::json;
+use std::num::NonZeroU64;
 mod retrieval;
 use hubuum_storage_core::{HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview};
 pub(super) mod scheduled;
@@ -63,6 +65,8 @@ pub(super) struct MemoryHistoryArchive {
     pub(super) publication_claim_bytes: usize,
     handoff_records: BTreeMap<Uuid, SettledHandoff>,
     retired_sources: BTreeMap<(ResourceIdentity, VersionIdentity), RetiredHotSource>,
+    pub(super) movement_membership: BTreeMap<Uuid, LifecycleAuditMembership>,
+    movement_revisions: BTreeMap<TaskIdentity, NonZeroU64>,
     task_handoffs: BTreeMap<TaskIdentity, BTreeSet<Uuid>>,
     latest_handoff: BTreeMap<(ResourceIdentity, VersionIdentity), (i64, Uuid)>,
     captures: BTreeMap<Uuid, HistoryArchiveCapture>,
@@ -1060,6 +1064,34 @@ fn verify_handoff_source(
 }
 
 impl MemoryState {
+    fn record_archive_movement(
+        &mut self,
+        transition: HistoryArchiveMovementTransition<'_>,
+        at: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        let run = transition.run();
+        let last = self
+            .history_archive
+            .movement_revisions
+            .get(&run)
+            .map_or(0, |n| n.get());
+        let revision = last
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+            .ok_or_else(|| StorageError::unavailable("Archive movement revision exhausted"))?;
+        let policy = transition.resolve_policy(self.history_lifecycle.authority().policies())?;
+        let (event, membership) = transition.event(policy, revision, at)?;
+        let id = event.event_id();
+        self.append_archive_request_event(event)?;
+        self.history_archive
+            .movement_membership
+            .insert(id, membership);
+        self.history_archive
+            .movement_revisions
+            .insert(run, revision);
+        Ok(())
+    }
+
     pub(super) fn resume_archive_on(
         &mut self,
         id: Uuid,
@@ -1249,6 +1281,16 @@ impl HistoryArchiveStorage for MemoryStorage {
                 )
             }
             HistoryArchiveKeySource::Protected(lookup) => {
+                if let Some(reserved) = state
+                    .task_control
+                    .reserved_keys()
+                    .get(lookup.identity().protected_key())
+                {
+                    return Ok(HistoryArchiveKeyResolution::from_erased_key(
+                        *reserved,
+                        Utc::now(),
+                    ));
+                }
                 let receipt = state.task_control.receipt(lookup.identity());
                 let key = HistoryArchiveKeyResolution::from_receipt(lookup, receipt, Utc::now());
                 if let HistoryArchiveKeyResolution::Changed(task) = key
@@ -1370,6 +1412,7 @@ impl HistoryArchiveStorage for MemoryStorage {
             policy.clone(),
             true,
         )?;
+        state.record_archive_movement(readback.movement_retired()?, now)?;
         state.history.remove(index);
         state.history_archive.retired_sources.insert(
             key,
@@ -1732,7 +1775,7 @@ impl HistoryArchiveStorage for MemoryStorage {
         let retained = state
             .history_archive
             .claims
-            .get_mut(&permit.producer().parent().id())
+            .get(&permit.producer().parent().id())
             .filter(|retained| &retained.request == claim.request())
             .ok_or_else(|| {
                 StorageError::unavailable("Original archive publication claim is unavailable")
@@ -1745,7 +1788,17 @@ impl HistoryArchiveStorage for MemoryStorage {
                 "Verified archive checkpoint differs",
             ));
         }
-        retained.verified_manifest_digest = Some(*checkpoint.manifest_digest());
+        if retained.verified_manifest_digest.is_none() {
+            if let Some(transition) = checkpoint.movement_verified() {
+                state.record_archive_movement(transition, Utc::now())?;
+            }
+            state
+                .history_archive
+                .claims
+                .get_mut(&manifest.publication_id())
+                .expect("original claim validated under state lock")
+                .verified_manifest_digest = Some(*checkpoint.manifest_digest());
+        }
         Ok(())
     }
 
@@ -1782,6 +1835,9 @@ impl HistoryArchiveStorage for MemoryStorage {
         let next = handoff.catalog_after(&current, recorded)?;
         if recorded.is_none() {
             state.require_archive_task_lease(permit.execution_scope().task_lease())?;
+            if let Some(transition) = handoff.movement_published() {
+                state.record_archive_movement(transition, Utc::now())?;
+            }
             state
                 .history_archive
                 .claims
@@ -1849,9 +1905,17 @@ impl HistoryArchiveStorage for MemoryStorage {
         // The outer archive write gate checked this SAME original epoch while
         // holding the state lock. Never recapture application/API authority.
         state.require_archive_task_lease(permit.execution_scope().task_lease())?;
-        state
-            .history_publications
-            .claim_archive_producer(permit.producer(), permit.producer().parent().epoch())?;
+        if let Some(transition) = request.movement_started() {
+            let mut publications = state.history_publications.clone();
+            publications
+                .claim_archive_producer(permit.producer(), permit.producer().parent().epoch())?;
+            state.record_archive_movement(transition, Utc::now())?;
+            state.history_publications = publications;
+        } else {
+            state
+                .history_publications
+                .claim_archive_producer(permit.producer(), permit.producer().parent().epoch())?;
+        }
         state.history_archive.publication_claim_bytes = total;
         state.history_archive.claims.insert(
             parent,

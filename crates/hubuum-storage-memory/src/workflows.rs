@@ -1,6 +1,6 @@
 use super::*;
 use hubuum_storage_core::StorageBackupTaskContent;
-use hubuum_storage_core::StorageExportTemplateRun;
+use hubuum_storage_core::{StorageExportTemplateRun, StorageExportTemplateRunTarget};
 
 #[async_trait]
 impl RemoteTargetStorage for MemoryStorage {
@@ -1645,20 +1645,22 @@ impl ExportTemplateStorage for MemoryStorage {
 
     async fn get_export_template_run(
         &self,
-        template_id: ExportTemplateId,
+        target: &StorageExportTemplateRunTarget,
     ) -> Result<StorageExportTemplateRun, StorageError> {
-        self.state
-            .read()
-            .await?
+        let state = self.state.read().await?;
+        let template = state
             .export_templates
-            .get(&template_id.id())
-            .map(StorageExportTemplate::run)
+            .get(&target.id().id())
+            .filter(|template| {
+                template.collection_id() == target.collection() && template.name() == target.name()
+            })
             .ok_or_else(|| {
                 StorageError::not_found(format!(
                     "Export template {} was not found",
-                    template_id.id()
+                    target.id().id()
                 ))
-            })
+            })?;
+        template.bounded_run(target)
     }
 
     async fn list_export_templates(

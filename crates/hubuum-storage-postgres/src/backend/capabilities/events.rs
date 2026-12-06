@@ -1,6 +1,8 @@
 use super::super::*;
 use hubuum_events_core::EventSubscriptionScope;
+use hubuum_storage_core::LifecycleAuditMembership;
 use hubuum_storage_core::StorageEventDeliveryDisposition;
+use hubuum_storage_core::StorageHistoryCollectionScope;
 use hubuum_storage_core::{StorageAuthorizedEventSink, StorageEventSinkGrantChange};
 use hubuum_storage_core::{StorageEventNotificationInput, StorageEventNotificationSelection};
 
@@ -17,6 +19,20 @@ impl EventHealthStorage for PostgresStorage {
 
 #[async_trait]
 impl AuditEventStorage for PostgresStorage {
+    async fn read_archive_movement_membership(
+        &self,
+        event: uuid::Uuid,
+        scope: StorageHistoryCollectionScope,
+    ) -> Result<Option<LifecycleAuditMembership>, StorageError> {
+        crate::operations::event_audit::read_archive_movement_membership(
+            self.runtime(),
+            event,
+            scope,
+        )
+        .await
+        .map_err(StorageError::from)
+    }
+
     async fn read_protected_erasure_membership(
         &self,
         event: uuid::Uuid,
