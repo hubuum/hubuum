@@ -276,6 +276,52 @@ and 1,024 retained hold decisions. These are safety limits, not promises that al
 maximum populations fit simultaneously. Capacity exhaustion refuses new protected
 work instead of discarding applicable obligations.
 
+## Erasing one receipt
+
+An operator can erase a terminal receipt's principal, request fingerprint, task
+reference, outcome and archive authorization scope after protected task-detail
+removal finishes. A current hold blocks erasure. The operator reviews the task's
+stable UUID to obtain a receipt generation and its original deduplication
+deadline. Use the control repository and key configured for this deployment.
+
+```bash
+hubuum-admin --task-retention review-receipt --task-receipt-task "$task_uuid"
+hubuum-admin --task-retention erase-receipt --task-receipt-generation "$reviewed_generation"
+```
+
+Repeat an interrupted erase command with the same generation. A successful
+report returns `managed_erasure_complete: true` after the operator has
+verified the managed checkpoint payloads. Both the current checkpoint and its
+predecessor omit the erased receipt. Existing purge manifests retain the
+stable task UUID needed to suppress resurrected task details. Physical database
+backups, WAL archives, replicas and separately retained exports have their own
+retirement procedures.
+
+A principal-specific keyed digest, random generation and original deadline
+continue to suppress duplicate work. A retry of an ordinary keyed task returns
+the following response after erasure. Archive-query retries return HTTP 404
+because erasure removes the historical authorization scope. Clients must keep
+the original key and avoid automatically submitting fresh work.
+
+```http
+HTTP/1.1 409 Conflict
+Cache-Control: no-store
+Content-Type: application/json
+
+{"error":"Conflict","reason":"idempotency_key_reserved","message":"This key is reserved through its original deduplication window. No new work was created."}
+```
+
+After the deadline, an independently protected sweep releases the reservation.
+An intentional new admission gets a fresh generation. An erase command naming
+the old generation cannot erase the replacement.
+
+Before deploying, stop older API, worker, administration and recovery binaries.
+Apply migration `2026-12-06-000002_erased_task_receipt_keys`, reconcile runtime
+grants, and upgrade every checkpoint reader before the first targeted erasure.
+Downgrade requires completing interrupted erasures and sweeping all reservations
+after their original deadlines. Keep a compatible reader for signed checkpoints
+containing reservations.
+
 ## Recovery and retained evidence
 
 The signed checkpoint contains independent deletion and task-control revisions.

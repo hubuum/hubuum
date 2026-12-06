@@ -2,10 +2,12 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use hubuum_storage_core::TaskControlState;
+use hubuum_storage_core::{TaskControlState, TaskReceiptGeneration};
 use uuid::Uuid;
 
-use super::{CheckpointRepository, DurableCheckpoint, Head, MAX_FILE_BYTES, Payload};
+use super::{
+    CheckpointRepository, CheckpointSession, DurableCheckpoint, Head, MAX_FILE_BYTES, Payload,
+};
 use super::{checked_file, digest, read_bounded, unavailable};
 use crate::errors::ApiError;
 use crate::observability::metrics::{CheckpointOperation, CheckpointTimer, checkpoint_gc_removed};
@@ -14,6 +16,53 @@ const MAX_ENTRIES: usize = 128;
 const HEAD_ALLOWANCE_BYTES: u64 = 64 * 1024;
 const MAX_REPOSITORY_BYTES: u64 = 3 * MAX_FILE_BYTES + HEAD_ALLOWANCE_BYTES;
 const MAX_AUTHENTICATION_BYTES: u64 = 3 * MAX_FILE_BYTES;
+
+impl CheckpointSession {
+    /// A staged checkpoint may have survived interruption on a different
+    /// branch. Check every managed payload before acknowledging erasure.
+    pub(in crate::services::deletion_recovery) fn confirm_receipt_erasure(
+        &self,
+        generation: TaskReceiptGeneration,
+    ) -> Result<(), ApiError> {
+        let mut remaining = MAX_AUTHENTICATION_BYTES;
+        let entries = fs::read_dir(&self.repository.root)
+            .map_err(|_| unavailable("Cannot inspect receipt erasure checkpoints"))?;
+        for (index, entry) in entries.enumerate() {
+            if index >= MAX_ENTRIES {
+                return Err(unavailable(
+                    "Control repository retention scan limit reached",
+                ));
+            }
+            let name = entry
+                .map_err(|_| unavailable("Cannot inspect checkpoint name"))?
+                .file_name();
+            let Some(identity) = name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".json"))
+                .filter(|name| is_digest(name))
+            else {
+                continue;
+            };
+            let payload = self
+                .repository
+                .retention_payload(identity, &mut remaining)?
+                .ok_or_else(|| {
+                    unavailable("Cannot verify a managed checkpoint for receipt erasure")
+                })?;
+            if payload.task_control.as_ref().is_some_and(|state| {
+                state
+                    .receipts()
+                    .iter()
+                    .any(|receipt| receipt.reference().generation() == generation)
+            }) {
+                return Err(unavailable(
+                    "A retained checkpoint still contains the reviewed receipt",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
 impl CheckpointRepository {
     /// Call only while holding the publication lock. Unknown files consume

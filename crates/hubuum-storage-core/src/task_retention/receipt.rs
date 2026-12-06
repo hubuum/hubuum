@@ -268,7 +268,7 @@ pub enum TaskSubmissionResolution {
     PendingProtection(TaskAdmissionTicket),
     Available(Box<StorageTask>),
     DetailsExpired(ExpiredTaskSubmission),
-    ExpiryProtectionRequired(TaskReceiptReference),
+    ExpiryProtectionRequired(TaskReceiptGeneration),
     LegacyUnverifiable(ExpiredTaskSubmission),
 }
 
@@ -279,7 +279,7 @@ pub enum StorageTaskSubmissionOutcome {
     DuplicatePendingProtection(TaskAdmissionTicket),
     DuplicateAvailable(StorageTask),
     DuplicateDetailsExpired(ExpiredTaskSubmission),
-    ExpiryProtectionRequired(TaskReceiptReference),
+    ExpiryProtectionRequired(TaskReceiptGeneration),
     LegacyUnverifiable(ExpiredTaskSubmission),
 }
 

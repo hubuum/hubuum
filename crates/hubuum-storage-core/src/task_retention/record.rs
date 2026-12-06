@@ -100,6 +100,60 @@ pub(super) fn add_duration(
         .ok_or_else(|| invalid("Task retention deadline overflow"))
 }
 
+/// An independently retained key reservation after matching and ownership evidence
+/// are erased. Its map key is an HMAC over the original principal and user key.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ErasedReceiptReservation {
+    generation: TaskReceiptGeneration,
+    expires_at: DateTime<Utc>,
+    predecessor_protected: bool,
+}
+
+impl ErasedReceiptReservation {
+    pub(super) fn from_receipt(receipt: &TaskReceipt) -> Result<Self, StorageValidationError> {
+        Ok(Self {
+            generation: receipt.reference().generation(),
+            predecessor_protected: false,
+            expires_at: receipt
+                .expires_at()
+                .ok_or_else(|| invalid("Only a terminal receipt can be erased"))?,
+        })
+    }
+    pub const fn predecessor_protected(&self) -> bool {
+        self.predecessor_protected
+    }
+    pub(super) fn protect_predecessor(&mut self) {
+        self.predecessor_protected = true;
+    }
+    pub(super) fn covers(&self, old: &Self) -> bool {
+        self.generation == old.generation
+            && self.expires_at == old.expires_at
+            && (!old.predecessor_protected || self.predecessor_protected)
+    }
+
+    pub fn resolve_submission(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<TaskSubmissionResolution, crate::StorageError> {
+        if now >= self.expires_at {
+            Ok(TaskSubmissionResolution::ExpiryProtectionRequired(
+                self.generation,
+            ))
+        } else {
+            Err(crate::StorageError::idempotency_key_reserved(
+                "This idempotency key is reserved through its original window",
+            ))
+        }
+    }
+    pub const fn generation(&self) -> TaskReceiptGeneration {
+        self.generation
+    }
+    pub const fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
+}
+
 impl TaskReceipt {
     pub fn admit(
         request: TaskReceiptAdmission,

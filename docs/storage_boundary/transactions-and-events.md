@@ -509,6 +509,7 @@ instead of ordinary domain mutation event contexts:
 - `TaskRetentionStorage::recover_task_control`
 - `TaskRetentionStorage::replace_task_retention_policy`
 - `TaskRetentionStorage::change_task_hold`
+- `TaskRetentionStorage::advance_task_receipt_erasure`
 - `TaskRetentionStorage::expire_task_receipts`
 - `TaskRetentionStorage::prepare_task_details_purge`
 - `TaskRetentionStorage::purge_task_details_batch`

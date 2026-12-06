@@ -15,6 +15,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   observed outcome to `HistoryArchiveTaskResultPublication::new` and persist
   both audit facts when the result has an integrity finding.
 
+- Operators can erase a purged task's matching and ownership evidence while its
+  key continues to suppress duplicates through the original deadline. Ordinary
+  keyed submissions return HTTP 409 with reason `idempotency_key_reserved`.
+  Archive queries return HTTP 404 after their original scope is erased.
+  **Breaking for recovery readers and storage SDK adapters.** Stop old binaries,
+  migrate, reconcile grants, and upgrade checkpoint readers before first use.
+  Implement `TaskRetentionStorage::advance_task_receipt_erasure`, handle
+  `StorageErrorKind::IdempotencyKeyReserved`, and consume the generation carried
+  by `ExpiryProtectionRequired`. Complete and expire outstanding reservations
+  before downgrade. See [task receipts and retention](docs/task_retention.md).
+
 - Submitting a saved export template now reads only its authorization identity
   and run defaults. The worker loads the rendering text when it executes the
   export. **Breaking for storage adapters.** Implement

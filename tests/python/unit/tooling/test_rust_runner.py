@@ -39,6 +39,7 @@ for key in ("HUBUUM_DATABASE_URL", "HUBUUM_MIGRATION_DATABASE_URL",
             "HUBUUM_CLAIM_TEST_DATABASE_URL", "HUBUUM_CLAIM_TEST_MIGRATION_DATABASE_URL",
             "HUBUUM_ERASURE_TEST_DATABASE_URL", "HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL",
             "HUBUUM_RETENTION_TEST_DATABASE_URL", "HUBUUM_RETENTION_TEST_MIGRATION_DATABASE_URL",
+            "HUBUUM_RECEIPT_TEST_DATABASE_URL", "HUBUUM_RECEIPT_TEST_MIGRATION_DATABASE_URL",
             "HUBUUM_DATABASE_ROLE_TESTS", "HUBUUM_DATABASE_ROLE_MODE",
             "HUBUUM_DATABASE_OWNER_ROLE", "HUBUUM_DATABASE_MIGRATOR_ROLE",
             "HUBUUM_DATABASE_RUNTIME_ROLE", "PGOPTIONS", "CARGO_BIN_EXE_hubuum-template-worker"):
@@ -225,7 +226,7 @@ if name == "python3" and args[:1] == ["-c"]:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 first_test = next(i for i, call in enumerate(calls)
                                   if call["tool"] == "cargo" and call["args"][0] == "test")
-                for fixture in ("ERASURE", "RETENTION"):
+                for fixture in ("ERASURE", "RETENTION", "RECEIPT"):
                     runtime = urlsplit(calls[first_test][f"HUBUUM_{fixture}_TEST_DATABASE_URL"])
                     migrator = urlsplit(calls[first_test][f"HUBUUM_{fixture}_TEST_MIGRATION_DATABASE_URL"])
                     claim = urlsplit(calls[first_test]["HUBUUM_CLAIM_TEST_DATABASE_URL"])
@@ -315,6 +316,7 @@ if name == "python3" and args[:1] == ["-c"]:
                        if call["tool"] == "psql" and "-c" in call["args"]]
                 for name in (restore_name, application_name, application_name + "_archive",
                              application_name + "_crash", application_name + "_claim",
-                             application_name + "_erasure", application_name + "_retention"):
+                             application_name + "_erasure", application_name + "_retention",
+                             application_name + "_receipt"):
                     self.assertIn(f"DROP DATABASE IF EXISTS {name};", sql)
                 self.assertIn("DROP ROLE IF EXISTS", sql[-1])

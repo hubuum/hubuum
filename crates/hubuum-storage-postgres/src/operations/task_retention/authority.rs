@@ -84,6 +84,45 @@ pub(crate) async fn lock_expected_on(
     Ok(())
 }
 
+/// Replace only the reviewed generation and its byte charge under the task
+/// control lock. Other receipts, holds and purge manifests can be numerous.
+pub(crate) async fn store_receipt_erasure_on(
+    connection: &mut PostgresConnection,
+    key: &ProtectedTaskKey,
+    reservation: &ErasedReceiptReservation,
+    revision: TaskControlRevision,
+) -> Result<(), PostgresStorageError> {
+    let encoded = canonical(&serde_json::json!({"reserved_key":key,"reservation":reservation}))?;
+    let changed = diesel::sql_query(
+        "WITH removed AS (
+            DELETE FROM hubuum_control.task_receipts WHERE protected_key=$1 AND generation=$2
+            RETURNING encoded_bytes
+         ), previous AS (
+            SELECT encoded_bytes FROM hubuum_control.erased_task_key_reservations
+            WHERE protected_key=$1 AND generation=$2
+         ), saved AS (
+            INSERT INTO hubuum_control.erased_task_key_reservations AS k
+                (protected_key,generation,expires_at,material,encoded_bytes)
+            SELECT $1,$2,$3,$4::text::jsonb->'reservation',octet_length($4::text)
+            WHERE EXISTS (SELECT FROM removed) OR EXISTS (SELECT FROM previous)
+            ON CONFLICT (protected_key) DO UPDATE SET material=EXCLUDED.material, encoded_bytes=EXCLUDED.encoded_bytes
+            WHERE k.generation=EXCLUDED.generation AND k.expires_at=EXCLUDED.expires_at
+            RETURNING encoded_bytes
+         ) UPDATE hubuum_control.task_retention_control
+           SET revision=$5, receipt_bytes=receipt_bytes+saved.encoded_bytes
+                -COALESCE((SELECT encoded_bytes FROM removed),(SELECT encoded_bytes FROM previous))
+           FROM saved WHERE id=1 AND revision=$5-1"
+    ).bind::<Text,_>(key.as_str()).bind::<SqlUuid,_>(reservation.generation().value())
+        .bind::<diesel::sql_types::Timestamptz,_>(reservation.expires_at()).bind::<Text,_>(encoded)
+        .bind::<BigInt,_>(revision.value()).execute(connection).await?;
+    if changed != 1 {
+        return Err(PostgresStorageError::conflict(
+            "The reviewed receipt changed during erasure",
+        ));
+    }
+    Ok(())
+}
+
 /// Privileged administration/recovery only. No runtime SECURITY DEFINER wrapper
 /// permits wholesale replacement of protected receipt or deletion material.
 pub(crate) async fn store_state_on(
@@ -93,14 +132,28 @@ pub(crate) async fn store_state_on(
     state.validate()?;
     let value = serde_json::to_value(state)
         .map_err(|_| PostgresStorageError::internal("Cannot encode task control"))?;
-    let receipt_bytes = state.receipts().iter().try_fold(0usize, |sum, receipt| {
-        receipt.encoded_bytes().map(|bytes| sum + bytes)
-    })?;
+    let reservations = state
+        .reserved_keys()
+        .iter()
+        .map(|(key, reservation)| {
+            canonical(&serde_json::json!({"reserved_key":key,"reservation":reservation}))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let reserved_bytes = reservations.iter().map(String::len).sum::<usize>();
+    let receipt_bytes = state
+        .receipts()
+        .iter()
+        .try_fold(reserved_bytes, |sum, receipt| {
+            receipt.encoded_bytes().map(|bytes| sum + bytes)
+        })?;
     let retention_bytes=canonical(&serde_json::json!({"policies":state.policies(),"holds":state.holds(),"purge_batches":state.purge_batches()}))?.len();
     diesel::sql_query("DELETE FROM hubuum_control.task_purge_targets")
         .execute(connection)
         .await?;
     diesel::sql_query("DELETE FROM hubuum_control.task_receipts")
+        .execute(connection)
+        .await?;
+    diesel::sql_query("DELETE FROM hubuum_control.erased_task_key_reservations")
         .execute(connection)
         .await?;
     diesel::sql_query("DELETE FROM hubuum_control.task_retention_policies")
@@ -120,6 +173,11 @@ pub(crate) async fn store_state_on(
         .collect::<Result<Vec<_>, _>>()?;
     diesel::sql_query("INSERT INTO hubuum_control.task_receipts(task_identity,principal_identity,protected_key,generation,material,encoded_bytes,expires_at) SELECT (r #>> '{ticket,receipt,task}')::uuid,(r #>> '{ticket,receipt,submission,principal}')::uuid,r #>> '{ticket,receipt,submission,protected_key}',(r #>> '{ticket,receipt,generation}')::uuid,r,octet_length(encoded),CASE WHEN r #>> '{outcome,state}'='may_execute' THEN NULL ELSE COALESCE(r #>> '{outcome,finished_at}',r #>> '{outcome,settled_at}')::timestamptz+make_interval(secs=>(r->>'window_secs')::double precision) END FROM unnest($1::text[]) encoded CROSS JOIN LATERAL (SELECT encoded::jsonb r) record")
         .bind::<diesel::sql_types::Array<Text>,_>(records).execute(connection).await?;
+    diesel::sql_query("INSERT INTO hubuum_control.erased_task_key_reservations(protected_key,generation,expires_at,material,encoded_bytes)
+        SELECT r->>'reserved_key',(r#>>'{reservation,generation}')::uuid,(r#>>'{reservation,expires_at}')::timestamptz,
+        r->'reservation',octet_length(encoded)
+        FROM unnest($1::text[]) encoded CROSS JOIN LATERAL (SELECT encoded::jsonb r) record")
+        .bind::<diesel::sql_types::Array<Text>,_>(reservations).execute(connection).await?;
     let policies = state
         .policies()
         .values()
@@ -146,7 +204,7 @@ pub(crate) async fn store_state_on(
     diesel::sql_query("UPDATE hubuum_control.task_retention_control SET revision=$1,activation=$2,receipt_expiry_floor=$3,current_policy_revision=$4,receipt_count=$5,receipt_bytes=$6,retention_bytes=$7,hold_release_revision=$8 WHERE id=1")
         .bind::<BigInt,_>(state.revision().value()).bind::<Jsonb,_>(&value["activation"])
         .bind::<diesel::sql_types::Timestamptz,_>(state.receipt_expiry_floor())
-        .bind::<BigInt,_>(state.policy().revision().value()).bind::<Integer,_>(state.receipts().len() as i32)
+        .bind::<BigInt,_>(state.policy().revision().value()).bind::<Integer,_>(state.receipt_count() as i32)
         .bind::<BigInt,_>(receipt_bytes as i64).bind::<BigInt,_>(retention_bytes as i64).bind::<BigInt,_>(state.hold_release_revision().value()).execute(connection).await?;
     Ok(())
 }

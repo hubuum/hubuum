@@ -2034,6 +2034,12 @@ impl TaskRetentionStorage for CompleteExternalAdapter {
     ) -> Result<TaskControlRevision, StorageError> {
         fixture_result()
     }
+    async fn advance_task_receipt_erasure(
+        &self,
+        request: ProtectedReceiptErasure,
+    ) -> Result<TaskControlRevision, StorageError> {
+        fixture_result()
+    }
     async fn select_expired_task_receipts(
         &self,
         request: ReceiptExpirySelection,

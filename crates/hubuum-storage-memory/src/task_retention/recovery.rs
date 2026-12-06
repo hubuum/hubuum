@@ -268,7 +268,7 @@ impl MemoryStorage {
         }
         state.require_runtime_drain()?;
         state.require_task_checkpoint(request.checkpoint())?;
-        if !state.task_control.receipts().is_empty() {
+        if state.task_control.receipt_count() != 0 {
             let retained: BTreeSet<_> = state
                 .task_control
                 .receipts()

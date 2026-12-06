@@ -43,6 +43,7 @@
     "hubuum_task_retention_lock",
     "hubuum_task_admission_lock",
     "hubuum_task_receipt_read",
+    "hubuum_reserved_task_key",
     "hubuum_task_receipt_for_task",
     "hubuum_task_details_visible",
     "hubuum_task_admission_allowed",

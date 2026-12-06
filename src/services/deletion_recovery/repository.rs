@@ -513,7 +513,7 @@ impl CheckpointRepository {
                 || payload.task_control.as_ref().is_some_and(|tasks| {
                     tasks.revision().value() != 0
                         || !matches!(tasks.activation(), TaskReceiptActivation::Disabled)
-                        || !tasks.receipts().is_empty()
+                        || tasks.receipt_count() != 0
                         || !tasks.purge_batches().is_empty()
                         || !tasks.holds().is_empty()
                         || tasks.policies().len() != 1

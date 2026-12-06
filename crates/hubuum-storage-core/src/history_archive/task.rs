@@ -202,6 +202,15 @@ impl HistoryArchiveKeyResolution {
         }
     }
 
+    pub fn from_erased_key(reserved: crate::ErasedReceiptReservation, now: DateTime<Utc>) -> Self {
+        if reserved.predecessor_protected() && now >= reserved.expires_at() {
+            Self::ResolveReceipt(None)
+        } else {
+            // The original collection scope has been erased and cannot authorize replay.
+            Self::Unavailable
+        }
+    }
+
     pub fn from_receipt(
         lookup: &TaskSubmissionLookup,
         receipt: Option<&TaskReceipt>,

@@ -395,6 +395,7 @@ fn metric_label_contract(metric: &str, label: &'static str) -> MetricLabelContra
                 "database_error",
                 "conflict",
                 "idempotency_key_conflict",
+                "idempotency_key_reserved",
                 "task_details_expired",
                 "legacy_request_unverifiable",
                 "precondition_failed",
@@ -1312,6 +1313,8 @@ fn cli_requirements(command: &str, argument: &str) -> &'static [&'static str] {
             "task_retention_confirmation"
             | "task_retention_deduplication_seconds"
             | "task_retention_details_seconds"
+            | "task_receipt_task"
+            | "task_receipt_generation"
             | "task_hold_id"
             | "task_hold_task",
         ) => &["task_retention"],

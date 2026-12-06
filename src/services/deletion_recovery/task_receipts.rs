@@ -714,6 +714,10 @@ async fn publish_current(
 fn receipt_expiry_is_covered(session: &CheckpointSession, batch: &ReceiptExpiryBatch) -> bool {
     session.checkpoint().task_control().is_some_and(|captured| {
         captured.revision() >= batch.expected_revision()
+            && batch.reservations().iter().all(|(key, reservation)| {
+                captured.reserved_keys().get(key) == Some(reservation)
+                    && reservation.expires_at() <= batch.floor()
+            })
             && batch.receipts().iter().all(|reference| {
                 captured
                     .receipt(reference.submission())
@@ -767,6 +771,12 @@ async fn expire_one_batch(
     if !session.checkpoint().task_control().is_some_and(|control| {
         control.revision() >= revision
             && control.receipt_expiry_floor() >= batch.floor()
+            && batch.reservations().iter().all(|(key, reservation)| {
+                control
+                    .reserved_keys()
+                    .get(key)
+                    .is_none_or(|current| current.generation() != reservation.generation())
+            })
             && batch.receipts().iter().all(|reference| {
                 control
                     .receipt(reference.submission())

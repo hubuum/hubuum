@@ -62,7 +62,7 @@ impl TaskRetentionStorage for PostgresStorage {
     ) -> Result<TaskControlState, StorageError> {
         self.runtime().with_control_transaction(async move |connection| {
             authority::lock_expected_on(connection,change.expected()).await?;
-            if change.next().receipts()!=change.expected().receipts()
+            if change.next().reserved_keys()!=change.expected().reserved_keys() || change.next().receipts()!=change.expected().receipts()
                 || change.next().purge_batches()!=change.expected().purge_batches()
                 || change.next().holds()!=change.expected().holds() {
                 return Err(PostgresStorageError::invalid_input("Use the validated receipt, hold or managed purge operation for protected records"));
@@ -146,6 +146,36 @@ impl TaskRetentionStorage for PostgresStorage {
             .map_err(StorageError::from)
     }
 
+    async fn advance_task_receipt_erasure(
+        &self,
+        request: ProtectedReceiptErasure,
+    ) -> Result<TaskControlRevision, StorageError> {
+        self.runtime()
+            .with_control_transaction(async move |connection| {
+                retention::lock_on(connection).await?;
+                let before = authority::state_on(connection).await?;
+                let at = crate::operations::task_execution::database_now(connection)
+                    .await?
+                    .and_utc();
+                let after = before.advance_receipt_erasure(&request, at)?;
+                if after != before {
+                    let reservation =
+                        after.reserved_keys().get(request.key()).ok_or_else(|| {
+                            PostgresStorageError::internal("Missing reviewed reservation")
+                        })?;
+                    authority::store_receipt_erasure_on(
+                        connection,
+                        request.key(),
+                        reservation,
+                        after.revision(),
+                    )
+                    .await?;
+                }
+                Ok::<_, PostgresStorageError>(after.revision())
+            })
+            .await
+            .map_err(StorageError::from)
+    }
     async fn select_expired_task_receipts(
         &self,
         request: ReceiptExpirySelection,

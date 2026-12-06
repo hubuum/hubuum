@@ -23,6 +23,7 @@
             "database_error",
             "conflict",
             "idempotency_key_conflict",
+            "idempotency_key_reserved",
             "task_details_expired",
             "legacy_request_unverifiable",
             "precondition_failed",
@@ -577,6 +578,7 @@
             "invalid_input",
             "conflict",
             "idempotency_key_conflict",
+            "idempotency_key_reserved",
             "backend",
             "permission_denied",
             "internal",
@@ -656,6 +658,7 @@
             "invalid_input",
             "conflict",
             "idempotency_key_conflict",
+            "idempotency_key_reserved",
             "backend",
             "permission_denied",
             "internal",
@@ -2052,6 +2055,7 @@
             "admit_history_producer",
             "admit_history_publication",
             "admit_task_execution",
+            "advance_task_receipt_erasure",
             "aggregate_objects",
             "analyze_query_usage",
             "anonymize_user",
@@ -2471,6 +2475,7 @@
             "invalid_input",
             "conflict",
             "idempotency_key_conflict",
+            "idempotency_key_reserved",
             "backend",
             "permission_denied",
             "internal",
@@ -2596,6 +2601,7 @@
             "admit_history_producer",
             "admit_history_publication",
             "admit_task_execution",
+            "advance_task_receipt_erasure",
             "aggregate_objects",
             "analyze_query_usage",
             "anonymize_user",
@@ -3015,6 +3021,7 @@
             "invalid_input",
             "conflict",
             "idempotency_key_conflict",
+            "idempotency_key_reserved",
             "backend",
             "permission_denied",
             "internal",
@@ -6475,6 +6482,42 @@
       ],
       "appears_in_running_configuration": true,
       "source": "server",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_RECEIPT_TEST_DATABASE_URL",
+      "owner": "operations",
+      "exposure": "secret",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "test"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "process",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_RECEIPT_TEST_MIGRATION_DATABASE_URL",
+      "owner": "operations",
+      "exposure": "secret",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "test"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "process",
       "dynamic_prefix": false
     },
     {
@@ -12176,6 +12219,8 @@
             "set-policy",
             "hold",
             "release-hold",
+            "review-receipt",
+            "erase-receipt",
             "run"
           ],
           "required": false,
@@ -12252,6 +12297,44 @@
           "short": null,
           "environment": null,
           "value_kind": "integer",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "task_retention"
+          ]
+        },
+        {
+          "id": "task_receipt_task",
+          "long": "task-receipt-task",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "task_retention"
+          ]
+        },
+        {
+          "id": "task_receipt_generation",
+          "long": "task-receipt-generation",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
           "value_count": {
             "minimum": 1,
             "maximum": 1

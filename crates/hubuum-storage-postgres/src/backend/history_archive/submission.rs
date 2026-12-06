@@ -1,7 +1,7 @@
 use super::*;
 use crate::operations::{
     task_execution::database_now,
-    task_retention::{read_on, receipt_on},
+    task_retention::{TaskKeySlot, read_on, task_key_slot_on},
 };
 use diesel::OptionalExtension;
 use hubuum_domain::TaskIdentity;
@@ -53,8 +53,13 @@ pub(super) async fn lookup(
             ))
         }
         HistoryArchiveKeySource::Protected(lookup) => {
-            let Some(receipt) = receipt_on(connection, lookup.identity()).await? else {
-                return Ok(HistoryArchiveKeyResolution::Fresh);
+            let receipt = match task_key_slot_on(connection, lookup.identity()).await? {
+                TaskKeySlot::Fresh => return Ok(HistoryArchiveKeyResolution::Fresh),
+                TaskKeySlot::Receipt(receipt) => receipt,
+                TaskKeySlot::Erased(reserved) => {
+                    let now = database_now(connection).await?.and_utc();
+                    return Ok(HistoryArchiveKeyResolution::from_erased_key(reserved, now));
+                }
             };
             let now = database_now(connection).await?.and_utc();
             let key = HistoryArchiveKeyResolution::from_receipt(lookup, Some(&receipt), now);

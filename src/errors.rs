@@ -76,6 +76,7 @@ pub enum ApiError {
     TaskCapacity(TaskCapacityRejection),
     TaskDetailsExpired(TaskDetailsExpiredResponse),
     IdempotencyConflict,
+    IdempotencyKeyReserved,
     LegacyTaskRequestUnverifiable,
     TaskStopped(#[serde(serialize_with = "serialize_task_stop_reason")] TaskStopReason),
     Unauthorized(String),
@@ -111,6 +112,7 @@ impl ApiError {
             ApiError::TaskCapacity(reason) => reason.as_str(),
             ApiError::TaskDetailsExpired(_) => "task_details_expired",
             ApiError::IdempotencyConflict => "idempotency_key_conflict",
+            ApiError::IdempotencyKeyReserved => "idempotency_key_reserved",
             ApiError::LegacyTaskRequestUnverifiable => "legacy_request_unverifiable",
             ApiError::TaskStopped(reason) => reason.as_str(),
             ApiError::Unauthorized(_) => "unauthorized",
@@ -179,6 +181,9 @@ impl ApiError {
                 "The request exceeds its execution or size allowance; reduce the request before retrying"
             }
             ApiError::TaskDetailsExpired(receipt) => receipt.public_message(),
+            ApiError::IdempotencyKeyReserved => {
+                "This key is reserved through its original deduplication window. No new work was created."
+            }
             ApiError::IdempotencyConflict => {
                 "The idempotency key identifies a different protected request; no new work was created"
             }
@@ -251,6 +256,7 @@ impl From<StorageError> for ApiError {
             StorageErrorKind::InvalidInput => Self::BadRequest(message),
             StorageErrorKind::Conflict => Self::Conflict(message),
             StorageErrorKind::IdempotencyConflict => Self::IdempotencyConflict,
+            StorageErrorKind::IdempotencyKeyReserved => Self::IdempotencyKeyReserved,
             StorageErrorKind::Backend => Self::DatabaseError(message),
             StorageErrorKind::ReauthenticationRequired => Self::ReauthenticationRequired,
             StorageErrorKind::PermissionDenied => Self::Forbidden(message),
@@ -329,6 +335,7 @@ impl fmt::Display for ApiError {
             | ApiError::TaskStopped(_)
             | ApiError::TaskCapacity(_)
             | ApiError::TaskDetailsExpired(_)
+            | ApiError::IdempotencyKeyReserved
             | ApiError::IdempotencyConflict
             | ApiError::LegacyTaskRequestUnverifiable => f.write_str(self.public_message()),
             ApiError::HashError(message) => write!(f, "{message}"),
@@ -371,7 +378,7 @@ impl ResponseError for ApiError {
             ApiError::TaskDetailsExpired(receipt) => HttpResponse::Gone()
                 .insert_header(("Cache-Control", "no-store"))
                 .json(receipt),
-            ApiError::IdempotencyConflict | ApiError::LegacyTaskRequestUnverifiable => HttpResponse::Conflict()
+            ApiError::IdempotencyKeyReserved | ApiError::IdempotencyConflict | ApiError::LegacyTaskRequestUnverifiable => HttpResponse::Conflict()
                 .insert_header(("Cache-Control", "no-store"))
                 .json(json!({"error":"Conflict", "reason":self.class(), "message":self.public_message()})),
             ApiError::TaskCapacity(reason) => HttpResponse::build(self.status_code())
@@ -476,6 +483,7 @@ impl ResponseError for ApiError {
             },
             ApiError::TaskStopped(_)
             | ApiError::LegacyTaskRequestUnverifiable
+            | ApiError::IdempotencyKeyReserved
             | ApiError::IdempotencyConflict => StatusCode::CONFLICT,
             ApiError::TaskDetailsExpired(_) => StatusCode::GONE,
             ApiError::TaskCapacity(reason) if reason.is_unavailable() => {
@@ -643,6 +651,7 @@ mod tests {
 
     #[rstest::rstest]
     #[case::changed_request(ApiError::IdempotencyConflict)]
+    #[case::reserved_key(ApiError::IdempotencyKeyReserved)]
     #[case::legacy_request(ApiError::LegacyTaskRequestUnverifiable)]
     fn task_submission_errors_have_declared_metric_classes(#[case] error: ApiError) {
         assert!(metric_label_value_is_allowed(

@@ -1249,6 +1249,16 @@ impl HistoryArchiveStorage for MemoryStorage {
                 )
             }
             HistoryArchiveKeySource::Protected(lookup) => {
+                if let Some(reserved) = state
+                    .task_control
+                    .reserved_keys()
+                    .get(lookup.identity().protected_key())
+                {
+                    return Ok(HistoryArchiveKeyResolution::from_erased_key(
+                        *reserved,
+                        Utc::now(),
+                    ));
+                }
                 let receipt = state.task_control.receipt(lookup.identity());
                 let key = HistoryArchiveKeyResolution::from_receipt(lookup, receipt, Utc::now());
                 if let HistoryArchiveKeyResolution::Changed(task) = key

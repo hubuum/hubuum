@@ -107,6 +107,10 @@ impl PostgresStorageError {
     }
 
     #[must_use]
+    pub fn idempotency_key_reserved(message: impl Into<String>) -> Self {
+        Self::new(StorageErrorKind::IdempotencyKeyReserved, message, None)
+    }
+
     pub fn idempotency_conflict(message: impl Into<String>) -> Self {
         Self::new(StorageErrorKind::IdempotencyConflict, message, None)
     }
@@ -286,6 +290,7 @@ impl From<StorageError> for PostgresStorageError {
             StorageErrorKind::InvalidInput => Self::invalid_input(message),
             StorageErrorKind::Conflict => Self::conflict(message),
             StorageErrorKind::IdempotencyConflict => Self::idempotency_conflict(message),
+            StorageErrorKind::IdempotencyKeyReserved => Self::idempotency_key_reserved(message),
             StorageErrorKind::Backend => Self::database(message),
             StorageErrorKind::ReauthenticationRequired => Self::reauthentication_required(),
             StorageErrorKind::PermissionDenied => Self::permission_denied(message),
@@ -492,6 +497,9 @@ impl From<PostgresStorageError> for StorageError {
             StorageErrorKind::InvalidInput => Self::invalid_input(error.message),
             StorageErrorKind::Conflict => Self::conflict(error.message),
             StorageErrorKind::IdempotencyConflict => Self::idempotency_conflict(error.message),
+            StorageErrorKind::IdempotencyKeyReserved => {
+                Self::idempotency_key_reserved(error.message)
+            }
             StorageErrorKind::Backend => Self::backend_failure(error.message),
             StorageErrorKind::ReauthenticationRequired => Self::reauthentication_required(),
             StorageErrorKind::PermissionDenied => Self::permission_denied(error.message),

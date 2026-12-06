@@ -8,6 +8,15 @@
       "message": "The idempotency key identifies a different protected request; no new work was created"
     }
   },
+  "reserved_key": {
+    "status": 409,
+    "headers": { "cache-control": "no-store" },
+    "body": {
+      "error": "Conflict",
+      "reason": "idempotency_key_reserved",
+      "message": "This key is reserved through its original deduplication window. No new work was created."
+    }
+  },
   "expired_details": {
     "status": 410,
     "headers": { "cache-control": "no-store" },

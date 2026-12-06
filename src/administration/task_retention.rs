@@ -3,7 +3,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use clap::{Args, ValueEnum};
 use hubuum_domain::TaskIdentity;
-use hubuum_storage_core::{TaskHoldId, TaskHoldReason};
+use hubuum_storage_core::{TaskHoldId, TaskHoldReason, TaskReceiptGeneration};
 use uuid::Uuid;
 
 use crate::errors::ApiError;
@@ -17,6 +17,8 @@ enum Command {
     SetPolicy,
     Hold,
     ReleaseHold,
+    ReviewReceipt,
+    EraseReceipt,
     Run,
 }
 
@@ -54,6 +56,22 @@ pub(super) struct TaskRetentionAdminOptions {
     /// New tasks' detail lifetime after terminal completion; omission disables detail expiry
     #[arg(long, requires = "task_retention")]
     task_retention_details_seconds: Option<u64>,
+
+    /// Stable task UUID whose terminal receipt is being reviewed for erasure
+    #[arg(
+        long,
+        requires = "task_retention",
+        required_if_eq("task_retention", "review-receipt")
+    )]
+    task_receipt_task: Option<TaskIdentity>,
+
+    /// Opaque generation returned by review-receipt; use the same generation on retry
+    #[arg(
+        long,
+        requires = "task_retention",
+        required_if_eq("task_retention", "erase-receipt")
+    )]
+    task_receipt_generation: Option<Uuid>,
 
     /// Stable hold UUID; reuse it when retrying hold creation or release
     #[arg(long, requires = "task_retention", required_if_eq_any = [("task_retention", "hold"), ("task_retention", "release-hold")])]
@@ -104,6 +122,16 @@ impl TaskRetentionAdminOptions {
                 "Task hold arguments only apply to hold or release-hold",
             ));
         }
+        if !matches!(command, Command::ReviewReceipt) && self.task_receipt_task.is_some() {
+            return Err(invalid(
+                "--task-receipt-task only applies to review-receipt",
+            ));
+        }
+        if !matches!(command, Command::EraseReceipt) && self.task_receipt_generation.is_some() {
+            return Err(invalid(
+                "--task-receipt-generation only applies to erase-receipt",
+            ));
+        }
         Ok(Some(match command {
             Command::Status => TaskRetentionAdminAction::Status,
             Command::Preview => TaskRetentionAdminAction::Preview,
@@ -143,6 +171,18 @@ impl TaskRetentionAdminOptions {
                 )
                 .map_err(|error| invalid(&error.to_string()))?,
             },
+            Command::ReviewReceipt => TaskRetentionAdminAction::ReviewReceipt {
+                task: self
+                    .task_receipt_task
+                    .ok_or_else(|| invalid("Receipt review requires a stable task identity"))?,
+            },
+            Command::EraseReceipt => TaskRetentionAdminAction::EraseReceipt {
+                generation: TaskReceiptGeneration::new(
+                    self.task_receipt_generation
+                        .ok_or_else(|| invalid("Receipt erasure requires a reviewed generation"))?,
+                )
+                .map_err(|error| invalid(&error.to_string()))?,
+            },
             Command::Run => TaskRetentionAdminAction::Run,
         }))
     }
@@ -174,6 +214,8 @@ mod tests {
     #[case("set-policy")]
     #[case("hold")]
     #[case("release-hold")]
+    #[case("review-receipt")]
+    #[case("erase-receipt")]
     fn task_retention_mutations_require_their_explicit_inputs(#[case] command: &str) {
         assert!(AdminCli::try_parse_from(args(command)).is_err());
     }

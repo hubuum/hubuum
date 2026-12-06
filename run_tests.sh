@@ -57,13 +57,14 @@ CRASH_TEST_DB_NAME="${TEST_DB_NAME}_crash"
 CLAIM_TEST_DB_NAME="${TEST_DB_NAME}_claim"
 ERASURE_TEST_DB_NAME="${TEST_DB_NAME}_erasure"
 RETENTION_TEST_DB_NAME="${TEST_DB_NAME}_retention"
+RECEIPT_TEST_DB_NAME="${TEST_DB_NAME}_receipt"
 OWNER_ROLE="hubuum_test_owner_${UNIQUE_SUFFIX}"
 MIGRATOR_ROLE="hubuum_test_migrator_${UNIQUE_SUFFIX}"
 RUNTIME_ROLE="hubuum_test_runtime_${UNIQUE_SUFFIX}"
 
 cleanup() {
     local database
-    for database in "$RETENTION_TEST_DB_NAME" "$ERASURE_TEST_DB_NAME" "$CLAIM_TEST_DB_NAME" "$CRASH_TEST_DB_NAME" "$ARCHIVE_TEST_DB_NAME" "$RESTORE_TEST_DB_NAME"; do
+    for database in "$RECEIPT_TEST_DB_NAME" "$RETENTION_TEST_DB_NAME" "$ERASURE_TEST_DB_NAME" "$CLAIM_TEST_DB_NAME" "$CRASH_TEST_DB_NAME" "$ARCHIVE_TEST_DB_NAME" "$RESTORE_TEST_DB_NAME"; do
         PGPASSWORD=$DB_PASSWORD psql "$ROOT_URL" \
             -v ON_ERROR_STOP=1 \
             -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$database' AND pid <> pg_backend_pid();" \
@@ -244,7 +245,7 @@ else
     fixture_reader="$DB_USER"
     fixture_migrator="$DB_USER"
 fi
-for database in "$ERASURE_TEST_DB_NAME" "$RETENTION_TEST_DB_NAME"; do
+for database in "$ERASURE_TEST_DB_NAME" "$RETENTION_TEST_DB_NAME" "$RECEIPT_TEST_DB_NAME"; do
     PGPASSWORD=$DB_PASSWORD psql "$ROOT_URL" -v ON_ERROR_STOP=1 \
         -c "CREATE DATABASE $database TEMPLATE $CLAIM_TEST_DB_NAME$fixture_owner;" > /dev/null
 done
@@ -252,6 +253,8 @@ export HUBUUM_ERASURE_TEST_DATABASE_URL="postgres://$fixture_reader:$DB_PASSWORD
 export HUBUUM_ERASURE_TEST_MIGRATION_DATABASE_URL="postgres://$fixture_migrator:$DB_PASSWORD@$DB_HOST:$DB_PORT/$ERASURE_TEST_DB_NAME$SSL_MODE"
 export HUBUUM_RETENTION_TEST_DATABASE_URL="postgres://$fixture_reader:$DB_PASSWORD@$DB_HOST:$DB_PORT/$RETENTION_TEST_DB_NAME$SSL_MODE"
 export HUBUUM_RETENTION_TEST_MIGRATION_DATABASE_URL="postgres://$fixture_migrator:$DB_PASSWORD@$DB_HOST:$DB_PORT/$RETENTION_TEST_DB_NAME$SSL_MODE"
+export HUBUUM_RECEIPT_TEST_DATABASE_URL="postgres://$fixture_reader:$DB_PASSWORD@$DB_HOST:$DB_PORT/$RECEIPT_TEST_DB_NAME$SSL_MODE"
+export HUBUUM_RECEIPT_TEST_MIGRATION_DATABASE_URL="postgres://$fixture_migrator:$DB_PASSWORD@$DB_HOST:$DB_PORT/$RECEIPT_TEST_DB_NAME$SSL_MODE"
 
 # Run adapter-native tests before the application suite while the isolated,
 # migrated database is available.

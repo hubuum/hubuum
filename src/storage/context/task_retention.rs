@@ -1,6 +1,6 @@
 use super::*;
 use hubuum_storage_core::{
-    ControlCheckpointCapture, ProtectedReceiptExpiry, ProtectedTaskPurge,
+    ControlCheckpointCapture, ProtectedReceiptErasure, ProtectedReceiptExpiry, ProtectedTaskPurge,
     ProtectedTaskReapplication, ReceiptExpiryBatch, ReceiptExpirySelection, TaskAdmissionTicket,
     TaskControlChange, TaskControlRecovery, TaskControlRevision, TaskControlState, TaskHoldChange,
     TaskLegacyReceiptBinding, TaskLegacyReceiptCandidate, TaskPurgeBudget, TaskPurgeProgress,
@@ -138,6 +138,23 @@ impl TaskRetentionStorage for StorageHandle {
             StorageCapability::DeletionControl,
             "change_task_hold",
             async { dispatch_backend!(self, |backend| backend.change_task_hold(change).await) },
+        )
+        .await
+    }
+
+    async fn advance_task_receipt_erasure(
+        &self,
+        request: ProtectedReceiptErasure,
+    ) -> Result<TaskControlRevision, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::DeletionControl,
+            "advance_task_receipt_erasure",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .advance_task_receipt_erasure(request)
+                    .await)
+            },
         )
         .await
     }

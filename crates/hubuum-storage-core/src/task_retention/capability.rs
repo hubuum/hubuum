@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use hubuum_domain::TaskIdentity;
 
@@ -29,6 +31,7 @@ pub struct ReceiptExpiryBatch {
     expected_revision: TaskControlRevision,
     floor: DateTime<Utc>,
     receipts: Vec<TaskReceiptReference>,
+    reservations: BTreeMap<ProtectedTaskKey, ErasedReceiptReservation>,
 }
 impl ReceiptExpiryBatch {
     pub fn new(
@@ -36,8 +39,24 @@ impl ReceiptExpiryBatch {
         floor: DateTime<Utc>,
         receipts: Vec<TaskReceiptReference>,
     ) -> Result<Self, StorageValidationError> {
-        if receipts.is_empty()
-            || receipts.len() > ReceiptExpirySelection::MAX_RECEIPTS as usize
+        Self::with_reservations(expected_revision, floor, receipts, BTreeMap::new())
+    }
+
+    pub fn with_reservations(
+        expected_revision: TaskControlRevision,
+        floor: DateTime<Utc>,
+        receipts: Vec<TaskReceiptReference>,
+        reservations: BTreeMap<ProtectedTaskKey, ErasedReceiptReservation>,
+    ) -> Result<Self, StorageValidationError> {
+        let count = receipts.len() + reservations.len();
+        if count == 0
+            || count > ReceiptExpirySelection::MAX_RECEIPTS as usize
+            || reservations.values().any(|reservation| {
+                !reservation.predecessor_protected() || reservation.expires_at() > floor
+            })
+            || receipts
+                .iter()
+                .any(|reference| reservations.contains_key(reference.submission().protected_key()))
             || receipts
                 .windows(2)
                 .any(|pair| pair[0].submission() >= pair[1].submission())
@@ -50,7 +69,11 @@ impl ReceiptExpiryBatch {
             expected_revision,
             floor,
             receipts,
+            reservations,
         })
+    }
+    pub fn reservations(&self) -> &BTreeMap<ProtectedTaskKey, ErasedReceiptReservation> {
+        &self.reservations
     }
     pub const fn expected_revision(&self) -> TaskControlRevision {
         self.expected_revision
@@ -126,6 +149,69 @@ impl TaskHoldChange {
     }
     pub const fn hold(&self) -> &TaskRetentionHold {
         &self.hold
+    }
+}
+
+/// The identified key generation and original deadline from an authenticated
+/// checkpoint. Only a checkpoint containing the reservation can confirm that
+/// the preceding managed snapshot also excludes the matching material.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProtectedReceiptErasure {
+    key: ProtectedTaskKey,
+    reservation: ErasedReceiptReservation,
+    replaces_reservation: bool,
+    checkpoint: TaskControlCheckpoint,
+}
+
+impl ProtectedReceiptErasure {
+    pub fn from_checkpoint(
+        state: &TaskControlState,
+        generation: TaskReceiptGeneration,
+        checkpoint: TaskControlCheckpoint,
+    ) -> Result<Self, StorageValidationError> {
+        if !state.validates_checkpoint(&checkpoint)
+            || state.revision() != checkpoint.task_revision()
+        {
+            return Err(invalid(
+                "Receipt erasure requires its exact protected task snapshot",
+            ));
+        }
+        let (key, reservation, replaces_reservation) = if let Some((key, reserved)) = state
+            .reserved_keys()
+            .iter()
+            .find(|(_, value)| value.generation() == generation)
+        {
+            (key, *reserved, true)
+        } else {
+            let receipt = state
+                .receipts()
+                .iter()
+                .find(|receipt| receipt.reference().generation() == generation)
+                .ok_or_else(|| invalid("The reviewed receipt generation is no longer retained"))?;
+            (
+                receipt.reference().submission().protected_key(),
+                ErasedReceiptReservation::from_receipt(receipt)?,
+                false,
+            )
+        };
+        Ok(Self {
+            key: key.clone(),
+            reservation,
+            replaces_reservation,
+            checkpoint,
+        })
+    }
+    pub fn key(&self) -> &ProtectedTaskKey {
+        &self.key
+    }
+    pub const fn reservation(&self) -> &ErasedReceiptReservation {
+        &self.reservation
+    }
+    pub const fn replaces_protected_reservation(&self) -> bool {
+        self.replaces_reservation
+    }
+    pub const fn checkpoint(&self) -> &TaskControlCheckpoint {
+        &self.checkpoint
     }
 }
 
@@ -269,6 +355,10 @@ pub trait TaskRetentionStorage: Send + Sync {
     async fn change_task_hold(
         &self,
         change: TaskHoldChange,
+    ) -> Result<TaskControlRevision, StorageError>;
+    async fn advance_task_receipt_erasure(
+        &self,
+        request: ProtectedReceiptErasure,
     ) -> Result<TaskControlRevision, StorageError>;
     async fn select_expired_task_receipts(
         &self,

@@ -6,11 +6,12 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use hubuum_domain::TaskIdentity;
 use hubuum_storage_core::{
-    DeletionCheckpointIdentity, DeletionControlStorage, ProtectedTaskAdmission,
-    StorageValidationError, TaskControlChange, TaskControlCheckpoint, TaskControlState,
-    TaskExecutionStorage, TaskFingerprint, TaskHoldChange, TaskHoldId, TaskHoldReason,
-    TaskPurgeBudget, TaskQueueStorage, TaskReceiptActivation, TaskRetentionHold,
-    TaskRetentionPolicy, TaskRetentionPolicyChange, TaskRetentionStorage,
+    DeletionCheckpointIdentity, DeletionControlStorage, ProtectedReceiptErasure,
+    ProtectedTaskAdmission, StorageValidationError, TaskControlChange, TaskControlCheckpoint,
+    TaskControlState, TaskExecutionStorage, TaskFingerprint, TaskHoldChange, TaskHoldId,
+    TaskHoldReason, TaskPurgeBudget, TaskQueueStorage, TaskReceiptActivation,
+    TaskReceiptGeneration, TaskRetentionHold, TaskRetentionPolicy, TaskRetentionPolicyChange,
+    TaskRetentionStorage,
 };
 use serde::Serialize;
 
@@ -40,6 +41,12 @@ pub(crate) enum TaskRetentionAdminAction {
     ReleaseHold {
         id: TaskHoldId,
     },
+    ReviewReceipt {
+        task: TaskIdentity,
+    },
+    EraseReceipt {
+        generation: TaskReceiptGeneration,
+    },
     Run,
 }
 
@@ -62,10 +69,19 @@ pub(crate) struct TaskRetentionAdminReport {
     checkpoint_measurement: Option<super::repository::CheckpointMeasurement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview: Option<TaskActivationPreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt: Option<ReceiptErasureReport>,
     backfilled: usize,
     more: bool,
     removed_rows: u32,
     removed_bytes: u64,
+}
+
+#[derive(Serialize)]
+struct ReceiptErasureReport {
+    generation: TaskReceiptGeneration,
+    reserved_until: DateTime<Utc>,
+    managed_erasure_complete: bool,
 }
 
 #[derive(Serialize)]
@@ -90,12 +106,13 @@ fn report(state: &TaskControlState, checkpoint: &DurableCheckpoint) -> TaskReten
         activation: state.activation().clone(),
         task_revision: state.revision().value(),
         policy: state.policy().clone(),
-        retained_receipts: state.receipts().len(),
+        retained_receipts: state.receipt_count(),
         retained_purge_manifests: state.purge_batches().len(),
         holds: state.holds().values().cloned().collect(),
         checkpoint: checkpoint.identity().to_owned(),
         checkpoint_measurement: super::repository::checkpoint_measurement(),
         preview: None,
+        receipt: None,
         backfilled: 0,
         more: false,
         removed_rows: 0,
@@ -139,6 +156,46 @@ fn checkpoint(session: &CheckpointSession) -> Result<TaskControlCheckpoint, ApiE
             .map_err(invalid_control)?,
     )
     .map_err(invalid_control)
+}
+
+async fn erase_receipt(
+    context: &impl StorageContext,
+    session: CheckpointSession,
+    generation: TaskReceiptGeneration,
+) -> Result<TaskRetentionAdminReport, ApiError> {
+    // Publish first so a retry after any database or filesystem commit resumes
+    // from the actual, independently acknowledged state of the reviewed key.
+    let mut session = publish(context, session).await?;
+    for step in 0..=2 {
+        let snapshot = session
+            .checkpoint()
+            .task_control()
+            .ok_or_else(|| unavailable("Missing protected task control"))?;
+        let request =
+            ProtectedReceiptErasure::from_checkpoint(snapshot, generation, checkpoint(&session)?)
+                .map_err(invalid_request)?;
+        if request.reservation().predecessor_protected() {
+            let mut output = report(snapshot, session.checkpoint());
+            output.receipt = Some(ReceiptErasureReport {
+                generation,
+                reserved_until: request.reservation().expires_at(),
+                managed_erasure_complete: true,
+            });
+            tokio::task::spawn_blocking(move || session.confirm_receipt_erasure(generation))
+                .await
+                .map_err(|_| unavailable("Receipt erasure confirmation worker failed"))??;
+            return Ok(output);
+        }
+        if step < 2 {
+            storage_handle(context)
+                .advance_task_receipt_erasure(request)
+                .await?;
+            session = publish(context, session).await?;
+        }
+    }
+    Err(unavailable(
+        "The protected receipt erasure could not be confirmed",
+    ))
 }
 
 fn confirmation(
@@ -225,6 +282,22 @@ pub(crate) async fn administer_task_retention(
     let mut backfilled = 0;
     match action {
         TaskRetentionAdminAction::Status => return Ok(report(&state, session.checkpoint())),
+        TaskRetentionAdminAction::ReviewReceipt { task } => {
+            let reservation = state
+                .review_receipt_erasure(task, Utc::now())
+                .map_err(invalid_request)?
+                .ok_or_else(|| ApiError::NotFound("Retained receipt was not found".into()))?;
+            let mut output = report(&state, session.checkpoint());
+            output.receipt = Some(ReceiptErasureReport {
+                generation: reservation.generation(),
+                reserved_until: reservation.expires_at(),
+                managed_erasure_complete: false,
+            });
+            return Ok(output);
+        }
+        TaskRetentionAdminAction::EraseReceipt { generation } => {
+            return erase_receipt(context, session, generation).await;
+        }
         TaskRetentionAdminAction::Preview => {
             let candidates = storage
                 .list_legacy_task_receipts(

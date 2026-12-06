@@ -3518,7 +3518,7 @@
             }
           },
           "409": {
-            "description": "Conflict; reason idempotency_key_conflict identifies a changed protected request",
+            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -10896,7 +10896,7 @@
             }
           },
           "409": {
-            "description": "Changed protected request; reason idempotency_key_conflict",
+            "description": "Changed protected request (idempotency_key_conflict) or reserved key following receipt erasure (idempotency_key_reserved)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -20354,7 +20354,7 @@
             }
           },
           "409": {
-            "description": "Conflict; reason idempotency_key_conflict identifies a changed protected request",
+            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -20866,7 +20866,7 @@
             }
           },
           "409": {
-            "description": "Conflict; reason idempotency_key_conflict identifies a changed protected request",
+            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -26063,7 +26063,7 @@
             }
           },
           "409": {
-            "description": "Conflict; reason idempotency_key_conflict identifies a changed protected request",
+            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -28406,7 +28406,7 @@
             }
           },
           "409": {
-            "description": "Conflict; reason idempotency_key_conflict identifies a changed protected request",
+            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
             "headers": {
               "Cache-Control": {
                 "schema": {

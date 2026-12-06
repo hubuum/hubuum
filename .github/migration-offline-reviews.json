@@ -189,6 +189,13 @@
       "reason": "The archive owner table must exclude concurrent publications while existing download windows are matched to their original principals and the publication trigger is installed. Missing or conflicting source evidence stops the upgrade. Pending expiry records and active preparation markers must survive a worker restart.",
       "upgrade_action": "Stop API, worker and recovery processes, back up the database and matching control state, migrate and reconcile runtime grants. Settle active archive preparations and drain pending expiry audit before downgrading.",
       "drop_constraints": {}
+    },
+    {
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-06-000002_erased_task_receipt_keys/up.sql",
+      "sha256": "dcf1b667380a16afb5fbdaeb84d2142cdebf75c1c9c84434d9b621e4282fbd6b",
+      "reason": "Older checkpoint readers cannot decode the key reservations returned by task control, and older admission or expiry code cannot protect an erased generation.",
+      "upgrade_action": "Stop API, worker, administrator and recovery processes, back up PostgreSQL and the independent control repository, migrate, reconcile grants and deploy matching readers before erasing a receipt. Complete interrupted erasures and sweep all reservations after their original deadlines before downgrade.",
+      "drop_constraints": {}
     }
   ]
 }

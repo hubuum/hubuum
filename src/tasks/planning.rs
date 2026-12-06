@@ -154,6 +154,7 @@ fn preflight_failure_kind(error: &ApiError) -> FailureKind {
         }
         ApiError::HistoryPolicyReview(_)
         | ApiError::Conflict(_)
+        | ApiError::IdempotencyKeyReserved
         | ApiError::IdempotencyConflict
         | ApiError::LegacyTaskRequestUnverifiable
         | ApiError::PreconditionFailed(_, _)

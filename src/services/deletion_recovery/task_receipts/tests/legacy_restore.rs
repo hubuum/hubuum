@@ -356,3 +356,47 @@ async fn history_free_replay_cannot_open_a_new_namespace_for_a_retained_receipt(
         assert_eq!(expired.task(), ticket.receipt().task());
     }
 }
+
+#[rstest]
+#[case::verified_original(false)]
+#[case::unknown_original(true)]
+#[actix_web::test]
+async fn restore_with_only_an_erased_key_still_requires_the_original_owner_namespace(
+    #[case] legacy: bool,
+) {
+    let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::default()).await;
+    let (ticket, task) = fixture
+        .complete("erased-source-key", StorageTaskCompletionPayload::Import)
+        .await;
+    let bytes = backup(&fixture, legacy, false).await;
+    fixture
+        .service
+        .sweep_task_retention(&fixture.storage)
+        .await
+        .unwrap();
+    super::erasure::erased(&fixture, ticket.receipt().generation()).await;
+    let restored = restore(&fixture, &bytes, task).await;
+    assert!(restored.task.is_none());
+    reapply_and_check_exposure(&fixture, legacy).await;
+    if !legacy {
+        let binding = fixture
+            .service
+            .prepare_submission(
+                restored.owner,
+                &IdempotencyKey::new("erased-source-key").unwrap(),
+                StorageTaskKind::Import,
+                "fixture.submit",
+                &json!({}),
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            fixture
+                .service
+                .resolve_submission(&fixture.storage, binding.lookup().clone())
+                .await,
+            Err(ApiError::IdempotencyKeyReserved)
+        ));
+    }
+}

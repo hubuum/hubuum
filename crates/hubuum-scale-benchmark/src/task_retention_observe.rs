@@ -165,7 +165,7 @@ fn receipt_occupancy(control: &TaskControlState, target: usize, at: i64) -> Valu
             oldest_eligible_ms = oldest_eligible_ms.max(at - due);
         }
     }
-    json!({"at_ms":at,"receipts":control.receipts().len(),"target":target,
+    json!({"at_ms":at,"receipts":control.receipt_count(),"target":target,
         "may_execute":may_execute,"terminal":terminal,"recovery_unknown":recovery_unknown,
         "terminal_unexpired":terminal+recovery_unknown-eligible,"eligible_receipts":eligible,
         "oldest_eligible_ms":oldest_eligible_ms,
