@@ -10,12 +10,13 @@ use diesel::result::QueryResult;
 use diesel::sql_types::{BigInt, Bool, Uuid as SqlUuid};
 use diesel::{OptionalExtension, QueryableByName, SelectableHelper, sql_query};
 use diesel_async::RunQueryDsl;
-use hubuum_domain::{ResourceIdentity, VersionIdentity};
+use hubuum_domain::{ResourceIdentity, TaskIdentity, VersionIdentity};
 use hubuum_events_core::{Action, EntityType};
 use hubuum_query::{FilterField, QueryOptions};
 use hubuum_storage_core::{
-    ProtectedErasureMembership, StorageAuditEvent, StorageAuditEventFilters,
-    StorageAuditEventListQuery, StorageAuditSubject, StoragePage, StorageRecordIdentity,
+    LifecycleAuditMembership, ProtectedErasureMembership, StorageAuditEvent,
+    StorageAuditEventFilters, StorageAuditEventListQuery, StorageAuditSubject, StoragePage,
+    StorageRecordIdentity,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -71,6 +72,49 @@ pub async fn read_protected_erasure_membership(
                 .await
                 .optional()?;
             row.map(ErasureMemberRow::into_membership).transpose()
+        })
+        .await
+}
+
+pub async fn read_archive_movement_membership(
+    runtime: &PostgresRuntime,
+    event: Uuid,
+) -> Result<Option<LifecycleAuditMembership>, PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct MovementMember {
+        #[diesel(sql_type = SqlUuid)]
+        run: Uuid,
+        #[diesel(sql_type = SqlUuid)]
+        publication: Uuid,
+        #[diesel(sql_type = SqlUuid)]
+        resource: Uuid,
+        #[diesel(sql_type = SqlUuid)]
+        version: Uuid,
+    }
+    runtime
+        .with_control_connection(async |connection| {
+            let row = sql_query("SELECT * FROM public.hubuum_read_archive_movement_member($1)")
+                .bind::<SqlUuid, _>(event)
+                .get_result::<MovementMember>(connection)
+                .await
+                .optional()?;
+            row.map(|r| {
+                let invalid = |_| {
+                    PostgresStorageError::database("Invalid archive movement membership identity")
+                };
+                let run = TaskIdentity::from_bytes(*r.run.as_bytes()).map_err(invalid)?;
+                let resource =
+                    ResourceIdentity::from_bytes(*r.resource.as_bytes()).map_err(invalid)?;
+                let version =
+                    VersionIdentity::from_bytes(*r.version.as_bytes()).map_err(invalid)?;
+                LifecycleAuditMembership::collection_archive_movement(
+                    run,
+                    r.publication,
+                    StorageRecordIdentity::new(resource, version),
+                )
+                .map_err(PostgresStorageError::from)
+            })
+            .transpose()
         })
         .await
 }

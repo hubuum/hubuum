@@ -8,6 +8,23 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+LOCK TABLE hubuum_control.archive_movement_audit IN ACCESS EXCLUSIVE MODE;
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM hubuum_control.archive_movement_audit) THEN
+        RAISE EXCEPTION 'Retained archive movement audit membership requires the current reader';
+    END IF;
+END $$;
+DROP TRIGGER require_archive_movement_audit ON hubuum_control.archive_movement_audit;
+DROP FUNCTION hubuum_control.require_archive_movement_audit();
+DROP TRIGGER index_archive_movement_event ON public.events;
+DROP FUNCTION hubuum_control.index_archive_movement_event();
+DROP TRIGGER record_assigned_archive_transfer ON hubuum_control.history_archive_publication_claims;
+DROP TRIGGER record_assigned_archive_retirement ON hubuum_control.history_archive_source_retirements;
+DROP FUNCTION hubuum_control.record_archive_movement_transition();
+DROP FUNCTION public.hubuum_read_archive_movement_member(uuid);
+DROP FUNCTION public.hubuum_history_current_archive_movement(uuid,text);
+DROP TABLE hubuum_control.archive_movement_audit;
+
 CREATE OR REPLACE FUNCTION public.hubuum_task_control_read() RETURNS JSON
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
     SELECT json_build_object('lineage',d.material->'lineage','epoch',d.material->'epoch',

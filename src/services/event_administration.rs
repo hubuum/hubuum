@@ -86,10 +86,12 @@ pub(crate) async fn protected_lifecycle_membership(
     if let Some(evidence) = storage.read_protected_erasure_membership(event).await? {
         return Ok(Some(evidence.into()));
     }
-    // Online expiry uses deterministic UUIDv8 event identities. Other misses
-    // need no access to the retained history authority.
+    // Online expiry and warm movement use deterministic UUIDv8 event identities.
     if event.get_version_num() != 8 {
         return Ok(None);
+    }
+    if let Some(evidence) = storage.read_archive_movement_membership(event).await? {
+        return Ok(Some(evidence));
     }
     let snapshot = storage.capture_history_lifecycle().await?;
     Ok(snapshot

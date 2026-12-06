@@ -117,3 +117,137 @@ BEGIN
         receipt_count=receipt_count-removed_count,receipt_bytes=receipt_bytes-removed_bytes WHERE id=1;
     RETURN c.revision+1;
 END $$;
+
+-- One small receipt for each distinct committed transition of an assigned
+-- collection version. The source claim and ordinary event have shorter lifetimes.
+CREATE TABLE hubuum_control.archive_movement_audit (
+    publication_id UUID NOT NULL,
+    name TEXT NOT NULL CHECK (name IN ('lifecycle.archive.transfer_started','lifecycle.archive.verified',
+                                      'lifecycle.archive.published','lifecycle.archive.source_retired')),
+    run_uuid UUID NOT NULL,
+    revision BIGINT NOT NULL CHECK (revision > 0),
+    resource_uuid UUID NOT NULL,
+    version_uuid UUID NOT NULL,
+    policy_id UUID NOT NULL,
+    policy_revision BIGINT NOT NULL CHECK (policy_revision>0),
+    review_id UUID,
+    verified_manifest_digest BYTEA,
+    recorded_at TIMESTAMPTZ NOT NULL,
+    recording_xid XID8 NOT NULL,
+    event_id UUID UNIQUE,
+    PRIMARY KEY (publication_id,name),
+    UNIQUE (run_uuid,revision),
+    CHECK (CASE WHEN name IN ('lifecycle.archive.verified','lifecycle.archive.published')
+                THEN verified_manifest_digest IS NOT NULL AND octet_length(verified_manifest_digest)=32
+                ELSE verified_manifest_digest IS NULL END)
+);
+REVOKE ALL ON hubuum_control.archive_movement_audit FROM PUBLIC;
+
+CREATE FUNCTION hubuum_control.record_archive_movement_transition() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE stage text; manifest jsonb; recorded timestamptz; run uuid; next_revision bigint; verified bytea;
+    reference jsonb; applied jsonb; root_policy uuid;
+BEGIN
+    IF TG_TABLE_NAME='history_archive_source_retirements' THEN
+        SELECT record->'manifest' INTO STRICT manifest FROM hubuum_control.history_archive_reconciled_handoffs
+            WHERE publication_id=NEW.publication_id;
+        stage := 'lifecycle.archive.source_retired';
+        recorded := NEW.retired_at;
+    ELSE
+        IF TG_OP='INSERT' THEN stage := 'lifecycle.archive.transfer_started';
+        ELSIF OLD.verified_manifest_digest IS NULL AND NEW.verified_manifest_digest IS NOT NULL THEN stage := 'lifecycle.archive.verified';
+        ELSIF OLD.catalog_generation IS NULL AND NEW.catalog_generation IS NOT NULL THEN stage := 'lifecycle.archive.published';
+        ELSE RETURN NULL;
+        END IF;
+        IF stage IN ('lifecycle.archive.verified','lifecycle.archive.published') THEN verified := NEW.verified_manifest_digest; END IF;
+        manifest := convert_from(NEW.material,'UTF8')::jsonb;
+        recorded := clock_timestamp();
+    END IF;
+    run := (manifest #>> '{movement,run}')::uuid;
+    IF run IS NULL THEN RETURN NULL; END IF;
+    -- Read only the policy ledger. The original key identifies the policy;
+    -- the exact revision supplies its retrospective review where applicable.
+    reference := manifest #> '{movement,assignment,sample,policy}';
+    SELECT root.id,(c.material #> '{authority,policies}')->((reference->>'revision')::integer-1)
+      INTO STRICT root_policy,applied FROM hubuum_control.history_lifecycle_control c
+      CROSS JOIN LATERAL (
+          SELECT (entry->>'operation')::uuid AS id
+          FROM jsonb_array_elements(c.material #> '{authority,policies}') WITH ORDINALITY AS history(entry,position)
+          WHERE entry #> '{proposal,family}'=reference #> '{key,family}' AND entry #> '{proposal,scope}'=reference #> '{key,scope}'
+          ORDER BY position LIMIT 1
+      ) root WHERE c.id=1;
+    IF applied->>'revision' IS DISTINCT FROM reference->>'revision'
+       OR applied #> '{proposal,family}' IS DISTINCT FROM reference #> '{key,family}'
+       OR applied #> '{proposal,scope}' IS DISTINCT FROM reference #> '{key,scope}' THEN
+        RAISE EXCEPTION 'Warm archive movement requires its applied policy revision' USING ERRCODE='55000';
+    END IF;
+    -- Serialize even a retried assignment with a new producer identity.
+    PERFORM pg_advisory_xact_lock(hashtextextended(run::text,903144));
+    SELECT COALESCE(max(revision),0)+1 INTO next_revision FROM hubuum_control.archive_movement_audit WHERE run_uuid=run;
+    INSERT INTO hubuum_control.archive_movement_audit(publication_id,name,run_uuid,revision,resource_uuid,version_uuid,
+        policy_id,policy_revision,review_id,verified_manifest_digest,recorded_at,recording_xid)
+        VALUES(NEW.publication_id,stage,run,next_revision,(manifest #>> '{identity,resource}')::uuid,
+               (manifest #>> '{identity,version}')::uuid,root_policy,(applied->>'revision')::bigint,
+               (applied #>> '{review,reference,preview_id}')::uuid,verified,recorded,pg_current_xact_id());
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION hubuum_control.record_archive_movement_transition() FROM PUBLIC;
+CREATE TRIGGER record_assigned_archive_transfer AFTER INSERT OR UPDATE OF verified_manifest_digest,catalog_generation
+    ON hubuum_control.history_archive_publication_claims FOR EACH ROW EXECUTE FUNCTION hubuum_control.record_archive_movement_transition();
+CREATE TRIGGER record_assigned_archive_retirement AFTER INSERT ON hubuum_control.history_archive_source_retirements
+    FOR EACH ROW EXECUTE FUNCTION hubuum_control.record_archive_movement_transition();
+
+CREATE FUNCTION public.hubuum_history_current_archive_movement(selected_publication uuid, selected_name text)
+RETURNS TABLE(recorded_at timestamptz,revision bigint,policy_id uuid,policy_revision bigint,review_id uuid)
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT a.recorded_at,a.revision,a.policy_id,a.policy_revision,a.review_id FROM hubuum_control.archive_movement_audit a
+    WHERE a.publication_id=selected_publication AND a.name=selected_name AND a.event_id IS NULL
+      AND a.recording_xid=pg_current_xact_id_if_assigned()
+$$;
+REVOKE ALL ON FUNCTION public.hubuum_history_current_archive_movement(uuid,text) FROM PUBLIC;
+
+CREATE FUNCTION hubuum_control.index_archive_movement_event() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE fact jsonb := NEW.metadata->'lifecycle';
+BEGIN
+    UPDATE hubuum_control.archive_movement_audit a SET event_id=NEW.event_id
+    WHERE a.publication_id=(fact #>> '{evidence,membership,membership_id}')::uuid AND a.name=fact->>'name'
+      AND a.event_id IS NULL AND a.recording_xid=pg_current_xact_id_if_assigned()
+      AND a.recorded_at=NEW.occurred_at AT TIME ZONE 'UTC'
+      AND a.revision::text=fact->>'operation_revision'
+      AND a.policy_id::text=fact #>> '{authority,policy_id}' AND a.policy_revision::text=fact #>> '{authority,policy_revision}'
+      AND a.review_id::text IS NOT DISTINCT FROM fact #>> '{authority,review_id}'
+      AND a.run_uuid::text=fact->>'operation_id' AND a.run_uuid::text=fact->>'run_id'
+      AND a.resource_uuid::text=fact #>> '{scope,collection_uuid}';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Warm archive event requires its original transition in this transaction' USING ERRCODE='55000';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION hubuum_control.index_archive_movement_event() FROM PUBLIC;
+CREATE TRIGGER index_archive_movement_event AFTER INSERT ON public.events
+    FOR EACH ROW WHEN (NEW.entity_type='lifecycle' AND NEW.metadata #>> '{lifecycle,name}' IN
+        ('lifecycle.archive.transfer_started','lifecycle.archive.verified','lifecycle.archive.published','lifecycle.archive.source_retired'))
+    EXECUTE FUNCTION hubuum_control.index_archive_movement_event();
+
+CREATE FUNCTION hubuum_control.require_archive_movement_audit() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM hubuum_control.archive_movement_audit a
+                   WHERE a.publication_id=NEW.publication_id AND a.name=NEW.name AND a.event_id IS NOT NULL)
+    THEN
+        RAISE EXCEPTION 'Assigned warm archive transition requires its canonical audit membership' USING ERRCODE='55000';
+    END IF;
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION hubuum_control.require_archive_movement_audit() FROM PUBLIC;
+CREATE CONSTRAINT TRIGGER require_archive_movement_audit AFTER INSERT ON hubuum_control.archive_movement_audit
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hubuum_control.require_archive_movement_audit();
+
+CREATE FUNCTION public.hubuum_read_archive_movement_member(selected_event uuid)
+RETURNS TABLE(run uuid,publication uuid,resource uuid,version uuid)
+LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT a.run_uuid,a.publication_id,a.resource_uuid,a.version_uuid FROM hubuum_control.archive_movement_audit a
+    WHERE a.event_id=selected_event
+$$;
+REVOKE ALL ON FUNCTION public.hubuum_read_archive_movement_member(uuid) FROM PUBLIC;

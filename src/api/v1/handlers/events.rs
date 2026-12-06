@@ -435,7 +435,7 @@ pub async fn get_remote_target_events(
     description = "Read the protected, collection-scoped version identities for an original audit event. The JSON document contains the members and an optional next_cursor for the same credential.",
     security(("bearer_auth" = [])),
     params(
-        ("event_uuid" = Uuid, Path, description = "Event UUID from protected offline erasure or retained hot-history expiry"),
+        ("event_uuid" = Uuid, Path, description = "Event UUID from protected offline erasure, hot-history expiry, or a warm archive movement"),
         ("limit" = Option<u16>, Query, minimum = 1, maximum = 250, description = "Page limit, default 100."),
         ("cursor" = Option<String>, Query, description = "Continuation returned for this event and credential.")
     ),

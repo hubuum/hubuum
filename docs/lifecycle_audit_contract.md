@@ -529,7 +529,17 @@ original members. An event for a removal that has yet to commit returns 404.
 Pages are ordered by resource UUID and version UUID. The default page holds
 100 pairs and the maximum is 250. Pass the returned `next_cursor` to read the
 next page with the same event and credential. The server checks current admin
-access on every page. Archive-movement membership remains pending.
+access on every page.
+
+For warm movement, transfer start, destination verification, catalog publication
+and source retirement refer to the original publication's one-member manifest.
+The occurrence time comes from the corresponding committed transition. The
+movement task UUID identifies the operation across worker replacement. Its
+revisions increase under the task's original identity. Verification and
+publication name the publication UUID as the key to the durable verification
+checkpoint. Source retirement occurs only when the hot removal commits.
+Membership survives ordinary event retention and task cleanup. Historical
+transitions completed before the audit index was installed have no entry.
 
 A fully available empty membership page means complete empty evidence. Expired,
 missing, minimized, corrupt, unsupported-format or dependency-incomplete evidence

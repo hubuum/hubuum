@@ -192,9 +192,9 @@
     },
     {
       "migration": "crates/hubuum-storage-postgres/migrations/2026-12-06-000002_erased_task_receipt_keys/up.sql",
-      "sha256": "dcf1b667380a16afb5fbdaeb84d2142cdebf75c1c9c84434d9b621e4282fbd6b",
-      "reason": "Older checkpoint readers cannot decode the key reservations returned by task control, and older admission or expiry code cannot protect an erased generation.",
-      "upgrade_action": "Stop API, worker, administrator and recovery processes, back up PostgreSQL and the independent control repository, migrate, reconcile grants and deploy matching readers before erasing a receipt. Complete interrupted erasures and sweep all reservations after their original deadlines before downgrade.",
+      "sha256": "8a4ac1f9a3cf9489c9586a38a85b44679709003ae034ab02cf45217a81930b41",
+      "reason": "Older checkpoint readers cannot decode the key reservations returned by task control, and older admission or expiry code cannot protect an erased generation. Assigned warm transfers require an atomic audit event from transfer start through source retirement.",
+      "upgrade_action": "Stop API, worker, administrator and recovery processes, back up PostgreSQL and the independent control repository, migrate, reconcile grants and deploy matching readers before erasing a receipt. Complete interrupted erasures and sweep all reservations after their original deadlines before downgrade. Retained warm-movement audit membership also prevents downgrade.",
       "drop_constraints": {}
     }
   ]

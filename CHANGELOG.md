@@ -9,6 +9,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Warm archive workers record transfer start, successful verification, catalog
+  publication and hot-source retirement for each assigned collection version.
+  Collection audit readers can follow the original task UUID. Unscoped
+  administrators can resolve exact membership after ordinary audit retention.
+  **Breaking for storage adapters and downgrade.** Implement
+  `AuditEventStorage::read_archive_movement_membership` and commit each fact
+  and its membership with its transition. Stop older writers and apply the
+  grouped offline migration. Once a movement receipt exists, roll forward
+  to retain its membership.
+
 - Collection audit readers can find verified archive results that reported
   missing pinned data, corrupt content or incomplete dependencies by the
   original archive request UUID. **Breaking for storage SDK users.** Pass the

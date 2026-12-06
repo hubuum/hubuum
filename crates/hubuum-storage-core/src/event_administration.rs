@@ -22,8 +22,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    ApiRequestRejection, ProtectedErasureMembership, StorageError, StorageMutationOutcome,
-    StoragePage, StorageValidationError,
+    ApiRequestRejection, LifecycleAuditMembership, ProtectedErasureMembership, StorageError,
+    StorageMutationOutcome, StoragePage, StorageValidationError,
 };
 
 fn validate_non_empty(field: &str, value: &str) -> Result<(), StorageValidationError> {
@@ -486,6 +486,13 @@ pub trait AuditEventStorage: Send + Sync {
         &self,
         event: Uuid,
     ) -> Result<Option<ProtectedErasureMembership>, StorageError>;
+
+    /// Resolve the original warm-movement receipt after the ordinary audit event
+    /// or task expires. The caller must establish unscoped administrator access.
+    async fn read_archive_movement_membership(
+        &self,
+        event: Uuid,
+    ) -> Result<Option<LifecycleAuditMembership>, StorageError>;
 
     /// Apply visibility before filtering, counting, and paging; enrich durable
     /// provenance; redact indirectly visible payloads; and return an optional

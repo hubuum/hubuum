@@ -3,6 +3,7 @@ use super::*;
 use crate::event_deliveries::{rebuild_event_delivery, with_deferred_reason};
 use audit_filters::AuditFilters;
 use hubuum_events_core::EventSubscriptionScope;
+use hubuum_storage_core::LifecycleAuditMembership;
 use hubuum_storage_core::StorageEventDeliveryDisposition;
 use hubuum_storage_core::{
     EventSinkGrantAction, StorageAuditSubject, StorageAuthorizedEventSink,
@@ -16,6 +17,20 @@ use std::time::Instant;
 
 #[async_trait]
 impl AuditEventStorage for MemoryStorage {
+    async fn read_archive_movement_membership(
+        &self,
+        event: uuid::Uuid,
+    ) -> Result<Option<LifecycleAuditMembership>, StorageError> {
+        Ok(self
+            .state
+            .read_control()
+            .await
+            .history_archive
+            .movement_membership
+            .get(&event)
+            .cloned())
+    }
+
     async fn read_protected_erasure_membership(
         &self,
         event: uuid::Uuid,

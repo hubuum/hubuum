@@ -6,6 +6,9 @@ use hubuum_events_core::{Action, ActorKind, AuditDocument, EntityType, NewEvent}
 use hubuum_task_core::TaskStopReason;
 use serde_json::json;
 
+mod movement;
+pub use movement::{HistoryArchiveMovementPolicy, HistoryArchiveMovementTransition};
+
 enum RequestTransition<'a> {
     Requested(DateTime<Utc>),
     Preparing {
@@ -28,14 +31,18 @@ enum RequestTransition<'a> {
     },
 }
 
-/// One immutable audit fact for a principal-owned request against a single
-/// collection. The retained UUID is authoritative across compatibility ID reuse.
+/// A committed archive task fact for one collection. The retained UUID is
+/// authoritative across compatibility ID reuse.
 pub struct HistoryArchiveRequestEvent {
     event: NewEvent,
     collection: ResourceIdentity,
 }
 
 impl HistoryArchiveRequestEvent {
+    pub fn event_id(&self) -> Uuid {
+        self.event.event_id().as_uuid()
+    }
+
     pub const fn collection(&self) -> ResourceIdentity {
         self.collection
     }

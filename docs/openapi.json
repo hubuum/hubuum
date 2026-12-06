@@ -19410,7 +19410,7 @@
           {
             "name": "event_uuid",
             "in": "path",
-            "description": "Event UUID from protected offline erasure or retained hot-history expiry",
+            "description": "Event UUID from protected offline erasure, hot-history expiry, or a warm archive movement",
             "required": true,
             "schema": {
               "type": "string",

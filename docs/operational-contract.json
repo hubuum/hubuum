@@ -2348,6 +2348,7 @@
             "purge_expired_tokens",
             "purge_task_details_batch",
             "read_application_control",
+            "read_archive_movement_membership",
             "read_deletion_control",
             "read_protected_erasure_membership",
             "read_task_control",
@@ -2894,6 +2895,7 @@
             "purge_expired_tokens",
             "purge_task_details_batch",
             "read_application_control",
+            "read_archive_movement_membership",
             "read_deletion_control",
             "read_protected_erasure_membership",
             "read_task_control",
@@ -8986,6 +8988,7 @@
         "actions": [
           "created",
           "queued",
+          "started",
           "running",
           "updated",
           "succeeded",
