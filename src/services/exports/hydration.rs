@@ -1,7 +1,7 @@
 use super::*;
 
-pub(super) fn resolve_relation_hydration_plan(
-    runtime: &ExportRuntime,
+pub(super) fn resolve_relation_hydration_plan<T>(
+    runtime: &ExportRuntime<T>,
     query_options: &mut QueryOptions,
 ) -> Result<Option<RelationHydrationPlan>, ApiError> {
     let has_template = runtime.template.is_some();

@@ -409,8 +409,7 @@ pub(super) fn capture_on_admission(
     let now = Utc::now();
     let capture =
         HistoryArchiveCapture::capture_for_execution(request, &catalog, permit, input, now, task)?;
-    let capture_bytes =
-        history_archive_encoded_bytes(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)?.len() + 64;
+    let capture_bytes = history_archive_encoded_size(&capture, HISTORY_ARCHIVE_CAPTURE_BYTES)? + 64;
     state.require_archive_task_lease(permit.execution_scope().task_lease())?;
     state.history_archive.reclaim_expired_inputs(now, |_| true);
     let bytes = state.history_archive.staging_bytes;

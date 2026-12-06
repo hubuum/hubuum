@@ -77,7 +77,7 @@ use crate::models::traits::check_if_object_in_class;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredExportTaskPayload {
     export: ExportRequest,
-    template_id: Option<i32>,
+    template_id: Option<ExportTemplateID>,
 }
 
 struct ExportArtifact {
@@ -90,11 +90,11 @@ struct ExportArtifact {
     availability: StorageOutputAvailability,
 }
 
-struct ExportRuntime {
+struct ExportRuntime<T = ExportTemplate> {
     export: ExportRequest,
     scope: ValidatedExportScope,
     missing_data_policy: ExportMissingDataPolicy,
-    template: Option<ExportTemplate>,
+    template: Option<T>,
 }
 
 impl ExportRuntime {

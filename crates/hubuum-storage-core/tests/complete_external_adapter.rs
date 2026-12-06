@@ -2529,6 +2529,13 @@ impl ExportTemplateStorage for CompleteExternalAdapter {
         fixture_result()
     }
 
+    async fn get_export_template_run(
+        &self,
+        template_id: ExportTemplateId,
+    ) -> Result<StorageExportTemplateRun, StorageError> {
+        fixture_result()
+    }
+
     async fn list_export_templates(
         &self,
         query: StorageExportTemplateListQuery,

@@ -7,23 +7,21 @@ use super::*;
 /// the selected template ID on template submissions.
 pub(crate) struct ExportTaskSubmission {
     payload: StoredExportTaskPayload,
-    template: Option<ExportTemplate>,
     legacy_digest: String,
 }
 
 impl ExportTaskSubmission {
     pub(crate) fn new(
         export: ExportRequest,
-        template: Option<ExportTemplate>,
+        template: Option<ExportTemplateID>,
     ) -> Result<Self, ApiError> {
         let payload = StoredExportTaskPayload {
             export,
-            template_id: template.as_ref().map(|template| template.id),
+            template_id: template,
         };
         let legacy_digest = request_hash(&serde_json::to_value(&payload)?)?;
         Ok(Self {
             payload,
-            template,
             legacy_digest,
         })
     }
@@ -44,7 +42,7 @@ impl ExportTaskSubmission {
         token_id: TokenID,
         scopes: Option<&TokenScope>,
     ) -> Result<TaskRecord, ApiError> {
-        let runtime = prepare_export_runtime(self.payload.export, self.template)?;
+        let runtime = prepare_export_runtime(self.payload.export, self.payload.template_id)?;
         let payload = runtime_to_task_payload(runtime)?;
         attempt
             .submit(
@@ -63,10 +61,10 @@ impl ExportTaskSubmission {
     }
 }
 
-pub(super) fn prepare_export_runtime(
+pub(super) fn prepare_export_runtime<T>(
     export: ExportRequest,
-    template: Option<ExportTemplate>,
-) -> Result<ExportRuntime, ApiError> {
+    template: Option<T>,
+) -> Result<ExportRuntime<T>, ApiError> {
     let scope = export.scope.validate()?;
     validate_export_include(&export, scope)?;
 
@@ -82,20 +80,17 @@ pub(super) fn prepare_export_runtime(
 
 pub(super) async fn resolve_template(
     context: &impl crate::storage::StorageContext,
-    template_id: Option<i32>,
+    template_id: Option<ExportTemplateID>,
 ) -> Result<Option<ExportTemplate>, ApiError> {
     let Some(template_id) = template_id else {
         return Ok(None);
     };
 
-    ExportTemplateID::new(template_id)?
-        .instance(context)
-        .await
-        .map(Some)
+    template_id.instance(context).await.map(Some)
 }
 
-pub(super) fn validated_export_query_options(
-    runtime: &ExportRuntime,
+pub(super) fn validated_export_query_options<T>(
+    runtime: &ExportRuntime<T>,
 ) -> Result<QueryOptions, ApiError> {
     if runtime.export.relation_context.is_some()
         && runtime
@@ -116,7 +111,7 @@ pub(super) fn validated_export_query_options(
 }
 
 pub(super) fn runtime_to_task_payload(
-    runtime: ExportRuntime,
+    runtime: ExportRuntime<ExportTemplateID>,
 ) -> Result<StoredExportTaskPayload, ApiError> {
     let max_items = validated_export_query_options(&runtime)?
         .limit()
@@ -134,22 +129,32 @@ pub(super) fn runtime_to_task_payload(
     export.missing_data_policy = Some(runtime.missing_data_policy);
     Ok(StoredExportTaskPayload {
         export,
-        template_id: runtime.template.as_ref().map(|template| template.id),
+        template_id: runtime.template,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
-    #[test]
-    fn direct_export_reuses_the_legacy_digest_before_defaults_are_resolved() {
+    #[rstest]
+    #[case::direct(
+        None,
+        "659da2982990b2b7e6615d0d8d4c6a666b2f8351e3e5b29fa743430e1830658c"
+    )]
+    #[case::template(
+        Some(17),
+        "20a1363f5339e969c23c0875b35a0b854e85ab2b1e5281e032321f5fe1726ec1"
+    )]
+    fn export_reuses_the_legacy_digest_before_defaults_are_resolved(
+        #[case] template_id: Option<i32>,
+        #[case] expected: &str,
+    ) {
         let export: ExportRequest =
             serde_json::from_value(json!({"scope":{"kind":"collections"}})).unwrap();
-        let submitted = ExportTaskSubmission::new(export, None).unwrap();
-        assert_eq!(
-            submitted.legacy_digest(),
-            "659da2982990b2b7e6615d0d8d4c6a666b2f8351e3e5b29fa743430e1830658c"
-        );
+        let template = template_id.map(ExportTemplateID::new).transpose().unwrap();
+        let submitted = ExportTaskSubmission::new(export, template).unwrap();
+        assert_eq!(submitted.legacy_digest(), expected);
     }
 }

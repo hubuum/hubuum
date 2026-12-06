@@ -219,7 +219,7 @@ impl HistoryArchivePublicationManifest {
                 "Publication selection differs from original interval",
             ));
         }
-        history_archive_encoded_bytes(self, HISTORY_ARCHIVE_PUBLICATION_MANIFEST_BYTES)?;
+        history_archive_encoded_size(self, HISTORY_ARCHIVE_PUBLICATION_MANIFEST_BYTES)?;
         Ok(())
     }
     /// Reconstruct only from the original retained capture. No current name,
@@ -393,10 +393,7 @@ impl HistoryArchivePublicationManifest {
     /// Canonical retained metadata plus a fixed ledger-row allowance. This is
     /// logical accounting, not a measurement of allocator/RSS overhead.
     pub fn retained_manifest_bytes(&self) -> Result<usize, StorageError> {
-        Ok(
-            history_archive_encoded_bytes(self, HISTORY_ARCHIVE_PUBLICATION_MANIFEST_BYTES)?.len()
-                + 128,
-        )
+        Ok(history_archive_encoded_size(self, HISTORY_ARCHIVE_PUBLICATION_MANIFEST_BYTES)? + 128)
     }
     pub const fn reserved_artifact_bytes(&self) -> u64 {
         HISTORY_ARCHIVE_PUBLICATION_BYTES

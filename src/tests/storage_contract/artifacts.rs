@@ -635,6 +635,11 @@ async fn every_available_storage_backend_supplies_export_template_lifecycle() {
             .into_value();
         assert_eq!(replaced.into_parts().2, replacement_name);
 
+        let run = backend.get_export_template_run(template_id).await.unwrap();
+        assert_eq!(run.name(), replacement_name);
+        assert_eq!(run.collection(), storage_collection_id);
+        assert_eq!(run.defaults().kind(), "fragment");
+
         backend
             .delete_export_template(StorageExportTemplateDelete::new(
                 template_id,

@@ -30,7 +30,7 @@ mod tests {
     };
     use crate::traits::{CanSave, CanUpdate};
     use hubuum_storage_core::TaskExecutionStorage;
-    use hubuum_storage_postgres::PostgresStorage;
+    use hubuum_storage_postgres::{PostgresStorage, capture_queries};
     const EXPORTS_ENDPOINT: &str = "/api/v1/exports";
 
     /// Serializes only the two tests that contend over the process-wide set of expired export
@@ -951,6 +951,53 @@ mod tests {
         assert_response_status(resp, StatusCode::BAD_REQUEST).await;
 
         cleanup(&classes).await;
+    }
+
+    #[rstest]
+    #[actix_web::test]
+    async fn template_submission_reads_only_the_run_projection(
+        #[future(awt)] test_context: TestContext,
+    ) {
+        let context = test_context;
+        let classes = create_test_classes(&context, "export_run_projection").await;
+        let class = &classes[0];
+        let template_id = create_template(
+            &context.pool,
+            class.collection_id,
+            class.id,
+            ExportScopeKind::ObjectsInClass,
+            "projection",
+            ExportContentType::TextPlain,
+            "rendered by the worker",
+        )
+        .await;
+        let (resp, queries) = capture_queries(post_request_with_headers(
+            &context.pool,
+            &context.admin_token,
+            &format!("/api/v1/export-templates/{template_id}/exports"),
+            &serde_json::json!({}),
+            vec![],
+        ))
+        .await;
+        let resp = assert_response_status(resp, StatusCode::ACCEPTED).await;
+        let task: TaskResponse = test::read_body_json(resp).await;
+        let _ = wait_for_task(&context, task.id, &[TaskStatus::Succeeded]).await;
+        cleanup(&classes).await;
+
+        // Task evidence can fetch the template's identity separately. Inspect every
+        // template query issued by the request, including that evidence read.
+        assert_eq!(
+            queries.queries_matching(r#""export_templates"."default_query""#),
+            1
+        );
+        for query in queries.query_counts().keys() {
+            if let Some((columns, _)) = query.split_once(r#" FROM "export_templates""#) {
+                assert!(!columns.contains('*'), "{columns}");
+                for column in ["template", "description", "content_type"] {
+                    assert!(!columns.contains(&format!(r#""{column}""#)), "{columns}");
+                }
+            }
+        }
     }
 
     #[rstest]

@@ -1,5 +1,6 @@
 use crate::api::response::{ApiErrorResponse, ApiResponse};
 use crate::models::TaskDetailsExpiredResponse;
+use crate::models::export_template::ExportTemplateRunSource;
 use crate::services::tasks::TaskSubmissionAttempt;
 use crate::services::tasks::TaskSubmissionOperation;
 use actix_web::{HttpRequest, Responder, delete, get, http::StatusCode, patch, post, routes, web};
@@ -267,7 +268,7 @@ pub async fn run_template_export(
     let mut task = if let Some(task) = attempt.lookup(&context, user).await? {
         task
     } else {
-        let template = template_id.instance(&context).await?;
+        let template = ExportTemplateRunSource::load(&context, template_id).await?;
 
         can!(
             &context,
@@ -278,7 +279,7 @@ pub async fn run_template_export(
         );
 
         let export = template.build_export_request(run)?;
-        ExportTaskSubmission::new(export, Some(template))?
+        ExportTaskSubmission::new(export, Some(template_id))?
             .submit(
                 &context,
                 user,

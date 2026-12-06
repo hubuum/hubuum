@@ -251,7 +251,7 @@ impl HistoryArchiveRow {
             payload,
             collection,
         };
-        history_archive_encoded_bytes(&row, HISTORY_ARCHIVE_ROW_BYTES)?;
+        history_archive_encoded_size(&row, HISTORY_ARCHIVE_ROW_BYTES)?;
         Ok(row)
     }
     pub const fn collection(&self) -> &StorageCollection {
@@ -751,7 +751,7 @@ impl HistoryArchiveAuthorization {
             identity,
             name: name.into(),
         };
-        history_archive_encoded_bytes(&facts, 4096)?;
+        history_archive_encoded_size(&facts, 4096)?;
         Ok(facts)
     }
     pub const fn collection(&self) -> CollectionId {
@@ -1481,7 +1481,7 @@ impl HistoryArchiveCapture {
                 "Unsupported capture cannot claim complete coverage",
             ));
         }
-        history_archive_encoded_bytes(self, HISTORY_ARCHIVE_CAPTURE_BYTES)?;
+        history_archive_encoded_size(self, HISTORY_ARCHIVE_CAPTURE_BYTES)?;
         Ok(())
     }
     /// Trusted adapter initial preparation, before persistence. Reload never

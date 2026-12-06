@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use super::{
     HISTORY_ARCHIVE_ROW_BYTES, HistoryArchiveAuthorization, HistoryArchiveDescriptor,
     HistoryArchiveInput, HistoryArchiveRow, VerifiedPrimary, history_archive_encoded_bytes,
-    invalid,
+    history_archive_encoded_size, invalid,
 };
 use crate::StorageError;
 
@@ -88,8 +88,7 @@ impl HistoryArchiveDescriptor {
             projection.identity(),
             projection.collection().name(),
         )?;
-        let projected_bytes =
-            history_archive_encoded_bytes(&projection, HISTORY_ARCHIVE_ROW_BYTES)?.len();
+        let projected_bytes = history_archive_encoded_size(&projection, HISTORY_ARCHIVE_ROW_BYTES)?;
         if encoded_description_bytes > HISTORY_ARCHIVE_ROW_BYTES - projected_bytes {
             return Ok(HistoryArchiveInput::BudgetLimited(authorization));
         }

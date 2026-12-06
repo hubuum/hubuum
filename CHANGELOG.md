@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Submitting a saved export template now reads only its authorization identity
+  and run defaults. The worker loads the rendering text when it executes the
+  export. **Breaking for storage adapters.** Implement
+  `ExportTemplateStorage::get_export_template_run` when upgrading to SDK 0.20.
+
 - Unscoped human administrators can list the registered warm archive filesystems
   on each replica by destination UUID and check which accepts new publications.
 
