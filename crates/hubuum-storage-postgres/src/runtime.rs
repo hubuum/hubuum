@@ -22,13 +22,12 @@ use crate::revision::revision_owner_key;
 use crate::{PostgresConnection, PostgresPool, PostgresPooledConnection, PostgresStorageError};
 
 /// Latest migration required by this adapter.
-pub const REQUIRED_DATABASE_MIGRATION_VERSION: &str = "20261203000001";
-// A database may have migrations from parallel branches. Preserve both the
-// tracing checkpoints and the token revocation ordering required by auth.
+pub const REQUIRED_DATABASE_MIGRATION_VERSION: &str = "20261206000001";
+// These tracing migrations landed from a parallel branch. The latest version
+// alone does not establish that both checkpoints are present.
 const REQUIRED_DATABASE_MIGRATION_VERSIONS: &[&str] = &[
     "20260903000002",
     "20260903000003",
-    "20261127000001",
     REQUIRED_DATABASE_MIGRATION_VERSION,
 ];
 // Available in every build, including binaries without migration execution.
@@ -964,7 +963,6 @@ mod tests {
     #[case::complete(None)]
     #[case::trace_schema(Some("20260903000002"))]
     #[case::trace_validation(Some("20260903000003"))]
-    #[case::token_revocation(Some("20261127000001"))]
     #[case::latest(Some(REQUIRED_DATABASE_MIGRATION_VERSION))]
     #[tokio::test]
     async fn readiness_requires_every_schema_checkpoint(#[case] missing: Option<&str>) {

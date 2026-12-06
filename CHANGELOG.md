@@ -75,6 +75,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Project 6 adds one offline PostgreSQL migration,
+  `2026-12-06-000001_external_authentication`, after the 79 versions in
+  v0.0.23. **Breaking for development databases** that applied an earlier
+  Project 6 migration sequence. Rebuild those databases or restore a
+  pre-project snapshot before upgrading. See the
+  [upgrade instructions](docs/security_candidates.md#upgrade-and-recovery).
+
 - **Breaking deployment change.** Every API and worker requires a resolvable
   32-byte key named by `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` at
   startup. Provision the same key on all replicas before upgrading. The
@@ -120,11 +127,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Authentication interactions use `ring` HKDF-SHA-256 for derived keys and
   receipts, `subtle` for secret comparisons, and `governor` for continuously
-  replenishing per-IP admission limits. **Breaking for earlier #591 preview
-  deployments:** stop old replicas, allow pending interactions to expire (at
-  most ten minutes), then start matching updated binaries and begin fresh
-  interactions; previously derived approval/verification capabilities are
-  incompatible.
+  replenishing per-IP admission limits.
 
 - **Breaking (authentication interactions, introduced in SDK 0.9):** implement
   durable authentication interactions, atomic purpose-bound completion and
@@ -148,7 +151,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Replicas coordinate due LDAP checks and discard superseded results. Directory
   outage responses include the remaining retry delay. Apply migration
-  `2026-12-03-000001` and upgrade all replicas. **Breaking for implementers
+  `2026-12-06-000001_external_authentication` and upgrade all replicas. **Breaking for implementers
   of the unreleased storage SDK.** Implement `claim_ldap_refresh` and
   `finish_ldap_refresh` on `ExternalIdentityStorage`.
 
@@ -214,7 +217,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   rejection, submission-aware renewal failures and atomic return of the issued
   family's retained grant on orphan cleanup. Stop API and worker replicas,
   back up the database, apply migration
-  `2026-11-18-000001_retain_unchanged_credentials` and restart matching binaries.
+  `2026-12-06-000001_external_authentication` and restart matching binaries.
 
 - Authentication changes now fence in-flight LDAP updates and browser renewals.
   Browser identity restores require matching source and destination namespaces.
@@ -424,13 +427,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   reapplies the destination’s local-only membership policy. Offline recovery
   requires the deployment’s effective administrator group to be local.
 - **Upgrade** — Stop API and worker replicas, take a backup, apply migration
-  `2026-11-19-000001_auth_interaction_admission`, and restart matching binaries.
-  The migration upgrades OAuth scopes with one recorded header configuration.
-  Create a new scope for bindings with missing or conflicting header history.
-  Affected providers refuse cached credentials and are omitted from login methods.
-  Other configured methods remain available.
-  Older OAuth backups carry no header identity and require a matching legacy
-  binding to restore. Restore the pre-upgrade snapshot to downgrade.
+  `2026-12-06-000001_external_authentication`, and restart matching binaries.
+  The migration repairs existing tokens whose revocation timestamp precedes
+  issuance. Restore the pre-upgrade snapshot to downgrade.
 
 ## [0.0.23] - 2026-11-21
 

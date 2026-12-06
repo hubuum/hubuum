@@ -236,11 +236,9 @@ verified backup. Apply migrations and role grants, then start matching binaries
 everywhere. Do not run older recovery or restore tools: they do not know to clear
 interaction authority. Restore the pre-upgrade snapshot before downgrading.
 
-**Existing #591 preview deployments:** HKDF replaces the earlier draft's custom
-hash-based derivation. Pending approval operations and verification receipts
-from that draft are incompatible. Stop every old replica and let pending
-interactions expire (at most ten minutes) before starting the updated binaries;
-clients must begin fresh interactions. No legacy derivation fallback is retained.
+For development databases that applied an earlier Project 6 migration, rebuild
+the database or restore its pre-project snapshot before upgrading. See the
+[candidate upgrade and recovery guide](security_candidates.md#upgrade-and-recovery).
 
 Logical backups exclude interactions. Logical restore and offline security
 recovery discard pending, ready and consumed interaction records. External Rust

@@ -185,7 +185,7 @@ request can receive HTTP 503 with `Retry-After: 1` while that lookup runs.
 The total refresh lookup budget is 55 seconds, including claim acquisition.
 A timeout follows the same backoff and maximum-stale policy as an outage.
 Once an outage exceeds the allowed age, the 503 carries the seconds remaining
-in the shared retry cooldown. Install migration `2026-12-03-000001` and
+in the shared retry cooldown. Install migration `2026-12-06-000001_external_authentication` and
 upgrade all replicas to use cross-replica coordination.
 
 With the LDAP example above, a membership verified at 12:00 is due at 12:05.

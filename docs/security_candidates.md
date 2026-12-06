@@ -179,8 +179,12 @@ PostgreSQL provides cross-process durability and locking.
 
 ## Upgrade and recovery
 
+The upgrade from v0.0.23 adds one migration for Project 6. A development
+database that applied any of the superseded branch migrations must be rebuilt
+or restored from its pre-project snapshot before running this migration.
+
 **Breaking change:** stop every older API and worker before migration
-`2026-11-12-000001_security_candidates`. Back up the database and deployment
+`2026-12-06-000001_external_authentication`. Back up the database and deployment
 configuration, apply migrations and role grants, then run matching binaries on
 all replicas. Upgrade administrator clients to create, verify, approve and
 activate candidates. The old authentication preflight write, direct authorization
