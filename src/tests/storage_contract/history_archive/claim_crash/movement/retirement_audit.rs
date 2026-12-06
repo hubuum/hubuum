@@ -1,8 +1,17 @@
 use super::*;
+use crate::services::deletion_recovery::tests::lifecycle_http_context;
+use actix_web::{App, http::StatusCode, test, web};
 use chrono::DateTime;
 use diesel_async::SimpleAsyncConnection;
-use hubuum_domain::TaskIdentity;
-use hubuum_storage_core::{LifecycleAuditFilter, LifecycleAuditMembership};
+use hubuum_domain::{CollectionId, PrincipalId, TaskIdentity};
+use hubuum_storage_core::{
+    LifecycleAuditFilter, LifecycleAuditMembership, StorageHistoryCollectionScope,
+};
+use hubuum_storage_core::{
+    StorageAuthenticationResourceScope, StorageAuthenticationTokenScope,
+    StorageAuthorizationGrantKey, StorageAuthorizationGrantMutation,
+    StorageAuthorizationPermission,
+};
 use hubuum_storage_postgres::with_transaction;
 
 /// Check the audit as soon as the catalog is readable, while the old hot reader
@@ -91,7 +100,10 @@ pub(super) async fn check_published_phases(
         assert_eq!(
             source
                 .storage
-                .read_archive_movement_membership(event.event_id())
+                .read_archive_movement_membership(
+                    event.event_id(),
+                    StorageHistoryCollectionScope::All
+                )
                 .await
                 .unwrap()
                 .as_ref(),
@@ -106,6 +118,8 @@ pub(super) async fn check_committed_fact(
     run: TaskIdentity,
     receipt: &serde_json::Value,
     admin: Option<&PostgresPool>,
+    fixture: &Fixture,
+    principal: PrincipalId,
 ) {
     let row = source.capture.hot().unwrap();
     let operation = Uuid::from_bytes(*run.as_bytes());
@@ -192,14 +206,106 @@ pub(super) async fn check_committed_fact(
         .unwrap();
         assert_eq!(deleted, 1);
     }
-    assert_eq!(
+    // The protected member remains readable through the original collection.
+    // An unrelated collection cannot discover the event after ordinary retention.
+    let read = async |scope| {
         source
             .storage
-            .read_archive_movement_membership(event.event_id())
+            .read_archive_movement_membership(event.event_id(), scope)
             .await
-            .unwrap(),
+            .unwrap()
+    };
+    assert_eq!(
+        read(StorageHistoryCollectionScope::Visible(vec![
+            row.collection().id()
+        ]))
+        .await
+        .as_ref(),
+        Some(&expected)
+    );
+    assert!(
+        read(StorageHistoryCollectionScope::Visible(vec![
+            CollectionId::new(i32::MAX).unwrap()
+        ]))
+        .await
+        .is_none()
+    );
+    assert_eq!(
+        read(StorageHistoryCollectionScope::All).await,
         Some(expected)
     );
+    let collection = row.collection().id();
+    Box::pin(check_scoped_http(
+        source,
+        fixture,
+        event.event_id(),
+        collection,
+        principal,
+    ))
+    .await;
+}
+
+async fn check_scoped_http(
+    source: &ArchiveSource,
+    fixture: &Fixture,
+    event: Uuid,
+    authentic: CollectionId,
+    principal: PrincipalId,
+) {
+    let storage = &source.storage;
+    storage
+        .apply_local_collection_grant(StorageAuthorizationGrantMutation::new(
+            StorageAuthorizationGrantKey::new(
+                authentic,
+                source.fixture.owned_group.as_ref().unwrap().id(),
+            ),
+            [StorageAuthorizationPermission::ReadAudit],
+            false,
+            EventContext::system(),
+        ))
+        .await
+        .unwrap()
+        .into_value();
+    let other = CollectionId::new(1).unwrap();
+    assert_ne!(authentic, other);
+    for (collection, status) in [(authentic, StatusCode::OK), (other, StatusCode::NOT_FOUND)] {
+        let scope = StorageAuthenticationTokenScope::new(
+            Some(vec![StorageAuthorizationPermission::ReadAudit]),
+            Some(StorageAuthenticationResourceScope::new(
+                vec![collection],
+                vec![],
+                vec![],
+            )),
+        );
+        let (context, token, token_id) = lifecycle_http_context(
+            storage,
+            &fixture.directory,
+            &fixture.key,
+            principal,
+            Some(scope),
+        )
+        .await;
+        let app = test::init_service(
+            App::new()
+                .app_data(web::Data::new(context))
+                .configure(crate::api::config),
+        )
+        .await;
+        let request = test::TestRequest::get()
+            .uri(&format!("/api/v1/events/{}/members", event))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), status);
+        crate::services::identity::revoke_token(
+            storage,
+            token_id,
+            principal,
+            &EventContext::system(),
+        )
+        .await
+        .unwrap();
+    }
 }
 
 /// Simulate losing the membership write while the canonical event insert succeeds.

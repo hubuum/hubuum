@@ -1332,6 +1332,7 @@ impl AuditEventStorage for CompleteExternalAdapter {
     async fn read_archive_movement_membership(
         &self,
         event: Uuid,
+        scope: StorageHistoryCollectionScope,
     ) -> Result<Option<LifecycleAuditMembership>, StorageError> {
         fixture_result()
     }

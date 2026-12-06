@@ -25,12 +25,19 @@ warm archive movements. Store the original publication, execution revision,
 resource and version alongside each event. A retry returns the original
 membership, including after ordinary event cleanup. Transfer start, verified
 readback, catalog publication and hot-source retirement each commit with their
-own scoped audit event.
+own scoped audit event. For `StorageHistoryCollectionScope::Visible`, resolve
+the allowed collection IDs and match the original collection UUID in the same
+snapshot as the member. Missing or rebound collections grant no access.
+`StorageHistoryCollectionScope::All` supports the unscoped administrator lookup
+after collection deletion.
 
 For `list_audit_events`, apply visibility and the requested filters before
 counting. With an exact total, stop at 10,001 matching events and return
 `api_capacity_candidates`. Count before seeking the page cursor. Without a
 total, a page remains available even when more than 10,000 events match.
+Apply `StorageAuditEventFilters::event_id_value` before limiting or counting.
+The event detail route uses the same visibility checks and snapshot redaction
+as a list and reads at most one retained event.
 
 Recheck clock-dependent review protection while holding the policy commit lock
 after verifying the predecessor and fence. Use

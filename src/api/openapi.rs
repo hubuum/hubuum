@@ -256,6 +256,7 @@ use utoipa::{Modify, OpenApi};
         tasks::get_task_events,
         tasks::cancel_task,
         events::get_events,
+        events::get_event,
         events::get_event_members,
         events::get_collection_events,
         events::get_class_events,

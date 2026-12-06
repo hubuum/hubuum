@@ -112,8 +112,10 @@ The collection audit records four distinct transitions.
 
 Each event identifies the original task, initiating principal, trigger, policy
 revision, warm destination and artifact. The events share the original
-publication's one-member manifest. After ordinary audit retention, an unscoped
-administrator can still retrieve the exact resource and version by event UUID.
+publication's one-member manifest. After ordinary audit retention, a reader
+with `ReadAudit` on the original live collection can still retrieve the exact
+resource and version by event UUID. If the collection has been removed, an
+unscoped administrator can retrieve the member.
 A retry of an already recorded checkpoint or publication keeps the original
 revision. A blocked retirement leaves the hot row in place.
 

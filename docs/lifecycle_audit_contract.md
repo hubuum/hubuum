@@ -484,7 +484,7 @@ naive-UTC event occurrence timestamps still require typed calendar validation.
 | Surface | Contract |
 | --- | --- |
 | `GET /api/v1/events` | Add validated `lifecycle_name`, `operation_id`, `resource_uuid`, `version_uuid` filters. Resource/version predicates use the retained membership index, not today's integer resource tables. Preserve existing integer filters. |
-| `GET /api/v1/events/{event_uuid}` | Authorized audit detail and evidence availability after task disappearance. A scoped view has no global count or hidden-operation identity. |
+| `GET /api/v1/events/{event_uuid}` | Implemented for retained canonical events, independently of the original task. The event UUID lookup uses current list visibility and snapshot redaction. Missing, expired and inaccessible events return HTTP 404. After ordinary event cleanup, authorized readers can use the protected membership endpoint. |
 | `GET /api/v1/events/{event_uuid}/members` | Bounded exact membership page with manifest UUID, scoped operation UUID, coverage, advertised expiry and opaque next cursor. Bind cursor to manifest generation, filter and authority scope; recheck access on every page. |
 | `GET /api/v1/lifecycle-receipts/{receipt_uuid}` | #511/#545 durable, permission-scoped acknowledgement and exact evidence lookup independent of transient task/event detail. Distinguish access restricted, recovery pending, cleanup pending, blocked copies and confirmed managed-scope completion. |
 | Existing subscription, preview/test and delivery routes | Add validated lifecycle-name selection and safe-view fixtures; never treat delivery state as domain completion. |
@@ -538,7 +538,12 @@ movement task UUID identifies the operation across worker replacement. Its
 revisions increase under the task's original identity. Verification and
 publication name the publication UUID as the key to the durable verification
 checkpoint. Source retirement occurs only when the hot removal commits.
-Membership survives ordinary event retention and task cleanup. Historical
+A current collection audit reader can page the protected warm movement
+membership after ordinary event retention and task cleanup. Each page checks
+the token and collection permission again. The storage lookup matches the
+collection’s original logical UUID, so deletion or integer ID reuse withdraws
+scoped access. An unscoped administrator retains access to the original
+evidence. Historical
 transitions completed before the audit index was installed have no entry.
 
 A fully available empty membership page means complete empty evidence. Expired,

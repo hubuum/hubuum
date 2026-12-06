@@ -264,6 +264,57 @@ mod tests {
     }
 
     #[rstest]
+    #[case::direct(true, Some(0), StatusCode::OK)]
+    #[case::related_redacted(true, Some(1), StatusCode::OK)]
+    #[case::denied(false, Some(1), StatusCode::NOT_FOUND)]
+    #[case::unknown(true, None, StatusCode::NOT_FOUND)]
+    #[actix_web::test]
+    async fn audit_detail_uses_the_same_projection_as_the_visible_event_list(
+        #[case] granted: bool,
+        #[case] index: Option<usize>,
+        #[case] status: StatusCode,
+    ) {
+        let context = TestContext::new().await;
+        let fixture = RelationAuditFixture::new(&context, true, false).await;
+        if granted {
+            fixture
+                .resources
+                .collection
+                .owner_group
+                .add_member_without_events(&context.pool, &context.normal_user)
+                .await
+                .unwrap();
+        }
+        let id = index.map_or_else(uuid::Uuid::new_v4, |i| fixture.events[i].event_id);
+        let response = get_request(
+            &context.pool,
+            &context.normal_token,
+            &format!("{EVENTS_ENDPOINT}/{id}"),
+        )
+        .await;
+        let response = assert_response_status(response, status).await;
+        if status == StatusCode::OK {
+            assert_eq!(
+                header_value(&response, "Cache-Control").as_deref(),
+                Some("no-store")
+            );
+            let detail: serde_json::Value = test::read_body_json(response).await;
+            let list = get_request(
+                &context.pool,
+                &context.normal_token,
+                &format!("{}?include_relations=true", fixture.route),
+            )
+            .await;
+            let list: Vec<serde_json::Value> = test::read_body_json(list).await;
+            assert_eq!(
+                list.iter().find(|row| row["event_id"] == json!(id)),
+                Some(&detail)
+            );
+        }
+        fixture.resources.cleanup().await.unwrap();
+    }
+
+    #[rstest]
     #[case::invalid_lifecycle_name("lifecycle_name=unknown")]
     #[case::ambiguous_lifecycle_name(
         "lifecycle_name=lifecycle.policy.created&lifecycle_name=lifecycle.policy.changed"

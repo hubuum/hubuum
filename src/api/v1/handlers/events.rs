@@ -2,11 +2,11 @@ use crate::api::response::{ApiErrorResponse, ApiResponse};
 use actix_web::{HttpRequest, Responder, get, http::StatusCode, web};
 
 use crate::errors::ApiError;
-use crate::events::{EntityType, EventResponse};
+use crate::events::{EntityType, EventId, EventResponse};
 use crate::extractors::Authenticated;
 use crate::models::collection::user_can_on_any;
 use crate::models::event_membership::{LifecycleMembershipPage, MembershipPageQuery};
-use crate::models::search::parse_query_parameter_with_passthrough;
+use crate::models::search::{QueryOptions, parse_query_parameter_with_passthrough};
 use crate::models::traits::check_if_object_in_class;
 use crate::models::{
     CollectionID, ExportTemplateID, GroupID, HubuumClassID, HubuumObjectID, Permissions,
@@ -18,7 +18,9 @@ use crate::permissions::{
 };
 use crate::services::event_administration::{
     list_audit_events, parse_audit_event_filters, protected_lifecycle_membership,
+    scoped_movement_membership,
 };
+use crate::storage::StorageAuditEventFilters;
 use crate::traits::AuthzSubject;
 use crate::traits::scope_allows;
 use uuid::Uuid;
@@ -58,6 +60,43 @@ pub async fn get_events(
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
     list_visible_events(context, requestor, req, None).await
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/events/{event_uuid}", tag = "events",
+    security(("bearer_auth" = [])),
+    params(("event_uuid" = Uuid, Path, description = "Canonical audit event UUID")),
+    responses(
+        (status = 200, description = "Retained audit event with the current caller's visibility and redaction", body = EventResponse),
+        (status = 401, description = "Authentication required", body = ApiErrorResponse),
+        (status = 404, description = "No visible retained event with this UUID", body = ApiErrorResponse)
+    )
+)]
+#[get("/{event_uuid}")]
+pub async fn get_event(
+    context: AppContext,
+    requestor: Authenticated,
+    event_uuid: web::Path<Uuid>,
+) -> Result<impl Responder, ApiError> {
+    let event = EventId::from(event_uuid.into_inner());
+    let (collections, include_system) =
+        visible_event_scope(&context, &requestor.principal, requestor.scopes()).await?;
+    let mut options = QueryOptions::empty();
+    options.set_include_total(false);
+    options.set_limit(Some(1))?;
+    let (rows, _) = list_audit_events(
+        &context,
+        collections,
+        include_system,
+        StorageAuditEventFilters::new().event_id(event),
+        options,
+    )
+    .await?;
+    let row = rows
+        .into_iter()
+        .find(|row| row.event_id == event.as_uuid())
+        .ok_or_else(|| ApiError::NotFound("Audit event was not found".into()))?;
+    Ok(ApiResponse::new_no_store(row, StatusCode::OK))
 }
 
 async fn list_visible_events(
@@ -432,7 +471,7 @@ pub async fn get_remote_target_events(
 
 #[utoipa::path(
     get, path = "/api/v1/events/{event_uuid}/members", tag = "events",
-    description = "Read the protected, collection-scoped version identities for an original audit event. The JSON document contains the members and an optional next_cursor for the same credential.",
+    description = "Read the protected, collection-scoped version identities for an original audit event. Collection audit readers may read warm movement membership while they can read the original live collection. Other protected membership requires an unscoped administrator. Each page checks the credential again.",
     security(("bearer_auth" = [])),
     params(
         ("event_uuid" = Uuid, Path, description = "Event UUID from protected offline erasure, hot-history expiry, or a warm archive movement"),
@@ -440,7 +479,7 @@ pub async fn get_remote_target_events(
         ("cursor" = Option<String>, Query, description = "Continuation returned for this event and credential.")
     ),
     responses(
-        (status = 200, description = "Complete protected membership for an unscoped administrator", body = LifecycleMembershipPage),
+        (status = 200, description = "Protected membership for an unscoped administrator, or warm movement membership for an authorized collection audit reader", body = LifecycleMembershipPage),
         (status = 400, description = "Invalid page parameters", body = ApiErrorResponse),
         (status = 401, description = "Authentication required", body = ApiErrorResponse),
         (status = 404, description = "No visible protected lifecycle membership", body = ApiErrorResponse),
@@ -455,30 +494,30 @@ pub async fn get_event_members(
     request: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
     let hidden = || ApiError::NotFound("Event membership was not found".into());
-    let administrator =
-        requestor
-            .into_runtime_admin(&context)
-            .await
-            .map_err(|error| match error {
-                ApiError::Forbidden(_) => hidden(),
-                other => other,
-            })?;
     let event = event.into_inner();
-    let membership = protected_lifecycle_membership(&context, &administrator, event)
-        .await?
-        .ok_or_else(hidden)?;
+    let membership = if let Some(administrator) = requestor.optional_runtime_admin(&context).await?
+    {
+        protected_lifecycle_membership(&context, &administrator, event).await?
+    } else {
+        let (visible, _) =
+            visible_event_scope(&context, &requestor.principal, requestor.scopes()).await?;
+        scoped_movement_membership(&context, visible, event).await?
+    }
+    .ok_or_else(hidden)?;
     let page = web::Query::<MembershipPageQuery>::from_query(request.query_string())
         .map_err(|_| ApiError::BadRequest("Invalid membership page parameters".into()))?
         .into_inner()
         .page(
             &membership,
             event,
-            administrator.principal().id(),
-            administrator.token_id(),
+            requestor.principal.id(),
+            requestor.token_meta.id(),
         )?;
     Ok(ApiResponse::new_no_store(page, StatusCode::OK))
 }
 
 pub fn config(cfg: &mut web::ServiceConfig) {
-    cfg.service(get_events).service(get_event_members);
+    cfg.service(get_events)
+        .service(get_event_members)
+        .service(get_event);
 }

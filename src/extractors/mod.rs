@@ -243,6 +243,21 @@ impl Authenticated {
         })
     }
 
+    /// Keep the authenticated credential available for a narrower authorization path.
+    pub(crate) async fn optional_runtime_admin(
+        &self,
+        context: &AppContext,
+    ) -> Result<Option<UnscopedRuntimeAdmin>, ApiError> {
+        match self.require_runtime_admin(context).await {
+            Ok(()) => Ok(Some(UnscopedRuntimeAdmin {
+                principal: self.principal.clone(),
+                token_id: self.token_meta.id(),
+            })),
+            Err(ApiError::Forbidden(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) async fn require_runtime_admin(&self, context: &AppContext) -> Result<(), ApiError> {
         require_unscoped_runtime_admin(context, &self.principal, self.token_meta.is_scoped()).await
     }

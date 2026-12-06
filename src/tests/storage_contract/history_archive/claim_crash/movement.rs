@@ -510,6 +510,8 @@ async fn assert_worker_publishes(
                     submitted.task_identity.unwrap(),
                     &retired["source_retirement"],
                     admin,
+                    fixture,
+                    user.principal_id,
                 ),
             )
             .await;

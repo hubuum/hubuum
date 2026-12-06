@@ -1,3 +1,4 @@
+use hubuum_storage_core::StorageHistoryCollectionScope;
 use std::collections::HashSet;
 
 use diesel::dsl::sql;
@@ -7,7 +8,7 @@ use diesel::prelude::{
 };
 use diesel::query_builder::{AstPass, Query, QueryFragment, QueryId};
 use diesel::result::QueryResult;
-use diesel::sql_types::{BigInt, Bool, Uuid as SqlUuid};
+use diesel::sql_types::{Array, BigInt, Bool, Integer, Nullable, Uuid as SqlUuid};
 use diesel::{OptionalExtension, QueryableByName, SelectableHelper, sql_query};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{ResourceIdentity, TaskIdentity, VersionIdentity};
@@ -24,7 +25,7 @@ use uuid::Uuid;
 use crate::cursor::{CursorSqlField, CursorSqlType};
 use crate::operations::dynamic_sql::BoundSqlPredicate;
 use crate::operations::structured_search::{StructuredResourceKind, structured_filter_predicate};
-use crate::{PostgresRuntime, PostgresStorageError};
+use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 
 use super::event_rows::{StoredEventProjection, enrich_stored_events};
 
@@ -79,6 +80,7 @@ pub async fn read_protected_erasure_membership(
 pub async fn read_archive_movement_membership(
     runtime: &PostgresRuntime,
     event: Uuid,
+    scope: StorageHistoryCollectionScope,
 ) -> Result<Option<LifecycleAuditMembership>, PostgresStorageError> {
     #[derive(QueryableByName)]
     struct MovementMember {
@@ -91,32 +93,45 @@ pub async fn read_archive_movement_membership(
         #[diesel(sql_type = SqlUuid)]
         version: Uuid,
     }
-    runtime
-        .with_control_connection(async |connection| {
-            let row = sql_query("SELECT * FROM public.hubuum_read_archive_movement_member($1)")
-                .bind::<SqlUuid, _>(event)
-                .get_result::<MovementMember>(connection)
-                .await
-                .optional()?;
-            row.map(|r| {
-                let invalid = |_| {
-                    PostgresStorageError::database("Invalid archive movement membership identity")
-                };
-                let run = TaskIdentity::from_bytes(*r.run.as_bytes()).map_err(invalid)?;
-                let resource =
-                    ResourceIdentity::from_bytes(*r.resource.as_bytes()).map_err(invalid)?;
-                let version =
-                    VersionIdentity::from_bytes(*r.version.as_bytes()).map_err(invalid)?;
-                LifecycleAuditMembership::collection_archive_movement(
-                    run,
-                    r.publication,
-                    StorageRecordIdentity::new(resource, version),
-                )
-                .map_err(PostgresStorageError::from)
-            })
-            .transpose()
-        })
+    let ids = match scope {
+        StorageHistoryCollectionScope::All => None,
+        StorageHistoryCollectionScope::Visible(ids) if ids.is_empty() => return Ok(None),
+        StorageHistoryCollectionScope::Visible(ids) => {
+            Some(ids.into_iter().map(|id| id.id()).collect::<Vec<_>>())
+        }
+    };
+    let load = async |connection: &mut PostgresConnection| {
+        let row = sql_query(
+            "SELECT m.* FROM public.hubuum_read_archive_movement_member($1) m
+              WHERE $2::integer[] IS NULL OR EXISTS (
+                SELECT 1 FROM public.collections c WHERE c.id = ANY($2) AND
+                  c.logical_identity #>> '{subject,identity,identity}' = m.resource::text)",
+        )
+        .bind::<SqlUuid, _>(event)
+        .bind::<Nullable<Array<Integer>>, _>(&ids)
+        .get_result::<MovementMember>(connection)
         .await
+        .optional()?;
+        row.map(|r| {
+            let invalid =
+                |_| PostgresStorageError::database("Invalid archive movement membership identity");
+            let run = TaskIdentity::from_bytes(*r.run.as_bytes()).map_err(invalid)?;
+            let resource = ResourceIdentity::from_bytes(*r.resource.as_bytes()).map_err(invalid)?;
+            let version = VersionIdentity::from_bytes(*r.version.as_bytes()).map_err(invalid)?;
+            LifecycleAuditMembership::collection_archive_movement(
+                run,
+                r.publication,
+                StorageRecordIdentity::new(resource, version),
+            )
+            .map_err(PostgresStorageError::from)
+        })
+        .transpose()
+    };
+    if ids.is_some() {
+        runtime.with_connection(load).await
+    } else {
+        runtime.with_control_connection(load).await
+    }
 }
 
 // Count the limited match query as a subquery so the limit applies to input
@@ -237,11 +252,14 @@ fn build_audit_event_query(
     use crate::schema::event_related_collections::dsl as related;
     use crate::schema::events::dsl::{
         action, actor_kind, actor_user_id, after_revision, before_revision, collection_id,
-        entity_id, entity_type, events, id as event_row_id, initiator_user_id, metadata,
+        entity_id, entity_type, event_id, events, id as event_row_id, initiator_user_id, metadata,
         occurred_at,
     };
 
     let mut query = events.into_boxed();
+    if let Some(id) = filters.event_id_value() {
+        query = query.filter(event_id.eq(id.as_uuid()));
+    }
     if let Some(predicate) = structured_predicate {
         query = query.filter(predicate);
     }

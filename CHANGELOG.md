@@ -11,10 +11,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Warm archive workers record transfer start, successful verification, catalog
   publication and hot-source retirement for each assigned collection version.
-  Collection audit readers can follow the original task UUID. Unscoped
-  administrators can resolve exact membership after ordinary audit retention.
+  Collection audit readers can follow the original task UUID and resolve its
+  exact movement membership after ordinary event cleanup. Unscoped
+  administrators retain access after collection deletion.
+  `GET /api/v1/events/{event_uuid}` returns a retained audit event with the
+  same visibility and redaction as the caller's audit list.
   **Breaking for storage adapters and downgrade.** Implement
-  `AuditEventStorage::read_archive_movement_membership` and commit each fact
+  `AuditEventStorage::read_archive_movement_membership` with the current
+  collection visibility scope. Match the historical collection UUID before
+  returning membership to scoped audit readers. Commit each fact
   and its membership with its transition. Stop older writers and apply the
   grouped offline migration. Once a movement receipt exists, roll forward
   to retain its membership.
