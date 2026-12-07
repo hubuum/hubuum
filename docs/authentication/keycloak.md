@@ -3,15 +3,15 @@
 Hubuum uses a confidential OIDC client with authorization code, S256 PKCE and
 query callbacks. Browser login, local CLI polling and remote-browser CLI polling
 share the server-owned interaction protocol. Upstream tokens never reach a CLI,
-BFF, JavaScript, URL or portable backup. The initial qualification target is
-Keycloak; Google and Apple remain separate compatibility work.
+BFF, JavaScript, URL or portable backup. Use these settings for a Keycloak realm.
+Direct Google and Apple sign-in have no supported provider profiles.
 
 ## Realm and client setup
 
 Use a dedicated Keycloak realm and an exact public HTTPS realm issuer, such as
 `https://identity.example/realms/company`. Configure a confidential client with
 client authentication enabled, standard authorization-code flow enabled, and
-S256 required. Disable implicit flow and direct-access grants. Hubuum initially
+S256 required. Disable implicit flow and direct-access grants. Hubuum
 supports `client_secret_basic`; accept RS256 or ES256 explicitly in its provider
 definition and configure a corresponding realm signing key.
 
@@ -48,12 +48,9 @@ with them.
 
 ## Signing algorithms and transport
 
-Stock Keycloak 26.8.2 qualifies with RS256. Its ML-DSA token issuer is still
-[under development](https://github.com/keycloak/keycloak/issues/44143).
-Keep the realm signing configuration until the deployed provider can issue the
-chosen algorithm and publish its public key. The fixture records the realm's
-advertised ID-token algorithms and active public signing key algorithms in
-`cryptography.json`.
+The tested Keycloak 26.8.2 configuration uses RS256. Before switching
+algorithms, confirm that the deployed realm can issue ID tokens with the new
+algorithm and publish a matching public signing key.
 
 Other OIDC issuers may use ML-DSA-44, ML-DSA-65 or ML-DSA-87 with public AKP
 keys following [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html).
@@ -323,10 +320,5 @@ Only a successful report for the exact tested server/source establishes
 qualification; fixture availability alone does not. Passwords, cookies, tokens,
 callback URLs and provider response bodies never enter these evidence files.
 
-## Qualification fixture
-
-The pinned fixture uses `quay.io/keycloak/keycloak:26.8.2` at manifest digest
-`sha256:c68e286cacd87b942ac1939a0a1481461109d6acd3a57dc496969a319a76bbf0`.
-It uses disposable identities and certificates. Qualification results and the
-immutable tested server image are recorded with the implementing pull request;
-this setup document alone is not evidence that a run passed.
+The fixture records the realm's advertised ID-token algorithms and active public
+signing key algorithms in `cryptography.json`.

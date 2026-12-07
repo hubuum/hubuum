@@ -52,9 +52,9 @@ state retains only issuance metadata for orphan-session cleanup. Consumers must
 authenticate redemption/browser capabilities, fence configuration and initiating
 credentials, persist each transition under a lock, and commit consumption with
 issuance in the same transaction. A polling slowdown is a committed state change.
-PR #591 implements durable memory/PostgreSQL storage, versioned HTTP operations
-and hosted local/LDAP browser authentication around these primitives. Real
-OIDC/OAuth protocol adapters remain subsequent #577/#578 work.
+The memory and PostgreSQL adapters persist these transitions. The versioned
+interaction API uses them for local and LDAP password authentication and
+browser sign-in through OIDC and OAuth providers.
 
 `BoundedJsonPatch` validates JSON Patch size, operation count, pointer depth,
 and cumulative application work before an adapter sees the document. Patch

@@ -236,8 +236,8 @@ verified backup. Apply migrations and role grants, then start matching binaries
 everywhere. Do not run older recovery or restore tools: they do not know to clear
 interaction authority. Restore the pre-upgrade snapshot before downgrading.
 
-For development databases that applied an earlier Project 6 migration, rebuild
-the database or restore its pre-project snapshot before upgrading. See the
+If a development database ran a preliminary external authentication migration,
+rebuild it or restore a snapshot taken before that migration. See the
 [candidate upgrade and recovery guide](security_candidates.md#upgrade-and-recovery).
 
 Logical backups exclude interactions. Logical restore and offline security
