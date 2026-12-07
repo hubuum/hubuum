@@ -374,8 +374,7 @@ containers to be replaced because auth-provider configuration is loaded at
 startup. Run `update-single-host.sh` without `--auth-config` to roll them after
 such an edit.
 
-See [External Authentication](external_auth.md) for the TOML schema and LDAP
-examples.
+See [LDAP authentication](external_auth.md) for the TOML schema and directory examples.
 
 ## Source Builds
 

@@ -12,29 +12,33 @@ preliminary external authentication migration, rebuild it or restore a snapshot
 taken before the first preliminary migration. Follow the
 [database upgrade and recovery steps](../security_candidates.md#upgrade-and-recovery).
 
-1. Set the effective access-token lifespan to **15 minutes or less** for each
+1. Configure the same `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` and
+   resolvable 32-byte key on every API and worker, including installations
+   that use only local login. Retain keys still used by stored credentials.
+   [Key provisioning and rotation](../secret_sources.md).
+2. Set the effective access-token lifespan to **15 minutes or less** for each
    Keycloak client using delegated access. Check that replicas have the same
    LDAP directory definitions and access to the same secret aliases.
-2. Start matching API and worker binaries after applying the migration and
+3. Start matching API and worker binaries after applying the migration and
    reconciling role grants.
-3. Verify and activate an existing LDAP selection to record its directory
+4. Verify and activate an existing LDAP selection to record its directory
    fingerprint. For an existing active name-only binding, Hubuum uses its current
    runtime definition or deployment TOML as the baseline. A removed legacy
    provider without a known baseline requires a new scope. Review provisioning
    and grants explicitly when moving users to a new scope.
-4. Update administrator tools that explicitly assign LDAP, OIDC or OAuth secret
+5. Update administrator tools that explicitly assign LDAP, OIDC or OAuth secret
    aliases to send the acting local administrator's write-only `admin_password`
    in the authentication candidate request over TLS. Omit secret inputs for
    ordinary LDAP edits or use `keep` for unchanged browser client credentials.
    Activation still requires its own operation-bound approval.
-5. Tell device-code users to enter only a code displayed by an application they
+6. Tell device-code users to enter only a code displayed by an application they
    personally opened. If deployment policy rules out that interaction, leave
    hosted browser interactions disabled. This also disables hosted BFF and
    browser-based provider sign-in.
 
 See the [candidate workflow](../security_candidates.md),
 [Keycloak settings](keycloak.md) and
-[storage adapter upgrade contract](../storage_adapter_sdk.md#upgrading-from-010-to-011).
+[storage adapter upgrade contract](../storage_adapter_sdk.md#upgrading-from-07-to-011).
 
 If audit or provider records show unexpected candidate activity before the
 upgrade, rotate the affected bind password or client secret at its provider

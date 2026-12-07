@@ -10,6 +10,7 @@ or unredacted configuration into an issue.
 | `/healthz` fails | Process status, bind address, listener, and proxy routing. | [Configuration](../quick_start.md#health-probes) |
 | `/healthz` works but `/readyz` fails | Database connectivity, migration state, and maintenance/restore status. | [Deployment sequencing](../distributed_deployment.md) |
 | Clients cannot connect through a container or proxy | Client allowlist and trusted proxy settings; clients may not appear as loopback. | [Configuration](../quick_start.md) |
+| An external login method is missing or browser sign-in fails | Check the provider and browser availability in `GET /api/v1/auth/methods`, the applied revision, the public origin and the registered callback. | [Authentication setup](../authentication/index.md) and [provider verification](../security_candidates.md#create-verify-and-activate) |
 | Tokens fail after a restart | Stable token hash key and matching key-ring settings across replicas. | [Secrets and rotation](../secret_sources.md) |
 | A request returns `403` | Principal's groups, inherited permission rows, token scope, and credential approval when applicable. | [Permissions](../permissions.md) and [approvals](../credential_approvals.md) |
 | Login returns `429` | The throttled scope and correct client-IP resolution. | [Login rate limiting](../login_rate_limiting.md) |

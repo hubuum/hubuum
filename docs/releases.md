@@ -19,8 +19,8 @@ version can be [published on demand](contributing/documentation.md#publish-an-ol
 1. Identify the server version with `hubuum-server --version` or the running
    instance's OpenAPI `info.version`.
 2. Choose the matching version in the menu or open its `/vX.Y.Z/` path directly.
-3. Read that version's [release notes](https://github.com/hubuum/hubuum/releases)
-   and changelog, available from its release tag.
+3. Read the [changelog](../CHANGELOG.md) for that edition and the
+   [release notes and downloads](https://github.com/hubuum/hubuum/releases).
 4. Check the [CLI and client compatibility records](integrations/clients.md#choose-compatible-versions)
    before upgrading a companion application.
 
@@ -42,6 +42,12 @@ the target release. Follow [deployment sequencing](distributed_deployment.md)
 and [backup and restore](backup-restore.md) guidance. A client using only normal
 object reads can have different upgrade needs from an administrator automating
 credential management or restores.
+
+For the development upgrade from v0.0.23, schedule the offline authentication
+migration and update administrator clients before changing providers. External
+storage adapters need the complete SDK 0.11 contract.
+[Operator upgrade steps](authentication/security_review.md#upgrade-an-existing-installation) ·
+[Adapter upgrade steps](storage_adapter_sdk.md#upgrading-from-07-to-011)
 
 Maintainers can find the publishing and compatibility gates in
 [releasing Hubuum](releasing.md), [operational contracts](operational_contracts.md),

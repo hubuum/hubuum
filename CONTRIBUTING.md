@@ -32,6 +32,4 @@ Candidates are accepted only after the complete relevant CI run passes and a rev
 records acceptance. Download required artifacts before retention expires; retain the
 IDs, digests and evidence in the implementing issue. Expired candidates must be
 rebuilt and requalified. No project push publishes stable packages, `main` images or
-the public production documentation site. This setup gate is
-[server #572](https://github.com/hubuum/hubuum/issues/572), independent of runtime
-configuration #568.
+the public production documentation site.

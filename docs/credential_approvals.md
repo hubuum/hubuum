@@ -7,9 +7,9 @@ approval flow. Credential-bearing imports and restore confirmation are also
 protected. Ordinary API access, token listing, and revocation do not require
 an approval.
 
-This is a breaking change for the frontend, CLI, SDKs, and scripts that manage
-credentials. Existing bearer tokens remain valid for their existing permissions
-and lifetime. This change does not introduce access/refresh token families.
+The client that holds the user's session requests the approval and submits it
+with the protected operation. Its bearer token keeps its existing permissions
+and expiry.
 
 ## Client flow
 
@@ -254,7 +254,10 @@ digests. A restore preserves local records and invalidates outstanding approvals
 
 ## Deployment transition
 
-Apply migration `2026-09-19-000001_credential_approvals` before starting the new
+For upgrades from v0.0.23, apply the [external authentication upgrade steps](authentication/security_review.md#upgrade-an-existing-installation)
+and update clients to select a fresh authentication method for the actor's provider.
+
+For installations upgrading from before v0.0.16, apply migration `2026-09-19-000001_credential_approvals` before starting the new
 server. Update frontend, CLI, and SDK credential-management flows before directing
 users to upgraded instances. No compatibility switch permits bearer-only minting.
 

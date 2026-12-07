@@ -70,10 +70,7 @@ Identity scopes are provider-backed principal namespaces. `local` is the built-i
 scope. LDAP, OIDC and OAuth providers each have a named identity scope. Token scopes
 restrict which resources and operations a credential can access.
 
-Service accounts are currently local principals with Hubuum-issued token
-credentials. Long term, service account credentials should be treated as a
-credential provider plugged into the same principal model, not as a separate
-identity system.
+Service accounts are local principals and authenticate with Hubuum-issued tokens.
 
 ### Username requirements
 
@@ -203,7 +200,7 @@ retention.
 
 ## Interactive sessions
 
-**Breaking upgrade:** all authentication routes now use `/api/v1/auth`; the old
+**Upgrading from before v0.0.20.** Authentication routes use `/api/v1/auth`; the old
 `/api/v0/auth` routes are removed. Stop older API and worker replicas before
 applying the interactive-session migration and role grants, then start matching
 binaries and upgrade the frontend and SDK consumers together. The migration uses
@@ -215,8 +212,10 @@ are not converted to refreshable sessions. Clear existing BFF sessions during th
 frontend upgrade and sign in again. Rolling mixed-version server pools are not
 supported for session issuance or rotation.
 
-Login accepts `client_id`, `name`, `password`, and optional `identity_scope`. It
-returns `session_id`, `token_type: "Bearer"`, `access_token`, `access_expires_at`,
+For local and LDAP users, `POST /api/v1/auth/login` accepts `client_id`, `name`,
+`password`, and optional `identity_scope`. Keycloak and OAuth users sign in
+through a [browser interaction](authentication_interactions.md#hosted-browser-flow).
+Completing either login flow returns `session_id`, `token_type: "Bearer"`, `access_token`, `access_expires_at`,
 `refresh_token`, `refresh_expires_at`, and `absolute_expires_at`. All timestamps
 are RFC3339 UTC. Responses and authentication errors use `Cache-Control: no-store`.
 

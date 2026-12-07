@@ -38,9 +38,12 @@ When you switch to Treetop mode:
 
 Use Treetop REST 0.1 with this version of Hubuum.
 
-Set the following environment variables to enable Treetop mode:
+These environment variables set the deployment defaults. A verified runtime
+authorization candidate takes precedence. To change a live deployment, keep
+a working local recovery administrator and follow the
+[candidate activation and recovery guide](../security_candidates.md).
 
-- `HUBUUM_PERMISSION_BACKEND=treetop` — required; selects the Treetop backend.
+- `HUBUUM_PERMISSION_BACKEND=treetop` selects Treetop when deployment settings own authorization.
 - `HUBUUM_TREETOP_URL` — required; the base URL of your Treetop server (e.g., `https://treetop.example.com`).
 - `HUBUUM_TREETOP_CONNECT_TIMEOUT_MS` — optional; connection timeout in milliseconds (default: 5000).
 - `HUBUUM_TREETOP_REQUEST_TIMEOUT_MS` — optional; request timeout in milliseconds (default: 30000).
@@ -63,10 +66,10 @@ Follow these steps to switch an existing Hubuum deployment to Treetop mode (or t
    `schema.cedarschema` file is the human-readable Cedar schema. The schema must
    be loaded before Hubuum can authorize requests.
 
-3. **Edit and upload the bootstrap policy.** Open `docs/treetop/bootstrap.cedar` and replace `REPLACE_ME` with your admin group's database id. To find the id, run:
+3. **Edit and upload the bootstrap policy.** Open `docs/treetop/bootstrap.cedar` and replace `REPLACE_ME` with your recovery administrator group's database ID. For the default `local/admin` group, run:
 
    ```bash
-   psql -d hubuum -c "SELECT id FROM groups WHERE groupname = 'admin'"
+   psql -d hubuum -c "SELECT g.id FROM groups g JOIN identity_scopes s ON s.id = g.identity_scope_id WHERE s.name = 'local' AND g.groupname = 'admin'"
    ```
 
    Then upload `bootstrap.cedar` to your Treetop instance. This policy grants the admin group full access to the system; without it, every request returns 403.
@@ -79,7 +82,13 @@ Follow these steps to switch an existing Hubuum deployment to Treetop mode (or t
 
    This generates a Cedar policy bundle that mirrors the current SQL `permissions` table. Upload `policies.cedar` to Treetop alongside `bootstrap.cedar`. (If you're setting up a fresh deployment, skip this step — you'll write your policies from scratch.)
 
-5. **Configure Hubuum and restart.** Set `HUBUUM_PERMISSION_BACKEND=treetop` and `HUBUUM_TREETOP_URL=https://your-treetop-instance` in your environment, then restart Hubuum. Hubuum checks the Treetop server's `/readyz` endpoint at startup. If the server is unavailable or not ready, Hubuum exits with status code 6 (`EXIT_CODE_PERMISSION_BACKEND_ERROR`).
+5. **Select Treetop.** For runtime-managed authorization, submit a Treetop
+   candidate and verify the proposed policy grants the acting local administrator
+   access. Activate the verified candidate and confirm the new revision on each
+   replica. For deployment-managed authorization, set
+   `HUBUUM_PERMISSION_BACKEND=treetop` and `HUBUUM_TREETOP_URL` and restart
+   Hubuum. It checks the policy server's `/readyz` endpoint at startup.
+   An unavailable policy server causes exit code 6.
 
 6. **Verify the integration.** Run the parity test suite (see "Verifying the integration" below) to confirm Treetop is wired correctly.
 

@@ -50,6 +50,7 @@ control.
 | Explore a ready-made inventory | [Load the Atlas example dataset](getting-started/example-dataset.md) |
 | Deploy the server and web interface | [Single-host deployment](deployment.md) |
 | Configure the server | [Configuration reference](quick_start.md) |
+| Configure local, LDAP, Keycloak or OAuth login | [Authentication setup](authentication/index.md) |
 | Decide who can access data | [Permissions](permissions.md) |
 | Filter, sort, or page through objects | [Querying](querying.md) |
 | Move data between systems | [Imports](import_api.md) and [exports](export_api.md) |
