@@ -101,28 +101,24 @@ Correct provider-managed names in the identity provider.
 
 ## Authorization is group-based
 
-Hubuum authorization is entirely **group → collection** (see
-[permissions.md](permissions.md)). Principals do not hold permissions directly;
-they hold **group memberships**, and groups hold permissions on collections.
-Those grants apply to the collection itself and to descendant collections.
+With local authorization, groups hold permissions on collections. A grant
+applies to the collection and its descendants. Human and service-account
+principals both gain those permissions through group membership.
+[Collection permissions](permissions.md).
 
-- Membership lives in `group_memberships(principal_id, group_id)` — it is
-  principal-centric, so **both users and service accounts can be members of a
-  group** and gain that group's permissions.
-- The effective permission check funnels through a single group-id subquery over
-  `group_memberships`, so the same authorization path serves humans and service
-  accounts identically.
-- A principal is an **admin** iff it is a member of the configured admin group
-  selected by `HUBUUM_ADMIN_GROUPNAME` and `HUBUUM_ADMIN_IDENTITY_SCOPE`.
-  `local/admin` and an external-scope `admin` group are different groups. Admin
-  membership grants collection authority — but, by itself, it does **not** make a
-  service account a human IAM administrator (see
-  [Privilege separation](#privilege-separation)).
+The local backend recognizes administrators by membership in the group named by
+`HUBUUM_ADMIN_GROUPNAME` and `HUBUUM_ADMIN_IDENTITY_SCOPE`. For example,
+`local/admin` and an external provider's `admin` are separate groups. With
+Treetop enabled, Cedar policies determine permissions and administrator status
+using Hubuum identities and groups. [Treetop authorization](treetop/README.md).
 
-A freshly created service account has its `owner_group_id` set for *management*
-purposes only; that does **not** grant it any runtime collection permission. A
-service account gets permissions only via an explicit `group_memberships` insert
-(i.e. by being added to a group).
+Some operations also require a human principal, an unscoped token or fresh
+approval. A service account with administrative collection access still cannot
+perform human-only IAM operations. [Privilege separation](#privilege-separation).
+
+A service account's `owner_group_id` identifies who may manage it. With local
+authorization, add the service account to a group with the required collection
+permissions to grant it access.
 
 ---
 
