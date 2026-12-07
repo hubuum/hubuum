@@ -1,4 +1,4 @@
-# OAuth provider setup and qualification
+# OAuth provider setup
 
 OAuth login uses a server-owned authorization-code exchange with S256 PKCE and
 one configured, bearer-authenticated GET JSON user endpoint. Upgrade all API and
@@ -89,8 +89,8 @@ candidate and completes a real GitHub sign-in. The preview does not provision a
 user or issue a session. Activate only after that preview succeeds, using its
 verification receipt and the administrator's fresh operation-bound approval.
 For initial provisioning, explicitly choose `provision_without_grants` or a stable
-subject allowlist according to the [shared contract](contract.md). Existing-only
-admission requires an already provisioned matching external identity.
+subject allowlist. Existing-only admission requires a matching external identity
+that already exists in Hubuum. [Admission settings](contract.md#choose-who-can-sign-in)
 
 ## Bounded JSON user profiles
 
@@ -197,10 +197,8 @@ test. Delete the app and secret file after qualification. Do not add personal
 credentials to CI or commit them. Reports retain image/source identities and
 sanitized case results without tokens, callback URLs or user profile data.
 
-The 21 November 2026 qualification verified real GitHub.com sign-ins through the
-CLI and frontend. The CLI reused its saved session and the frontend retained its
-session after reload. The [qualification record](ecosystem_qualification.md)
-links the accepted artifacts, tested provider capabilities and promotion status.
+For the tested CLI and frontend versions and the live GitHub sign-in results,
+see the [client compatibility tests](ecosystem_qualification.md).
 
 Protocol references: [GitHub OAuth authorization and PKCE](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps),
 [authenticated user](https://docs.github.com/en/rest/users/users#get-the-authenticated-user),

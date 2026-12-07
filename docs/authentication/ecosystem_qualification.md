@@ -1,32 +1,16 @@
-# Cross-native authentication qualification
+# Authentication client compatibility tests
 
-On 21 November 2026, Project 6 accepted the Keycloak and GitHub qualification
-on `project/auth-support`. The automated matrix exercised all four native
-products. A separate live run verified GitHub.com sign-in with the production
-CLI and frontend. The [acceptance review][accepted] records the six completed
-native prerequisites. The [ecosystem guide][guide] lists the tested versions and
-upgrade order. Stable delivery requires the [reviewed promotion][promotion].
+Run the client tests to check sign-in, session renewal, approvals and provider
+administration against a known server build. The Rust SDK, Python SDK, CLI and
+frontend each exercise their own client. For provider setup on a running
+deployment, use the [authentication setup guide](index.md).
 
-The [source manifest](ecosystem-source.json) pins accepted server #599 and each
-accepted native source/tree, owning driver, consumer executable/script and wire
-contract. `tests/python/integration/ecosystem.py` runs the unchanged owning
-consumer against that explicit server target. It verifies clean checkouts,
-source/tree and input hashes, resolves the selected image to an accepted immutable
-identity, and requires the owning consumer's OpenAPI/corpus hashes to match.
-Fixture imports come from the verified server checkout even when the shared
-Python runner has already imported its own integration package.
+## Run a client test
 
-This changes fixture selection only. The original client fixture pin remains
-recorded alongside the actual server target. The owning native consumer keeps
-its configuration, preview, activation, login/renewal, approval and logout
-assertions. Rust and CLI executables are frozen in a private temporary directory
-for each run. Their snapshots and all fixture credentials are removed afterward.
-
-## Running the explicit matrix
-
-Provide clean accepted checkouts and the immutable inputs in the manifest. Keep
-existing qualified production standalone output in the frontend checkout. The
-Rust consumer is built from accepted SDK source with Rust 1.100.0:
+Use clean checkouts at the revisions in the [source manifest](ecosystem-source.json).
+It lists the server image, client sources, executable or script, and wire
+fixtures for each run. Keep the tested standalone production build in the
+frontend checkout. Build the Rust consumer with Rust 1.100.0.
 
 ```sh
 cargo +1.100.0 build --locked -p e2e_client --bin authentication-project \
@@ -71,10 +55,23 @@ check count. A consumer failure records only its exception type in this summary;
 credential-bearing exception text is not propagated. Never retain private fixture
 inputs, callback query strings, browser profiles or secret-bearing traces.
 
-## Acceptance boundaries
+## Tested clients and providers
+
+The [automated results](ecosystem-qualification.json) record 255 passing checks
+across 16 client and provider combinations. Each record includes the exact
+source, server image and client used for that run.
+
+| Native product | Passing checks | Modes/profiles |
+| --- | --- | --- |
+| Rust SDK | 60 | Async/blocking; both Keycloak profiles and synthetic OAuth |
+| Python SDK | 66 | Sync/async; both Keycloak profiles and synthetic OAuth |
+| Release CLI | 54 | LDAPS, both Keycloak profiles, synthetic OAuth; local/remote terminal behavior |
+| Frontend | 75 | Actual local/LDAPS/OAuth/Keycloak administration and login UI; real Treetop operations |
+
+## Live GitHub sign-in
 
 Synthetic OAuth and real disposable Keycloak are automated fixtures. Their
-results cover the automated profiles below. The live GitHub run used a disposable
+results cover the automated profiles above. The live GitHub run used a disposable
 OAuth App with public-data-only consent. Candidate preview issued no session.
 A fresh local administrator approval activated that candidate. The CLI completed
 the remote-browser handoff and reused its saved session for a second `whoami`.
@@ -103,58 +100,7 @@ recovery procedure or reconnect the policy service. The existing group read API
 does not enumerate independent per-membership source history. Upstream GitHub
 token invalidation must be independently probed before such a guarantee is made.
 
-The [qualification review][accepted] records project-candidate acceptance and
-provider limits. Each participating repository requires a reviewed integration PR
-for promotion. Direct Google and Apple profiles remain follow-up work.
+## Historical evidence
 
-## Recorded automated matrix
-
-The [sanitized result ledger](ecosystem-qualification.json) records **255 passing
-checks across 16 client/profile runs**, with zero failures. Qualified coordinator
-source is `93aac99c656d29187b6494d3386447a03f246591`; accepted server source is
-`8e6e8344c458765af556890572593775ca4fd9a0`. Each record pins the owning source/tree,
-consumer, controller, manifest, actual server image and original fixture target.
-Fixture overrides preserve the unchanged OpenAPI and 48-case corpus hashes.
-
-| Native product | Passing checks | Modes/profiles |
-| --- | --- | --- |
-| Rust SDK | 60 | Async/blocking; both Keycloak profiles and synthetic OAuth |
-| Python SDK | 66 | Sync/async; both Keycloak profiles and synthetic OAuth |
-| Release CLI | 54 | LDAPS, both Keycloak profiles, synthetic OAuth; local/remote terminal behavior |
-| Frontend | 75 | Actual local/LDAPS/OAuth/Keycloak administration and login UI; real Treetop operations |
-
-The full required Rust suite on this coordinator source passed **7,030 tests,
-zero failures** (41 existing ignores), and the complete standard-library Python
-suite passed **344 tests**. Strict all-target Clippy, rustfmt, unchanged regenerated
-OpenAPI, CI classification, Markdown and strict documentation rendering pass.
-The [coordinator PR](https://github.com/hubuum/hubuum/pull/600) records the final
-CI and candidate acceptance for this matrix.
-
-## Security evidence ownership
-
-| Area | Evidence owner and scope |
-| --- | --- |
-| Source/image and wire compatibility | The source manifest, accepted cross-repository candidates and 255-check native ledger |
-| Candidate receipts, revisions, locks and concurrent completion | Rust API/browser and complete storage-contract tests; native preview/activation plus accepted server #599's 20-check LDAP credential-intent matrix |
-| Replay/mix-up, CSRF/open redirects, polling and response loss | Rust interaction/session/approval tests, accepted BFF #196 security/loss qualification and release CLI cancellation/terminal checks |
-| Group removal, stale claims, deprovisioning and signing-key rotation | Accepted #599 real Keycloak production-image qualification: 19 checks per ID-token/UserInfo profile, plus Rust contracts and native membership checks |
-| Deployment, restore and monitoring | Accepted #599's exact-image deployment/backup/restore and alert/lifecycle reports; 28 correctness and 37 benchmark jobs, 25 targets without regressions or overrides |
-| Real native GitHub | [Accepted CLI and frontend sign-ins][accepted] on server #608, following the [11-check server fixture](https://github.com/hubuum/hubuum/pull/595) |
-
-Representative Rust sources are `tests/api_identity_suite/auth_interactions.rs`,
-`tests/api_identity_suite/sessions.rs`,
-`tests/api_identity_suite/credential_approvals.rs`,
-`src/api/v1/handlers/auth_interactions/browser/tests.rs`, and the complete storage
-contracts in `src/tests/storage_contract/auth_interactions.rs` and
-`src/tests/storage_contract/runtime_settings/security_candidates.rs`. Provider
-integration belongs to `tests/python/integration/keycloak.py` and `oauth.py`.
-These owners retain exhaustive domain/concurrency assertions; the coordinator
-selects qualified fixtures and runs the owning native products.
-
-The ledger's acceptance fields describe the automated run at the time it was
-recorded. The subsequent [live sign-in review][accepted] completes #581.
-The [promotion record][promotion] tracks main integration and stable artifacts.
-
-[accepted]: https://github.com/hubuum/hubuum/issues/581#issuecomment-7063706082
-[guide]: https://github.com/hubuum/hubuum.github.io/blob/f8a2fc2133a74629eb10b66619d0d9aa78446a4f/docs/external-authentication.md
-[promotion]: https://github.com/hubuum/hubuum/issues/582
+The [qualification review](https://github.com/hubuum/hubuum/issues/581#issuecomment-7063706082)
+records the automated matrix and the separate live CLI and frontend sign-ins.

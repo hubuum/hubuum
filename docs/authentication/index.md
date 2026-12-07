@@ -32,17 +32,12 @@ persists its UUID. Browser clients use a BFF return target or CLI polling.
 | Hosted browser origin and return targets, provider locks, permission to contact private targets, encryption key references and key material | Deployment. Set these on every API and worker and roll the processes. Preserve encryption keys across restarts and rotations. [Secret sources and rotation](../secret_sources.md) |
 | Permission decisions after sign-in | Choose local permissions or an external Treetop authorization policy. Authorization has its own deployment defaults and verified runtime candidate. [Security candidates](../security_candidates.md) and [Treetop](../treetop/README.md) |
 
-Start with the current revision and include every external provider you want to
-keep. Verify changed, enabled providers with a real test sign-in. A local
-administrator then approves the exact activation. First adoption of a TOML
-definition into a runtime definition requires `adopt_deployment: true`.
+To transfer a TOML definition to runtime control for the first time, set
+`adopt_deployment: true`.
 Omitting a runtime definition removes it. To restore the whole deployment
 selection, verify and activate a `release_ownership` candidate. Review the
 [change and revocation rules](../security_candidates.md#changes-release-and-replicas)
 before applying either operation.
-
-Before upgrading an existing Project 6 deployment, read the
-[authentication security findings and upgrade steps](security_review.md).
 
 ## Configure the deployment
 
@@ -88,3 +83,23 @@ callback paths at the root. To enable hosted login there, provide a public route
 for `/api/v1/auth/interactions/browser` and its subpaths and
 `/api/v1/auth/callbacks/*` to the API, or choose a topology that serves them.
 The browser origin cannot contain a path prefix. [Shared-host routing](../deployment.md#shared-host-routing)
+
+## Enable and test an external provider
+
+1. Set up [LDAP](../external_auth.md), [Keycloak](keycloak.md) or
+   [OAuth](oauth.md). For OIDC and OAuth, choose [who can sign in and how groups
+   are managed](contract.md). Keep a working local administrator session open.
+2. [Create a candidate](../security_candidates.md#create-verify-and-activate)
+   using the current revision and include every external provider you want to
+   keep. For OIDC or OAuth, register the callback URL using the provider UUID
+   returned by Hubuum.
+3. Test each changed, enabled provider with a representative account. Check the
+   stable subject and expected groups in the preview. Use the local administrator
+   account to approve and activate that exact candidate.
+4. Read `GET /api/v1/auth/methods` from the target deployment and confirm the
+   enabled method appears. Sign in through the intended client and verify the
+   account has the expected access.
+
+For an existing installation, follow the
+[authentication upgrade steps](security_review.md#upgrade-an-existing-installation)
+before enabling providers.
