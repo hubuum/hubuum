@@ -17,8 +17,8 @@ The website opens the latest released documentation. Select a release version
 or explicitly choose `main` for development documentation, and check
 [client compatibility](docs/integrations/clients.md#choose-compatible-versions).
 
-The latest release is [Hubuum `0.0.23`](https://github.com/hubuum/hubuum/releases/tag/v0.0.23),
-published on November 21, 2026. Hubuum is suitable for evaluation and early deployments,
+The latest release is [Hubuum `0.0.24`](https://github.com/hubuum/hubuum/releases/tag/v0.0.24),
+dated December 8, 2026. Hubuum is suitable for evaluation and early deployments,
 but its API and configuration may change before `1.0.0`. Pin deployments to an explicit
 version instead of using the moving `main` image tag. See [Releases](#releases) for recent
 changes and upgrade guidance.
@@ -39,7 +39,7 @@ Install matching versions of all three together; template rendering and validati
 require the worker executable beside the server and administrator binaries.
 
 ```sh
-docker pull ghcr.io/hubuum/hubuum-server:v0.0.23
+docker pull ghcr.io/hubuum/hubuum-server:v0.0.24
 ```
 
 Run `hubuum-admin --migrate` as a one-shot workload before starting or upgrading the
@@ -48,8 +48,7 @@ database role mode uses the existing `HUBUUM_DATABASE_URL`; separate owner, migr
 and runtime roles are optional. Web restores also require a separately supervised
 `hubuum-admin --restore-executor` process.
 
-When deploying the development branch, provision the same 32-byte runtime
-encryption key on every API and worker and set
+Provision the same 32-byte runtime encryption key on every API and worker and set
 `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` to its alias. After migrating,
 run `hubuum-server --validate` with the settings for each replica.
 
@@ -318,6 +317,7 @@ Recent published releases:
 
 | Release | Date | Highlights |
 | --- | --- | --- |
+| [0.0.24](https://github.com/hubuum/hubuum/releases/tag/v0.0.24) | 2026-12-08 | Encrypts queued import credentials, isolates template rendering, adds startup validation and enables TLS 1.3 on OpenSSL listeners. Tightens task, group and import permissions. |
 | [0.0.23](https://github.com/hubuum/hubuum/releases/tag/v0.0.23) | 2026-11-21 | Updates HTTP and SMTP dependencies and the single-host container images. Adds runtime controls for operational policies and requires an offline database migration. |
 | [0.0.22](https://github.com/hubuum/hubuum/releases/tag/v0.0.22) | 2026-11-09 | Adds audited, revision-checked runtime settings for pagination, query observations, authentication providers, and authorization. Clients discover editable fields, types, limits, explanations, and enum help from the server. Requires a migration, coordinated process upgrades, and migration away from the legacy query-observation endpoints; advances the storage SDK source contract to 0.7. |
 | [0.0.21](https://github.com/hubuum/hubuum/releases/tag/v0.0.21) | 2026-10-26 | Adds bounded field discovery and asynchronous schema suggestions with policy presets and sampled replay. Streams backup/restore through disk spools, moves computed read repair to durable workers, and fixes deletion contention with those workers. Requires migrations, writable temporary storage, and clients that recognize profiling tasks; advances the storage SDK to 0.6. |
@@ -331,6 +331,26 @@ Recent published releases:
 | [0.0.13](https://github.com/hubuum/hubuum/releases/tag/v0.0.13) | 2026-09-09 | Fixes full-restore coordination with live servers and preserves JSON `null` during PostgreSQL restores. Existing format 5 backups remain compatible. |
 | [0.0.12](https://github.com/hubuum/hubuum/releases/tag/v0.0.12) | 2026-09-08 | Adds OpenTelemetry tracing, mounted-file secrets, token hash key rotation, backup verification, optional split database roles, and isolated template and restore execution. Includes breaking deployment and resource-limit changes. |
 | [0.0.11](https://github.com/hubuum/hubuum/releases/tag/v0.0.11) | 2026-08-30 | Adds the experimental memory storage backend and a coordinated public storage adapter SDK, with bounded authorization queries. |
+
+### Upgrading from 0.0.23 to 0.0.24
+
+- Drain queued imports that contain credentials. Provision the shared runtime
+  encryption key before restarting any replica. The single-host installer
+  generates and preserves this key. Run `hubuum-server --validate` for each role.
+- Verify that the template worker can start its operating-system sandbox.
+  Linux requires seccomp, macOS requires sandbox access, and Windows requires
+  AppContainer access and a writable profile for the service account.
+- Use an authorized unscoped credential for cross-principal task management.
+  Read group membership as an administrator or member of the group. Give import
+  users read access to the collection and class selectors their imports use.
+- Review credentialed remote-target URLs. Use literal query parameter names,
+  keep template expressions in values, and check the approved path prefix.
+  Pass external scraper networks to the installer with `--metrics-allow-cidr`.
+  Clients connecting to the OpenSSL listener must support TLS 1.2 or later
+  with a supported cipher suite. Upgrade clients limited to CBC or static RSA.
+
+See the [v0.0.24 changelog](CHANGELOG.md#0024---2026-12-08) for security fixes
+and the full upgrade notes.
 
 ### Upgrading from 0.0.22 to 0.0.23
 
