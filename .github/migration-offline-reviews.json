@@ -36,6 +36,17 @@
           "runtime_settings_group_check"
         ]
       }
+    },
+    {
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-06-000001_external_authentication/up.sql",
+      "sha256": "4290da86c792f62d8cf4f6b8153df36ebba371d815d1cdf8a9ff3ec2a04592d8",
+      "reason": "Older writers do not enforce verified provider activation, interaction issuance, upstream credential invalidation or ordered token revocation. The upgrade repairs existing token timestamps and requires all writers to stop.",
+      "upgrade_action": "Back up the database and private configuration, stop all API and worker replicas, apply the external authentication migration and reconcile role grants. Start matching binaries and upgrade administrator clients to the candidate workflow. Downgrade using the pre-upgrade snapshot. See docs/security_candidates.md#upgrade-and-recovery.",
+      "drop_constraints": {
+        "credential_approvals": [
+          "credential_approvals_operation_check"
+        ]
+      }
     }
   ]
 }

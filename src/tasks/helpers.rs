@@ -70,7 +70,9 @@ pub(super) fn sanitize_error_for_storage(err: &ApiError) -> String {
     debug!(message = "Detailed error for import execution", error = %err);
 
     match err {
-        ApiError::ReauthenticationRequired => err.public_message().to_string(),
+        ApiError::AuthenticationInteraction(_) | ApiError::ReauthenticationRequired => {
+            err.public_message().to_string()
+        }
         ApiError::TaskStopped(reason) => reason.to_string(),
         ApiError::Conflict(msg) => format!("Conflict: {}", msg),
         ApiError::PreconditionFailed(msg, _) | ApiError::RevisionConflict(msg, _) => {
@@ -85,7 +87,9 @@ pub(super) fn sanitize_error_for_storage(err: &ApiError) -> String {
             "Database operation failed".to_string()
         }
         ApiError::InternalServerError(_) => "An internal error occurred".to_string(),
-        ApiError::ServiceUnavailable(_) => "Service unavailable".to_string(),
+        ApiError::DirectoryRefreshUnavailable { .. } | ApiError::ServiceUnavailable(_) => {
+            "Service unavailable".to_string()
+        }
         ApiError::NotImplemented(_) => "Operation is not implemented".to_string(),
         ApiError::PermissionBackendUnavailable(_) => "Permission backend unavailable".to_string(),
         ApiError::HashError(_) => "Hashing operation failed".to_string(),

@@ -73,7 +73,7 @@ HTTP/2 to clients, terminate it at a reverse proxy using HTTP/1.1 upstream.
 
 ## Concept
 
-Most content management systems (CMDBs) are strongly opinionated. They provide fairly strict models with user interfaces designed for those models and all their data. This design may not be ideal for every use case.
+Most configuration management databases (CMDBs) are strongly opinionated. They provide fairly strict models with user interfaces designed for those models and all their data. This design may not be ideal for every use case.
 
 CMDBs also like to be authoritative for any data they possess. The problem with this in this day and age, very often other highly dedicated systems are the authoritative sources of lots and lots data, and these sources typically come with very domain specific scraping tools.
 
@@ -104,6 +104,10 @@ the workspace package classifications and promotion policy.
 - OpenAPI JSON is served at `/api-doc/openapi.json`.
 - Swagger UI is served at `/swagger-ui/` when built with the `swagger-ui` feature.
 
+The [authentication setup guide](docs/authentication/index.md) covers local and
+LDAP login, Keycloak OIDC, GitHub OAuth, and credentials for automation.
+For servers running v0.0.24, use the [v0.0.24 authentication guide](https://hubuum.github.io/hubuum/v0.0.24/auth_model/).
+
 ### Authentication in OpenAPI/Swagger
 
 Most endpoints require bearer authentication.
@@ -117,8 +121,7 @@ lifecycle, token scopes, and the request-authority gates are documented in
 [docs/auth_model.md](docs/auth_model.md).
 Credential management requires [fresh authentication approvals](docs/credential_approvals.md);
 CLI and frontend migration instructions are included.
-External identity scopes are documented in
-[docs/external_auth.md](docs/external_auth.md).
+For browser providers, see [external identities and access](docs/authentication/contract.md).
 
 Quick example:
 
@@ -331,6 +334,15 @@ Recent published releases:
 | [0.0.13](https://github.com/hubuum/hubuum/releases/tag/v0.0.13) | 2026-09-09 | Fixes full-restore coordination with live servers and preserves JSON `null` during PostgreSQL restores. Existing format 5 backups remain compatible. |
 | [0.0.12](https://github.com/hubuum/hubuum/releases/tag/v0.0.12) | 2026-09-08 | Adds OpenTelemetry tracing, mounted-file secrets, token hash key rotation, backup verification, optional split database roles, and isolated template and restore execution. Includes breaking deployment and resource-limit changes. |
 | [0.0.11](https://github.com/hubuum/hubuum/releases/tag/v0.0.11) | 2026-08-30 | Adds the experimental memory storage backend and a coordinated public storage adapter SDK, with bounded authorization queries. |
+
+### Upgrading from 0.0.24 to the external authentication release
+
+Schedule downtime for the external authentication migration. Back up the
+database and deployment configuration, stop the API and workers, migrate and
+reconcile role grants, then start matching binaries. Administrator clients use
+verified candidates to change providers or authorization. External storage
+adapters move from SDK 0.7 to 0.11. Follow the [operator upgrade steps](docs/authentication/security_review.md)
+and the [adapter upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-07-to-011).
 
 ### Upgrading from 0.0.23 to 0.0.24
 

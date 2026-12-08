@@ -10,7 +10,7 @@ use crate::api::locations as api_locations;
 use crate::api::v1::handlers::history::HistoryResponse;
 use crate::can;
 use crate::errors::ApiError;
-use crate::extractors::{AccessEventContext, Authenticated, ObjectDataPatchPayload};
+use crate::extractors::{AccessEventContext, Authenticated, CatalogAccess, ObjectDataPatchPayload};
 use crate::models::collection as collection_model;
 use crate::models::traits::{ExpandCollection, ToHubuumObjects};
 use crate::pagination::{
@@ -125,7 +125,7 @@ fn scope_object_query_to_class(
 
 async fn computed_personal_owner(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     class: &HubuumClass,
 ) -> Result<Option<i32>, ApiError> {
     if !requestor.principal.is_human() {
@@ -294,7 +294,7 @@ fn ensure_graph_result_within_limit<T>(
     get,
     path = "/api/v1/classes",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     responses(
         (status = 200, description = "Classes matching optional query filters", body = [HubuumClassExpanded]),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
@@ -306,7 +306,7 @@ fn ensure_graph_result_within_limit<T>(
 #[get("/")]
 async fn get_classes(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
     let user = &requestor.principal;
@@ -370,7 +370,7 @@ async fn get_classes(
     post,
     path = "/api/v1/classes",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     request_body = NewHubuumClass,
     responses(
         (status = 201, description = "Class created", body = HubuumClassExpanded),
@@ -384,7 +384,7 @@ async fn get_classes(
 #[post("/")]
 async fn create_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_data: web::Json<NewHubuumClass>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -419,7 +419,7 @@ async fn create_class(
 
 async fn read_resolved_class(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     target: ResolvedClassTarget,
 ) -> Result<HubuumClass, ApiError> {
     can!(
@@ -436,7 +436,7 @@ async fn read_resolved_class(
     get,
     path = "/api/v1/classes/{class_id}",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID")
     ),
@@ -449,7 +449,7 @@ async fn read_resolved_class(
 #[get("/{class_id}")]
 async fn get_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: web::Path<HubuumClassID>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -480,7 +480,7 @@ async fn get_class(
     tag = "classes",
     summary = "Get a class by name",
     description = "Name-addressed alias for the class endpoint. The explicit by-name segment always treats numeric-looking values as names.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(("class_name" = String, Path, description = "Globally unique class name")),
     responses(
         (status = 200, description = "Class (expanded with include=collection)", body = HubuumClass),
@@ -491,7 +491,7 @@ async fn get_class(
 #[get("/by-name/{class_name}")]
 async fn get_class_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_name: web::Path<String>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -509,7 +509,7 @@ async fn get_class_by_name(
 
 async fn apply_resolved_class_update(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     req: &HttpRequest,
     target: ResolvedClassTarget,
     update: UpdateHubuumClass,
@@ -550,7 +550,7 @@ async fn apply_resolved_class_update(
     patch,
     path = "/api/v1/classes/{class_id}",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID")
     ),
@@ -565,7 +565,7 @@ async fn apply_resolved_class_update(
 #[patch("/{class_id}")]
 async fn update_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: web::Path<HubuumClassID>,
     class_data: web::Json<UpdateHubuumClass>,
     req: HttpRequest,
@@ -595,7 +595,7 @@ async fn update_class(
     tag = "classes",
     summary = "Update a class by name",
     description = "Name-addressed alias for class update. Authorization is bound to the resolved class, and the original name plus resolved ID are rechecked under the transactional row lock.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(("class_name" = String, Path, description = "Globally unique current class name")),
     request_body = UpdateHubuumClass,
     responses(
@@ -609,7 +609,7 @@ async fn update_class(
 #[patch("/by-name/{class_name}")]
 async fn update_class_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_name: web::Path<String>,
     class_data: web::Json<UpdateHubuumClass>,
     req: HttpRequest,
@@ -627,7 +627,7 @@ async fn update_class_by_name(
 
 async fn delete_resolved_class(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     req: &HttpRequest,
     target: ResolvedClassTarget,
 ) -> Result<crate::api::etag::EntityTag, ApiError> {
@@ -655,7 +655,7 @@ async fn delete_resolved_class(
     delete,
     path = "/api/v1/classes/{class_id}",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID")
     ),
@@ -668,7 +668,7 @@ async fn delete_resolved_class(
 #[delete("/{class_id}")]
 async fn delete_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: web::Path<HubuumClassID>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -695,7 +695,7 @@ async fn delete_class(
     tag = "classes",
     summary = "Delete a class by name",
     description = "Name-addressed alias for class deletion. The original name and resolved ID are rechecked under the transactional row lock.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(("class_name" = String, Path, description = "Globally unique current class name")),
     responses(
         (status = 204, description = "Class deleted"),
@@ -707,7 +707,7 @@ async fn delete_class(
 #[delete("/by-name/{class_name}")]
 async fn delete_class_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_name: web::Path<String>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -723,7 +723,7 @@ async fn delete_class_by_name(
     get,
     path = "/api/v1/classes/{class_id}/permissions",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID")
     ),
@@ -736,7 +736,7 @@ async fn delete_class_by_name(
 #[get("/{class_id}/permissions")]
 async fn get_class_permissions(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: web::Path<HubuumClassID>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -752,7 +752,7 @@ async fn get_class_permissions(
     path = "/api/v1/classes/by-name/{class_name}/permissions",
     tag = "classes",
     summary = "Get class permissions by class name",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(("class_name" = String, Path, description = "Globally unique class name")),
     responses(
         (status = 200, description = "Collection-group permission mappings for class collection", body = [GroupPermission]),
@@ -763,7 +763,7 @@ async fn get_class_permissions(
 #[get("/by-name/{class_name}/permissions")]
 async fn get_class_permissions_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_name: web::Path<String>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -776,7 +776,7 @@ async fn get_class_permissions_by_name(
 
 async fn read_resolved_class_permissions(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     target: ResolvedClassTarget,
     req: HttpRequest,
 ) -> Result<ApiResponse<Vec<GroupPermission>>, ApiError> {

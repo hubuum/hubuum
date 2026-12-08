@@ -1,4 +1,7 @@
-# External Authentication
+# LDAP authentication
+
+LDAP can use a deployment TOML file or a verified runtime definition. For the
+runtime workflow and other login methods, see [Authentication setup](authentication/index.md).
 
 Hubuum supports local users and provider-backed identity scopes. An identity scope
 is a principal namespace backed by one provider configuration. The same provider
@@ -63,6 +66,11 @@ Omitting the list or setting it to an empty list preserves all groups produced
 by a group rule.
 
 ### Identity subjects and account eligibility
+
+Activation binds an LDAP scope to the directory URL, user search base and scope,
+and stable subject attribute. Choose a new scope when any of those changes.
+Changing the bind account requires explicitly replacing or clearing its
+credential. See the [upgrade steps](authentication/security_review.md).
 
 `subject_attribute` selects the identity key within each scope. Use an immutable
 identifier such as `entryUUID` when the provider exposes one. Providers that only
@@ -171,6 +179,19 @@ representable, and `max_stale_seconds` must be greater than or equal to
 `refresh_ttl_seconds`; invalid policies are rejected during startup. A sync
 timestamp ahead of the server clock is never treated as fresh or as an active
 retry backoff.
+
+A due LDAP lookup has one owner across API and worker replicas. A concurrent
+request can receive HTTP 503 with `Retry-After: 1` while that lookup runs.
+The total refresh lookup budget is 55 seconds, including claim acquisition.
+A timeout follows the same backoff and maximum-stale policy as an outage.
+Once an outage exceeds the allowed age, the 503 carries the seconds remaining
+in the shared retry cooldown. Install migration `2026-12-06-000001_external_authentication` and
+upgrade all replicas to use cross-replica coordination.
+
+With the LDAP example above, a membership verified at 12:00 is due at 12:05.
+An outage can preserve its write or administrator permissions only until 13:00.
+An unsuccessful lookup or local token rotation cannot extend that deadline.
+A definitive denial revokes the cached authority immediately.
 
 ## Users And Groups
 

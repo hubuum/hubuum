@@ -282,6 +282,26 @@ jq '.paths["/items"].post.security = [{bearer_auth: []}]
   "$base" > "$candidate"
 assert_fails_with "security-required" "api-security-added"
 
+(
+  base="$temporary_dir/secured-base.json"
+  metadata="$temporary_dir/secured-metadata.json"
+  jq '.components.securitySchemes.second = {type: "apiKey", in: "header", name: "X-Key"}' \
+    "$candidate" > "$base"
+  write_metadata
+
+  jq '.paths["/items"].post.security += [{second: []}]' "$base" > "$candidate"
+  assert_passes "alternative-credential"
+  jq --exit-status '.additive | any(.id == "api-security-added")' \
+    "$temporary_dir/alternative-credential/compatibility.json" >/dev/null
+
+  jq '.paths["/items"].post.security = [{bearer_auth: [], second: []}]' "$base" > "$candidate"
+  assert_fails_with "additional-required-credential" "api-security-added"
+
+  jq '.paths["/items"].post.security = [{second: []}, {bearer_auth: [], second: []}]' \
+    "$base" > "$candidate"
+  assert_fails_with "replacement-credentials" "api-security-added"
+)
+
 jq '.paths["/items"].post.requestBody.content["application/json"].schema.properties.note.type = "string"' \
   "$base" > "$candidate"
 assert_fails_with "request-nullability" "request-property-became-not-nullable"

@@ -294,8 +294,11 @@ identity or behavior. In particular:
 - Set `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` on every API and worker.
   Distribute the same active key and any keys still needed to decrypt stored
   credentials. Run `hubuum-server --validate` on each replica before rollout.
-- Authentication-provider configuration and referenced credentials must be
-  equivalent on every API and worker replica.
+- Give each replica the same deployment-owned LDAP definitions, provider secret
+  references and credentials. For hosted login, set the same public origin and
+  registered return targets in `HUBUUM_AUTH_BROWSER`. After activating a runtime
+  provider, check that each replica has applied the committed revision.
+  [Authentication setup](authentication/index.md#configure-the-deployment).
 - Task lease and event lock durations should be consistent across worker
   replicas.
 - Client-visible pagination defaults and maxima must be consistent across API

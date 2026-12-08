@@ -19,6 +19,9 @@ use crate::models::TokenPolicyError;
 use crate::observability::metrics;
 use crate::storage::{StorageError, StorageErrorKind};
 
+mod interaction;
+pub use interaction::InteractionError;
+
 const PUBLIC_INTERNAL_ERROR: &str = "An internal error occurred";
 const PUBLIC_SERVICE_UNAVAILABLE: &str = "Service temporarily unavailable";
 const PUBLIC_PERMISSION_BACKEND_UNAVAILABLE: &str = "Permission backend temporarily unavailable";
@@ -67,6 +70,7 @@ pub fn fatal_error(message: &str, exit_code: i32) -> ! {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub enum ApiError {
+    AuthenticationInteraction(InteractionError),
     TaskStopped(#[serde(serialize_with = "serialize_task_stop_reason")] TaskStopReason),
     Unauthorized(String),
     ReauthenticationRequired,
@@ -83,6 +87,7 @@ pub enum ApiError {
     RevisionConflict(String, ResourceRevision),
     TooManyRequests(String),
     ServiceUnavailable(String),
+    DirectoryRefreshUnavailable { retry_after_seconds: u64 },
     NotFound(String),
     Gone(String),
     DbConnectionError(String),
@@ -96,6 +101,7 @@ pub enum ApiError {
 impl ApiError {
     pub fn class(&self) -> &'static str {
         match self {
+            ApiError::AuthenticationInteraction(error) => error.reason(),
             ApiError::TaskStopped(reason) => reason.as_str(),
             ApiError::Unauthorized(_) => "unauthorized",
             ApiError::ReauthenticationRequired => "reauthentication_required",
@@ -109,7 +115,9 @@ impl ApiError {
             ApiError::PreconditionFailed(_, _) => "precondition_failed",
             ApiError::RevisionConflict(_, _) => "revision_conflict",
             ApiError::TooManyRequests(_) => "too_many_requests",
-            ApiError::ServiceUnavailable(_) => "service_unavailable",
+            ApiError::DirectoryRefreshUnavailable { .. } | ApiError::ServiceUnavailable(_) => {
+                "service_unavailable"
+            }
             ApiError::NotImplemented(_) => "not_implemented",
             ApiError::PermissionBackendUnavailable(_) => "permission_backend_unavailable",
             ApiError::NotFound(_) => "not_found",
@@ -147,6 +155,7 @@ impl ApiError {
     /// bodies and streaming events.
     pub fn public_message(&self) -> &str {
         match self {
+            ApiError::AuthenticationInteraction(error) => error.message(),
             ApiError::ReauthenticationRequired => hubuum_storage_core::CREDENTIAL_APPROVAL_REQUIRED,
             ApiError::TaskStopped(TaskStopReason::Cancelled) => "Task execution was cancelled",
             ApiError::TaskStopped(TaskStopReason::DeadlineExceeded) => {
@@ -156,7 +165,9 @@ impl ApiError {
             | ApiError::DatabaseError(_)
             | ApiError::DbConnectionError(_)
             | ApiError::HashError(_) => PUBLIC_INTERNAL_ERROR,
-            ApiError::ServiceUnavailable(_) => PUBLIC_SERVICE_UNAVAILABLE,
+            ApiError::DirectoryRefreshUnavailable { .. } | ApiError::ServiceUnavailable(_) => {
+                PUBLIC_SERVICE_UNAVAILABLE
+            }
             ApiError::PermissionBackendUnavailable(_) => PUBLIC_PERMISSION_BACKEND_UNAVAILABLE,
             ApiError::Unauthorized(message)
             | ApiError::Forbidden(message)
@@ -264,7 +275,9 @@ impl From<PositiveIdError> for ApiError {
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ApiError::TaskStopped(_) => f.write_str(self.public_message()),
+            ApiError::AuthenticationInteraction(_) | ApiError::TaskStopped(_) => {
+                f.write_str(self.public_message())
+            }
             ApiError::HashError(message) => write!(f, "{message}"),
             ApiError::NotFound(message) => write!(f, "{message}"),
             ApiError::Gone(message) => write!(f, "{message}"),
@@ -272,6 +285,7 @@ impl fmt::Display for ApiError {
             ApiError::PreconditionFailed(message, _) => write!(f, "{message}"),
             ApiError::RevisionConflict(message, _) => write!(f, "{message}"),
             ApiError::TooManyRequests(message) => write!(f, "{message}"),
+            ApiError::DirectoryRefreshUnavailable { .. } => f.write_str(PUBLIC_SERVICE_UNAVAILABLE),
             ApiError::ServiceUnavailable(message) => write!(f, "{message}"),
             ApiError::NotImplemented(message) => write!(f, "{message}"),
             ApiError::PermissionBackendUnavailable(message) => write!(f, "{message}"),
@@ -296,6 +310,13 @@ impl ResponseError for ApiError {
     fn error_response(&self) -> HttpResponse {
         metrics::api_error(self.class());
         match self {
+            ApiError::AuthenticationInteraction(error) => {
+                let mut response = HttpResponse::build(error.status());
+                response.insert_header(("Cache-Control", "no-store"));
+                response.insert_header(("Referrer-Policy", "no-referrer"));
+                if let Some(seconds) = error.retry_after() { response.insert_header(("Retry-After", seconds.to_string())); }
+                response.json(json!({"error": error.status().canonical_reason().unwrap_or("Authentication error"), "reason":error.reason(), "message":error.message()}))
+            }
             ApiError::ReauthenticationRequired => HttpResponse::Forbidden()
                 .insert_header(("Cache-Control", "no-store"))
                 .json(json!({"error":"Forbidden", "reason":"reauthentication_required", "message":self.public_message()})),
@@ -330,6 +351,9 @@ impl ResponseError for ApiError {
             }
             ApiError::TooManyRequests(message) => HttpResponse::TooManyRequests()
                 .json(json!({ "error": "Too Many Requests", "message": message })),
+            ApiError::DirectoryRefreshUnavailable { retry_after_seconds } => HttpResponse::ServiceUnavailable()
+                .insert_header(("Retry-After", retry_after_seconds.to_string()))
+                .json(json!({ "error": "Service Unavailable", "message": PUBLIC_SERVICE_UNAVAILABLE })),
             ApiError::ServiceUnavailable(_) => HttpResponse::ServiceUnavailable().json(
                 json!({ "error": "Service Unavailable", "message": PUBLIC_SERVICE_UNAVAILABLE }),
             ),
@@ -377,12 +401,15 @@ impl ResponseError for ApiError {
 
     fn status_code(&self) -> StatusCode {
         match self {
+            ApiError::AuthenticationInteraction(error) => error.status(),
             ApiError::TaskStopped(_) => StatusCode::CONFLICT,
             ApiError::Conflict(_) => StatusCode::CONFLICT,
             ApiError::PreconditionFailed(_, _) => StatusCode::PRECONDITION_FAILED,
             ApiError::RevisionConflict(_, _) => StatusCode::PRECONDITION_FAILED,
             ApiError::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
-            ApiError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+            ApiError::DirectoryRefreshUnavailable { .. } | ApiError::ServiceUnavailable(_) => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             ApiError::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
             ApiError::PermissionBackendUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::Forbidden(_) | ApiError::ReauthenticationRequired => StatusCode::FORBIDDEN,

@@ -11,7 +11,7 @@ do.
 For the collection/group permission model itself (what `ReadCollection`,
 `CreateClass`, … mean), see [permissions.md](permissions.md). This page is about
 identity, tokens, and the authority gates that sit in front of those permissions.
-For provider setup, see [external_auth.md](external_auth.md).
+Choose a login method and configuration source in the [authentication setup guide](authentication/index.md).
 
 ---
 
@@ -21,7 +21,7 @@ Every authenticated identity in Hubuum is a **principal**. There are two kinds:
 
 | Kind | Table | Can password-login? | Can hold tokens? | Typical use |
 | --- | --- | --- | --- | --- |
-| `human` | `users` | Yes | Yes | People |
+| `human` | `users` | Local and LDAP scopes | Yes | People |
 | `service_account` | `service_accounts` | **No** | Yes | Automation / integrations |
 
 Principals use **class-table inheritance**: a single `principals` row owns the
@@ -67,13 +67,10 @@ Key consequences:
   principal).
 
 Identity scopes are provider-backed principal namespaces. `local` is the built-in
-scope. LDAP and future external providers can add more scopes; token scopes are a
-separate concept and only narrow what a token may do.
+scope. LDAP, OIDC and OAuth providers each have a named identity scope. Token scopes
+restrict which resources and operations a credential can access.
 
-Service accounts are currently local principals with Hubuum-issued token
-credentials. Long term, service account credentials should be treated as a
-credential provider plugged into the same principal model, not as a separate
-identity system.
+Service accounts are local principals and authenticate with Hubuum-issued tokens.
 
 ### Username requirements
 
@@ -104,28 +101,24 @@ Correct provider-managed names in the identity provider.
 
 ## Authorization is group-based
 
-Hubuum authorization is entirely **group → collection** (see
-[permissions.md](permissions.md)). Principals do not hold permissions directly;
-they hold **group memberships**, and groups hold permissions on collections.
-Those grants apply to the collection itself and to descendant collections.
+With local authorization, groups hold permissions on collections. A grant
+applies to the collection and its descendants. Human and service-account
+principals both gain those permissions through group membership.
+[Collection permissions](permissions.md).
 
-- Membership lives in `group_memberships(principal_id, group_id)` — it is
-  principal-centric, so **both users and service accounts can be members of a
-  group** and gain that group's permissions.
-- The effective permission check funnels through a single group-id subquery over
-  `group_memberships`, so the same authorization path serves humans and service
-  accounts identically.
-- A principal is an **admin** iff it is a member of the configured admin group
-  selected by `HUBUUM_ADMIN_GROUPNAME` and `HUBUUM_ADMIN_IDENTITY_SCOPE`.
-  `local/admin` and an external-scope `admin` group are different groups. Admin
-  membership grants collection authority — but, by itself, it does **not** make a
-  service account a human IAM administrator (see
-  [Privilege separation](#privilege-separation)).
+The local backend recognizes administrators by membership in the group named by
+`HUBUUM_ADMIN_GROUPNAME` and `HUBUUM_ADMIN_IDENTITY_SCOPE`. For example,
+`local/admin` and an external provider's `admin` are separate groups. With
+Treetop enabled, Cedar policies determine permissions and administrator status
+using Hubuum identities and groups. [Treetop authorization](treetop/README.md).
 
-A freshly created service account has its `owner_group_id` set for *management*
-purposes only; that does **not** grant it any runtime collection permission. A
-service account gets permissions only via an explicit `group_memberships` insert
-(i.e. by being added to a group).
+Some operations also require a human principal, an unscoped token or fresh
+approval. A service account with administrative collection access still cannot
+perform human-only IAM operations. [Privilege separation](#privilege-separation).
+
+A service account's `owner_group_id` identifies who may manage it. With local
+authorization, add the service account to a group with the required collection
+permissions to grant it access.
 
 ---
 
@@ -203,7 +196,7 @@ retention.
 
 ## Interactive sessions
 
-**Breaking upgrade:** all authentication routes now use `/api/v1/auth`; the old
+**Upgrading from before v0.0.20.** Authentication routes use `/api/v1/auth`; the old
 `/api/v0/auth` routes are removed. Stop older API and worker replicas before
 applying the interactive-session migration and role grants, then start matching
 binaries and upgrade the frontend and SDK consumers together. The migration uses
@@ -215,8 +208,10 @@ are not converted to refreshable sessions. Clear existing BFF sessions during th
 frontend upgrade and sign in again. Rolling mixed-version server pools are not
 supported for session issuance or rotation.
 
-Login accepts `client_id`, `name`, `password`, and optional `identity_scope`. It
-returns `session_id`, `token_type: "Bearer"`, `access_token`, `access_expires_at`,
+For local and LDAP users, `POST /api/v1/auth/login` accepts `client_id`, `name`,
+`password`, and optional `identity_scope`. Keycloak and OAuth users sign in
+through a [browser interaction](authentication_interactions.md#hosted-browser-flow).
+Completing either login flow returns `session_id`, `token_type: "Bearer"`, `access_token`, `access_expires_at`,
 `refresh_token`, `refresh_expires_at`, and `absolute_expires_at`. All timestamps
 are RFC3339 UTC. Responses and authentication errors use `Cache-Control: no-store`.
 
@@ -257,8 +252,9 @@ rotation to a client identity, but are not client secrets or device authenticati
 
 `POST /api/v1/auth/logout` revokes the current session family; when called with a
 durable token it revokes that token. `POST /api/v1/auth/logout_all` revokes all of
-the caller's interactive families and **preserves PATs**. Administrative
-`POST /api/v1/auth/logout/uid/{user_id}` continues to revoke all credentials,
+the caller's interactive families and **preserves PATs**. A valid unscoped human
+bearer can perform this logout even when its identity provider is unavailable.
+Administrative `POST /api/v1/auth/logout/uid/{user_id}` continues to revoke all credentials,
 including PATs. Explicit revocation of a session access token also revokes its
 family. Session access tokens cannot be renewed as PATs. Password changes and
 resets (including imports), anonymization, deletion, provider deprovisioning, and

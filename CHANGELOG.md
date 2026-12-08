@@ -7,6 +7,146 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- People can sign in with Keycloak OIDC, a GitHub.com OAuth App, or an OAuth
+  provider with a compatible JSON user profile. The server handles the browser
+  exchange for the CLI and frontend. Local and LDAP password login remain
+  available. [Choose and configure a login method](docs/authentication/index.md).
+
+- Clients can discover login methods, complete a browser sign-in by polling or
+  through a registered frontend return target, and revoke the issued session
+  after a lost response. Local, LDAP and Keycloak users can approve a specific
+  credential operation after fresh authentication. GitHub and generic OAuth
+  return `capability_unsupported` for this operation.
+  [Authentication interactions](docs/authentication_interactions.md).
+
+- Local administrators can test a provider with a real sign-in, inspect the
+  identity and group preview, then activate the verified configuration. Treetop
+  connection changes use the same candidate workflow. Offline recovery can
+  restore local login and authorization.
+  [Administer security settings](docs/security_candidates.md).
+
+- Keycloak webapps can present user access tokens to supported catalog
+  operations. Configure the audience and allowed calling clients, then have
+  each user sign in to Hubuum through that provider first.
+  [Delegated access](docs/authentication/keycloak.md#delegated-access-for-a-webapp).
+
+- OIDC providers can use ML-DSA-44, ML-DSA-65 or ML-DSA-87 signatures for
+  login and refresh. The tested stock Keycloak configuration uses RS256.
+  [Signing algorithms and key rotation](docs/authentication/keycloak.md#signing-algorithms-and-transport).
+
+- The development Compose stack and single-host installer pass hosted login and
+  runtime provider policy settings to the server. Single-host frontend deployments
+  can also set the public browser origin and BFF return target. Development
+  Compose sets PostgreSQL 18’s data directory to the existing volume mount so
+  a fresh installation starts successfully. See the
+  [authentication setup guide](docs/authentication/index.md).
+
+### Changed
+
+- **Breaking deployment change.** Upgrading from v0.0.24 adds one offline
+  PostgreSQL migration, `2026-12-06-000001_external_authentication`. Back up the
+  database and deployment configuration, stop all API and worker replicas,
+  migrate and reconcile role grants, then start matching binaries. Rollback
+  requires the pre-upgrade snapshot. Rebuild development databases that ran
+  preliminary authentication migrations or restore a snapshot taken before
+  those migrations. [Upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
+
+- **Breaking (deployment and administrator clients):** authentication preflight
+  writes and direct authorization/security-group edits now require the candidate
+  workflow. Stop all older replicas before the security-candidates migration,
+  upgrade OpenAPI clients and complete Rust storage adapters, and explicitly allow
+  private authentication targets when needed. Provider changes revoke affected
+  external credentials while retaining manual grants. See
+  [upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
+
+- **Breaking for storage adapter authors.** Upgrade all ten SDK crates together
+  from `0.7.0` to `0.11.0`. Implement candidate activation and recovery, durable
+  interactions and approvals, identity and membership verification, coordinated
+  LDAP refresh, and the encrypted upstream credential lifecycle on every
+  backend. Handle client-bound refresh and replay, capture grants during local
+  revocation, and update exhaustive signing-algorithm matches. The
+  [adapter upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-07-to-011)
+  covers the required operations, result variants and transaction boundaries.
+
+- **Breaking for deployments restoring OIDC or OAuth users.** Configure matching
+  scope names, provider kinds and identity namespaces at the destination.
+  If a backup contains browser scopes without namespace evidence, take a new
+  backup after upgrading the source. [Backup and restore](docs/backup-restore.md).
+
+### Fixed
+
+- Replicas coordinate LDAP eligibility checks and discard outdated directory
+  and browser renewal results. Provider outages respect the configured
+  maximum age for cached memberships. A group mapping change requires fresh
+  verification, including for queued work.
+
+- A browser can resume a pending provider sign-in after a lost response.
+  Unchanged providers keep their credentials across configuration changes.
+  A due eligibility check can use another session’s available grant when the
+  first grant has expired or is waiting to retry.
+
+- Local logout, bulk revocation and cleanup of an orphaned session commit
+  during a provider outage. Explicit revocation uses the captured credentials
+  and original provider settings. Keycloak renewal discards unused grants
+  locally to preserve shared upstream sessions. [Keycloak session behavior](docs/authentication/keycloak.md#freshness-refresh-and-logout).
+
+- LDAP metadata edits preserve a saved bind credential when both password
+  fields are omitted. Candidate verification supports multiple browser
+  providers and complete group previews. Treetop candidates using system
+  trust can be verified while the optional deployment CA is unavailable.
+
+- HTTPS endpoints with literal IPv6 addresses now use the configured
+  private-target policy.
+
+- PostgreSQL records token revocations at or after issuance when password resets,
+  logouts and other revocations overlap token creation. The offline migration
+  repairs retained tokens whose revocation timestamp preceded issuance, so their
+  metadata can be read again. These tokens stay revoked.
+
+- Restore draining now counts admitted HTTP requests until their handlers return,
+  preventing restore replay from overtaking active interaction requests.
+
+### Security
+
+- **Breaking for provider administrators.** Saved LDAP and browser credentials
+  are bound to their original destination. Supply a replacement when changing
+  the bind account or client, and supply the acting local administrator’s
+  current `admin_password` when assigning a secret alias. Verify existing LDAP
+  selections to bind their directory identity. Use a new scope for a different
+  directory and recreate pending candidates after upgrade.
+
+- **Breaking for delegated Keycloak clients.** Set the access-token lifespan
+  to 15 minutes or less. Delegated verification caches issuer keys and has a
+  separate concurrency limit from interactive sign-in.
+
+- **Breaking for OIDC deployments with incompatible signing keys.** Advertise
+  the configured algorithm in discovery, publish its matching public key, and
+  use distinct key IDs during rollover. Replace RS256 keys shorter than 2048
+  bits. Upgrade replicas and administrator clients before selecting ML-DSA.
+
+- **Breaking for GitHub OAuth callbacks.** The callback must include the
+  issuer `https://github.com/login/oauth`. Upgrade all replicas and start a
+  fresh sign-in for expired or failed interactions. OAuth token and profile
+  responses require one JSON media type. [OAuth provider requirements](docs/authentication/oauth.md).
+
+- Hosted approval pages identify polling clients as unverified and display the
+  registered return origin for frontend sign-in. Users should enter only a code
+  shown by an application they opened. Restart pending external logins after
+  upgrading. Invalid refresh credentials cannot trigger upstream renewal.
+
+- Runtime Treetop connections can trust only the deployment CA bundle. Default
+  outbound screening blocks local-use NAT64 and IPv6 site-local destinations.
+  [Authentication upgrade and security](docs/authentication/security_review.md).
+
+- Update `curve25519-dalek` to 5.1.0 to fix incorrect scalar multiplication
+  in its x86-64 AVX-512 backend.
+  [RustSec advisory RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620)
+
+- Hosted browser interactions use `cookie` 0.18.3 or later in the 0.18 series.
+  Hubuum uses opaque session cookies and does not enable private cookie jars.
+
 ## [0.0.24] - 2026-12-08
 
 ### Added

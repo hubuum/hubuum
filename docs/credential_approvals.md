@@ -1,26 +1,24 @@
 # Fresh authentication for credential management
 
 Credential creation and renewal require a single-use approval obtained by
-rechecking the acting human's password. A valid bearer token alone cannot
+reauthenticating the acting human with their identity provider. A valid bearer token alone cannot
 perform these operations. Local user creation and password updates use the same
 approval flow. Credential-bearing imports and restore confirmation are also
 protected. Ordinary API access, token listing, and revocation do not require
 an approval.
 
-This is a breaking change for the frontend, CLI, SDKs, and scripts that manage
-credentials. Existing bearer tokens remain valid for their existing permissions
-and lifetime. This change does not introduce access/refresh token families.
+The client that holds the user's session requests the approval and submits it
+with the protected operation. Its bearer token keeps its existing permissions
+and expiry.
 
 ## Client flow
 
 1. Collect the intended operation, including the target principal, permissions,
    resource scope, and expiry. Display these choices before confirmation.
-2. Ask for the acting human's current password. For service-account credentials,
-   authenticate the human administrator or owner-group member managing the
-   account. Service accounts do not password-login.
-3. Send `POST /api/v1/iam/credential-approvals` with the existing bearer token,
-   password, and operation. The server selects the human's existing identity
-   scope; clients cannot substitute another account or provider.
+2. Identify the provider of the acting human. For service-account credentials,
+   this is the human administrator or owner-group member managing the account.
+   Read `GET /api/v1/auth/methods` for fresh-authentication capabilities.
+3. Obtain approval using the matching method below and the exact operation.
 4. Keep the returned approval in transient protected memory. For token creation
    and renewal, copy the returned `token_expires_at` into the final request,
    including when the original expiry was omitted.
@@ -28,6 +26,16 @@ and lifetime. This change does not introduce access/refresh token families.
    `X-Hubuum-Credential-Approval` header. Preserve the approved request exactly.
 6. Discard the approval after success. Display or save the newly issued bearer
    credential using the client's normal secure credential-handling flow.
+
+| Acting human's provider | How to obtain the approval |
+| --- | --- |
+| Local or LDAP | Send the current password, operation and existing human bearer to `POST /api/v1/iam/credential-approvals`, or use a configured password interaction. Hubuum verifies the actor in their existing identity scope. |
+| OIDC | Start `POST /api/v1/auth/interactions` with `purpose: "credential_approval"`, the operation and the existing unscoped human bearer. Open the hosted browser flow. Hubuum requests `max_age=0` and verifies the signed `auth_time`. The initiating client completes the interaction to obtain the approval. |
+| OAuth | Fresh approval returns HTTP 422 with `capability_unsupported`. Report the limitation before prompting for credentials. |
+
+See [privileged interactions](authentication_interactions.md#privileged-purposes)
+for the request and completion contract. Activating a security configuration
+candidate specifically requires a password-capable local administrator.
 
 Approvals last at most 120 seconds, shortened by the originating bearer token's
 expiry. They authorize one operation. Changing the target, operation, scope,
@@ -37,7 +45,7 @@ requires a new approval. The approval is never a normal API bearer credential.
 
 ### Create a token
 
-The following bodies use illustrative IDs and passwords. Never put a real
+The direct local/LDAP example uses illustrative IDs and passwords. Never put a real
 password or approval in shell history, process arguments, logs, or examples.
 
 ```http
@@ -120,6 +128,12 @@ retain their existing authorization behavior. The password inside `user` is the
 new account password; the top-level `password` authenticates the acting human.
 Neither password is stored in the approval record or audit event.
 
+Security configuration activation also requires exact-operation approval:
+`activate_security_candidate` binds `candidate_id`, `group`, `expected_revision`
+and the verified candidate digests. Only a local recovery administrator may
+approve it. See [security candidates](security_candidates.md) for verification,
+receipt handling and the activation request.
+
 ### Imports and restores
 
 An import needs approval if any human principal carries `password` or
@@ -184,8 +198,9 @@ administrator or owner-group authority that the caller no longer has.
 ## Frontend integration
 
 Keep the bearer token and approval in the BFF's server-side session or request
-state. Browser JavaScript must not receive either value. Collect the password in
-a confirmation form, forward it transiently, and discard it immediately. Keep
+state. Browser JavaScript must not receive either value. For direct local or LDAP approval, collect the password in a confirmation form,
+forward it transiently and discard it immediately. For OIDC, send the browser
+through the hosted interaction and complete it in the BFF. Keep
 CSRF protections on approval creation and final mutation. Do not cache approval
 responses, record form bodies in telemetry, or expose approval headers in proxy
 logs.
@@ -197,7 +212,8 @@ Do not turn successful reauthentication into a session-wide elevated flag.
 
 ## CLI and SDK integration
 
-Use a hidden interactive password prompt. Do not add password or approval command
+Use a hidden password prompt for direct local or LDAP approval. For OIDC,
+open the supplied verification URI and poll from the initiating client. Do not add password or approval command
 line flags whose contents would enter process listings or shell history. Keep
 both values out of debug output and HTTP recording. SDK approval values should
 have redacted string/debug representations and should not be persisted as
@@ -212,7 +228,7 @@ protocol is outside this change.
 
 ## Audit and retained evidence
 
-Successful password verification creates a retained approval record and a
+Successful approval issuance creates a retained approval record and a
 `credential_approval.created` audit event in one transaction. Successful use
 records consumption and `credential_approval.succeeded` in the same transaction
 as the credential change and its existing token/user event, import admission,
@@ -238,7 +254,10 @@ digests. A restore preserves local records and invalidates outstanding approvals
 
 ## Deployment transition
 
-Apply migration `2026-09-19-000001_credential_approvals` before starting the new
+For upgrades from v0.0.24, apply the [external authentication upgrade steps](authentication/security_review.md#upgrade-an-existing-installation)
+and update clients to select a fresh authentication method for the actor's provider.
+
+For installations upgrading from before v0.0.16, apply migration `2026-09-19-000001_credential_approvals` before starting the new
 server. Update frontend, CLI, and SDK credential-management flows before directing
 users to upgraded instances. No compatibility switch permits bearer-only minting.
 
