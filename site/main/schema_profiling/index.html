@@ -4801,7 +4801,7 @@
 
 
 <h1 id="schema-profiling">Schema profiling<a class="headerlink" href="#schema-profiling" title="Permanent link">&para;</a></h1>
-<p>Uses the published <a href="https://crates.io/crates/json-schema-profiler/0.0.1"><code>json-schema-profiler</code> 0.0.1</a> library.</p>
+<p>Uses the published <a href="https://crates.io/crates/json-schema-profiler/0.0.2"><code>json-schema-profiler</code> 0.0.2</a> library.</p>
 <p>Queue a schema suggestion for a class with
 <code>POST /api/v1/classes/{class_id}/schema/profiles</code>. The request has two optional
 settings:</p>
@@ -4883,7 +4883,7 @@ idempotency semantics and <code>POST /api/v1/tasks/{task_id}/cancel</code> apply
   <code>insufficient</code>.</li>
 <li><code>schema</code>, containing a Draft 2020-12 candidate when inference succeeds.</li>
 <li><code>profile</code>, containing structural counts and distinct-document evidence from
-  <code>json-schema-profiler</code> 0.0.1, and <code>findings</code> explaining inference conflicts or
+  <code>json-schema-profiler</code> 0.0.2, and <code>findings</code> explaining inference conflicts or
   limited evidence. Scalar values are not collected.</li>
 <li><code>replay</code>, containing validation counts and bounded diagnostics for exactly the
   in-memory sample used for inference, and <code>sample_valid</code>, indicating complete,
