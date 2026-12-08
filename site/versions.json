@@ -1,5 +1,9 @@
 [
   {
+    "version": "v0.0.24",
+    "source_sha": "a943b415b7e1903bca662254e7d5b63ae47bc1af"
+  },
+  {
     "version": "v0.0.23",
     "source_sha": "1f93305280eab2e5270b313904f009a26cf6ad99"
   },
