@@ -15,7 +15,7 @@ hubuum-budget = { path = "../hubuum-budget" }
 serde = { version = "1", features = ["derive"] }
 chrono = "0.4"
 minijinja = { version = "3", features = ["fuel", "serde"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }
 
 tokio = { version = "1", features = ["rt", "process", "io-util", "sync", "time", "macros"] }
 tracing = "0.1"

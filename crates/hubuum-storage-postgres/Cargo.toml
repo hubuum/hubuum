@@ -38,7 +38,7 @@ ipnet = "2.12"
 rustls = { version = "0.23", features = ["aws-lc-rs", "ring"] }
 rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }
 sha2 = "0.11"
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"], optional = true }
 tokio = { version = "1", features = ["macros", "sync", "time"] }

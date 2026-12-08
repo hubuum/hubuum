@@ -38,6 +38,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- Require `serde_json` 1.0.157 or later to validate raw JSON read from a map
+  and prevent a stack overflow when parsing untrusted JSON.
+  [Raw JSON advisory](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ·
+  [Stack overflow advisory](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)
+
 - **Breaking for legacy TLS clients.** The OpenSSL HTTPS listener supports TLS 1.3 and hybrid key exchange
   with compatible peers and OpenSSL builds. Its minimum TLS version is 1.2.
   Upgrade clients that require TLS 1.0 or 1.1 before upgrading the server.
