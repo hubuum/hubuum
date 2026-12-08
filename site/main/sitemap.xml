@@ -13,6 +13,9 @@
         <loc>https://hubuum.github.io/hubuum/main/releases/</loc>
       </url>
       <url>
+        <loc>https://hubuum.github.io/hubuum/main/changelog/</loc>
+      </url>
+      <url>
         <loc>https://hubuum.github.io/hubuum/main/getting-started/</loc>
       </url>
       <url>
@@ -118,10 +121,31 @@
         <loc>https://hubuum.github.io/hubuum/main/supply-chain-security/</loc>
       </url>
       <url>
+        <loc>https://hubuum.github.io/hubuum/main/authentication/</loc>
+      </url>
+      <url>
+        <loc>https://hubuum.github.io/hubuum/main/authentication/contract/</loc>
+      </url>
+      <url>
+        <loc>https://hubuum.github.io/hubuum/main/authentication/security_review/</loc>
+      </url>
+      <url>
         <loc>https://hubuum.github.io/hubuum/main/auth_model/</loc>
       </url>
       <url>
         <loc>https://hubuum.github.io/hubuum/main/external_auth/</loc>
+      </url>
+      <url>
+        <loc>https://hubuum.github.io/hubuum/main/security_candidates/</loc>
+      </url>
+      <url>
+        <loc>https://hubuum.github.io/hubuum/main/authentication_interactions/</loc>
+      </url>
+      <url>
+        <loc>https://hubuum.github.io/hubuum/main/authentication/keycloak/</loc>
+      </url>
+      <url>
+        <loc>https://hubuum.github.io/hubuum/main/authentication/oauth/</loc>
       </url>
       <url>
         <loc>https://hubuum.github.io/hubuum/main/credential_approvals/</loc>
@@ -236,6 +260,12 @@
       </url>
       <url>
         <loc>https://hubuum.github.io/hubuum/main/testing/</loc>
+      </url>
+      <url>
+        <loc>https://hubuum.github.io/hubuum/main/authentication/review/</loc>
+      </url>
+      <url>
+        <loc>https://hubuum.github.io/hubuum/main/authentication/ecosystem_qualification/</loc>
       </url>
       <url>
         <loc>https://hubuum.github.io/hubuum/main/benchmark_ci/</loc>
