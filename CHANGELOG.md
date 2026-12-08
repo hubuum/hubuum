@@ -43,13 +43,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   a fresh installation starts successfully. See the
   [authentication setup guide](docs/authentication/index.md).
 
-- `hubuum-server --validate` checks the selected role, required secrets,
-  listener configuration and storage readiness, then exits before starting
-  workers or serving traffic.
-
 ### Changed
 
-- **Breaking deployment change.** Upgrading from v0.0.23 adds one offline
+- **Breaking deployment change.** Upgrading from v0.0.24 adds one offline
   PostgreSQL migration, `2026-12-06-000001_external_authentication`. Back up the
   database and deployment configuration, stop all API and worker replicas,
   migrate and reconcile role grants, then start matching binaries. Rollback
@@ -78,28 +74,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   scope names, provider kinds and identity namespaces at the destination.
   If a backup contains browser scopes without namespace evidence, take a new
   backup after upgrading the source. [Backup and restore](docs/backup-restore.md).
-
-- **Breaking deployment change.** Every API and worker requires a resolvable
-  32-byte key named by `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` at
-  startup. Provision the same key on all replicas before upgrading. The
-  single-host installer generates and preserves it. Credential-bearing import
-  requests are encrypted when queued. Drain older requests before upgrading.
-
-- **Breaking change:** Review credentialed URLs before upgrading. Replace dynamic
-  query names and template control blocks with literal parameter names and value
-  expressions. Credential-bearing remote targets now bind the rendered request to the
-  administrator-approved path prefix, not only the origin, preventing
-  server-held credentials from being sent to other endpoints on the same
-  service.
-
-- **Breaking change:** Configure external scraper networks using
-  `--metrics-allow-cidr` during installer refresh. The single-host installer restricts `/metrics` to `--metrics-allow-cidr`
-  (default: the container bridge subnet) and disables the per-IP and
-  per-subnet login scopes that would otherwise turn a shared proxy address
-  into a deployment-wide lockout.
-
-- PostgreSQL computed-field rebuild and read-repair workers now read only the
-  task settings row when selecting the size of each batch.
 
 ### Fixed
 
@@ -134,40 +108,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Restore draining now counts admitted HTTP requests until their handlers return,
   preventing restore replay from overtaking active interaction requests.
 
-- The single-host updater checks Caddy's published HTTP and HTTPS ports from
-  the host before rolling a running deployment and before reporting success.
-  Failed checks report the phase, Caddy container address and port mappings.
-
-- Restore uploads reject oversized declarations before reading the body and return
-  HTTP 429 when staging capacity is exhausted. Backup validation now runs on a
-  blocking worker.
-
-- **Breaking permission change.** Import planning now requires read access to
-  collection and class selectors. Grant the read actions and parent collection
-  scopes required by existing imports before upgrading.
-
-- Best-effort imports can resolve a parent collection by name after an
-  earlier item failed to find it and a later item planned its creation.
-
-- Imports on the experimental memory backend preserve concurrent writes.
-  Restoring an import that used the last available result ID preserves its
-  receipts and prevents a later import from reusing that ID.
-
-- The experimental memory backend preserves identifier high-water marks across
-  restores and rejects exhausted writes without publishing partial history or
-  audit records. Live processes must acknowledge a new restore drain before
-  it can complete.
-
-- On the memory backend, a failed event configuration change preserves the
-  previous settings. Deleting a subscription in the wrong scope leaves the
-  subscription and its pending deliveries intact.
-
 ### Security
-
-- Require `serde_json` 1.0.157 or later to validate raw JSON read from a map
-  and prevent a stack overflow when parsing untrusted JSON.
-  [Raw JSON advisory](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ·
-  [Stack overflow advisory](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)
 
 - **Breaking for provider administrators.** Saved LDAP and browser credentials
   are bound to their original destination. Supply a replacement when changing
@@ -199,51 +140,94 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   outbound screening blocks local-use NAT64 and IPv6 site-local destinations.
   [Authentication upgrade and security](docs/authentication/security_review.md).
 
+- Update `curve25519-dalek` to 5.1.0 to fix incorrect scalar multiplication
+  in its x86-64 AVX-512 backend.
+  [RustSec advisory RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620)
+
+- Hosted browser interactions use `cookie` 0.18.3 or later in the 0.18 series.
+  Hubuum uses opaque session cookies and does not enable private cookie jars.
+
+## [0.0.24] - 2026-12-08
+
+### Added
+
+- `hubuum-server --validate` checks the selected role, required secrets,
+  listener configuration and storage readiness, then exits before starting
+  workers or serving traffic.
+
+### Changed
+
+- **Breaking deployment change.** Every API and worker requires a resolvable
+  32-byte key named by `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` at
+  startup. Provision the same key on all replicas before upgrading. The
+  single-host installer generates and preserves it. Credential-bearing import
+  requests are encrypted when queued. Drain older requests before upgrading.
+
+- PostgreSQL computed-field rebuild and read-repair workers now read only the
+  task settings row when selecting the size of each batch.
+
+- **Breaking change:** Review credentialed URLs before upgrading. Replace dynamic
+  query names and template control blocks with literal parameter names and value
+  expressions. Credential-bearing remote targets now bind the rendered request to the
+  administrator-approved path prefix, not only the origin, preventing
+  server-held credentials from being sent to other endpoints on the same
+  service.
+- **Breaking change:** Configure external scraper networks using
+  `--metrics-allow-cidr` during installer refresh. The single-host installer restricts `/metrics` to `--metrics-allow-cidr`
+  (default: the container bridge subnet) and disables the per-IP and
+  per-subnet login scopes that would otherwise turn a shared proxy address
+  into a deployment-wide lockout.
+
+### Security
+
+- Update aHash to 0.8.14, which includes the fix for collisions in its AES
+  hashing implementation. [Upstream release notes](https://github.com/tkaitchuck/aHash/releases/tag/v0.8.13)
+
+- Require `serde_json` 1.0.157 or later to validate raw JSON read from a map
+  and prevent a stack overflow when parsing untrusted JSON.
+  [Raw JSON advisory](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ·
+  [Stack overflow advisory](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)
+
 - **Breaking for legacy TLS clients.** The OpenSSL HTTPS listener supports TLS 1.3 and hybrid key exchange
   with compatible peers and OpenSSL builds. Its minimum TLS version is 1.2.
-  Before upgrading the server, update clients that require TLS 1.0 or 1.1.
-  For TLS 1.2 clients that offer only CBC cipher suites or static RSA key exchange,
-  enable a supported suite such as `ECDHE-RSA-AES128-GCM-SHA256` for an RSA certificate.
+  Upgrade clients that require TLS 1.0 or 1.1. TLS 1.2 clients that offer only
+  CBC suites or static RSA key exchange must enable a supported suite, such as
+  `ECDHE-RSA-AES128-GCM-SHA256` for a server with an RSA certificate.
 
 - Update `pin-project-lite` to 0.2.19, which rejects incompatible macro options
   that could violate Rust's pinning guarantees.
   [Upstream release notes](https://github.com/taiki-e/pin-project-lite/releases/tag/v0.2.19)
 
-- Update `curve25519-dalek` to 5.1.0 to fix incorrect scalar multiplication
-  in its x86-64 AVX-512 backend.
-  [RustSec advisory RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620)
-
 - HTML export output is served with a sandboxed
   `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, and
   `Cache-Control: private, no-store`, so template-authored markup cannot run
   with the API or frontend origin.
-
 - Outbound HTTP screening now rejects 6to4, Teredo, ORCHID and the deprecated
   6to4 relay anycast range.
-
 - Webhook `Retry-After` hints are clamped to one hour so a remote endpoint
   cannot park its delivery indefinitely.
-
 - PostgreSQL cursor text and JSON literals now use escaped string syntax, so
   they remain safe if a deployment disables `standard_conforming_strings`.
-
 - Deployment-configured files read through the bounded-file helper now reject
   a path replacement between inspection and open while still following
   administrator-managed symlinks.
 
+- Remove the unused Actix Web cookie feature and its dependency on
+  `cookie` 0.16.2 (RUSTSEC-2026-0594).
+
 - **Breaking change:** Scoped credentials can list and read only tasks
   submitted by their principal, including with delegated authorization. Use
   an authorized unscoped credential for cross-principal task management.
-
 - Login performs the dummy password verification for accounts with a missing
   or unusable hash, removing a timing oracle for anonymized accounts.
-
 - **Breaking change:** Reading group membership now requires an administrator
   or a member of that group. Use an authorized identity for directory queries.
-
 - Trusted-proxy resolution falls back to the connection peer when every
   forwarded hop is trusted, and the documentation warns against broad
   `HUBUUM_TRUSTED_PROXIES` ranges.
+
+- Require `url` 2.5.9 or later to fix a stack overflow during URL origin
+  calculation (RUSTSEC-2026-0592).
 
 - **Breaking deployment change.** Template rendering requires working host
   isolation. Enable seccomp in Linux deployments, allow the worker to install
@@ -251,13 +235,34 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   executable and a writable local profile for the service account as described
   in the template worker guide.
 
-- Hosted browser interactions use `cookie` 0.18.3 or later in the 0.18 series.
-  This removes the older Actix cookie dependency flagged by RUSTSEC-2026-0594.
-  Hubuum uses opaque session cookies and does not enable private cookie jars.
+### Fixed
 
-- Require `url` 2.5.9 or later in the 2.x series to fix a stack overflow in
-  URL origin resolution. This also updates the standalone fuzz workspace.
-  [RustSec advisory RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html)
+- The single-host updater checks Caddy's published HTTP and HTTPS ports from
+  the host before rolling a running deployment and before reporting success.
+  Failed checks report the phase, Caddy container address and port mappings.
+
+- Restore uploads reject oversized declarations before reading the body and return
+  HTTP 429 when staging capacity is exhausted. Backup validation now runs on a
+  blocking worker.
+
+- Best-effort imports can resolve a parent collection by name after an
+  earlier item failed to find it and a later item planned its creation.
+
+- **Breaking permission change.** Import planning now requires read access to
+  collection and class selectors. Grant the read actions and parent collection
+  scopes required by existing imports before upgrading.
+
+- Imports on the experimental memory backend preserve concurrent writes.
+  Restoring an import that used the last available result ID preserves its
+  receipts and prevents a later import from reusing that ID.
+
+- The experimental memory backend preserves identifier high-water marks across
+  restores and rejects exhausted writes without publishing partial history or
+  audit records. Live processes must acknowledge a new restore drain before
+  it can complete.
+- On the memory backend, a failed event configuration change preserves the
+  previous settings. Deleting a subscription in the wrong scope leaves the
+  subscription and its pending deliveries intact.
 
 ## [0.0.23] - 2026-11-21
 
