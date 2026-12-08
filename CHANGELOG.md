@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.0.24] - 2026-12-08
+
 ### Added
 
 - `hubuum-server --validate` checks the selected role, required secrets,
@@ -38,6 +40,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- Update aHash to 0.8.14, which includes the fix for collisions in its AES
+  hashing implementation. [Upstream release notes](https://github.com/tkaitchuck/aHash/releases/tag/v0.8.13)
+
 - Require `serde_json` 1.0.157 or later to validate raw JSON read from a map
   and prevent a stack overflow when parsing untrusted JSON.
   [Raw JSON advisory](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ·
@@ -45,7 +50,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - **Breaking for legacy TLS clients.** The OpenSSL HTTPS listener supports TLS 1.3 and hybrid key exchange
   with compatible peers and OpenSSL builds. Its minimum TLS version is 1.2.
-  Upgrade clients that require TLS 1.0 or 1.1 before upgrading the server.
+  Upgrade clients that require TLS 1.0 or 1.1. TLS 1.2 clients that offer only
+  CBC suites or static RSA key exchange must enable a supported suite, such as
+  `ECDHE-RSA-AES128-GCM-SHA256` for a server with an RSA certificate.
 
 - Update `pin-project-lite` to 0.2.19, which rejects incompatible macro options
   that could violate Rust's pinning guarantees.
