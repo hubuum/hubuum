@@ -469,7 +469,7 @@ processes do not form a shared deployment.
 
 ## Upgrading
 
-**From v0.0.23.** Stop all API and worker replicas for the external
+**From v0.0.24.** Stop all API and worker replicas for the external
 authentication migration. Update security administration clients to create,
 verify and activate candidates. See [upgrade and recovery](security_candidates.md#upgrade-and-recovery).
 

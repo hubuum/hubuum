@@ -6,7 +6,7 @@ provider verification and check the settings below before reopening sign-in.
 
 ## Upgrade an existing installation
 
-The upgrade from v0.0.23 requires the offline migration
+The upgrade from v0.0.24 requires the offline migration
 `2026-12-06-000001_external_authentication`. If a development database ran a
 preliminary external authentication migration, rebuild it or restore a snapshot
 taken before the first preliminary migration. Follow the
