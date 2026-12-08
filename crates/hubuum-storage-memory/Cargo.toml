@@ -24,7 +24,7 @@ hubuum-storage-core = { version = "0.7.0", path = "../hubuum-storage-core" }
 json-patch = "4"
 ipnet = "2.12"
 regex = "1"
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 uuid = { version = "1", features = ["v4"] }
 

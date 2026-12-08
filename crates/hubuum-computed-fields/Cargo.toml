@@ -17,7 +17,7 @@ release-train = "storage-sdk"
 [dependencies]
 bigdecimal = "0.4"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }
 thiserror = "2"
 
 [dev-dependencies]
