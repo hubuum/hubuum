@@ -30,17 +30,34 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+      - name: Check out the shared benchmark renderer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: terjekv/rust-pr-bench
+          ref: 7cfb2c17e89b1e8ca6bcb0c2f6f9341721870743 # v1.5.0
+          path: .benchmark-action
+          sparse-checkout: scripts
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
-      - name: Collect final status and publish
+      - name: Prepare complete evidence and PR summary
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
-        run: python3 scripts/benchmark-report.py --run-id "$SOURCE_RUN_ID" --publish
+        run: python3 scripts/benchmark-report.py --run-id "$SOURCE_RUN_ID" --comment-state comment-state.json
       - name: Retain complete report
-        if: always()
+        id: evidence
+        if: hashFiles('performance-report.md') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: complete-performance-report
-          path: performance-report.md
+          name: ${{ github.run_attempt == 1 && 'complete-performance-report' || format('complete-performance-report-attempt-{0}', github.run_attempt) }}
+          path: |
+            performance-report.md
+            benchmark-details/
+      - name: Publish PR summary
+        if: steps.evidence.outputs.artifact-url != '' && hashFiles('comment-state.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_URL: ${{ steps.evidence.outputs.artifact-url }}
+        run: python3 scripts/benchmark-report.py --publish comment-state.json --evidence-url "$EVIDENCE_URL"

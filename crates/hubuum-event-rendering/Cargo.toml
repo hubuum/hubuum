@@ -13,4 +13,4 @@ rust-api = "workspace-internal"
 [dependencies]
 hubuum-event-sinks-common = { path = "../hubuum-event-sinks-common" }
 hubuum-templates = { path = "../hubuum-templates" }
-serde_json = "1"
+serde_json = "1.0.157"

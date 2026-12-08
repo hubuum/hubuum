@@ -2,6 +2,8 @@
 
 import io
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -103,3 +105,67 @@ class BenchmarkReportTests(unittest.TestCase):
         with patch.object(github, "api", side_effect=[{"jobs": [{}] * 100}, {"jobs": [{}]}]) as request:
             self.assertEqual(len(github.pages("jobs?filter=latest", "jobs")), 101)
         self.assertIn("&per_page=100&page=2", request.call_args.args[0])
+
+    def test_empty_and_missing_selections_are_forwarded_separately(self):
+        for evidence, expected in [
+            ([], None),
+            ([("selection.json", {**self.selection, "scopes": []})], []),
+            ([("selection.json", self.selection)], None),
+            ([("selection.json", self.selection), ("target-selection.json", {"include": []})], []),
+        ]:
+            with self.subTest(evidence=evidence):
+                self.assertEqual(report.comment_context(self.run, [], evidence, [], [])["expected"], expected)
+
+    def test_upload_keeps_details_and_only_the_renderer_summary_is_published(self):
+        run = {**self.run, "id": 8, "event": "pull_request", "path": ".github/workflows/benchmarks.yml",
+               "status": "completed", "pull_requests": [{"number": 25}]}
+        scope = self.job("Benchmarks (micro) / benchmark", "failure")
+        reasons = [f"affected input: {n}" for n in range(205)]
+        plan = {**self.selection, "scopes": ["micro"], "reasons": reasons}
+        targets = {"include": [{"name": "micro", "selected_targets": ["criterion:Cargo.toml:a", "criterion:Cargo.toml:b"]}]}
+        summary = {"count": 2, "latest": {"commit": "abc", "summary": {"improved": 0, "regressions": 2, "accepted_regressions": 1}}}
+        markdown = "Complete backend metrics"
+        archive_files = [
+            ("performance-selection-1", {"selection.json": plan}),
+            ("performance-target-selection-1", {"target-selection.json": targets}),
+            ("bench-report-example", {"summary-criterion.json": summary, "report-criterion.md": markdown}),
+            ("bench-result-build", {"performance.jsonl": {"label": "base compiler", "compile_seconds": 42}}),
+        ]
+        for bench, delta in [("a", 5), ("b", 6)]:
+            archive_files.append((f"bench-result-{bench}", {"result.json": {"benchmark_name": bench,
+                "backend": "criterion", "feature_name": "default", "base_total": 100, "head_total": 100 + delta, "delta_pct": delta}}))
+        artifacts = []
+        responses = {"repo/actions/runs/8": run}
+        for index, (name, files) in enumerate(archive_files):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                for filename, value in files.items():
+                    archive.writestr(filename, value if isinstance(value, str) else json.dumps(value))
+            artifacts.append({"id": index, "name": name, "created_at": run["created_at"]})
+            responses[f"repo/actions/artifacts/{index}/zip"] = data.getvalue()
+        with tempfile.TemporaryDirectory() as directory:
+            output, state = Path(directory) / "performance-report.md", Path(directory) / "state.json"
+            with patch.object(report, "api", side_effect=lambda path, **_: responses[path]), \
+                 patch.object(report, "latest_run", return_value=run), patch.object(report, "jobs_for", return_value=[scope]), \
+                 patch.object(report, "pages", return_value=artifacts), patch.object(report.subprocess, "run") as render:
+                render.return_value.stdout = json.dumps({"comment": "compact verdict", "problems": []})
+                report.prepare("repo", 8, output, state, "shared/compact_report.py")
+                payload = json.loads(render.call_args.kwargs["input"])
+                self.assertEqual(payload["expected"], [["criterion", "a"], ["criterion", "b"]])
+                self.assertEqual(payload["scope_states"], {"micro": "failed"})
+                self.assertEqual(payload["lanes"][0]["summary-criterion.json"], summary)
+            self.assertIn(reasons[-1], output.read_text())
+            self.assertIn("42.00s", output.read_text())
+            self.assertEqual((output.parent / "benchmark-details/2-criterion.md").read_text(), markdown)
+            prepared = json.loads(state.read_text())
+        body = prepared["comment"]
+        self.assertEqual(body, report.MARKER + "\ncompact verdict")
+        with patch.object(report, "latest_run", return_value=run), patch.object(report, "pages", return_value=[]), \
+             patch.object(report, "api", return_value={"number": 25, "state": "open", "head": {"sha": "abc"}}) as api:
+            report.publish("repo", prepared, "https://example.test/artifact")
+            api.assert_called_with("repo/issues/25/comments", method="POST",
+                                   body={"body": body + " · [Complete evidence](https://example.test/artifact)\n"})
+        with patch.object(report, "latest_run", return_value={**run, "run_attempt": 2}), \
+             patch.object(report, "api", return_value={"state": "open"}) as api:
+            report.publish("repo", prepared, "https://example.test/older-artifact")
+            api.assert_called_once_with("repo/pulls/25")

@@ -416,7 +416,7 @@ local reports. Run the complete adapter conformance and task-control suites.
 
 The PostgreSQL adapter requires migration
 `2026-10-25-000002_schema_profiling`. Drain old workers before submitting the new
-task kind. The server uses `json-schema-profiler` 0.0.1; the SDK does not depend
+task kind. The server uses `json-schema-profiler` 0.0.2; the SDK does not depend
 on it and retains its Rust 1.88 minimum version.
 
 ## Upgrading from 0.6 to 0.7

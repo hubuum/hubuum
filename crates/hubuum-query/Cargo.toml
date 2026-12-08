@@ -21,7 +21,7 @@ bigdecimal = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }
 
 [dev-dependencies]
 rstest = "0.28"

@@ -1,6 +1,6 @@
 # Schema profiling
 
-Uses the published [`json-schema-profiler` 0.0.1](https://crates.io/crates/json-schema-profiler/0.0.1) library.
+Uses the published [`json-schema-profiler` 0.0.2](https://crates.io/crates/json-schema-profiler/0.0.2) library.
 
 Queue a schema suggestion for a class with
 `POST /api/v1/classes/{class_id}/schema/profiles`. The request has two optional
@@ -50,7 +50,7 @@ The result contains:
   `insufficient`.
 - `schema`, containing a Draft 2020-12 candidate when inference succeeds.
 - `profile`, containing structural counts and distinct-document evidence from
-  `json-schema-profiler` 0.0.1, and `findings` explaining inference conflicts or
+  `json-schema-profiler` 0.0.2, and `findings` explaining inference conflicts or
   limited evidence. Scalar values are not collected.
 - `replay`, containing validation counts and bounded diagnostics for exactly the
   in-memory sample used for inference, and `sample_valid`, indicating complete,
