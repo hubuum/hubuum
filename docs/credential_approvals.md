@@ -254,7 +254,7 @@ digests. A restore preserves local records and invalidates outstanding approvals
 
 ## Deployment transition
 
-For upgrades from v0.0.23, apply the [external authentication upgrade steps](authentication/security_review.md#upgrade-an-existing-installation)
+For upgrades from v0.0.24, apply the [external authentication upgrade steps](authentication/security_review.md#upgrade-an-existing-installation)
 and update clients to select a fresh authentication method for the actor's provider.
 
 For installations upgrading from before v0.0.16, apply migration `2026-09-19-000001_credential_approvals` before starting the new

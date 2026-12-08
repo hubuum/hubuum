@@ -276,7 +276,7 @@ password and issue a new token before exercising authenticated endpoints.
 
 Treat a restorable backup as an upgrade prerequisite, especially when adopting
 the split database roles described in
-[PostgreSQL Database Roles](database_roles.md). For upgrades from v0.0.23,
+[PostgreSQL Database Roles](database_roles.md). For upgrades from v0.0.24,
 follow the [external authentication migration steps](security_candidates.md#upgrade-and-recovery).
 The backup format stays at 10. Check OIDC and OAuth identity namespaces at the
 destination before restoring browser identities.

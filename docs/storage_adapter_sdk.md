@@ -1,7 +1,7 @@
 # Storage Adapter SDK Compatibility
 
 The experimental storage SDK in this edition is `0.11.0`. Adapter authors
-upgrading from Hubuum v0.0.23 should follow the
+upgrading from Hubuum v0.0.24 should follow the
 [0.7 to 0.11 upgrade](#upgrading-from-07-to-011).
 
 ## Supported Crate Graph
@@ -451,7 +451,7 @@ and notification coverage. The SDK retains its Rust 1.88 minimum version.
 
 ## Upgrading from 0.7 to 0.11
 
-Hubuum v0.0.23 uses SDK `0.7.0`. Pin all ten crates to exactly `0.11.0`
+Hubuum v0.0.24 uses SDK `0.7.0`. Pin all ten crates to exactly `0.11.0`
 together and implement all four sets of contract changes below. The headings
 identify when each capability entered the SDK. You can build the adapter
 directly against the final version. PostgreSQL deployments apply one

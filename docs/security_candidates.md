@@ -179,7 +179,7 @@ PostgreSQL provides cross-process durability and locking.
 
 ## Upgrade and recovery
 
-The upgrade from v0.0.23 adds one external authentication migration. If a
+The upgrade from v0.0.24 adds one external authentication migration. If a
 development database ran a preliminary version, rebuild it or restore a snapshot
 taken before the first preliminary migration.
 
