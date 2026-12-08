@@ -372,6 +372,7 @@ assert_flag "$operational_contract_output" artifacts false
 
 changelog_output="$(bash "$classifier" CHANGELOG.md)"
 assert_flag "$changelog_output" markdown true
+assert_flag "$changelog_output" documentation true
 assert_flag "$changelog_output" code false
 assert_flag "$changelog_output" openapi true
 assert_flag "$changelog_output" operational_contract true

@@ -1,6 +1,8 @@
 # Storage Adapter SDK Compatibility
 
-Status: accepted; current experimental release train is `0.11`.
+The experimental storage SDK in this edition is `0.11.0`. Adapter authors
+upgrading from Hubuum v0.0.23 should follow the
+[0.7 to 0.11 upgrade](#upgrading-from-07-to-011).
 
 ## Supported Crate Graph
 
@@ -447,9 +449,17 @@ before accepting runtime-setting changes. Run the shared runtime-settings and
 restore conformance tests, plus adapter-native atomicity, stale-revision, audit,
 and notification coverage. The SDK retains its Rust 1.88 minimum version.
 
-## Upgrading from 0.7 to 0.8
+## Upgrading from 0.7 to 0.11
 
-Update all ten SDK dependencies to exactly `0.8.0` together. The closed runtime
+Hubuum v0.0.23 uses SDK `0.7.0`. Pin all ten crates to exactly `0.11.0`
+together and implement all four sets of contract changes below. The headings
+identify when each capability entered the SDK. You can build the adapter
+directly against the final version. PostgreSQL deployments apply one
+[offline authentication migration](security_candidates.md#upgrade-and-recovery).
+
+### Upgrading from 0.7 to 0.8
+
+The closed runtime
 configuration vocabulary adds browser provider kinds and a validated remote
 authorization connection. Runtime snapshots also include all operational policy
 groups described in the [runtime settings guide](runtime_settings.md).
@@ -476,10 +486,9 @@ transaction rollback, recovery restart and login fencing tests. PostgreSQL
 requires the coordinated offline migration documented in
 [security candidates](security_candidates.md#upgrade-and-recovery).
 
-## Upgrading from 0.8 to 0.9
+### Upgrading from 0.8 to 0.9
 
-Update all ten SDK dependencies to exactly `0.9.0` together. This breaking
-release adds six required `AuthenticationStorage` operations: interaction
+Implement six required `AuthenticationStorage` operations: interaction
 creation, browser binding, transition, atomic completion, issued-session cleanup,
 and bounded retention. It also adds `SessionRevocation::Session` and the
 `ConfigurationChanged` interaction rejection.
@@ -496,9 +505,9 @@ evidence; never deserialize them from HTTP requests or expose them in responses.
 Only generated secret hashes enter storage. Run the shared interaction scenarios
 and native concurrency, rollback, restart and recovery tests for each adapter.
 
-## Upgrading from 0.9 to 0.10
+### Upgrading from 0.9 to 0.10
 
-Update all ten SDK dependencies to exactly `0.10.0` together. The closed
+The closed
 `StorageInteractionAction` enum adds `AuthenticateExternal`, carrying a
 non-deserializable verified login or fresh approval proof. Implement it in
 `advance_auth_interaction`; treating it as an unsupported action is not a complete
@@ -530,13 +539,11 @@ only the owning provider's grants. Names and emails never link principals.
 Fresh approval requires the same existing actor, original token, exact operation,
 provider/revision and persisted interaction start. Complete through the existing
 atomic approval path and repeat authorization at the final mutation. OAuth without
-verified authentication-time capability remains unsupported. No new database
-migration accompanies this increment; the 0.9 interaction migration is still
-required. Rebuild complete adapters and applications together.
+verified authentication-time capability remains unsupported.
 
-## Upgrading from 0.10 to 0.11
+### Upgrading from 0.10 to 0.11
 
-**Breaking for external adapters on the unreleased 0.11 train.** Update
+Update
 `refresh_principal` to accept the bound client and return `RefreshPrincipal`.
 Permit upstream renewal only for `Active` after checking the client, session
 revocation and idle, absolute and credential expiry. Return `Replay` for a
@@ -544,8 +551,7 @@ consumed credential presented by its bound client so atomic rotation performs
 family revocation. Preserve one-way pinning of legacy LDAP provider bindings
 and use the shared interaction document reader for pending login evidence.
 
-Update all ten SDK dependencies to exactly `0.11.0` together. This is a breaking
-adapter contract: `ExternalIdentityStorage` now owns lookup of immutable external
+`ExternalIdentityStorage` owns lookup of immutable external
 identities and the complete retained upstream credential lifecycle. Implement
 `find_external_identity`, `claim_upstream_credential`, `finish_upstream_renewal`,
 `fail_upstream_renewal`, `upstream_logout_credentials` and
@@ -586,8 +592,7 @@ reconcile the verified identity, then call `StorageUpstreamSession::reauthentica
 and save the replacement atomically. Its cleared lease must fence both successful
 and rejected late renewals of the old grant. Do not issue a new ordinary session
 or operation approval at this stage. Keep the original login binding for
-ciphertext. The user decides separately whether to approve the protected operation. This required capability is part of the unreleased
-0.11 breaking adapter contract.
+ciphertext. The user decides separately whether to approve the protected operation.
 Never retry an ambiguous refresh with a consumed token. Reject stale failures
 that arrive after a newer successful login. Preserve a bounded last-success
 snapshot on temporary failure; definitive rejection invalidates external
@@ -612,7 +617,10 @@ to apply these rules.
 Return the issued family's retained grant from `revoke_auth_interaction_session`
 in the local revocation transaction so the server can revoke it after commit.
 For `revoke_auth_sessions`, `revoke_token` and `revoke_all_principal_tokens`,
-return the local count and the grants in `StorageTokenRevocations`. Serialize
+return the local count and the grants in `StorageTokenRevocations`. Return the
+captured grant from `revoke_token_by_hash` in the committed audit outcome.
+Retire a `CredentialExpired` grant without recording a principal sync failure.
+Report deferred retries separately from missing credentials. Serialize
 grant selection with issuance and renewal. On candidate activation, return
 each removed provider's grants paired with its previous trusted definition in
 `StorageSecurityCandidateActivationOutcome`. Dispatch after commit. For renewal,

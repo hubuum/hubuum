@@ -56,7 +56,10 @@ to `HUBUUM_BACKUP_OUTPUT_RETENTION_HOURS`.
 Full backups contain integration configuration but exclude password hashes,
 authentication tokens, and token scopes. Passwords and tokens must be reset or
 reissued after a restore. Environment-backed secret values are also outside the
-database backup.
+database backup. Logical restore preserves the destination's runtime security
+configuration, discards pending login interactions and destroys retained
+upstream credentials. External users must sign in again.
+[Provider setup](authentication/index.md).
 
 Backup version `10` adds authoritative shared computed-definition history.
 Upgrade the restore server before using a version `10` backup; retain a
@@ -155,14 +158,13 @@ capability or restore metadata.
 
 Staging and validation do not enter maintenance mode or lock application data.
 
-Confirm the validated stage with the administrator token, one-time capability,
-exact SHA-256, and destructive phrase:
-
-Before confirmation, obtain a `confirm_restore`
-[fresh authentication approval](credential_approvals.md) using the acting
-administrator's password, the staged restore ID, and the complete confirmation
-body below. The approval binds the capability, digest, and confirmation phrase.
-It is consumed atomically when confirmation enters draining maintenance.
+Using the staging administrator’s session, obtain a `confirm_restore`
+[fresh authentication approval](credential_approvals.md) for the staged
+restore ID and the complete confirmation body below. Use the administrator’s
+local or LDAP password, or a fresh Keycloak browser interaction. Send the
+approval with the administrator token, one-time capability, SHA-256 digest
+and destructive phrase. Hubuum consumes the approval when it enters draining
+maintenance.
 
 ```http
 POST /api/v1/restores/{restore_id}/confirm
@@ -274,7 +276,12 @@ password and issue a new token before exercising authenticated endpoints.
 
 Treat a restorable backup as an upgrade prerequisite, especially when adopting
 the split database roles described in
-[PostgreSQL Database Roles](database_roles.md). The query usage update accepts
+[PostgreSQL Database Roles](database_roles.md). For upgrades from v0.0.23,
+follow the [external authentication migration steps](security_candidates.md#upgrade-and-recovery).
+The backup format stays at 10. Check OIDC and OAuth identity namespaces at the
+destination before restoring browser identities.
+
+When upgrading from a release before v0.0.19, the query usage update accepts
 formats 6 through 8 and emits format 9. Upgrade every API, worker, and restore
 executor before producing format 9 backups, and retain a pre-upgrade backup for
 rollback. Query usage declarations are portable; adapter-owned indexes and their

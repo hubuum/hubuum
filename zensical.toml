@@ -19,6 +19,7 @@ nav = [
     { "Concepts" = "concepts.md" },
     { "Ecosystem" = "ecosystem.md" },
     { "Releases & compatibility" = "releases.md" },
+    { "Changelog" = "changelog.md" },
   ] },
   { "Get started" = [
     { "Choose your path" = "getting-started/index.md" },
@@ -178,9 +179,10 @@ nav = [
 [tool.hubuum_docs]
 versioned = true
 
-# Render the operator package from the selected edition's source, without
-# duplicating the guide or moving runbooks used by alerts and package checks.
+# Render release notes and operator guidance from the selected edition's
+# canonical sources. Alerts and package checks use the original runbook paths.
 [tool.hubuum_docs.source_files]
+"CHANGELOG.md" = "changelog.md"
 "observability/README.md" = "observability/index.md"
 "observability/runbooks/availability.md" = "observability/runbooks/availability.md"
 "observability/runbooks/api-slo.md" = "observability/runbooks/api-slo.md"

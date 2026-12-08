@@ -50,7 +50,7 @@ for path in "$@"; do
 
   case "$path" in
     tests/python/integration/atlas.py | tests/python/unit/tooling/test_atlas.py | \
-      docs/* | observability/README.md | observability/runbooks/*.md | \
+      CHANGELOG.md | docs/* | observability/README.md | observability/runbooks/*.md | \
       zensical.toml | .github/docs-tools.env | \
       .github/workflows/docs.yml | scripts/docs.sh | scripts/classify-ci-changes.sh | \
       scripts/test-classify-ci-changes.sh | scripts/ci-changed-paths.sh | \

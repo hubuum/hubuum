@@ -9,6 +9,33 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- People can sign in with Keycloak OIDC, a GitHub.com OAuth App, or an OAuth
+  provider with a compatible JSON user profile. The server handles the browser
+  exchange for the CLI and frontend. Local and LDAP password login remain
+  available. [Choose and configure a login method](docs/authentication/index.md).
+
+- Clients can discover login methods, complete a browser sign-in by polling or
+  through a registered frontend return target, and revoke the issued session
+  after a lost response. Local, LDAP and Keycloak users can approve a specific
+  credential operation after fresh authentication. GitHub and generic OAuth
+  return `capability_unsupported` for this operation.
+  [Authentication interactions](docs/authentication_interactions.md).
+
+- Local administrators can test a provider with a real sign-in, inspect the
+  identity and group preview, then activate the verified configuration. Treetop
+  connection changes use the same candidate workflow. Offline recovery can
+  restore local login and authorization.
+  [Administer security settings](docs/security_candidates.md).
+
+- Keycloak webapps can present user access tokens to supported catalog
+  operations. Configure the audience and allowed calling clients, then have
+  each user sign in to Hubuum through that provider first.
+  [Delegated access](docs/authentication/keycloak.md#delegated-access-for-a-webapp).
+
+- OIDC providers can use ML-DSA-44, ML-DSA-65 or ML-DSA-87 signatures for
+  login and refresh. The tested stock Keycloak configuration uses RS256.
+  [Signing algorithms and key rotation](docs/authentication/keycloak.md#signing-algorithms-and-transport).
+
 - The development Compose stack and single-host installer pass hosted login and
   runtime provider policy settings to the server. Single-host frontend deployments
   can also set the public browser origin and BFF return target. Development
@@ -16,71 +43,41 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   a fresh installation starts successfully. See the
   [authentication setup guide](docs/authentication/index.md).
 
-- Keycloak webapps can send user access tokens to supported catalog operations.
-  Configure the provider's optional `delegated_bearer` audience and calling
-  clients, then sign the user into the same Hubuum provider. Hubuum applies
-  local authorization and records the human actor in history.
-
-- OIDC providers can opt in to ML-DSA-44, ML-DSA-65 and ML-DSA-87 ID-token
-  signatures for login and refresh. Upgrade all replicas and administrator
-  clients before selecting a new algorithm. The qualified stock Keycloak
-  26.8.2 profile continues to use RS256. **Breaking for Rust consumers of the
-  unreleased 0.11 domain SDK:** update exhaustive matches on
-  `OidcSigningAlgorithm` to handle all three new variants.
-  **Breaking for issuers with incomplete signing metadata.** Login and refresh
-  now require the ID-token algorithm to appear in both issuer discovery and
-  the provider allowlist. Publish every active signing algorithm in discovery
-  and publish a corresponding public verification key before upgrading or
-  rotating keys. When no eligible key is available, Hubuum stops before
-  submitting the authorization code or retained refresh token. Give each
-  overlapping signing key for the same algorithm a distinct key ID.
-  **Breaking for issuers using RSA keys shorter than 2048 bits.** Publish
-  and activate an RS256 signing key of at least 2048 bits before upgrading.
-  Upstream logout can still revoke retained credentials during a signing-key
-  outage.
-
 - `hubuum-server --validate` checks the selected role, required secrets,
   listener configuration and storage readiness, then exits before starting
   workers or serving traffic.
 
-- Server-owned OAuth authorization-code login with S256 PKCE, a pinned GitHub.com
-  OAuth App profile and bounded authenticated-user JSON profiles. Candidate
-  previews, CLI polling and BFF login share cookie-bound one-use callbacks and
-  local authorization. Encrypted access tokens support bounded eligibility
-  checks; GitHub logout attempts token revocation after local logout commits.
-  GitHub rate-limit responses preserve the bounded stale-authority window.
-  OAuth fresh credential approval explicitly returns `capability_unsupported`.
-  See [OAuth setup and qualification](docs/authentication/oauth.md) for provider
-  limitations, app registration and authorized live qualification.
-
-- OIDC authorization-code login with S256 PKCE, verified discovery/JWKS,
-  cookie-bound single-use callbacks, optional encrypted refresh credentials,
-  non-activating candidate previews and fresh credential approval. See the
-  [Keycloak setup](docs/authentication/keycloak.md).
-
-- Versioned local/LDAP login interactions provide safe method discovery,
-  secret-protected continuation, atomic session completion, polling backoff,
-  cancellation and exact-session cleanup after response loss. Opt-in hosted
-  browser forms provide cookie/CSRF-bound local and LDAP sign-in, explicit
-  approval and registered BFF handoff. Privileged interactions return existing
-  operation-bound credential approvals or LDAP candidate verification receipts
-  without exposing them to browser JavaScript.
-
-- Verified security configuration candidates, fresh local-administrator activation
-  approvals, immutable provider UUID/scope bindings, bounded runtime Treetop
-  profiles and explicit offline `hubuum-admin --recover-security` recovery.
-  LDAP test sign-ins return bounded identity/group previews without provisioning
-  or session effects. OAuth definitions support non-activating browser verification before approved
-  activation.
-
 ### Changed
 
-- Project 6 adds one offline PostgreSQL migration,
-  `2026-12-06-000001_external_authentication`, after the 79 versions in
-  v0.0.23. **Breaking for development databases** that applied an earlier
-  Project 6 migration sequence. Rebuild those databases or restore a
-  pre-project snapshot before upgrading. See the
-  [upgrade instructions](docs/security_candidates.md#upgrade-and-recovery).
+- **Breaking deployment change.** Upgrading from v0.0.23 adds one offline
+  PostgreSQL migration, `2026-12-06-000001_external_authentication`. Back up the
+  database and deployment configuration, stop all API and worker replicas,
+  migrate and reconcile role grants, then start matching binaries. Rollback
+  requires the pre-upgrade snapshot. Rebuild development databases that ran
+  preliminary authentication migrations or restore a snapshot taken before
+  those migrations. [Upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
+
+- **Breaking (deployment and administrator clients):** authentication preflight
+  writes and direct authorization/security-group edits now require the candidate
+  workflow. Stop all older replicas before the security-candidates migration,
+  upgrade OpenAPI clients and complete Rust storage adapters, and explicitly allow
+  private authentication targets when needed. Provider changes revoke affected
+  external credentials while retaining manual grants. See
+  [upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
+
+- **Breaking for storage adapter authors.** Upgrade all ten SDK crates together
+  from `0.7.0` to `0.11.0`. Implement candidate activation and recovery, durable
+  interactions and approvals, identity and membership verification, coordinated
+  LDAP refresh, and the encrypted upstream credential lifecycle on every
+  backend. Handle client-bound refresh and replay, capture grants during local
+  revocation, and update exhaustive signing-algorithm matches. The
+  [adapter upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-07-to-011)
+  covers the required operations, result variants and transaction boundaries.
+
+- **Breaking for deployments restoring OIDC or OAuth users.** Configure matching
+  scope names, provider kinds and identity namespaces at the destination.
+  If a backup contains browser scopes without namespace evidence, take a new
+  backup after upgrading the source. [Backup and restore](docs/backup-restore.md).
 
 - **Breaking deployment change.** Every API and worker requires a resolvable
   32-byte key named by `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` at
@@ -104,62 +101,38 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - PostgreSQL computed-field rebuild and read-repair workers now read only the
   task settings row when selecting the size of each batch.
 
-- **Breaking (storage SDK and deployment):** when upgrading from Hubuum
-  v0.0.23 (storage SDK `0.7.0`), pin all ten SDK crates to exactly `0.11.0`.
-  Adapters must implement the complete encrypted upstream credential lifecycle
-  and the cumulative contract changes listed below. Pass the observed verification
-  timestamp when claiming a credential and handle `VerificationChanged`.
-  Stop all API and worker replicas, take a verified backup, and apply all
-  pending migrations and role grants in order. Restart matching binaries and
-  begin fresh interactions. Restore the pre-upgrade snapshot before downgrading.
-  Regenerate OpenAPI clients for OIDC browser routes and configuration. See the
-  [adapter migration guide](docs/storage_adapter_sdk.md#upgrading-from-07-to-08)
-  for the contract changes from 0.7 through 0.11.
-
-- **Breaking (external authentication, introduced in SDK 0.10):** implement
-  `AuthenticateExternal` in the existing interaction advance operation. Preserve
-  verified login and fresh authentication proofs, fence the provider revision
-  and claimed interaction,
-  and atomically reconcile stable subjects and provider-owned membership
-  sources. Raw password interaction evidence now accepts only local/LDAP
-  authentication. External adapters must supply an identity-bound,
-  policy-resolved browser session audit subject.
-
-- Authentication interactions use `ring` HKDF-SHA-256 for derived keys and
-  receipts, `subtle` for secret comparisons, and `governor` for continuously
-  replenishing per-IP admission limits.
-
-- **Breaking (authentication interactions, introduced in SDK 0.9):** implement
-  durable authentication interactions, atomic purpose-bound completion and
-  exact-session cleanup. Use matching recovery and restore tools to discard
-  interaction authority during recovery. See the
-  [upgrade guide](docs/authentication_interactions.md#upgrade-and-recovery).
-
-- **Breaking (security candidates, introduced in SDK 0.8):** implement
-  candidate activation, recovery and provider-binding storage. Construct
-  external login evidence with its authentication revision.
-
-- **Breaking (deployment and administrator clients):** authentication preflight
-  writes and direct authorization/security-group edits now require the candidate
-  workflow. Stop all older replicas before the security-candidates migration,
-  upgrade OpenAPI clients and complete Rust storage adapters, and explicitly allow
-  private authentication targets when needed. Provider changes revoke affected
-  external credentials while retaining manual grants. See
-  [upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
-
 ### Fixed
 
-- Replicas coordinate due LDAP checks and discard superseded results. Directory
-  outage responses include the remaining retry delay. Apply migration
-  `2026-12-06-000001_external_authentication` and upgrade all replicas. **Breaking for implementers
-  of the unreleased storage SDK.** Implement `claim_ldap_refresh` and
-  `finish_ldap_refresh` on `ExternalIdentityStorage`.
+- Replicas coordinate LDAP eligibility checks and discard outdated directory
+  and browser renewal results. Provider outages respect the configured
+  maximum age for cached memberships. A group mapping change requires fresh
+  verification, including for queued work.
 
-- A browser can recover its pending OIDC or OAuth provider link after a lost
-  response. Concurrent requests skip a redundant credential refresh, and an
-  interrupted OIDC refresh preserves its unsubmitted token across a newer login.
-- Treetop candidates using system trust can be verified and activated when
-  the deployment CA bundle changes or is unavailable.
+- A browser can resume a pending provider sign-in after a lost response.
+  Unchanged providers keep their credentials across configuration changes.
+  A due eligibility check can use another session’s available grant when the
+  first grant has expired or is waiting to retry.
+
+- Local logout, bulk revocation and cleanup of an orphaned session commit
+  during a provider outage. Explicit revocation uses the captured credentials
+  and original provider settings. Keycloak renewal discards unused grants
+  locally to preserve shared upstream sessions. [Keycloak session behavior](docs/authentication/keycloak.md#freshness-refresh-and-logout).
+
+- LDAP metadata edits preserve a saved bind credential when both password
+  fields are omitted. Candidate verification supports multiple browser
+  providers and complete group previews. Treetop candidates using system
+  trust can be verified while the optional deployment CA is unavailable.
+
+- HTTPS endpoints with literal IPv6 addresses now use the configured
+  private-target policy.
+
+- PostgreSQL records token revocations at or after issuance when password resets,
+  logouts and other revocations overlap token creation. The offline migration
+  repairs retained tokens whose revocation timestamp preceded issuance, so their
+  metadata can be read again. These tokens stay revoked.
+
+- Restore draining now counts admitted HTTP requests until their handlers return,
+  preventing restore replay from overtaking active interaction requests.
 
 - The single-host updater checks Caddy's published HTTP and HTTPS ports from
   the host before rolling a running deployment and before reporting success.
@@ -173,107 +146,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   collection and class selectors. Grant the read actions and parent collection
   scopes required by existing imports before upgrading.
 
-- Changing an authentication provider's group mapping invalidates its cached
-  membership verification. Queued work requires fresh verification under the
-  active configuration.
-- HTTPS endpoints with literal IPv6 addresses now use the configured
-  private-target policy.
-
-- PostgreSQL records token revocations at or after issuance when password resets,
-  logouts and other revocations overlap token creation. The offline migration
-  repairs retained tokens whose revocation timestamp preceded issuance, so their
-  metadata can be read again. These tokens stay revoked.
-
-- GitHub rate-limit headers now preserve the cached-authority outage window
-  even when GitHub sends an unreadable error page. An interrupted HTTP 403
-  response from another provider still counts as an outage.
-- OAuth and OIDC reject token responses that contain both an error and a credential
-  on success and error HTTP statuses. Both report temporary token-endpoint
-  failures as provider outages.
-  OIDC rejects duplicate discovery and signing-key fields, checks the type
-  of the callback issuer capability, and requires a
-  single JSON media type before accepting UserInfo membership claims. A media
-  type error during renewal preserves the original cached-authority deadline,
-  even if the UserInfo body is oversized or unreadable.
-
-- External authentication renewal preserves other sessions and personal access
-  tokens when a replica cannot read a retained credential and uses an available
-  session grant when another is in retry backoff.
-- Bulk logout and provider disable capture retained upstream grants atomically
-  with local revocation. Hosted verification can persist large browser-provider
-  group previews without duplicating each group key.
-
-- Live browser sign-in invalidates cached authority when a verified subject fails
-  required membership checks. Local logout and orphan-session cleanup revoke the
-  presented session even during an upstream outage.
-- Changing another provider preserves retained OIDC and OAuth credentials.
-  Discovery and transport outages respect the stale window, and OIDC renewal
-  accepts an omitted authentication time. Disposable restore drills can replay
-  browser identity namespaces into an empty PostgreSQL database.
-- Browser callbacks honor the loopback HTTP development setting. Password
-  discovery excludes unavailable browser providers, and candidate creation
-  rejects oversized or duplicate selections before contacting providers.
-- **Breaking for storage adapter authors.** Implement verified membership
-  rejection, submission-aware renewal failures and atomic return of the issued
-  family's retained grant on orphan cleanup. Stop API and worker replicas,
-  back up the database, apply migration
-  `2026-12-06-000001_external_authentication` and restart matching binaries.
-
-- Authentication changes now fence in-flight LDAP updates and browser renewals.
-  Browser identity restores require matching source and destination namespaces.
-  Before restoring, configure the destination with the same issuer or OAuth
-  namespace. Older backups containing browser scopes need a new backup that
-  records their namespaces.
-- Provider verification checks deployment selections, LDAP refresh settings
-  and required browser credentials. Candidates can verify multiple browser
-  providers individually. Temporary DNS and OAuth profile outages respect the
-  configured stale window, and OIDC renewal supports non-rotating tokens.
-  **Breaking for storage adapter authors:** pass the selected authentication
-  revision to external user synchronization, failure recording, and upstream
-  credential claims. Check it in the transaction before changing state.
-- OIDC fresh credential approval now keeps the newly verified encrypted refresh
-  credential on an existing eligible session. Keycloak reauthentication no
-  longer causes the next due eligibility check to reject the older grant's
-  changed authentication time. Denying the protected operation still preserves
-  authenticated session continuity, without issuing another session or approval.
-  **Breaking for storage adapter authors:** the unreleased 0.11 SDK contract
-  requires `ExternalIdentityStorage::upstream_approval_session` and atomic
-  `ApprovalWithCredential` handling. Rebuild complete adapters together; existing
-  encrypted session records need no migration.
-- Runtime LDAP metadata edits preserve an existing write-only bind credential
-  reference when both credential inputs are omitted. Explicit replacement or
-  clearing still takes precedence, and stored aliases remain redacted.
-
-- Hosted LDAP interactions now display their password form after runtime provider
-  activation. Provider resolution preserves revision and immutable identity fences
-  without requiring an OIDC/OAuth adapter for LDAP sign-in or fresh approval.
-- Runtime authentication discovery now advertises OAuth activation alongside
-  LDAP and OIDC. Provider setup guides and production qualification use encrypted,
-  write-only runtime client secrets without per-provider deployment aliases;
-  local password recovery remains available after external-provider activation.
-
-- **Breaking (GitHub callback validation):** GitHub OAuth callbacks now require
-  the pinned RFC 9207 issuer `https://github.com/login/oauth`, allowing current
-  GitHub sign-in responses while rejecting issuer substitution and omission
-  before code exchange. Upgrade the API/worker replicas and begin fresh sign-ins
-  for failed or expired interactions. No database or encrypted-state migration
-  is required.
-
-- Authentication interactions consistently use application UTC for lifecycle
-  checks and cleanup, preserve ordered actor/target locks for approvals, and
-  report removed BFF registrations as changed configuration. Normalized return
-  URLs obey their stored size bound. IPv6 subnet and shared overflow quotas keep
-  admission bounded without rejecting every new address when the registry fills.
-- Restore draining now counts admitted HTTP requests until their handlers return,
-  preventing restore replay from overtaking active interaction requests.
-
-- Unregistered deployment LDAP providers no longer hide local interaction login.
-  Authentication settings activation and offline recovery now let the database
-  advance revoked token revisions, preserving the production revision guard.
-
-- Security activation and offline recovery acquire settings before principal locks,
-  avoiding a deadlock with concurrent authentication completion.
-
 - Best-effort imports can resolve a parent collection by name after an
   earlier item failed to find it and a later item planned its creation.
 
@@ -285,6 +157,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   restores and rejects exhausted writes without publishing partial history or
   audit records. Live processes must acknowledge a new restore drain before
   it can complete.
+
 - On the memory backend, a failed event configuration change preserves the
   previous settings. Deleting a subscription in the wrong scope leaves the
   subscription and its pending deliveries intact.
@@ -296,24 +169,35 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [Raw JSON advisory](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ·
   [Stack overflow advisory](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)
 
-- Authentication candidates enforce deployment locks and bind saved provider
-  credentials to their destination before verification. **Breaking for candidate
-  clients** that assign deployment secret aliases or move saved credentials.
-  Supply the acting local administrator's current `admin_password` when assigning
-  an alias and explicitly replace credentials when changing client or bind account.
-  Activate existing LDAP selections to pin directory identity. Use a new scope
-  for a different directory. Recreate pending candidates after upgrading all replicas.
-- **Breaking for delegated Keycloak clients** with token lifespans over 15 minutes.
-  Shorten their configured access-token lifespan before deployment. Issuer keys
-  are cached, and delegated traffic has an independent outbound concurrency limit.
-- Hosted approval pages omit caller-selected application names and match literal
-  host-only cookie names. Restart older pending external sign-ins on upgrade.
-  Refresh rejects invalid client or session state before upstream renewal.
-  **Breaking for prerelease 0.11 storage adapters.** Implement the client-bound
-  `RefreshPrincipal` eligibility result before updating the server.
-- Runtime Treetop supports deployment-only CA trust, and default egress screening
-  blocks local-use NAT64 and IPv6 site-local destinations.
-  [Authentication security findings and upgrade steps](docs/authentication/security_review.md)
+- **Breaking for provider administrators.** Saved LDAP and browser credentials
+  are bound to their original destination. Supply a replacement when changing
+  the bind account or client, and supply the acting local administrator’s
+  current `admin_password` when assigning a secret alias. Verify existing LDAP
+  selections to bind their directory identity. Use a new scope for a different
+  directory and recreate pending candidates after upgrade.
+
+- **Breaking for delegated Keycloak clients.** Set the access-token lifespan
+  to 15 minutes or less. Delegated verification caches issuer keys and has a
+  separate concurrency limit from interactive sign-in.
+
+- **Breaking for OIDC deployments with incompatible signing keys.** Advertise
+  the configured algorithm in discovery, publish its matching public key, and
+  use distinct key IDs during rollover. Replace RS256 keys shorter than 2048
+  bits. Upgrade replicas and administrator clients before selecting ML-DSA.
+
+- **Breaking for GitHub OAuth callbacks.** The callback must include the
+  issuer `https://github.com/login/oauth`. Upgrade all replicas and start a
+  fresh sign-in for expired or failed interactions. OAuth token and profile
+  responses require one JSON media type. [OAuth provider requirements](docs/authentication/oauth.md).
+
+- Hosted approval pages identify polling clients as unverified and display the
+  registered return origin for frontend sign-in. Users should enter only a code
+  shown by an application they opened. Restart pending external logins after
+  upgrading. Invalid refresh credentials cannot trigger upstream renewal.
+
+- Runtime Treetop connections can trust only the deployment CA bundle. Default
+  outbound screening blocks local-use NAT64 and IPv6 site-local destinations.
+  [Authentication upgrade and security](docs/authentication/security_review.md).
 
 - **Breaking for legacy TLS clients.** The OpenSSL HTTPS listener supports TLS 1.3 and hybrid key exchange
   with compatible peers and OpenSSL builds. Its minimum TLS version is 1.2.
@@ -367,74 +251,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   executable and a writable local profile for the service account as described
   in the template worker guide.
 
-- Users can log out all of their interactive sessions during an identity-provider
-  outage using a valid unscoped human bearer. A profile HTTP 401 retires the
-  affected OAuth bearer as soon as the headers arrive, even if the response body
-  is incomplete, and lets another session verify the same identity. Each request
-  checks up to eight OAuth grants within one 25-second deadline. Exhausting the
-  budget returns HTTP 503 and leaves the bearer eligible for immediate retry.
-  Only a recorded verification outage permits use of stale membership. OAuth
-  token and profile endpoints must return a single `application/json` media type
-  for successful responses.
-- OIDC renewal discards uninstalled grants locally so newer logins and other
-  provider scopes keep their shared upstream client session. Malformed ID tokens
-  and contradictory grant responses invalidate cached authority. Restore
-  maintenance waits for renewal finalization after a client disconnects.
-  A missing, ambiguous, or incorrect media type on a valid OIDC grant follows
-  the outage policy. Renewal counts database claim time against its deadline
-  and checks cancellation before sending the grant. Submitted exchanges finish
-  within their original deadline.
-- HTTP 408 responses during external identity verification preserve the last
-  successful verification within its configured freshness window. OAuth profile
-  reads retain their grant across unrelated provider edits. Logout uses the
-  original provider configuration for queued revocations.
-- Hosted LDAP verification preserves complete group previews at the supported
-  key and display name limits.
-- **Breaking for mixed-version preview deployments and external storage
-  adapters.** Stop API and worker replicas, back up the database, apply
-  all migrations bundled with the new server, reconcile role grants, and
-  restart matching binaries. Keep OAuth bearers recoverable during profile reads and return
-  `AuthenticationRequired` when a session or claim fence rejects renewal.
-  **Breaking for external storage adapters on the unreleased 0.11 SDK.** Handle
-  the new `StorageUpstreamFailure::Interrupted` variant by releasing the fenced
-  claim for immediate retry and preserving the principal's sync timestamps.
-
 - Hosted browser interactions use `cookie` 0.18.3 or later in the 0.18 series.
   This removes the older Actix cookie dependency flagged by RUSTSEC-2026-0594.
   Hubuum uses opaque session cookies and does not enable private cookie jars.
 
-- Expiry of a retained OAuth access token retires that grant and lets another
-  session verify the same identity. Other sessions and personal tokens retain
-  their existing freshness requirements. Bulk logout attempts upstream
-  revocation for every retained grant. Admin logout by expired access token
-  captures the grant when it revokes the still-live refresh family.
-- Hosted sign-in supports concurrent entry forms. Large provider allowlists
-  can complete hosted verification, and expired-record cleanup runs
-  independently from security settings reconciliation.
-- **Breaking for storage adapters on the unreleased 0.11 SDK**. Return the
-  captured upstream grant from `revoke_token_by_hash` in the committed audit
-  outcome. Retire `CredentialExpired` grants without recording a principal
-  sync failure. Report deferred retries separately from missing credentials.
-  Apply hosted verification results to the locked candidate.
-  Return `StorageTokenRevocations` from session, named-token and principal
-  revocation, and `StorageSecurityCandidateActivationOutcome` from activation.
-  Capture the grants and their previous provider definitions in the transaction
-  that revokes local authority.
-
 - Require `url` 2.5.9 or later in the 2.x series to fix a stack overflow in
   URL origin resolution. This also updates the standalone fuzz workspace.
   [RustSec advisory RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html)
-
-- Bind OAuth subjects to the configured profile headers, clear obsolete provider
-  grants on local-only activation, and reject incomplete membership observations.
-  OIDC client and provider failures preserve the last successful verification.
-  Browser verification receipts now bind the callback origin. Logical restore
-  reapplies the destination’s local-only membership policy. Offline recovery
-  requires the deployment’s effective administrator group to be local.
-- **Upgrade** — Stop API and worker replicas, take a backup, apply migration
-  `2026-12-06-000001_external_authentication`, and restart matching binaries.
-  The migration repairs existing tokens whose revocation timestamp precedes
-  issuance. Restore the pre-upgrade snapshot to downgrade.
 
 ## [0.0.23] - 2026-11-21
 

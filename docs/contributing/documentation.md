@@ -58,8 +58,8 @@ that existing path. Follow the shared
 [content policy](https://github.com/hubuum/.github/blob/main/docs-tooling/README.md#content-policy)
 for terminology, cross-project links, examples, and stable anchors.
 
-When linking within `docs/`, use relative `.md` paths. The operator package and
-runbooks in `observability/` are imported by `tool.hubuum_docs.source_files` in
+When linking within `docs/`, use relative `.md` paths. Edit release notes in
+the root `CHANGELOG.md`. The changelog, operator package and runbooks are imported by `tool.hubuum_docs.source_files` in
 `zensical.toml`; each imported page also needs one navigation entry. Use explicit
 GitHub URLs for other repository assets. Keep OpenAPI, inventory, and operational
 references generated from their canonical sources.

@@ -19,7 +19,7 @@ settings store. The runtime-managed groups are listed below.
 
 | Group | Setting | Takes effect | Deployment ceiling |
 | --- | --- | --- | --- |
-| `authentication` | Verified LDAP activation and typed browser definitions | On the next authentication request | 64 providers |
+| `authentication` | Verified LDAP, OIDC and OAuth provider selection | On the next authentication request | 64 providers |
 | `authorization` | Verified backend and runtime Treetop connection profile | On the next API request | Deployment egress, trust and timeout ceilings |
 | `pagination` | `default_page_limit`, `max_page_limit` | When the next API request starts | `HUBUUM_MAX_PAGE_LIMIT` |
 | `query_observations` | `enabled`, `sample_every`, `max_patterns`, `max_patterns_per_class`, `retention_seconds`, `max_predicates_per_query` | On the next eligible query | Query-observation ceiling variables |
@@ -170,10 +170,12 @@ for the supported combinations.
   deployment reference.
 
 For example, this complete selection disables the deployment-defined corporate
-provider while retaining local login:
+provider while retaining local login. Use the current revision and include
+`provider_id` if the provider already has an assigned UUID.
 
 ```json
 {
+  "group": "authentication",
   "expected_revision": 1,
   "providers": [
     {"source": "deployment", "name": "corporate", "kind": "ldap", "enabled": false}
@@ -181,7 +183,7 @@ provider while retaining local login:
 }
 ```
 
-Add `"group": "authentication"` and send it to
+Send the candidate to
 `POST /api/v1/admin/runtime-settings/security-candidates`, then complete verification
 and approved activation as described in [security candidates](security_candidates.md).
 Include every external provider that should remain enabled. Omitted deployment
@@ -304,16 +306,18 @@ For pagination this clamps the maximum first, then the default, preserving
 `default_page_limit <= max_page_limit`.
 
 Authentication updates create non-live security candidates. Validation checks
-ownership and immutable identity-scope bindings. Changed enabled LDAP providers
-require a real test sign-in before the candidate can receive a verification
-receipt. Activation consumes that receipt and fresh local-admin approval in the
+ownership and immutable identity-scope bindings. Test every changed, enabled
+provider before the candidate can receive a verification receipt. LDAP
+supports a directory password check. OIDC and OAuth use browser sign-in. Activation consumes that receipt and fresh local-admin approval in the
 same transaction as the revision and audit record.
 Disabled providers do not require connectivity or decryption, so an unavailable
 provider or key does not prevent disabling it. Their configuration is checked
 before they can be enabled. A stale revision discovered after verification
-still prevents the write. Omitting `configuration.bind_password` for an
-existing provider of the same name preserves its encrypted password; setting it
-to `null` clears it. A supplied password is encrypted using AES-256-GCM with a
+still prevents the write. For LDAP metadata edits, omit both `bind_password`
+and `bind_password_ref` to keep the existing credential at the same URL and
+bind DN. Set both to `null` to clear it. For changes of destination, explicit
+replacement or a secret alias, follow the [candidate credential rules](security_candidates.md#providers-credentials-and-connections).
+A supplied password is encrypted using AES-256-GCM with a
 random data key wrapped by the secret resolved from
 `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF`. The key must resolve to exactly
 32 bytes of key material. Supply 32 raw bytes or `base64:` followed by
@@ -465,7 +469,11 @@ processes do not form a shared deployment.
 
 ## Upgrading
 
-Upgrade every API and worker replica before writing a runtime `max_page_limit`.
+**From v0.0.23.** Stop all API and worker replicas for the external
+authentication migration. Update security administration clients to create,
+verify and activate candidates. See [upgrade and recovery](security_candidates.md#upgrade-and-recovery).
+
+**From earlier releases.** Upgrade every API and worker replica before writing a runtime `max_page_limit`.
 Older binaries reject persisted pagination documents containing that field.
 Existing default-only documents and requests remain supported without a data
 migration.
