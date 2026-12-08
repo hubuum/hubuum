@@ -291,6 +291,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- Require `serde_json` 1.0.157 or later to validate raw JSON read from a map
+  and prevent a stack overflow when parsing untrusted JSON.
+  [Raw JSON advisory](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ·
+  [Stack overflow advisory](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)
+
 - Authentication candidates enforce deployment locks and bind saved provider
   credentials to their destination before verification. **Breaking for candidate
   clients** that assign deployment secret aliases or move saved credentials.

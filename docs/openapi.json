@@ -41724,7 +41724,7 @@
             "$ref": "#/components/schemas/SchemaProfileRequest"
           },
           "profile": {
-            "description": "Profiler 0.0.1 structural counts and document evidence. No scalar values are retained."
+            "description": "Structural counts and document evidence. No scalar values are retained."
           },
           "replay": {
             "description": "Validation of exactly the in-memory sample used for profiling, when a candidate exists."

@@ -18,7 +18,7 @@ hubuum-scale-core = { path = "../hubuum-scale-core" }
 hubuum-storage-postgres = { path = "../hubuum-storage-postgres", features = ["scale-benchmark-support"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 serde = "1"
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 

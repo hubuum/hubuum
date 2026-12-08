@@ -31,6 +31,8 @@ SCOPES = {
     "micro": "Benchmarks (micro)", "postgres": "Benchmarks (postgres)",
     "runtime": "Runtime behavior validation", "resources": "Template and schema resource evidence",
 }
+LANE_FILES = {f"{prefix}-{backend}.{suffix}" for backend in ("criterion", "gungraun")
+              for prefix, suffix in (("report", "md"), ("summary", "json"))}
 
 
 def seconds(start, end):
@@ -48,7 +50,7 @@ def number(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else 0
 
 
-def read_evidence(data):
+def read_evidence(data, *, lane_report=False):
     """Read bounded JSON evidence in memory; never extract or execute artifacts."""
     result = []
     if len(data) > 32 * 1024 * 1024:
@@ -60,6 +62,14 @@ def read_evidence(data):
             path = PurePosixPath(item.filename)
             if path.is_absolute() or ".." in path.parts:
                 raise ValueError("Invalid evidence archive path")
+            if lane_report:
+                # Lane archives also contain copies of build telemetry. Read it
+                # from the original evidence only.
+                if item.filename not in LANE_FILES:
+                    continue
+                if path.suffix == ".md":
+                    result.append((path.name, archive.read(item).decode("utf-8")))
+                    continue
             if path.suffix not in {".json", ".jsonl"} or item.is_dir():
                 continue
             text = archive.read(item).decode("utf-8")
@@ -96,13 +106,19 @@ def scope_status(jobs):
     return "passed" if conclusions <= {"success", "skipped", "neutral"} else "unavailable"
 
 
-def render(run, jobs, evidence, artifacts, problems=()):
+def selection_plan(evidence):
     selection = next((value for name, value in evidence if name == "selection.json" and "scopes" in value), None)
-    targets = next((value for name, value in evidence if name == "target-selection.json"), None)
+    targets = next((value for name, value in evidence if name == "target-selection.json"
+                    and isinstance(value.get("include"), list)), None)
     resolved_scopes = set(selection["scopes"]) if selection else set(SCOPES)
     if targets is not None:
         resolved_scopes.difference_update(("micro", "postgres"))
         resolved_scopes.update(item["name"] for item in targets.get("include", []))
+    return selection, targets, resolved_scopes
+
+
+def render(run, jobs, evidence, artifacts, problems=()):
+    selection, targets, resolved_scopes = selection_plan(evidence)
     records = deduplicate([value for name, value in evidence if name == "performance.jsonl" and value.get("kind") != "jobs"])
     rows = [MARKER, f"## Performance results — {escape(run.get('conclusion', 'unavailable'))}", "",
             f"[Workflow run and evidence]({run['html_url']}) · attempt {int(run.get('run_attempt', 1))}", ""]
@@ -173,12 +189,34 @@ def render(run, jobs, evidence, artifacts, problems=()):
                         f"{number(record.get('fresh'))} / {number(record.get('rebuilt'))} | "
                         f"{number(record.get('executables_reused'))} |")
         rows += ["", "Compilation and cache operations are components of runner time, not additional totals.", "", "</details>"]
-    rows += ["", "Artifacts: " + ", ".join(escape(item["name"]) for item in artifacts),
+    rows += ["", "Artifacts: " + ", ".join(
+                 f"[{escape(item['name'])}]({run['html_url']}/artifacts/{int(item['id'])})" for item in artifacts),
              "Runtime and resource measurements remain in their named evidence artifacts. "
              "Opt-in scale runs have separate reports and totals."]
     if problems:
         rows += ["", "Unavailable evidence: " + "; ".join(escape(problem) for problem in problems)]
     return "\n".join(rows) + "\n"
+
+
+def comment_context(run, jobs, evidence, lanes, problems):
+    selection, targets, scopes = selection_plan(evidence)
+    expected = None
+    if targets is not None:
+        expected = []
+        for lane in targets["include"]:
+            for target in lane["selected_targets"]:
+                backend, manifest, bench = target.split(":", 2)
+                expected.append([backend, str(PurePosixPath(manifest).parent / bench)])
+    elif selection and not scopes.intersection(("micro", "postgres")):
+        expected = []
+    if not selection:
+        expected = None
+    return {
+        "run": run, "jobs": jobs, "expected": expected, "lanes": lanes, "problems": problems,
+        "scope_states": {scope: scope_status([job for job in jobs if job["name"].startswith(prefix)])
+                         for scope, prefix in SCOPES.items() if scope in scopes},
+        "results": [value for name, value in evidence if name == "result.json"],
+    }
 
 
 def current_run(run, pr, runs):
@@ -208,55 +246,74 @@ def report_comments(comments):
     return sorted(matches, key=lambda comment: MARKER not in comment["body"])
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-id", type=int, required=True)
-    parser.add_argument("--output", type=Path, default=Path("performance-report.md"))
-    parser.add_argument("--publish", action="store_true")
-    args = parser.parse_args()
-    repo = os.environ["GITHUB_REPOSITORY"]
-    base = f"repos/{repo}"
-    run = api(f"{base}/actions/runs/{args.run_id}")
+def latest_run(base, run):
+    recent = pages(f"{base}/actions/workflows/{run['workflow_id']}/runs?event=pull_request&head_sha={run['head_sha']}", "workflow_runs")
+    return latest_participating_run(run, recent, lambda candidate: jobs_for(base, candidate))
+
+
+def jobs_for(base, run):
+    return pages(f"{base}/actions/runs/{run['id']}/jobs?filter=latest", "jobs")
+
+
+def prepare(base, run_id, output, state, renderer):
+    run = api(f"{base}/actions/runs/{run_id}")
     if (run["status"] != "completed" or run["event"] not in {"pull_request", "workflow_dispatch"}
             or run.get("path", "").split("@")[0] != ".github/workflows/benchmarks.yml"):
         return
-    job_cache = {}
-    def jobs_for(candidate):
-        if candidate["id"] not in job_cache:
-            job_cache[candidate["id"]] = pages(f"{base}/actions/runs/{candidate['id']}/jobs?filter=latest", "jobs")
-        return job_cache[candidate["id"]]
     if run["event"] == "pull_request":
-        recent = pages(f"{base}/actions/workflows/{run['workflow_id']}/runs?event=pull_request&head_sha={run['head_sha']}", "workflow_runs")
-        run = latest_participating_run(run, recent, jobs_for)
+        run = latest_run(base, run)
         if run is None:
             return
-    jobs = jobs_for(run)
+    jobs = jobs_for(base, run)
     artifacts = pages(f"{base}/actions/runs/{run['id']}/artifacts", "artifacts")
-    evidence, problems = [], []
+    evidence, problems, lanes, breakdowns = [], [], [], []
     # Rerun artifact names are not always attempt-qualified. Only consume artifacts
     # created since this attempt started, including selection and failed-job evidence.
     for artifact in sorted(artifacts, key=lambda item: (item["created_at"], item["id"])):
         is_selection = artifact["name"].startswith("performance-selection") or artifact["name"].startswith("performance-target-selection")
         if (artifact.get("expired") or (not is_selection and artifact["created_at"] < run.get("run_started_at", run["created_at"]))
-                or not artifact["name"].startswith(("performance-", "benchmark-selection-", "bench-result-", "runtime-behavior", "template-schema-evidence"))):
+                or not artifact["name"].startswith(("performance-", "benchmark-selection-", "bench-result-", "bench-report-", "runtime-behavior", "template-schema-evidence"))):
             continue
         try:
+            data = api(f"{base}/actions/artifacts/{artifact['id']}/zip", raw=True)
+            if artifact["name"].startswith("bench-report-"):
+                files = dict(read_evidence(data, lane_report=True))
+                lanes.append(files)
+                for backend in ("criterion", "gungraun"):
+                    count = files.get(f"summary-{backend}.json", {}).get("count")
+                    if not count:
+                        continue
+                    relative = Path("benchmark-details") / f"{int(artifact['id'])}-{backend}.md"
+                    path = output.parent / relative
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(files[f"report-{backend}.md"])
+                    breakdowns.append(f"[{backend.title()} · {count} comparisons]({relative.as_posix()})")
+                continue
             # Newest selection wins; a partial rerun may reuse its original plan.
-            parsed = read_evidence(api(f"{base}/actions/artifacts/{artifact['id']}/zip", raw=True))
+            parsed = read_evidence(data)
             evidence = parsed + evidence if is_selection else evidence + parsed
-        except (ValueError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
+        except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
             problems.append(f"{artifact['name']}: {type(error).__name__}")
+    if state and run["event"] == "pull_request":
+        context = comment_context(run, jobs, evidence, lanes, problems)
+        rendered = json.loads(subprocess.run([sys.executable, str(renderer), "--final"],
+                              input=json.dumps(context), text=True, capture_output=True, check=True).stdout)
+        state.write_text(json.dumps({"run": run, "comment": MARKER + "\n" + rendered["comment"]}))
+        problems = rendered["problems"]
     body = render(run, jobs, evidence, artifacts, problems)
-    # Keep the comment bounded; the complete document is retained as an artifact.
-    args.output.write_text(body)
-    if not args.publish or run["event"] != "pull_request":
-        return
+    if breakdowns:
+        body += "\n## Benchmark metrics by lane\n\n" + "\n".join("- " + link for link in breakdowns) + "\n"
+    output.write_text(body)
+
+
+def publish(base, state, evidence_url):
+    run = state["run"]
+    posted = state["comment"] + f" · [Complete evidence]({evidence_url})\n"
     prs = run.get("pull_requests", []) or pages(f"{base}/commits/{run['head_sha']}/pulls")
     for candidate in prs:
         pr = api(f"{base}/pulls/{int(candidate['number'])}")
         # Recheck after collecting evidence; a newer run may have started meanwhile.
-        recent = pages(f"{base}/actions/workflows/{run['workflow_id']}/runs?event=pull_request&head_sha={run['head_sha']}", "workflow_runs")
-        latest = latest_participating_run(run, recent, jobs_for)
+        latest = latest_run(base, run)
         if (pr["state"] != "open" or latest is None or latest["id"] != run["id"]
                 or latest.get("run_attempt", 1) != run.get("run_attempt", 1)
                 or not current_run(run, pr, [latest])):
@@ -264,13 +321,31 @@ def main():
         comments = pages(f"{base}/issues/{pr['number']}/comments")
         previous_reports = report_comments(comments)
         previous = next(iter(previous_reports), None)
-        posted = body if len(body) <= 60000 else body[:59000] + f"\n\nFull report: {run['html_url']}\n"
         if previous:
             api(f"{base}/issues/comments/{previous['id']}", method="PATCH", body={"body": posted})
         else:
             api(f"{base}/issues/{pr['number']}/comments", method="POST", body={"body": posted})
         for duplicate in previous_reports[1:]:
             api(f"{base}/issues/comments/{duplicate['id']}", method="DELETE")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--run-id", type=int)
+    mode.add_argument("--publish", type=Path, metavar="STATE")
+    parser.add_argument("--output", type=Path, default=Path("performance-report.md"))
+    parser.add_argument("--comment-state", type=Path)
+    parser.add_argument("--renderer", type=Path, default=Path(".benchmark-action/scripts/compact_report.py"))
+    parser.add_argument("--evidence-url")
+    args = parser.parse_args()
+    base = f"repos/{os.environ['GITHUB_REPOSITORY']}"
+    if args.publish:
+        if not args.evidence_url:
+            parser.error("--publish requires --evidence-url from the report upload")
+        publish(base, json.loads(args.publish.read_text()), args.evidence_url)
+    else:
+        prepare(base, args.run_id, args.output, args.comment_state, args.renderer)
 
 
 if __name__ == "__main__":
