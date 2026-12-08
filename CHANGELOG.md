@@ -40,6 +40,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- Update aHash to 0.8.14, which includes the fix for collisions in its AES
+  hashing implementation. [Upstream release notes](https://github.com/tkaitchuck/aHash/releases/tag/v0.8.13)
+
 - Require `serde_json` 1.0.157 or later to validate raw JSON read from a map
   and prevent a stack overflow when parsing untrusted JSON.
   [Raw JSON advisory](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ·
