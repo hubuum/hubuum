@@ -106,7 +106,7 @@ pub struct SchemaProfileReport {
     pub options: ProfileRequestWire,
     pub status: ProfileSuggestionStatus,
     pub schema: Option<serde_json::Value>,
-    /// Profiler 0.0.1 structural counts and document evidence. No scalar values are retained.
+    /// Structural counts and document evidence. No scalar values are retained.
     pub profile: Option<serde_json::Value>,
     pub findings: Vec<serde_json::Value>,
     /// Validation of exactly the in-memory sample used for profiling, when a candidate exists.

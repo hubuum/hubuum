@@ -17,7 +17,7 @@ release-train = "storage-sdk"
 [dependencies]
 jsonschema = { version = "0.59", default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }
 utoipa = { version = "6", optional = true }
 
 [features]
