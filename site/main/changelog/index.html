@@ -643,7 +643,18 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="[Unreleased]">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#0025-2026-12-09" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        [0.0.25] - 2026-12-09
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="[0.0.25] - 2026-12-09">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -6216,7 +6227,18 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="[Unreleased]">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#0025-2026-12-09" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        [0.0.25] - 2026-12-09
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="[0.0.25] - 2026-12-09">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -7535,13 +7557,14 @@
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <h2 id="unreleased">[Unreleased]<a class="headerlink" href="#unreleased" title="Permanent link">&para;</a></h2>
+<h2 id="0025-2026-12-09">[0.0.25] - 2026-12-09<a class="headerlink" href="#0025-2026-12-09" title="Permanent link">&para;</a></h2>
 <h3 id="added">Added<a class="headerlink" href="#added" title="Permanent link">&para;</a></h3>
 <ul>
 <li>
 <p>People can sign in with Keycloak OIDC, a GitHub.com OAuth App, or an OAuth
   provider with a compatible JSON user profile. The server handles the browser
   exchange for the CLI and frontend. Local and LDAP password login remain
-  available. <a href="../authentication/">Choose and configure a login method</a>.</p>
+  available. <a href="https://hubuum.github.io/hubuum/v0.0.25/authentication/">Choose and configure a login method</a>.</p>
 </li>
 <li>
 <p>Clients can discover login methods, complete a browser sign-in by polling or
@@ -7549,25 +7572,25 @@ and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic 
   after a lost response. Local, LDAP and Keycloak users can approve a specific
   credential operation after fresh authentication. GitHub and generic OAuth
   return <code>capability_unsupported</code> for this operation.
-  <a href="../authentication_interactions/">Authentication interactions</a>.</p>
+  <a href="https://hubuum.github.io/hubuum/v0.0.25/authentication_interactions/">Authentication interactions</a>.</p>
 </li>
 <li>
 <p>Local administrators can test a provider with a real sign-in, inspect the
   identity and group preview, then activate the verified configuration. Treetop
   connection changes use the same candidate workflow. Offline recovery can
   restore local login and authorization.
-  <a href="../security_candidates/">Administer security settings</a>.</p>
+  <a href="https://hubuum.github.io/hubuum/v0.0.25/security_candidates/">Administer security settings</a>.</p>
 </li>
 <li>
 <p>Keycloak webapps can present user access tokens to supported catalog
   operations. Configure the audience and allowed calling clients, then have
   each user sign in to Hubuum through that provider first.
-  <a href="../authentication/keycloak/#delegated-access-for-a-webapp">Delegated access</a>.</p>
+  <a href="https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#delegated-access-for-a-webapp">Delegated access</a>.</p>
 </li>
 <li>
 <p>OIDC providers can use ML-DSA-44, ML-DSA-65 or ML-DSA-87 signatures for
   login and refresh. The tested stock Keycloak configuration uses RS256.
-  <a href="../authentication/keycloak/#signing-algorithms-and-transport">Signing algorithms and key rotation</a>.</p>
+  <a href="https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#signing-algorithms-and-transport">Signing algorithms and key rotation</a>.</p>
 </li>
 <li>
 <p>The development Compose stack and single-host installer pass hosted login and
@@ -7575,7 +7598,7 @@ and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic 
   can also set the public browser origin and BFF return target. Development
   Compose sets PostgreSQL 18’s data directory to the existing volume mount so
   a fresh installation starts successfully. See the
-  <a href="../authentication/">authentication setup guide</a>.</p>
+  <a href="https://hubuum.github.io/hubuum/v0.0.25/authentication/">authentication setup guide</a>.</p>
 </li>
 </ul>
 <h3 id="changed">Changed<a class="headerlink" href="#changed" title="Permanent link">&para;</a></h3>
@@ -7587,16 +7610,17 @@ and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic 
   migrate and reconcile role grants, then start matching binaries. Rollback
   requires the pre-upgrade snapshot. Rebuild development databases that ran
   preliminary authentication migrations or restore a snapshot taken before
-  those migrations. <a href="../security_candidates/#upgrade-and-recovery">Upgrade and recovery</a>.</p>
+  those migrations. <a href="https://hubuum.github.io/hubuum/v0.0.25/security_candidates/#upgrade-and-recovery">Upgrade and recovery</a>.</p>
 </li>
 <li>
 <p><strong>Breaking (deployment and administrator clients):</strong> authentication preflight
   writes and direct authorization/security-group edits now require the candidate
-  workflow. Stop all older replicas before the security-candidates migration,
+  workflow. Legacy writes return HTTP 409.
+  Stop all older replicas before the security-candidates migration,
   upgrade OpenAPI clients and complete Rust storage adapters, and explicitly allow
   private authentication targets when needed. Provider changes revoke affected
   external credentials while retaining manual grants. See
-  <a href="../security_candidates/#upgrade-and-recovery">upgrade and recovery</a>.</p>
+  <a href="https://hubuum.github.io/hubuum/v0.0.25/security_candidates/#upgrade-and-recovery">upgrade and recovery</a>.</p>
 </li>
 <li>
 <p><strong>Breaking for storage adapter authors.</strong> Upgrade all ten SDK crates together
@@ -7605,14 +7629,14 @@ and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic 
   LDAP refresh, and the encrypted upstream credential lifecycle on every
   backend. Handle client-bound refresh and replay, capture grants during local
   revocation, and update exhaustive signing-algorithm matches. The
-  <a href="../storage_adapter_sdk/#upgrading-from-07-to-011">adapter upgrade guide</a>
+  <a href="https://hubuum.github.io/hubuum/v0.0.25/storage_adapter_sdk/#upgrading-from-07-to-011">adapter upgrade guide</a>
   covers the required operations, result variants and transaction boundaries.</p>
 </li>
 <li>
 <p><strong>Breaking for deployments restoring OIDC or OAuth users.</strong> Configure matching
   scope names, provider kinds and identity namespaces at the destination.
   If a backup contains browser scopes without namespace evidence, take a new
-  backup after upgrading the source. <a href="../backup-restore/">Backup and restore</a>.</p>
+  backup after upgrading the source. <a href="https://hubuum.github.io/hubuum/v0.0.25/backup-restore/">Backup and restore</a>.</p>
 </li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
@@ -7633,7 +7657,7 @@ and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic 
 <p>Local logout, bulk revocation and cleanup of an orphaned session commit
   during a provider outage. Explicit revocation uses the captured credentials
   and original provider settings. Keycloak renewal discards unused grants
-  locally to preserve shared upstream sessions. <a href="../authentication/keycloak/#freshness-refresh-and-logout">Keycloak session behavior</a>.</p>
+  locally to preserve shared upstream sessions. <a href="https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#freshness-refresh-and-logout">Keycloak session behavior</a>.</p>
 </li>
 <li>
 <p>LDAP metadata edits preserve a saved bind credential when both password
@@ -7681,7 +7705,7 @@ and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic 
 <p><strong>Breaking for GitHub OAuth callbacks.</strong> The callback must include the
   issuer <code>https://github.com/login/oauth</code>. Upgrade all replicas and start a
   fresh sign-in for expired or failed interactions. OAuth token and profile
-  responses require one JSON media type. <a href="../authentication/oauth/">OAuth provider requirements</a>.</p>
+  responses require one JSON media type. <a href="https://hubuum.github.io/hubuum/v0.0.25/authentication/oauth/">OAuth provider requirements</a>.</p>
 </li>
 <li>
 <p>Hosted approval pages identify polling clients as unverified and display the
@@ -7692,7 +7716,7 @@ and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic 
 <li>
 <p>Runtime Treetop connections can trust only the deployment CA bundle. Default
   outbound screening blocks local-use NAT64 and IPv6 site-local destinations.
-  <a href="../authentication/security_review/">Authentication upgrade and security</a>.</p>
+  <a href="https://hubuum.github.io/hubuum/v0.0.25/authentication/security_review/">Authentication upgrade and security</a>.</p>
 </li>
 <li>
 <p>Update <code>curve25519-dalek</code> to 5.1.0 to fix incorrect scalar multiplication
