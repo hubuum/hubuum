@@ -7,41 +7,43 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.0.25] - 2026-12-09
+
 ### Added
 
 - People can sign in with Keycloak OIDC, a GitHub.com OAuth App, or an OAuth
   provider with a compatible JSON user profile. The server handles the browser
   exchange for the CLI and frontend. Local and LDAP password login remain
-  available. [Choose and configure a login method](docs/authentication/index.md).
+  available. [Choose and configure a login method](https://hubuum.github.io/hubuum/v0.0.25/authentication/).
 
 - Clients can discover login methods, complete a browser sign-in by polling or
   through a registered frontend return target, and revoke the issued session
   after a lost response. Local, LDAP and Keycloak users can approve a specific
   credential operation after fresh authentication. GitHub and generic OAuth
   return `capability_unsupported` for this operation.
-  [Authentication interactions](docs/authentication_interactions.md).
+  [Authentication interactions](https://hubuum.github.io/hubuum/v0.0.25/authentication_interactions/).
 
 - Local administrators can test a provider with a real sign-in, inspect the
   identity and group preview, then activate the verified configuration. Treetop
   connection changes use the same candidate workflow. Offline recovery can
   restore local login and authorization.
-  [Administer security settings](docs/security_candidates.md).
+  [Administer security settings](https://hubuum.github.io/hubuum/v0.0.25/security_candidates/).
 
 - Keycloak webapps can present user access tokens to supported catalog
   operations. Configure the audience and allowed calling clients, then have
   each user sign in to Hubuum through that provider first.
-  [Delegated access](docs/authentication/keycloak.md#delegated-access-for-a-webapp).
+  [Delegated access](https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#delegated-access-for-a-webapp).
 
 - OIDC providers can use ML-DSA-44, ML-DSA-65 or ML-DSA-87 signatures for
   login and refresh. The tested stock Keycloak configuration uses RS256.
-  [Signing algorithms and key rotation](docs/authentication/keycloak.md#signing-algorithms-and-transport).
+  [Signing algorithms and key rotation](https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#signing-algorithms-and-transport).
 
 - The development Compose stack and single-host installer pass hosted login and
   runtime provider policy settings to the server. Single-host frontend deployments
   can also set the public browser origin and BFF return target. Development
   Compose sets PostgreSQL 18’s data directory to the existing volume mount so
   a fresh installation starts successfully. See the
-  [authentication setup guide](docs/authentication/index.md).
+  [authentication setup guide](https://hubuum.github.io/hubuum/v0.0.25/authentication/).
 
 ### Changed
 
@@ -51,15 +53,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   migrate and reconcile role grants, then start matching binaries. Rollback
   requires the pre-upgrade snapshot. Rebuild development databases that ran
   preliminary authentication migrations or restore a snapshot taken before
-  those migrations. [Upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
+  those migrations. [Upgrade and recovery](https://hubuum.github.io/hubuum/v0.0.25/security_candidates/#upgrade-and-recovery).
 
 - **Breaking (deployment and administrator clients):** authentication preflight
   writes and direct authorization/security-group edits now require the candidate
-  workflow. Stop all older replicas before the security-candidates migration,
+  workflow. Legacy writes return HTTP 409.
+  Stop all older replicas before the security-candidates migration,
   upgrade OpenAPI clients and complete Rust storage adapters, and explicitly allow
   private authentication targets when needed. Provider changes revoke affected
   external credentials while retaining manual grants. See
-  [upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
+  [upgrade and recovery](https://hubuum.github.io/hubuum/v0.0.25/security_candidates/#upgrade-and-recovery).
 
 - **Breaking for storage adapter authors.** Upgrade all ten SDK crates together
   from `0.7.0` to `0.11.0`. Implement candidate activation and recovery, durable
@@ -67,13 +70,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   LDAP refresh, and the encrypted upstream credential lifecycle on every
   backend. Handle client-bound refresh and replay, capture grants during local
   revocation, and update exhaustive signing-algorithm matches. The
-  [adapter upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-07-to-011)
+  [adapter upgrade guide](https://hubuum.github.io/hubuum/v0.0.25/storage_adapter_sdk/#upgrading-from-07-to-011)
   covers the required operations, result variants and transaction boundaries.
 
 - **Breaking for deployments restoring OIDC or OAuth users.** Configure matching
   scope names, provider kinds and identity namespaces at the destination.
   If a backup contains browser scopes without namespace evidence, take a new
-  backup after upgrading the source. [Backup and restore](docs/backup-restore.md).
+  backup after upgrading the source. [Backup and restore](https://hubuum.github.io/hubuum/v0.0.25/backup-restore/).
 
 ### Fixed
 
@@ -90,7 +93,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Local logout, bulk revocation and cleanup of an orphaned session commit
   during a provider outage. Explicit revocation uses the captured credentials
   and original provider settings. Keycloak renewal discards unused grants
-  locally to preserve shared upstream sessions. [Keycloak session behavior](docs/authentication/keycloak.md#freshness-refresh-and-logout).
+  locally to preserve shared upstream sessions. [Keycloak session behavior](https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#freshness-refresh-and-logout).
 
 - LDAP metadata edits preserve a saved bind credential when both password
   fields are omitted. Candidate verification supports multiple browser
@@ -129,7 +132,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Breaking for GitHub OAuth callbacks.** The callback must include the
   issuer `https://github.com/login/oauth`. Upgrade all replicas and start a
   fresh sign-in for expired or failed interactions. OAuth token and profile
-  responses require one JSON media type. [OAuth provider requirements](docs/authentication/oauth.md).
+  responses require one JSON media type. [OAuth provider requirements](https://hubuum.github.io/hubuum/v0.0.25/authentication/oauth/).
 
 - Hosted approval pages identify polling clients as unverified and display the
   registered return origin for frontend sign-in. Users should enter only a code
@@ -138,7 +141,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Runtime Treetop connections can trust only the deployment CA bundle. Default
   outbound screening blocks local-use NAT64 and IPv6 site-local destinations.
-  [Authentication upgrade and security](docs/authentication/security_review.md).
+  [Authentication upgrade and security](https://hubuum.github.io/hubuum/v0.0.25/authentication/security_review/).
 
 - Update `curve25519-dalek` to 5.1.0 to fix incorrect scalar multiplication
   in its x86-64 AVX-512 backend.
