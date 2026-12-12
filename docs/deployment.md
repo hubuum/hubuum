@@ -430,9 +430,9 @@ For independent verification of the installer itself, pass
 `--installer-sha256 HEX` with a digest obtained through a trusted channel.
 A tag alone does not guarantee immutable contents.
 
-**First upgrade from an older updater.** Take a database snapshot, check class
-ownership below, then download and inspect the updater from the exact
-target server tag. This updater runs the matching installer in refresh mode
+**First upgrade from an older updater.** Schedule downtime, stop writers,
+take a database snapshot and check class ownership below. Then download
+and inspect the updater from the exact target server tag. This updater runs the matching installer in refresh mode
 and preserves operator settings. Replace the variables with published tags.
 
 ```bash
@@ -449,8 +449,16 @@ refreshes the saved versions.
 
 ### Check class ownership before upgrading
 
-Before applying `2026-12-12-000001_class_ownership`, run this read-only query
-as a database owner. The expected result is zero rows.
+The `2026-12-12-000001_class_ownership` migration is **offline**. Plan for
+downtime. Stop all writers, take a PostgreSQL snapshot and save the matching
+configuration, keys and image versions. The updater checks the target
+server’s migration mode and stops the API replicas, workers and restore
+executor before migrating. If you need to roll back, restore the snapshot
+before restarting the older binaries. The previous release refuses to start
+on a database containing an unknown migration.
+
+Before migration, run this read-only query as a database owner. The expected
+result is zero rows.
 
 ```sql
 SELECT c.id AS class_id, c.collection_id AS class_collection,

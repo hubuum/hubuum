@@ -26,6 +26,7 @@ const OFFLINE_MIGRATIONS: &[&str] = &[
     "20261021000002",
     "20261110000001",
     "20261206000001",
+    "20261212000001",
 ];
 
 /// Whether pending migrations permit the previous API to remain online.
@@ -289,7 +290,8 @@ mod tests {
     #[case::before_interactive_sessions(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001"], MigrationMode::Offline)]
     #[case::before_runtime_policies(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002"], MigrationMode::Offline)]
     #[case::before_external_authentication(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261110000001"], MigrationMode::Offline)]
-    #[case::current(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261110000001", "20261206000001"], MigrationMode::Rolling)]
+    #[case::before_class_ownership(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261110000001", "20261206000001"], MigrationMode::Offline)]
+    #[case::current(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261110000001", "20261206000001", "20261212000001"], MigrationMode::Rolling)]
     fn pending_offline_migrations_determine_mode(
         #[case] applied: Vec<&str>,
         #[case] expected: MigrationMode,
@@ -303,6 +305,7 @@ mod tests {
             "20261021000002",
             "20261110000001",
             "20261206000001",
+            "20261212000001",
         ]
         .map(str::to_owned);
         assert_eq!(
