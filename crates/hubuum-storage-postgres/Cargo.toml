@@ -51,7 +51,7 @@ pq-sys = { version = "0.7.6", optional = true }
 
 [features]
 query-capture = []
-integration-test-support = []
+integration-test-support = ["hubuum-templates/integration-test-support"]
 benchmark-support = []
 scale-benchmark-support = ["benchmark-support", "dep:hubuum-scale-core", "dep:sysinfo"]
 embedded-migrations = ["dep:diesel_migrations", "pq-sys/bundled"]

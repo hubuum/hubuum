@@ -274,7 +274,7 @@ pub(crate) async fn validate_syntax(
 fn worker_executable() -> Result<PathBuf, TemplateError> {
     // Cargo's test executables can live outside the final binary directory.
     // Test runners supply this for unit tests across workspace packages too.
-    #[cfg(any(debug_assertions, test))]
+    #[cfg(any(debug_assertions, test, feature = "integration-test-support"))]
     if let Some(worker) = std::env::var_os("CARGO_BIN_EXE_hubuum-template-worker") {
         return Ok(PathBuf::from(worker));
     }
