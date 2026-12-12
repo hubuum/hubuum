@@ -692,14 +692,20 @@ mod tests {
         assert!(warnings[0].message.contains("partial.owner.txt"));
     }
 
+    #[rstest]
+    #[case::direct("{{ name }}")]
+    #[case::explicit("{{ name|csv_cell }}")]
+    #[case::macro_cell("{% macro cell(v) %}{{ v }}{% endmacro %}{{ cell(name) }}")]
+    #[case::macro_explicit("{% macro cell(v) %}{{ v|csv_cell }}{% endmacro %}{{ cell(name) }}")]
+    #[case::capture("{% set cell %}{{ name }}{% endset %}{{ cell }}")]
     #[tokio::test]
-    async fn csv_escapes_interpolated_cells_exactly_once() {
+    async fn csv_escapes_interpolated_cells_exactly_once(#[case] cell: &str) {
         let template = template(
             14,
             10,
             "cells.csv",
             ExportContentType::TextCsv,
-            "{{ formula }},{{ name }},{{ name|csv_cell }},{{ number }}",
+            &["{{ formula }},", cell, ",{{ number }}"].concat(),
         );
         let context = serde_json::json!({"formula":" =1+1", "name":"alice,bob", "number":-3});
         let (rendered, _) = render_template(
@@ -712,7 +718,7 @@ mod tests {
         )
         .await
         .expect("render CSV");
-        assert_eq!(rendered, "' =1+1,\"alice,bob\",\"alice,bob\",-3");
+        assert_eq!(rendered, "' =1+1,\"alice,bob\",-3");
     }
 
     #[tokio::test]

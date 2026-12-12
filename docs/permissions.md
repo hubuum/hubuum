@@ -8,7 +8,8 @@ collection. Assign evaluation principals to the groups to exercise these rules.
 Hubuum divides user-created structures into classes and their objects. Objects are instances of classes. Each class and object belongs to one collection,
 and objects must belong to their class's collection. Only empty classes can
 move. A move requires `UpdateClass` and `DeleteClass` on the source and
-`CreateClass` on the destination. Moving a populated class returns HTTP 409.
+`CreateClass` on the destination. Under local authorization, one grant must
+include both source permissions. Moving a populated class returns HTTP 409.
 See the [upgrade check](deployment.md#check-class-ownership-before-upgrading)
 for databases created by earlier releases.
 

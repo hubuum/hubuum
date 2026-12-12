@@ -56,6 +56,33 @@ class ImageTagTests(InstallerFixture):
         result = self.run_script("update-single-host.sh", "--server-tag", "latest", success=False)
         self.assertIn("exact server release", result.stderr)
 
+    def test_backend_image_requires_tag_or_digest(self):
+        for image in ("hubuum-server", SERVER, "registry.example.invalid:5000/custom/server"):
+            with self.subTest(image=image):
+                result = self.run_script(
+                    "install-single-host.sh", "--web", "web.example.invalid",
+                    "--api", "api.example.invalid", "--email", "admin@example.invalid",
+                    "--backend-image", image, success=False,
+                )
+                self.assertIn("explicit tag or digest", result.stderr)
+                self.assertFalse(self.installation.exists())
+
+    def test_saved_untagged_backend_needs_an_explicit_override(self):
+        repository = "registry.example.invalid:5000/custom/server"
+        self.install("--backend-image", f"{repository}:main")
+        env = self.installation / ".env"
+        for script in ("install-single-host.sh", "update-single-host.sh"):
+            with self.subTest(script=script):
+                original = env.read_text().replace(f"{repository}:main", repository)
+                env.write_text(original)
+                self.commands.write_text("")
+                result = self.run_script(script, "--frontend-tag", "preview", success=False)
+                self.assertIn("explicit tag or digest", result.stderr)
+                self.assertEqual(env.read_text(), original)
+                self.assertNotIn("rollout", self.commands.read_text())
+                self.run_script(script, "--server-tag", "main")
+                self.assert_images(f"{repository}:main", f"{FRONTEND}:main")
+
     def test_legacy_installation_accepts_updates_with_and_without_tag_overrides(self):
         for script in ("install-single-host.sh", "update-single-host.sh"):
             for saved_server in ("main", "v0.0.14"):
@@ -182,7 +209,7 @@ class ImageTagTests(InstallerFixture):
 
     def test_tags_preserve_custom_repositories_and_replace_digests(self):
         repository = "registry.example.invalid:5000/custom/server"
-        for suffix in ("", ":old", "@sha256:" + "a" * 64, ":old@sha256:" + "a" * 64):
+        for suffix in (":old", "@sha256:" + "a" * 64, ":old@sha256:" + "a" * 64):
             for action in (self.install, self.update):
                 with self.subTest(suffix=suffix, action=action.__name__):
                     self.install("--backend-image", repository + suffix)

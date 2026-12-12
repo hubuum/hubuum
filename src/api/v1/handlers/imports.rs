@@ -74,7 +74,7 @@ pub async fn create_import(
         requestor.scopes(),
     );
 
-    let task = submit_task(
+    let mut task = submit_task(
         &context,
         TaskSubmission::new(
             TaskKind::Import,
@@ -90,6 +90,8 @@ pub async fn create_import(
     )
     .await?;
 
+    // An idempotency key can resolve to a task submitted under a broader scope.
+    discovery::redact(&context, &requestor, std::slice::from_mut(&mut task)).await?;
     let response = task.to_response()?;
     kick_task_worker(context.clone());
 

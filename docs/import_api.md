@@ -25,8 +25,10 @@ Related generic task endpoints:
 A scoped token can read retained import details and results only if it covers
 the entire scope recorded at submission. Use an unscoped credential for an
 import submitted without a scope. An insufficient scope hides the details on
-the task and import status routes and returns HTTP 403 for the results page,
-including its totals. The usual task visibility checks still apply.
+the task and import status routes and on idempotent submission retries.
+Filters on import details exclude these tasks from matches and totals.
+The results page returns HTTP 403, including for requests for totals.
+The usual task visibility checks still apply.
 
 Import results are intentionally not exposed through a generic shared task-result endpoint. They live behind the import-specific typed result endpoint:
 

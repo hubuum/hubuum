@@ -506,14 +506,21 @@ pub mod tests {
         assert!(!updated_class_from_patch.validate_schema);
     }
 
+    enum SourceGrant {
+        UpdateOnly,
+        Split,
+        Combined,
+    }
+
     #[rstest]
-    #[case::missing_source_delete(false, true, StatusCode::FORBIDDEN)]
-    #[case::missing_target_create(true, false, StatusCode::FORBIDDEN)]
-    #[case::authorized(true, true, StatusCode::OK)]
+    #[case::missing_source_delete(SourceGrant::UpdateOnly, true, StatusCode::FORBIDDEN)]
+    #[case::split_source_grants(SourceGrant::Split, true, StatusCode::FORBIDDEN)]
+    #[case::missing_target_create(SourceGrant::Combined, false, StatusCode::FORBIDDEN)]
+    #[case::authorized(SourceGrant::Combined, true, StatusCode::OK)]
     #[actix_web::test]
     async fn moving_empty_class_requires_source_and_target_permissions(
         #[future(awt)] test_context: TestContext,
-        #[case] delete_source: bool,
+        #[case] source_grant: SourceGrant,
         #[case] create_target: bool,
         #[case] expected: StatusCode,
     ) {
@@ -534,9 +541,28 @@ pub mod tests {
             .await
             .unwrap();
         let mut permissions = vec![Permissions::UpdateClass];
-        if delete_source {
+        if matches!(source_grant, SourceGrant::Combined) {
             permissions.push(Permissions::DeleteClass);
         }
+        let delete_group = if matches!(source_grant, SourceGrant::Split) {
+            let other = create_test_group(&context.pool).await;
+            other
+                .add_member_without_events(&context.pool, &context.normal_user)
+                .await
+                .unwrap();
+            source
+                .collection
+                .grant_without_events(
+                    &context.pool,
+                    GroupID::new(other.id).unwrap(),
+                    PermissionsList::new([Permissions::DeleteClass]),
+                )
+                .await
+                .unwrap();
+            Some(other)
+        } else {
+            None
+        };
         source
             .collection
             .grant_without_events(
@@ -588,6 +614,9 @@ pub mod tests {
         source.cleanup().await.unwrap();
         target.cleanup().await.unwrap();
         group.delete_without_events(&context.pool).await.unwrap();
+        if let Some(other) = delete_group {
+            other.delete_without_events(&context.pool).await.unwrap();
+        }
     }
 
     #[rstest]

@@ -183,14 +183,12 @@ where
                     relations,
                     &class_metadata,
                 )?;
-                let hydrated = hydrate_object(
+                hydrated_items.push(hydrate_template_root(
                     &neighborhood,
                     root_with_path.id,
-                    vec![root_with_path.id],
                     relation_hydration.depth_limit,
                     &mut hydration_budget,
-                )?;
-                hydrated_items.push(serde_json::to_value(hydrated)?);
+                )?);
             }
 
             Ok((hydrated_items, None))
@@ -203,7 +201,7 @@ where
                 .cloned()
                 .map(serde_json::from_value::<HubuumObjectWithPath>)
                 .collect::<Result<Vec<_>, _>>()?;
-            let hydrated = hydrate_related_root(
+            let source = hydrate_related_root(
                 exporter,
                 source,
                 related_objects,
@@ -211,7 +209,8 @@ where
                 &mut hydration_budget,
             )
             .await?;
-            let source = serde_json::to_value(&hydrated)?;
+            // The same tree appears in both items and source.
+            hydration_budget.capture.charge_value(&source)?;
             Ok((vec![source.clone()], Some(source)))
         }
         _ => Ok((items.to_vec(), None)),
@@ -224,7 +223,7 @@ pub(super) async fn hydrate_related_root<C, S>(
     related_objects: Vec<HubuumObjectWithPath>,
     depth_limit: i32,
     hydration_budget: &mut HydrationBudget,
-) -> Result<HydratedTemplateObject, ApiError>
+) -> Result<serde_json::Value, ApiError>
 where
     C: AuthorizationContext,
     S: crate::traits::Search + ?Sized,
@@ -256,13 +255,7 @@ where
 
     let neighborhood =
         build_object_neighborhood(source.clone(), related_objects, relations, &class_metadata)?;
-    hydrate_object(
-        &neighborhood,
-        source.id,
-        vec![source.id],
-        depth_limit,
-        hydration_budget,
-    )
+    hydrate_template_root(&neighborhood, source.id, depth_limit, hydration_budget)
 }
 
 pub(super) struct HydrationClassMetadata {
@@ -650,19 +643,31 @@ pub(super) fn pluralize_alias(alias: &str) -> String {
     }
 }
 
-pub(super) fn hydrate_object(
+pub(super) fn hydrate_template_root(
     neighborhood: &ObjectNeighborhood,
+    root_id: i32,
+    depth_limit: i32,
+    budget: &mut HydrationBudget,
+) -> Result<serde_json::Value, ApiError> {
+    let root = hydrate_object(neighborhood, root_id, vec![root_id], depth_limit, budget)?;
+    // Traverse the borrowed projection before copying any payloads into JSON.
+    // This counts every occurrence, including labels, aliases and path objects.
+    budget.capture.charge_value(&root)?;
+    Ok(serde_json::to_value(root)?)
+}
+
+fn hydrate_object<'a>(
+    neighborhood: &'a ObjectNeighborhood,
     object_id: i32,
     path: Vec<i32>,
     remaining_depth: i32,
     hydration_budget: &mut HydrationBudget,
-) -> Result<HydratedTemplateObject, ApiError> {
+) -> Result<HydratedTemplateObject<'a>, ApiError> {
     hydration_budget.count_object()?;
 
     let object = neighborhood.objects_by_id.get(&object_id).ok_or_else(|| {
         ApiError::InternalServerError("Missing object while hydrating template".to_string())
     })?;
-    hydration_budget.capture.charge_value(&object.data)?;
     let mut related = BTreeMap::new();
     let mut reachable = BTreeMap::new();
     let mut paths = BTreeMap::new();
@@ -686,7 +691,7 @@ pub(super) fn hydrate_object(
                     )?);
                 }
             }
-            related.insert(alias.clone(), hydrated_neighbors);
+            related.insert(alias.as_str(), hydrated_neighbors);
         }
     }
 
@@ -745,23 +750,20 @@ pub(super) fn hydrate_object(
             adjacent.id(),
             &neighborhood.class_names_by_id,
         )?;
-        relation_labels.insert(
-            alias,
-            relation.label_from(object.hubuum_class_id)?.to_owned(),
-        );
+        relation_labels.insert(alias, relation.label_from(object.hubuum_class_id)?);
     }
 
     Ok(HydratedTemplateObject {
         id: object.id,
-        name: object.name.clone(),
+        name: &object.name,
         collection_id: object.collection_id,
         hubuum_class_id: object.hubuum_class_id,
-        data: object.data.clone(),
-        description: object.description.clone(),
+        data: &object.data,
+        description: &object.description,
         created_at: object.created_at,
         updated_at: object.updated_at,
-        path: path.clone(),
         path_objects: build_path_objects(neighborhood, &path)?,
+        path,
         related,
         relation_labels,
         reachable,
@@ -991,10 +993,10 @@ pub(super) fn configured_export_max_output_bytes() -> usize {
         .unwrap_or(DEFAULT_EXPORT_MAX_OUTPUT_BYTES)
 }
 
-pub(super) fn build_path_objects(
-    neighborhood: &ObjectNeighborhood,
+fn build_path_objects<'a>(
+    neighborhood: &'a ObjectNeighborhood,
     path: &[i32],
-) -> Result<Vec<HydratedTemplatePathObject>, ApiError> {
+) -> Result<Vec<HydratedTemplatePathObject<'a>>, ApiError> {
     path.iter()
         .map(|object_id| {
             let object = neighborhood.objects_by_id.get(object_id).ok_or_else(|| {
@@ -1004,7 +1006,7 @@ pub(super) fn build_path_objects(
             })?;
             Ok(HydratedTemplatePathObject {
                 id: object.id,
-                name: object.name.clone(),
+                name: &object.name,
                 collection_id: object.collection_id,
                 hubuum_class_id: object.hubuum_class_id,
             })

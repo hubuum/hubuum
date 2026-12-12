@@ -17,10 +17,11 @@ use crate::permissions::test_support::{MockAllowRule, MockTreetopBackend};
 use crate::permissions::{ResourceFields, ResourceKind};
 
 use super::{
-    AuthorizationCandidates, ExportRuntime, HydrationBudget, ObjectGraphEdge,
-    PermissionAwareExport, RelationHydrationPlan, build_template_items, inferred_relation_alias,
-    load_hydration_class_metadata, normalize_alias_segment, object_with_root_path, pluralize_alias,
-    take_related_within_budget, validate_export_limits, validate_export_submission,
+    AuthorizationCandidates, ExportRuntime, HydrationBudget, ObjectGraphEdge, ObjectNeighborhood,
+    PermissionAwareExport, RelationHydrationPlan, build_template_items, hydrate_template_root,
+    inferred_relation_alias, load_hydration_class_metadata, normalize_alias_segment,
+    object_with_root_path, pluralize_alias, take_related_within_budget, validate_export_limits,
+    validate_export_submission,
 };
 use crate::errors::ApiError;
 use crate::tests::{TestContext, create_test_group};
@@ -921,4 +922,27 @@ fn capture_charges_repeated_objects_across_aliases() {
         capture.charge_value(&item).expect("within capture budget");
     }
     assert!(capture.charge_value(&item).is_err());
+}
+
+#[rstest::rstest]
+#[case::description(0, 6)]
+#[case::name_and_path_objects(3, 0)]
+fn hydration_charges_repeated_metadata_before_copying_payloads(
+    #[case] name_mib: usize,
+    #[case] description_mib: usize,
+) {
+    // The same neighbor occurs under related, reachable and paths. Its name
+    // also occurs in each path_objects entry.
+    let mut neighbor = test_object_with_path(2);
+    neighbor.name = "n".repeat(name_mib * 1024 * 1024);
+    neighbor.description = "d".repeat(description_mib * 1024 * 1024);
+    let neighborhood = ObjectNeighborhood {
+        objects_by_id: BTreeMap::from([(1, test_object_with_path(1)), (2, neighbor)]),
+        aliases_by_object_id: BTreeMap::from([(1, BTreeMap::from([("devices".into(), vec![2])]))]),
+        class_relations_by_pair: BTreeMap::new(),
+        class_names_by_id: BTreeMap::from([(1, "Device".into())]),
+    };
+    let error =
+        hydrate_template_root(&neighborhood, 1, 1, &mut HydrationBudget::new(10)).unwrap_err();
+    assert!(matches!(error, ApiError::BadRequest(message) if message.contains("16 MiB")));
 }

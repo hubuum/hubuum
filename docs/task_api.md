@@ -343,6 +343,11 @@ facts survive payload redaction and artifact purge until the task is deleted.
 Missing historical facts are null, not false. Import and full-system backup
 searches never infer per-resource targets from their contents.
 
+Scoped tokens can see retained import details only when they cover the
+submitting scope. Filters on those details exclude imports outside that
+scope from both the page and its total. Ordinary task status queries still
+show visible tasks with their import details hidden.
+
 Additional task filters:
 
 | Parameters | Meaning |

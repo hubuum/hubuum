@@ -10,6 +10,7 @@ use hubuum_domain::{
     ResourceRevision,
 };
 use hubuum_query::QueryOptions;
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
@@ -582,7 +583,7 @@ impl StorageGraphCapture {
     }
 
     /// Charge compact JSON without allocating a serialized copy.
-    pub fn charge_value(&mut self, value: &Value) -> Result<(), StorageError> {
+    pub fn charge_value<T: Serialize>(&mut self, value: &T) -> Result<(), StorageError> {
         let limit = self.bytes.limit();
         serde_json::to_writer(self.bytes.writer(std::io::sink(), limit), value)
             .map_err(|_| Self::exceeded())

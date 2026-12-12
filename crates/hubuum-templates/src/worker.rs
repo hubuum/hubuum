@@ -98,7 +98,10 @@ fn render(
         MissingDataPolicy::Omit | MissingDataPolicy::Null => UndefinedBehavior::Chainable,
     });
     environment.set_auto_escape_callback(move |_| match request.auto_escape {
-        TemplateAutoEscape::None | TemplateAutoEscape::Csv => AutoEscape::None,
+        TemplateAutoEscape::None => AutoEscape::None,
+        // MiniJinja marks rendered macros and captured blocks safe only when
+        // autoescaping is enabled. Their interpolations have already run here.
+        TemplateAutoEscape::Csv => AutoEscape::Custom("csv".into()),
         TemplateAutoEscape::Html => AutoEscape::Html,
     });
     environment.set_formatter(move |out, state, value| {
@@ -114,12 +117,12 @@ fn render(
                 out.write_str("null")?;
             }
             Ok(())
-        } else if request.auto_escape == TemplateAutoEscape::Csv
-            && !value.is_safe()
-            && !value.is_undefined()
-            && !value.is_number()
-        {
-            out.write_str(&csv_cell_filter(value.clone()))?;
+        } else if request.auto_escape == TemplateAutoEscape::Csv {
+            if value.is_safe() || value.is_undefined() || value.is_number() {
+                write!(out, "{value}")?;
+            } else {
+                out.write_str(&csv_cell_filter(value.clone()))?;
+            }
             Ok(())
         } else {
             escape_formatter(out, state, value)

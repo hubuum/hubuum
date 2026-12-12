@@ -514,14 +514,6 @@ async fn apply_resolved_class_update(
     target: ResolvedClassTarget,
     update: UpdateHubuumClass,
 ) -> Result<HubuumClass, ApiError> {
-    can!(
-        context,
-        &requestor.principal,
-        requestor.scopes(),
-        [Permissions::UpdateClass],
-        target.class()
-    );
-
     if let Some(target_collection_id) = update.collection_id
         && target_collection_id != target.class().collection_id
     {
@@ -529,7 +521,7 @@ async fn apply_resolved_class_update(
             context,
             &requestor.principal,
             requestor.scopes(),
-            [Permissions::DeleteClass],
+            [Permissions::UpdateClass, Permissions::DeleteClass],
             target.class()
         );
         can!(
@@ -538,6 +530,14 @@ async fn apply_resolved_class_update(
             requestor.scopes(),
             [Permissions::CreateClass],
             CollectionID::new(target_collection_id)?
+        );
+    } else {
+        can!(
+            context,
+            &requestor.principal,
+            requestor.scopes(),
+            [Permissions::UpdateClass],
+            target.class()
         );
     }
 

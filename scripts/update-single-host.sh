@@ -214,7 +214,15 @@ FRONTEND_TAG="${FRONTEND_TAG:-$IMAGE_TAG}"
 if [[ "$BUILD_FROM_SOURCE" != "true" ]]; then
   saved_image="$(read_env_value BACKEND_IMAGE || true)"
   image_name="${saved_image%%@*}"
-  release="${BACKEND_TAG:-${image_name##*:}}"
+  release="$BACKEND_TAG"
+  if [[ -z "$release" ]]; then
+    if [[ "${image_name##*/}" == *:* ]]; then
+      release="${image_name##*:}"
+      validate_image_tag BACKEND_IMAGE "$release"
+    elif [[ "$saved_image" != *@?*:?* ]]; then
+      die "saved BACKEND_IMAGE requires an explicit tag or digest. Select a release with --server-tag vX.Y.Z"
+    fi
+  fi
   # The migrator, installer and rollout helper must agree on the release.
   if [[ "$release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9_.-]+)?$ ]]; then
     MANAGEMENT_SCRIPT_BASE_URL="https://raw.githubusercontent.com/hubuum/hubuum/$release/scripts"

@@ -4,8 +4,7 @@ use std::net::IpAddr;
 use std::str::FromStr;
 
 use hubuum_query::{
-    JsonFieldPathRef, MAX_INTEGER_FILTER_VALUES, Operator, ParsedQueryParam, QueryScalarType,
-    infer_query_scalar_type,
+    JsonFieldPathRef, Operator, ParsedQueryParam, QueryScalarType, infer_query_scalar_type,
 };
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 
@@ -60,7 +59,7 @@ pub(crate) fn json_filter_sql(
             ));
         }
         Operator::All => {
-            let values = comma_values(value, "all")?;
+            let values = comma_values(value);
             let placeholders = placeholders(values.len());
             let expression = json_value_path_expression(json_expression, path);
             return Ok(negated_json_component(
@@ -85,7 +84,7 @@ pub(crate) fn json_filter_sql(
             });
         }
         Operator::In => {
-            let values = comma_values(value, "in")?;
+            let values = comma_values(value);
             let scalar_placeholders = placeholders(values.len());
             let array_placeholders = placeholders(values.len());
             let json_value_expression = json_value_path_expression(json_expression, path);
@@ -311,19 +310,9 @@ fn json_value_path_expression(expression: &str, path: JsonFieldPathRef<'_>) -> S
     format!("{expression} #> '{{{path}}}'")
 }
 
-fn comma_values(value: &str, operator: &str) -> Result<Vec<String>, PostgresStorageError> {
-    if value.split(',').nth(MAX_INTEGER_FILTER_VALUES).is_some() {
-        return Err(PostgresStorageError::invalid_input(format!(
-            "'{operator}' accepts at most {MAX_INTEGER_FILTER_VALUES} values"
-        )));
-    }
-    if value.is_empty() {
-        Err(PostgresStorageError::invalid_input(format!(
-            "'{operator}' requires at least one value"
-        )))
-    } else {
-        Ok(value.split(',').map(str::to_owned).collect())
-    }
+fn comma_values(value: &str) -> Vec<String> {
+    // ParsedQueryParam has already bounded JSON lists for every backend.
+    value.split(',').map(str::to_owned).collect()
 }
 
 fn placeholders(count: usize) -> String {
@@ -353,14 +342,6 @@ mod tests {
     use hubuum_query::{ParsedQueryParam, SearchOperator};
 
     use super::*;
-
-    #[rstest::rstest]
-    #[case(MAX_INTEGER_FILTER_VALUES, true)]
-    #[case(MAX_INTEGER_FILTER_VALUES + 1, false)]
-    fn json_lists_bound_parameter_count(#[case] count: usize, #[case] valid: bool) {
-        let input = vec!["v"; count].join(",");
-        assert_eq!(comma_values(&input, "in").is_ok(), valid);
-    }
 
     fn parameter(operator: SearchOperator, value: &str) -> ParsedQueryParam {
         ParsedQueryParam::new("json_data", Some(operator), value)

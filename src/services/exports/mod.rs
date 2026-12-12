@@ -174,28 +174,28 @@ impl ExportExecutionTimings {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct HydratedTemplateObject {
+#[derive(Debug, Serialize)]
+struct HydratedTemplateObject<'a> {
     id: i32,
-    name: String,
+    name: &'a str,
     collection_id: i32,
     hubuum_class_id: i32,
-    data: serde_json::Value,
-    description: String,
+    data: &'a serde_json::Value,
+    description: &'a str,
     created_at: chrono::NaiveDateTime,
     updated_at: chrono::NaiveDateTime,
     path: Vec<i32>,
-    path_objects: Vec<HydratedTemplatePathObject>,
-    related: BTreeMap<String, Vec<HydratedTemplateObject>>,
-    relation_labels: BTreeMap<String, String>,
-    reachable: BTreeMap<String, Vec<HydratedTemplateObject>>,
-    paths: BTreeMap<String, Vec<HydratedTemplateObject>>,
+    path_objects: Vec<HydratedTemplatePathObject<'a>>,
+    related: BTreeMap<&'a str, Vec<Self>>,
+    relation_labels: BTreeMap<String, &'a str>,
+    reachable: BTreeMap<String, Vec<Self>>,
+    paths: BTreeMap<String, Vec<Self>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct HydratedTemplatePathObject {
+#[derive(Debug, Serialize)]
+struct HydratedTemplatePathObject<'a> {
     id: i32,
-    name: String,
+    name: &'a str,
     collection_id: i32,
     hubuum_class_id: i32,
 }

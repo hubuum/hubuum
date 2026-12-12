@@ -119,8 +119,10 @@ By default, the installer starts the stack directly with Compose. Pass `--system
 
 New image-based installs require `--server-tag`, `--tag` or `--backend-image`.
 Specify both component tags for a released deployment. An unspecified frontend
-still defaults to `main`. Use `--tag main` for development. The installer rejects
-`latest` as a server tag because it does not identify the matching installer.
+still defaults to `main`. Use `--tag main` for development. The installer and
+updater reject both `latest` and untagged server images, which implicitly select
+`latest`. Supply an explicit tag or digest. To repair a saved untagged image,
+pass `--server-tag` with the target release when updating.
 
 ### Optional monitoring
 
@@ -286,23 +288,34 @@ sudo bash ./install-single-host.sh \
 
 ## Existing Postgres
 
-Pass `--database-url` to skip the managed Postgres container:
+Pass `--database-url` to skip the managed Postgres container. These examples
+require a server release that supports `sslmode=verify-full`. Server v0.0.20
+from the all-in-one example and v0.0.25 reject this mode. Set `SERVER_TAG`
+to a published release with verified TLS support and `FRONTEND_TAG` to a
+compatible frontend release. Download the installer from that server tag
+for either configuration.
+
+```bash
+curl --fail --location --output install-single-host.sh \
+  "https://raw.githubusercontent.com/hubuum/hubuum/$SERVER_TAG/scripts/install-single-host.sh"
+```
+
+For the default single-role topology, use one database URL.
 
 ```bash
 sudo bash ./install-single-host.sh \
-  --server-tag v0.0.20 --frontend-tag v0.0.22 \
+  --server-tag "$SERVER_TAG" --frontend-tag "$FRONTEND_TAG" \
   --web hubuum.example.com \
   --api hubuum-api.example.com \
   --email admin@example.com \
   --database-url 'postgres://hubuum:secret@postgres.example.com:5432/hubuum?sslmode=verify-full'
 ```
 
-This uses the default single-role topology. To isolate the runtime credential,
-opt into split roles and provide both URLs:
+To isolate the runtime credential, opt into split roles and provide both URLs.
 
 ```bash
 sudo bash ./install-single-host.sh \
-  --server-tag v0.0.20 --frontend-tag v0.0.22 \
+  --server-tag "$SERVER_TAG" --frontend-tag "$FRONTEND_TAG" \
   --web hubuum.example.com \
   --api hubuum-api.example.com \
   --email admin@example.com \
@@ -740,7 +753,7 @@ Common optional parameters:
 - `--tag`: shared application image tag. Fresh install default: `main`; existing installs reuse saved images.
 - `--server-tag` / `--backend-tag`: backend tag, overriding `--tag`.
 - `--frontend-tag`: frontend tag, overriding `--tag`.
-- `--backend-image`: full backend image reference, overriding tag options. Default: `ghcr.io/hubuum/hubuum-server:main`.
+- `--backend-image` selects a full backend image reference with an explicit tag or digest and overrides tag options.
 - `--frontend-image`: full frontend image reference, overriding tag options. Default: `ghcr.io/hubuum/hubuum-frontend:main`.
 - `--postgres-image`: managed PostgreSQL image. Fresh installations use digest-pinned PostgreSQL 18.7 on Alpine 3.24.
 - `--valkey-image`: frontend session/cache image. Fresh installations use digest-pinned Valkey 9.2.0 on Alpine.
