@@ -2,6 +2,8 @@
 FROM docker.io/library/rust:1.100.0-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS builder
 
 ARG CARGO_BUILD_FLAGS="-F tls-rustls -F tls-openssl --locked --release"
+# Keep both build steps on the same optimized profile with a smaller link working set.
+ARG CARGO_PROFILE_RELEASE_LTO=thin
 
 WORKDIR /usr/src/hubuum
 
@@ -82,8 +84,7 @@ RUN find . -name Cargo.toml -exec sh -c ' \
     done \
     ' sh {} +
 
-# Each release binary performs fat LTO. Avoid linking several at once on
-# memory-constrained builders. Leave the dependency cache stage parallel.
+# Link one release binary at a time. Keep the dependency cache stage parallel.
 ARG CARGO_BUILD_JOBS=1
 ARG HUBUUM_BUILD_GIT_SHA="unknown"
 RUN find ./src ./crates -path '*/src/*' -type f -exec touch {} + && \

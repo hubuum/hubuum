@@ -37,9 +37,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Container builds and static binaries built with Docker use ThinLTO and
+  serialize the final builds to lower peak memory. Native builds retain fat LTO.
+  Docker build contexts now exclude local `.env` files and `.worktrees/`.
 - Account-wide login lockouts use the configured base duration on every
   occurrence. Network-specific throttles retain exponential backoff.
-
 - **Breaking installation change.** Select a server tag or image explicitly
   for new single-host installs. Replace `latest` with a version tag. For the
   first upgrade, run the target release's updater. Subsequent updates use
