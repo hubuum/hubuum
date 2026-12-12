@@ -22,6 +22,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   approvals. Apple requires a Services ID and a signing key. Recreate incompatible
   candidates and verify them before activation. Keycloak settings are unchanged.
 
+### Security
+
+- Updated the email notification dependencies to `lettre` 0.11.26 and
+  `email-encoding` 0.4.4 to address RUSTSEC-2026-0665 through RUSTSEC-2026-0669.
+  Updated the signing dependency to `ecdsa` 0.17.1 after the previous version
+  was withdrawn.
+
 ## [0.0.25] - 2026-12-09
 
 ### Added
