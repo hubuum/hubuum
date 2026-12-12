@@ -105,7 +105,11 @@ fn fixture_with(
 ) -> (OidcAdapter, Discovered, ExternalAuthenticationContext) {
     let adapter = OidcAdapter::new(
         definition.clone(),
-        SecretValue::new(b"secret".to_vec()).unwrap(),
+        if definition.profile() == OidcProfile::Apple {
+            direct::credential(7)
+        } else {
+            SecretValue::new(b"secret".to_vec()).unwrap()
+        },
         &hubuum_domain::BrowserCallbackUrl::new("https://hubuum.example/callback", false).unwrap(),
         false,
     )
@@ -920,4 +924,5 @@ async fn userinfo_rejects_unsupported_token_types_before_dispatch(#[case] token_
     ));
 }
 
+mod direct;
 mod ml_dsa;

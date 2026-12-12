@@ -25,6 +25,7 @@ INTEGRATION = {
     "auth-transport": "integration.auth_transport",
     "ecosystem": "integration.ecosystem",
     "oauth": "integration.oauth",
+    "direct-oidc": "integration.direct_oidc",
     "auth-browser-fixture": "integration.auth_browser_fixture",
     "tls-listener": "integration.tls_listener",
     "monitoring": "integration.monitoring",

@@ -8,7 +8,8 @@ use chrono::{Duration, Utc};
 use hubuum_domain::{
     DEFAULT_INTERACTION_LIFETIME_SECONDS, IdentityScopeName, InteractionAuthority,
     InteractionBinding, InteractionBrowserBinding, InteractionId, InteractionLifecycle,
-    InteractionMode, InteractionProviderId, ResourceRevision, VerifiedInteractionSubject,
+    InteractionMode, InteractionProviderId, OidcProfile, ResourceRevision,
+    VerifiedInteractionSubject,
 };
 use hubuum_events_core::EventContext;
 use hubuum_storage_core::{
@@ -39,6 +40,18 @@ struct PasswordProvider {
     scope: IdentityScopeName,
     kind: PasswordProviderKind,
     binding: Option<StorageProviderIdentityBinding>,
+}
+
+impl PasswordProvider {
+    fn supports_fresh_authentication(&self) -> bool {
+        match self.kind {
+            PasswordProviderKind::Local | PasswordProviderKind::Ldap => true,
+            PasswordProviderKind::Oauth => false,
+            PasswordProviderKind::Oidc => self.binding.as_ref().is_some_and(|binding| {
+                OidcProfile::for_issuer(binding.namespace()).supports_fresh_authentication()
+            }),
+        }
+    }
 }
 
 async fn providers(
@@ -168,7 +181,7 @@ pub async fn methods(context: &AppContext) -> Result<AuthenticationMethods, ApiE
                 } else {
                     PasswordInteractionMode::Credentials
                 },
-                fresh_authentication: provider.kind != PasswordProviderKind::Oauth,
+                fresh_authentication: provider.supports_fresh_authentication(),
                 browser_available,
             })
             .collect(),
@@ -291,7 +304,7 @@ pub async fn begin(
             (revision, provider)
         }
     };
-    if provider.kind == PasswordProviderKind::Oauth
+    if !provider.supports_fresh_authentication()
         && authority.purpose() == hubuum_domain::InteractionPurpose::CredentialApproval
     {
         return Err(InteractionError::Unsupported.into());

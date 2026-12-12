@@ -4,7 +4,7 @@ Hubuum uses a confidential OIDC client with authorization code, S256 PKCE and
 query callbacks. Browser login, local CLI polling and remote-browser CLI polling
 share the server-owned interaction protocol. Upstream tokens never reach a CLI,
 BFF, JavaScript, URL or portable backup. Use these settings for a Keycloak realm.
-Direct Google and Apple sign-in have no supported provider profiles.
+Direct Google and Apple sign-in remain [experimental and unqualified for production](direct-oidc.md).
 
 ## Realm and client setup
 

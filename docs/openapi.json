@@ -1784,6 +1784,43 @@
             "description": "Invalid, expired or replayed callback"
           }
         }
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Post Api V1 Auth Callbacks By Provider Id",
+        "description": "Auto-generated documentation for POST /api/v1/auth/callbacks/{provider_id}.",
+        "operationId": "postApiV1AuthCallbacksByProviderId",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/AppleCallbackForm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "303": {
+            "description": "Apple identity verified. Explicit Hubuum approval required."
+          },
+          "401": {
+            "description": "Invalid, expired or replayed callback"
+          }
+        }
       }
     },
     "/api/v1/auth/interactions": {
@@ -27993,6 +28030,45 @@
           "error": "Unauthorized",
           "message": "Authentication failure"
         }
+      },
+      "AppleCallbackForm": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "iss": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "writeOnly": true
+          },
+          "user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
       },
       "AuthProvidersResponse": {
         "type": "object",

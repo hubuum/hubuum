@@ -1,5 +1,6 @@
 //! Normalize protocol outputs so storage claiming, encryption and lifecycle
 //! orchestration have one implementation for both browser protocols.
+use super::{Callback, CallbackMode};
 use hubuum_auth_core::protocol::ProtocolError;
 use hubuum_auth_core::{
     ExternalAuthenticationContext, FreshExternalAuthentication, FreshExternalAuthenticationRequest,
@@ -43,16 +44,25 @@ impl BrowserAdapter {
     pub(super) fn accept(
         &self,
         pending: PendingLogin,
-        state: &str,
-        issuer: Option<&str>,
-        code: Option<&str>,
-        error: Option<&str>,
+        input: &Callback<'_>,
     ) -> Result<AcceptedCallback, ProtocolError> {
-        match (self, pending) {
-            (Self::Oidc(_), PendingLogin::Oidc(pending)) => pending
+        let Callback {
+            state,
+            issuer,
+            code,
+            error,
+            ..
+        } = *input;
+        match (self, pending, &input.mode) {
+            (Self::Oidc(_), PendingLogin::Oidc(pending), CallbackMode::Query) => pending
                 .accept(state, issuer, code, error)
                 .map(AcceptedCallback::Oidc),
-            (Self::OAuth(adapter), PendingLogin::OAuth(pending)) => adapter
+            (Self::Oidc(_), PendingLogin::Oidc(pending), CallbackMode::AppleForm { user }) => {
+                pending
+                    .accept_apple_form(state, issuer, code, error, *user)
+                    .map(AcceptedCallback::Oidc)
+            }
+            (Self::OAuth(adapter), PendingLogin::OAuth(pending), CallbackMode::Query) => adapter
                 .accept(pending, state, issuer, code, error)
                 .map(AcceptedCallback::OAuth),
             _ => Err(ProtocolError::Denied),

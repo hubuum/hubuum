@@ -9,12 +9,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Direct Google OIDC and Sign in with Apple are **experimental and unqualified
+  for production**. Use disposable installations for [live qualification](docs/authentication/direct-oidc.md).
+  Browser simulations cover both profiles. Real provider sign-in, renewal and
+  revocation remain unverified (#579, #580).
 - Review completed tasks once for everyone with access. Filter task history
   by `acknowledged` and dismiss matching failures across pages with a
   server-provided finish cutoff. Later failures remain outstanding (#747).
 
 ### Upgrade
 
+- **Breaking for experimental Google and Apple configurations.** Review
+  configurations using the exact provider issuers before upgrading. Use RS256,
+  local memberships, identity scopes and a stable subject as the principal name.
+  Disable delegated access and use a separate qualified method for credential
+  approvals. Apple requires a Services ID and a signing key. Recreate incompatible
+  candidates and verify them before activation. Keycloak settings are unchanged.
 - **Breaking deployment change.** The
   [task acknowledgement migration](docs/deployment.md#shared-task-acknowledgements)
   requires downtime. Stop all writers, take a PostgreSQL snapshot, run

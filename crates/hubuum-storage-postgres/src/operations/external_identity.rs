@@ -24,7 +24,7 @@ use hubuum_storage_core::{
 use serde_json::json;
 
 use crate::operations::event_record::append_event;
-use crate::schema::{authentication_provider_bindings, identity_scopes, principals};
+use crate::schema::{authentication_provider_bindings, identity_scopes, principals, users};
 use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 
 const HUMAN_PRINCIPAL_KIND: &str = "human";
@@ -635,9 +635,20 @@ pub(super) async fn synchronize_interaction(
                 .transpose()?,
         )
         .map_err(|_| PostgresStorageError::authentication_required("External admission denied"))?;
+    let synchronization = if let Some(principal) = admitted.previous_apple_principal() {
+        let (name, email) = users::table
+            .find(principal.id())
+            .select((users::proper_name, users::email))
+            .for_update()
+            .first::<(Option<String>, Option<String>)>(connection)
+            .await?;
+        admitted.synchronization_with_previous_profile(name, email)
+    } else {
+        admitted.synchronization()
+    };
     let user = sync_on_connection(
         connection,
-        admitted.synchronization(),
+        synchronization,
         fact.memberships().provider_groups().is_none(),
         Some(fact.verified_at()),
     )

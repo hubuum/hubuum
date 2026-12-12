@@ -78,6 +78,7 @@ nav = [
       { "Security configuration candidates" = "security_candidates.md" },
       { "Authentication interactions" = "authentication_interactions.md" },
       { "Keycloak OIDC" = "authentication/keycloak.md" },
+      { "Google and Apple qualification" = "authentication/direct-oidc.md" },
       { "OAuth and GitHub login" = "authentication/oauth.md" },
       { "Credential approvals" = "credential_approvals.md" },
       { "Secrets & key rotation" = "secret_sources.md" },

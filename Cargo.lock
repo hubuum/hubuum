@@ -2495,6 +2495,7 @@ dependencies = [
  "jose4rs",
  "oauth2",
  "openidconnect",
+ "p256",
  "rsa",
  "rstest",
  "serde",
