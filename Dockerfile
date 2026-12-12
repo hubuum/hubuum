@@ -82,6 +82,9 @@ RUN find . -name Cargo.toml -exec sh -c ' \
     done \
     ' sh {} +
 
+# Each release binary performs fat LTO. Avoid linking several at once on
+# memory-constrained builders. Leave the dependency cache stage parallel.
+ARG CARGO_BUILD_JOBS=1
 ARG HUBUUM_BUILD_GIT_SHA="unknown"
 RUN find ./src ./crates -path '*/src/*' -type f -exec touch {} + && \
     HUBUUM_BUILD_GIT_SHA="${HUBUUM_BUILD_GIT_SHA}" \
