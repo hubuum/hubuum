@@ -265,7 +265,28 @@ hubuum_rollout
                 self.configure(provider, status="missing", preflight_status=1)
                 result = self.run_script("update-single-host.sh", "--engine", provider, success=False)
                 self.assertIn("migration preflight failed", result.stderr)
-                self.assert_preflight_only()
+                changes = [c for c in self.recorded_commands()
+                           if any(verb in c for verb in ("run", "up", "start", "stop", "rm"))]
+                self.assertEqual([c[-1] for c in changes], ["postgres", "--migration-mode"])
+                self.assertIn("--no-recreate", changes[0])
+
+    def test_reinstall_reads_retained_database_before_starting_application(self):
+        for provider in ("docker", "podman"):
+            for status in ("missing", "exited"):
+                with self.subTest(provider=provider, status=status):
+                    self.seed_legacy_installation()
+                    self.configure(provider, status="missing")
+                    if status == "exited":
+                        state = json.loads(self.state.read_text())
+                        state["containers"]["postgres"] = status
+                        self.state.write_text(json.dumps(state))
+                    self.run_script("install-single-host.sh", "--engine", provider, "--no-pull", "--no-systemd")
+                    commands = self.recorded_commands()
+                    startup = next(i for i, c in enumerate(commands) if "up" in c and c[-1] == "postgres")
+                    preflight = next(i for i, c in enumerate(commands) if c[-1] == "--migration-mode")
+                    migrate = next(i for i, c in enumerate(commands) if c[-1] == "--migrate")
+                    self.assertLess(startup, preflight)
+                    self.assertLess(preflight, migrate)
 
     def test_fresh_install_can_bootstrap_before_migrator_roles_exist(self):
         self.configure(status="missing", preflight_status=1)
