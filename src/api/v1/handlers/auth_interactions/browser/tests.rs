@@ -586,3 +586,52 @@ async fn host_uses_the_configured_scheme_and_effective_port(
         valid
     );
 }
+
+#[rstest]
+#[case(&["https://appleid.apple.com"], "",true)]
+#[case(&["https://appleid.apple.com"], "?state=other",false)]
+#[case(&["https://appleid.apple.com", "https://appleid.apple.com"], "",false)]
+#[case(&["https://other.example"], "",false)]
+#[case(&["null"], "",false)]
+#[case(&[], "",false)]
+#[actix_web::test]
+async fn apple_form_requires_its_exact_origin_and_no_query(
+    #[case] origins: &[&str],
+    #[case] query: &str,
+    #[case] accepted: bool,
+) {
+    let settings = r#"{"origin":"https://auth.example"}"#.parse().unwrap();
+    let mut req = test::TestRequest::post()
+        .uri(&format!("/api/v1/auth/callbacks/{}{query}", Uuid::new_v4()))
+        .insert_header((header::HOST, "auth.example"));
+    for &origin in origins {
+        req = req.append_header((header::ORIGIN, origin));
+    }
+    assert_eq!(
+        super::check_apple_form(&req.to_http_request(), &settings).is_ok(),
+        accepted
+    );
+}
+
+#[actix_web::test]
+async fn apple_callback_cookie_is_isolated_from_ordinary_browser_requests() {
+    let settings = r#"{"origin":"https://auth.example"}"#.parse().unwrap();
+    let id = super::InteractionId::new(Uuid::new_v4()).unwrap();
+    let session = super::BrowserSession::generate();
+    let value = super::apple_cookie(&settings, id, &session).unwrap();
+    assert_eq!(value.same_site(), Some(SameSite::None));
+    assert_eq!(value.secure(), Some(true));
+    assert_eq!(value.http_only(), Some(true));
+    assert_eq!(value.path(), Some("/"));
+    assert!(value.domain().is_none());
+    assert!(value.name().starts_with("__Host-"));
+    let request = test::TestRequest::post()
+        .insert_header((header::COOKIE, value.to_string()))
+        .to_http_request();
+    assert!(super::session(&request, &settings, Some(id)).is_err());
+    assert!(
+        super::named_session(&request, &super::apple_cookie_name(id))
+            .unwrap()
+            .is_some()
+    );
+}

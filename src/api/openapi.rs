@@ -136,6 +136,7 @@ use utoipa::{Modify, OpenApi};
         auth_interactions::browser::resume,
         auth_interactions::browser::provider_start,
         auth_interactions::browser::oidc_callback,
+        auth_interactions::browser::apple_callback,
         auth_interactions::browser::credentials,
         auth_interactions::browser::decide,
         auth_interactions::begin,

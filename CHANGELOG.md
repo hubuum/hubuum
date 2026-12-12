@@ -7,6 +7,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Administrators can prepare direct Google OIDC and Sign in with Apple test
+  candidates. Apple supports signed client credentials and cookie-bound
+  form callbacks. Both profiles await [live qualification](docs/authentication/direct-oidc.md).
+
+### Changed
+
+- **Breaking for experimental direct Google or Apple configurations.** Review
+  configurations using the exact provider issuers before upgrading. Use RS256,
+  local memberships, identity scopes and a stable subject as the principal name.
+  Disable delegated access and use a separate qualified method for credential
+  approvals. Apple requires a Services ID and a signing key. Recreate incompatible
+  candidates and verify them before activation. Keycloak settings are unchanged.
+
 ## [0.0.25] - 2026-12-09
 
 ### Added
