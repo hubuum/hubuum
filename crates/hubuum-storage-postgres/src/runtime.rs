@@ -22,7 +22,7 @@ use crate::revision::revision_owner_key;
 use crate::{PostgresConnection, PostgresPool, PostgresPooledConnection, PostgresStorageError};
 
 /// Latest migration required by this adapter.
-pub const REQUIRED_DATABASE_MIGRATION_VERSION: &str = "20261206000001";
+pub const REQUIRED_DATABASE_MIGRATION_VERSION: &str = "20261212000001";
 // These tracing migrations landed from a parallel branch. The latest version
 // alone does not establish that both checkpoints are present.
 const REQUIRED_DATABASE_MIGRATION_VERSIONS: &[&str] = &[
