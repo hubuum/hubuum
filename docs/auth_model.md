@@ -399,8 +399,10 @@ actionable only when **both endpoints** are inside that boundary. Collection-lev
 features such as templates, remote targets, audit events, and event subscriptions
 require an explicit collection scope; a class or object entry does not expose its
 parent collection. Runtime-wide system operations remain unavailable to any
-resource-scoped token. Task visibility remains principal-owned rather than part of
-the collection/class/object hierarchy.
+resource-scoped token. Task visibility follows the principal. Access to retained
+import details, import results and export output also requires a token covering
+the original submission scope. An unscoped submission requires an unscoped
+credential to read those artifacts.
 
 ### Valid scope strings
 

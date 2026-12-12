@@ -550,9 +550,9 @@ async fn history_navigation_hides_inaccessible_historical_collections(
     #[values(false, true)] object: bool,
     #[case] endpoint: &str,
 ) {
-    use hubuum_storage_postgres::{
-        capture_queries, schema::hubuumobject::dsl as objects, with_connection,
-    };
+    use hubuum_domain::{ClassId, CollectionId, ObjectId};
+    use hubuum_storage_postgres::{capture_queries, test_support::relocate_object_history_fixture};
+
     let fixture = Fixture::new().await;
     let destination = fixture
         .context
@@ -570,27 +570,16 @@ async fn history_navigation_hides_inaccessible_historical_collections(
         .await
         .unwrap();
     let previous = fixture.timeline(object, "").await;
-    let response = patch_request(
+    // Public updates cannot move a populated class. Record a historical
+    // transition atomically while keeping current ownership consistent.
+    relocate_object_history_fixture(
         &fixture.context.pool,
-        &fixture.context.admin_token,
-        &fixture.resource_path(false),
-        json!({"collection_id":destination.collection.id}),
+        ClassId::new(fixture.class.id).unwrap(),
+        ObjectId::new(fixture.object.id).unwrap(),
+        CollectionId::new(destination.collection.id).unwrap(),
     )
-    .await;
-    assert_response_status(response, StatusCode::OK).await;
-    if object {
-        // Object moves are unavailable through HTTP. Manufacture a retained
-        // collection transition, with the history trigger recording both shapes.
-        with_connection(&fixture.context.pool, async |connection| {
-            diesel::update(objects::hubuumobject.filter(objects::id.eq(fixture.object.id)))
-                .set(objects::collection_id.eq(destination.collection.id))
-                .execute(connection)
-                .await
-                .map_err(PostgresStorageError::from)
-        })
-        .await
-        .unwrap();
-    }
+    .await
+    .expect("move both rows in one transaction");
     let suffix = match endpoint {
         "entry" => format!("entries/{}", previous[0]["history_id"]),
         "anchor" => format!("timeline?anchor={}", previous[0]["history_id"]),

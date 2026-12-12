@@ -529,6 +529,13 @@ async fn apply_resolved_class_update(
             context,
             &requestor.principal,
             requestor.scopes(),
+            [Permissions::DeleteClass],
+            target.class()
+        );
+        can!(
+            context,
+            &requestor.principal,
+            requestor.scopes(),
             [Permissions::CreateClass],
             CollectionID::new(target_collection_id)?
         );
@@ -557,6 +564,7 @@ async fn apply_resolved_class_update(
     request_body = UpdateHubuumClass,
     responses(
         (status = 200, description = "Updated class", body = HubuumClassExpanded),
+        (status = 409, description = "Cannot move a class containing objects", body = ApiErrorResponse),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 404, description = "Class not found", body = ApiErrorResponse)
@@ -600,6 +608,7 @@ async fn update_class(
     request_body = UpdateHubuumClass,
     responses(
         (status = 200, description = "Updated class", body = HubuumClassExpanded),
+        (status = 409, description = "Cannot move a class containing objects", body = ApiErrorResponse),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),

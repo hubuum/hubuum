@@ -2,6 +2,13 @@
 target/
 **/target/
 
+# Keep private deployment files and unrelated checkouts out of the build cache.
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+.worktrees/
+
 # Git
 .git/
 .gitignore

@@ -2054,6 +2054,44 @@ mod tests {
     }
 
     #[rstest]
+    #[case::unscoped_submission(false, StatusCode::FORBIDDEN)]
+    #[case::matching_scope(true, StatusCode::OK)]
+    #[actix_web::test]
+    async fn retained_import_results_check_the_submitting_scope(
+        #[future(awt)] test_context: TestContext,
+        #[case] submitted_scoped: bool,
+        #[case] expected: StatusCode,
+    ) {
+        let context = test_context;
+        let reader = scoped_token(
+            &context.pool,
+            context.admin_user.id,
+            &[Permissions::ReadCollection],
+        )
+        .await;
+        let submitter = if submitted_scoped {
+            &reader
+        } else {
+            &context.admin_token
+        };
+        let body = ImportRequest {
+            version: CURRENT_IMPORT_VERSION,
+            dry_run: Some(true),
+            mode: None,
+            graph: ImportGraph::default(),
+        };
+        let response =
+            post_request_with_headers(&context.pool, submitter, IMPORTS_ENDPOINT, &body, vec![])
+                .await;
+        let response = assert_response_status(response, StatusCode::ACCEPTED).await;
+        let task: TaskResponse = test::read_body_json(response).await;
+        wait_for_task_with_token(&context.pool, submitter, task.id, &[TaskStatus::Succeeded]).await;
+        let url = format!("{IMPORTS_ENDPOINT}/{}/results", task.id);
+        let response = get_request(&context.pool, &reader, &url).await;
+        let _ = assert_response_status(response, expected).await;
+    }
+
+    #[rstest]
     #[actix_web::test]
     async fn test_task_and_import_endpoints_forbid_non_owner_access(
         #[future(awt)] test_context: TestContext,

@@ -4707,7 +4707,7 @@
       "value_kind": "integer",
       "default_is_set": true,
       "default": [
-        "0"
+        "10000"
       ],
       "dynamic_default": null,
       "allowed_values": [],
@@ -9960,7 +9960,7 @@
             "maximum": 1
           },
           "default": [
-            "0"
+            "10000"
           ],
           "dynamic_default": null,
           "allowed_values": [],

@@ -124,6 +124,13 @@ python3 tests/python/run.py integration corpus verify --image hubuum-server:veri
 python3 tests/python/run.py integration atlas verify --image hubuum-server:verify
 ```
 
+The Docker builder uses ThinLTO for the image and the static artifacts it
+exports. Release optimization stays at level 3 with one codegen unit. Cargo
+builds dependencies in parallel and links the final programs one at a time
+to reduce peak memory. Builders with more memory can override these defaults
+with `--build-arg CARGO_PROFILE_RELEASE_LTO=fat` and
+`--build-arg CARGO_BUILD_JOBS=4`. Native Cargo builds retain fat LTO.
+
 The monitoring acceptance run imports real data, checks both replicas against SQL,
 compares dashboard queries through Grafana and Prometheus, and drives two webhook
 deliveries of a known API mutation through pending, failed, retryable, dead and

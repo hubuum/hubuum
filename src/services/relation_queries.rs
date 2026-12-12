@@ -544,6 +544,7 @@ pub(crate) async fn list_bidirectionally_related_objects_for_roots(
     max_depth: i32,
     per_root_cap: i32,
     preserve_alternative_paths: bool,
+    capture_limit: Option<usize>,
 ) -> Result<Vec<RelatedObjectForRootRow>, ApiError> {
     let query = StorageBidirectionalRelatedObjectsQuery::new(
         root_object_ids
@@ -556,6 +557,12 @@ pub(crate) async fn list_bidirectionally_related_objects_for_roots(
         preserve_alternative_paths,
         access.visibility()?,
     );
+    // A delegated backend still has to authorize and deduplicate alternative
+    // paths. Apply the byte and traversal bounds there, then count visible rows.
+    let query = match capture_limit {
+        Some(limit) => query.with_capture_limit(limit),
+        None => query,
+    };
     storage_handle(backend)
         .list_bidirectionally_related_objects_for_roots(query)
         .await?

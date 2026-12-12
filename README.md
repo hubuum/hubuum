@@ -228,14 +228,14 @@ propagation, sampling, TLS, security, and failure behavior.
 
 ### Login Rate Limiting
 
-Login throttling is layered across three scopes - per `(username, IP)`, per IP, and per
-subnet - so that single-account brute force, password spraying across many usernames from
-one host, and distributed spraying from one network are all throttled. When a scope crosses
-its threshold within the window it is locked out, and repeated lockouts back off
-exponentially (doubling from the backoff base up to the backoff maximum).
+Login throttling tracks an account across networks, the username and IP pair,
+the IP address, and the subnet. Repeated network-specific lockouts double in
+duration up to the configured maximum. Each account-wide lockout lasts the
+base duration. Use shared Valkey state for deployments with multiple replicas.
 
 - `HUBUUM_LOGIN_RATE_LIMIT_ENABLED` master switch for login throttling; defaults to `true`.
 - `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS` max failed attempts per `(username, IP)` per window; defaults to `5`.
+- `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_ACCOUNT` defaults to `20` across all networks (`0` disables this scope).
 - `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_IP` max failed attempts per client IP per window; defaults to `20` (`0` disables this scope).
 - `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_SUBNET` max failed attempts per client subnet per window; defaults to `100` (`0` disables this scope).
 - `HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS` sliding window in seconds; defaults to `300`.

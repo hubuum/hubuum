@@ -993,6 +993,18 @@ impl ClassStorage for MemoryStorageModel {
         };
         let mut state = self.state.write().await;
         let current = state.class_target(&target)?.clone();
+        if changes
+            .collection_id
+            .is_some_and(|id| id != current.collection_id)
+            && state
+                .objects
+                .values()
+                .any(|object| object.hubuum_class_id == current.id)
+        {
+            return Err(StorageError::conflict(
+                "Cannot move a class containing objects",
+            ));
+        }
         changes
             .validate_schema_update(&current)
             .map_err(map_memory_error)?;

@@ -10,6 +10,10 @@ publish = false
 [package.metadata.hubuum]
 rust-api = "workspace-internal"
 
+[features]
+# For release-mode test harnesses that run outside the worker directory.
+integration-test-support = []
+
 [dependencies]
 hubuum-budget = { path = "../hubuum-budget" }
 serde = { version = "1", features = ["derive"] }

@@ -912,3 +912,13 @@ fn hydration_budget_rejects_when_export_budget_is_exhausted() {
         "Hydrated template object limit exceeded (1 >= 1)"
     );
 }
+
+#[test]
+fn capture_charges_repeated_objects_across_aliases() {
+    let mut capture = super::StorageGraphCapture::default();
+    let item = serde_json::Value::String("x".repeat(1024 * 1024));
+    for _ in 0..15 {
+        capture.charge_value(&item).expect("within capture budget");
+    }
+    assert!(capture.charge_value(&item).is_err());
+}

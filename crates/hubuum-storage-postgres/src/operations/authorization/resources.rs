@@ -238,7 +238,7 @@ pub async fn authorize_local_collection_batch(
     queries: Vec<hubuum_storage_core::StorageAuthorizationCollectionAccessQuery>,
 ) -> Result<Vec<bool>, PostgresStorageError> {
     use super::rows::PermissionRow;
-    use crate::schema::{group_memberships, permissions};
+    use crate::schema::{collection_closure, group_memberships, permissions};
     use diesel::SelectableHelper;
     use std::collections::{BTreeSet, HashMap};
     if queries.is_empty() {
@@ -254,19 +254,26 @@ pub async fn authorize_local_collection_batch(
         .collect::<BTreeSet<_>>();
     runtime
         .with_read_connection(async |connection| {
-            let rows = permissions::table
-                .inner_join(
-                    group_memberships::table
-                        .on(permissions::group_id.eq(group_memberships::group_id)),
-                )
-                .filter(group_memberships::principal_id.eq_any(principals))
-                .filter(permissions::collection_id.eq_any(collections))
-                .select((group_memberships::principal_id, PermissionRow::as_select()))
-                .load::<(i32, PermissionRow)>(connection)
-                .await?;
+            let rows =
+                permissions::table
+                    .inner_join(
+                        group_memberships::table
+                            .on(permissions::group_id.eq(group_memberships::group_id)),
+                    )
+                    .inner_join(collection_closure::table.on(
+                        permissions::collection_id.eq(collection_closure::ancestor_collection_id),
+                    ))
+                    .filter(group_memberships::principal_id.eq_any(principals))
+                    .filter(collection_closure::descendant_collection_id.eq_any(collections))
+                    .select((
+                        group_memberships::principal_id,
+                        collection_closure::descendant_collection_id,
+                        PermissionRow::as_select(),
+                    ))
+                    .load::<(i32, i32, PermissionRow)>(connection)
+                    .await?;
             let mut grants = HashMap::<_, Vec<_>>::new();
-            for (principal, row) in rows {
-                let collection = row.collection_id;
+            for (principal, collection, row) in rows {
                 grants
                     .entry((principal, collection))
                     .or_default()

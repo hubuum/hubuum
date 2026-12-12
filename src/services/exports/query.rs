@@ -469,6 +469,7 @@ where
                 max_depth,
                 per_root_cap,
                 false,
+                Some(max_hydrated_template_objects().saturating_sub(root_ids.len())),
             )
             .await;
         }
@@ -479,6 +480,7 @@ where
             max_depth,
             i32::MAX,
             true,
+            None,
         )
         .await?;
         let authorized_graph = self
@@ -543,6 +545,7 @@ pub(super) async fn execute_scope<C, S>(
     exporter: &PermissionAwareExport<'_, C, S>,
     scope: ValidatedExportScope,
     mut query_options: QueryOptions,
+    capture: &mut StorageGraphCapture,
 ) -> Result<(Vec<serde_json::Value>, Vec<ExportWarning>, bool), ApiError>
 where
     C: AuthorizationContext,
@@ -551,21 +554,29 @@ where
     let pool = exporter.pool();
     let item_limit = query_options.limit().unwrap_or(1).saturating_sub(1).max(1);
 
-    let data = match scope {
-        ValidatedExportScope::Collections => {
-            to_json_items(exporter.collections(query_options).await?)?
+    let (items, truncated) = match scope {
+        ValidatedExportScope::Collections => capture_items(
+            capture,
+            item_limit,
+            exporter.collections(query_options).await?,
+        )?,
+        ValidatedExportScope::Classes => {
+            capture_items(capture, item_limit, exporter.classes(query_options).await?)?
         }
-        ValidatedExportScope::Classes => to_json_items(exporter.classes(query_options).await?)?,
         ValidatedExportScope::ObjectsInClass(class_id) => {
             push_exact_filter(&mut query_options, FilterField::ClassId, class_id.id())?;
-            to_json_items(exporter.objects(query_options).await?)?
+            capture_items(capture, item_limit, exporter.objects(query_options).await?)?
         }
-        ValidatedExportScope::ClassRelations => {
-            to_json_items(exporter.class_relations(query_options).await?)?
-        }
-        ValidatedExportScope::ObjectRelations => {
-            to_json_items(exporter.object_relations(query_options).await?)?
-        }
+        ValidatedExportScope::ClassRelations => capture_items(
+            capture,
+            item_limit,
+            exporter.class_relations(query_options).await?,
+        )?,
+        ValidatedExportScope::ObjectRelations => capture_items(
+            capture,
+            item_limit,
+            exporter.object_relations(query_options).await?,
+        )?,
         ValidatedExportScope::RelatedObjects {
             class_id,
             object_id,
@@ -580,16 +591,16 @@ where
             );
             check_if_object_in_class(pool, &class_id, &object_id).await?;
             let related = exporter.related_objects(object_id, query_options).await?;
-            to_json_items(
+            capture_items(
+                capture,
+                item_limit,
                 related
                     .into_iter()
-                    .map(|relation| relation.to_descendant_object_with_path())
-                    .collect::<Vec<_>>(),
+                    .map(|relation| relation.to_descendant_object_with_path()),
             )?
         }
     };
 
-    let (items, truncated) = truncate_items(data, item_limit);
     Ok((items, Vec::new(), truncated))
 }
 
@@ -597,6 +608,7 @@ pub(super) async fn apply_export_includes<C, S>(
     exporter: &PermissionAwareExport<'_, C, S>,
     export: &ExportRequest,
     items: &mut [serde_json::Value],
+    capture: &mut StorageGraphCapture,
 ) -> Result<(), ApiError>
 where
     C: AuthorizationContext,
@@ -651,6 +663,7 @@ where
             };
             let related_object = row.to_descendant_object_with_path();
             let related_value = serde_json::to_value(related_object).map_err(ApiError::from)?;
+            capture.charge_value(&related_value)?;
             push_related_alias_value(&mut items[*item_index], alias, related_value)?;
         }
     }
@@ -753,23 +766,18 @@ pub(super) fn push_exact_filter(
     Ok(())
 }
 
-pub(super) fn to_json_items<T: Serialize>(
-    items: Vec<T>,
-) -> Result<Vec<serde_json::Value>, ApiError> {
-    items
-        .into_iter()
-        .map(|item| serde_json::to_value(item).map_err(ApiError::from))
-        .collect()
-}
-
-pub(super) fn truncate_items(
-    mut items: Vec<serde_json::Value>,
+fn capture_items<T: Serialize>(
+    capture: &mut StorageGraphCapture,
     limit: usize,
-) -> (Vec<serde_json::Value>, bool) {
-    if items.len() > limit {
-        items.truncate(limit);
-        (items, true)
-    } else {
-        (items, false)
+    items: impl IntoIterator<Item = T, IntoIter: ExactSizeIterator>,
+) -> Result<(Vec<serde_json::Value>, bool), ApiError> {
+    let items = items.into_iter();
+    let truncated = items.len() > limit;
+    let mut captured = Vec::with_capacity(items.len().min(limit));
+    for item in items.take(limit) {
+        let value = serde_json::to_value(item)?;
+        capture.charge_value(&value)?;
+        captured.push(value);
     }
+    Ok((captured, truncated))
 }

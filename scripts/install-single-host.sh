@@ -67,7 +67,7 @@ usage() {
 Usage:
   install-single-host.sh --web hubuum.example.com --api hubuum-api.example.com --email admin@example.com
   install-single-host.sh --mode backend --api hubuum-api.example.com --email admin@example.com
-  curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/main/scripts/install-single-host.sh | sudo bash -s -- --web hubuum.example.com --api hubuum-api.example.com --email admin@example.com
+  curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/main/scripts/install-single-host.sh | sudo bash -s -- --tag main --web hubuum.example.com --api hubuum-api.example.com --email admin@example.com
 
 Options:
   --stop                  Stop the installed stack and exit
@@ -82,11 +82,11 @@ Options:
   --shared-host-routing MODE
                           Required when --web and --api are the same in all mode: bff, direct, or prefixed
   --email EMAIL           Let's Encrypt registration email. Required
-  --tag TAG               Tag for both app images. Fresh install default: main
+  --tag TAG               Tag for both app images. Select a server image or tag on fresh installs
   --server-tag TAG        Backend tag, overriding --tag (alias: --backend-tag)
   --frontend-tag TAG      Frontend tag, overriding --tag
   --backend-image IMAGE   Full backend image reference, overriding tag options
-                          Default: ghcr.io/hubuum/hubuum-server:main
+                          Use --server-tag main for development builds
   --frontend-image IMAGE  Full frontend image reference, overriding tag options
                           Default: ghcr.io/hubuum/hubuum-frontend:main
   --database-url URL      Existing Postgres URL. If set, no Postgres container is created
@@ -244,6 +244,9 @@ generates_deployment_files() {
   [[ "$ACTION" == "install" || "$ACTION" == "refresh-config" ]]
 }
 
+if [[ "$ACTION" == "install" && -f "$ENV_FILE" ]]; then
+  export HUBUUM_ROLLOUT_REQUIRE_PREFLIGHT=true
+fi
 if [[ "$ACTION" == "refresh-config" && ! -f "$ENV_FILE" ]]; then
   die "missing $ENV_FILE; run install-single-host.sh first"
 fi
@@ -331,6 +334,19 @@ fi
 SERVICE_NAME="${SERVICE_NAME%.service}"
 if [[ "$PURGE" == "true" && "$ACTION" != "uninstall" ]]; then
   die "--purge can only be used with --uninstall"
+fi
+if generates_deployment_files && [[ "$BUILD_FROM_SOURCE" != "true" ]]; then
+  if [[ ! -f "$ENV_FILE" ]] && ! arg_was_set BACKEND_IMAGE; then
+    die "select a server release with --server-tag vX.Y.Z, --tag or --backend-image (use --tag main for development)"
+  fi
+  image_name="${BACKEND_IMAGE%%@*}"
+  release="${image_name##*:}"
+  if [[ "$release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9_.-]+)?$ ]] && ! arg_was_set SCRIPT_BASE_URL; then
+    SCRIPT_REF="$release"
+    ARG_SET+=" SCRIPT_BASE_URL"
+  elif [[ "$release" == "latest" ]]; then
+    die "select the exact server release with --server-tag vX.Y.Z instead of latest"
+  fi
 fi
 if [[ -n "$SCRIPT_REF" ]]; then
   SCRIPT_BASE_URL="https://raw.githubusercontent.com/hubuum/hubuum/${SCRIPT_REF}/scripts"
@@ -489,45 +505,37 @@ if [[ "$AUTH_CONFIG_HOST_PATH" == "$(cd -- "$INSTALL_DIR" && pwd -P)/auth.toml" 
   chmod 0644 "$AUTH_CONFIG_HOST_PATH"
 fi
 
+# Pin the helpers to this installer, including when it is run from stdin.
+# Regenerate the digests with sha256sum when a helper changes.
 install_management_script() {
-  local script_name="$1"
-  local local_path=""
-  local dest_path="$INSTALL_DIR/$script_name"
-  local temp_path
-
-  if [[ -n "$SCRIPT_DIR" ]]; then
-    local_path="$SCRIPT_DIR/$script_name"
+  local name="$1" digest="$2" path="$stage/$1"
+  if [[ "$name" == install-single-host.sh && -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+    cp "${BASH_SOURCE[0]}" "$path"
+  elif [[ -n "$SCRIPT_DIR" && ! "$SCRIPT_DIR" -ef "$INSTALL_DIR" && -f "$SCRIPT_DIR/$name" ]]; then
+    cp "$SCRIPT_DIR/$name" "$path"
+  else
+    curl -fsSL "$SCRIPT_BASE_URL/$name" -o "$path" || die "could not fetch $name"
   fi
-  if [[ -n "$local_path" && -f "$local_path" && "$local_path" != "$dest_path" ]]; then
-    install -m 0755 "$local_path" "$dest_path"
-    return 0
+  if [[ -n "$digest" ]] && ! printf '%s  %s\n' "$digest" "$path" | sha256sum -c - >/dev/null; then
+    die "checksum mismatch for $name; check the installer and script release"
   fi
-
-  if command -v curl >/dev/null 2>&1; then
-    temp_path="$(mktemp "$INSTALL_DIR/.${script_name}.XXXXXX")"
-    if curl -fsSL "${SCRIPT_BASE_URL}/${script_name}" -o "$temp_path"; then
-      install -m 0755 "$temp_path" "$dest_path"
-      rm -f "$temp_path"
-      return 0
-    fi
-    rm -f "$temp_path"
-  fi
-
-  if [[ -f "$dest_path" ]]; then
-    chmod 0755 "$dest_path"
-    echo "WARNING: could not refresh $script_name; keeping the installed copy" >&2
-    return 0
-  fi
-
-  echo "WARNING: could not install $script_name; curl is unavailable and no local script was found" >&2
+  [[ -s "$path" ]] && bash -n "$path" || die "invalid management script: $name"
+  chmod 0755 "$path"
 }
 
-install_management_script install-single-host.sh
-install_management_script update-single-host.sh
-install_management_script single-host-rollout.sh
-install_management_script single-host-monitoring.sh
-install_management_script stop-single-host.sh
-install_management_script uninstall-single-host.sh
+# Do not replace any installed script until the entire set has arrived.
+(
+  stage="$(mktemp -d "$INSTALL_DIR/.management.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  install_management_script install-single-host.sh ""
+  install_management_script update-single-host.sh a19980283e781b4bedc7ae3e3cbfa4829a537c273af6557392e8613b6281ee70
+  install_management_script single-host-rollout.sh 8e1499b3b694b0b13519147aa317ed134591bccee7b0350fd1acf26d1e2dc090
+  install_management_script single-host-monitoring.sh 1bc2c10d8d19a805ee77d01d0a18b9d81f3f7cc08bca0f5e288b2e9596b88802
+  install_management_script stop-single-host.sh 2180b761841186ff5ab1c3521ca2e2de4dfef01c5e8c4c126fe8f26d41ff0f95
+  install_management_script uninstall-single-host.sh fcf363295fb21a95acdc6f66a1569a22be277cb1301ed1a4d05a9033a5b67ef9
+  mv "$stage"/*.sh "$INSTALL_DIR/"
+)
+
 
 clone_or_update() {
   local repo_url="$1"
@@ -620,11 +628,11 @@ fi
 
 DATABASE_MANAGED="true"
 if [[ "$DATABASE_ROLE_MODE" == "split" ]]; then
-  HUBUUM_DATABASE_URL="postgres://hubuum_runtime:${POSTGRES_RUNTIME_PASSWORD}@postgres:5432/hubuum"
-  HUBUUM_MIGRATION_DATABASE_URL="postgres://hubuum_migrator:${POSTGRES_MIGRATOR_PASSWORD}@postgres:5432/hubuum"
+  HUBUUM_DATABASE_URL="postgres://hubuum_runtime:${POSTGRES_RUNTIME_PASSWORD}@postgres:5432/hubuum?sslmode=disable"
+  HUBUUM_MIGRATION_DATABASE_URL="postgres://hubuum_migrator:${POSTGRES_MIGRATOR_PASSWORD}@postgres:5432/hubuum?sslmode=disable"
   HUBUUM_DATABASE_PRIVILEGE_MODE="strict"
 else
-  HUBUUM_DATABASE_URL="postgres://hubuum:${POSTGRES_PASSWORD}@postgres:5432/hubuum"
+  HUBUUM_DATABASE_URL="postgres://hubuum:${POSTGRES_PASSWORD}@postgres:5432/hubuum?sslmode=disable"
   HUBUUM_MIGRATION_DATABASE_URL="$HUBUUM_DATABASE_URL"
   HUBUUM_DATABASE_PRIVILEGE_MODE="warn"
 fi
@@ -750,6 +758,14 @@ merge_missing_env_values() {
       "$key" == "MONITORING_ENABLED" || "$key" == "MONITORING_ASSETS_REF" ||
       "$key" == "PROMETHEUS_IMAGE" || "$key" == "GRAFANA_IMAGE" ]] && arg_was_set "$key"; then
       line="${key}=${!key}"
+    elif [[ "$key" == "MANAGEMENT_SCRIPT_BASE_URL" ]] && arg_was_set SCRIPT_BASE_URL; then
+      line="$key=$SCRIPT_BASE_URL"
+    elif [[ "$key" == "HUBUUM_AUTH_CONFIG_HOST_PATH" ]] && arg_was_set AUTH_CONFIG_HOST_PATH; then
+      line="$key=$(quote_env "$AUTH_CONFIG_HOST_PATH")"
+    elif [[ "$key" == "HUBUUM_DATABASE_URL" || "$key" == "HUBUUM_MIGRATION_DATABASE_URL" ]] &&
+         [[ "$DATABASE_MANAGED" == "true" && "$(read_env_value "$key")" == "${!key%\?sslmode=disable}" ]]; then
+      # Only upgrade the exact old managed URL, never an operator-supplied DSN.
+      line="$key=$(quote_env "${!key}")"
     elif [[ "$key" == "MONITORING_HOST" && "$MONITORING_ENABLED" == "true" ]]; then
       line="MONITORING_HOST=${MONITORING_HOST}"
     fi

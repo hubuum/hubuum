@@ -1,3 +1,4 @@
+use hubuum_budget::{ByteBudget, ByteLimit};
 use hubuum_domain::{ObjectRelationLimit, RelationLabel, TemplateAlias};
 use hubuum_query::TraversalBudget;
 use std::fmt;
@@ -558,6 +559,59 @@ impl StorageObjectGraphRow {
     }
 }
 
+/// Cumulative logical size of an export capture. Each multi-root query must
+/// charge both ends of a row before retaining it, including repeated objects.
+/// The service also accounts for the combined projection across aliases.
+pub struct StorageGraphCapture {
+    bytes: ByteBudget,
+}
+
+impl Default for StorageGraphCapture {
+    fn default() -> Self {
+        Self {
+            bytes: ByteLimit::new(16 * 1024 * 1024).start(),
+        }
+    }
+}
+
+impl StorageGraphCapture {
+    fn exceeded() -> StorageError {
+        StorageError::invalid_input(
+            "Export capture exceeds 16 MiB. Narrow the query or reduce related objects",
+        )
+    }
+
+    /// Charge compact JSON without allocating a serialized copy.
+    pub fn charge_value(&mut self, value: &Value) -> Result<(), StorageError> {
+        let limit = self.bytes.limit();
+        serde_json::to_writer(self.bytes.writer(std::io::sink(), limit), value)
+            .map_err(|_| Self::exceeded())
+    }
+
+    fn charge_object(&mut self, object: &StorageGraphObject) -> Result<(), StorageError> {
+        let resource = &object.resource;
+        self.bytes
+            .consume(resource.name.len() + resource.description.len())
+            .map_err(|_| Self::exceeded())?;
+        self.charge_value(&object.data)
+    }
+
+    pub fn charge_include(
+        &mut self,
+        row: &StorageRelatedObjectIncludeRow,
+    ) -> Result<(), StorageError> {
+        self.charge_object(&row.row.ancestor)?;
+        self.charge_object(&row.row.descendant)
+    }
+
+    pub fn charge_hydration(
+        &mut self,
+        row: &StorageRelatedObjectForRootRow,
+    ) -> Result<(), StorageError> {
+        self.charge_object(&row.descendant)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StorageRelatedObjectIncludeRow {
     root_object_id: ObjectId,
@@ -1000,6 +1054,7 @@ pub struct StorageBidirectionalRelatedObjectsQuery {
     root_object_ids: Vec<ObjectId>,
     traversal: TraversalBudget,
     per_root_cap: i32,
+    capture_limit: Option<usize>,
     preserve_alternative_paths: bool,
     visibility: StorageVisibility,
 }
@@ -1017,9 +1072,22 @@ impl StorageBidirectionalRelatedObjectsQuery {
             root_object_ids: root_object_ids.into_iter().collect(),
             traversal,
             per_root_cap,
+            capture_limit: None,
             preserve_alternative_paths,
             visibility,
         }
+    }
+
+    /// Bound the combined result across roots. Return an error on overflow
+    /// so a caller never renders an incomplete neighborhood as complete.
+    #[must_use]
+    pub fn with_capture_limit(mut self, limit: usize) -> Self {
+        self.capture_limit = Some(limit);
+        self
+    }
+
+    pub fn capture_limit(&self) -> Option<usize> {
+        self.capture_limit
     }
 
     #[must_use]
@@ -1041,6 +1109,7 @@ impl fmt::Debug for StorageBidirectionalRelatedObjectsQuery {
             .field("root_count", &self.root_object_ids.len())
             .field("traversal", &self.traversal)
             .field("per_root_cap", &self.per_root_cap)
+            .field("capture_limit", &self.capture_limit)
             .field(
                 "preserve_alternative_paths",
                 &self.preserve_alternative_paths,

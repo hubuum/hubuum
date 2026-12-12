@@ -81,9 +81,9 @@ mod tests {
     use crate::events::{Action, EventContext};
     use crate::models::{
         ClassSelector, Collection, CollectionID, GroupID, HubuumClass, HubuumClassID,
-        NewCollectionWithAssignee, NewGroup, NewHubuumClass, UpdateHubuumClass,
+        NewCollectionWithAssignee, NewGroup, NewHubuumClass, NewHubuumObject, UpdateHubuumClass,
     };
-    use crate::services::{CollectionService, Services};
+    use crate::services::{CollectionService, ObjectService, Services};
     use crate::storage::MemoryStorageModel;
     use crate::tests::CollectionFixture;
     use crate::tests::storage_contract::{
@@ -103,6 +103,7 @@ mod tests {
 
     struct ContractHarness {
         service: ClassService,
+        objects: ObjectService,
         collections: CollectionService,
         collection_id: i32,
         group_id: GroupID,
@@ -118,6 +119,7 @@ mod tests {
                     let services = Services::from_resource_storage(MemoryStorageModel::new());
                     Self {
                         service: services.classes().clone(),
+                        objects: services.objects().clone(),
                         collections: services.collections().clone(),
                         collection_id: CollectionID::new(1).expect("valid root collection id").id(),
                         group_id: GroupID::new(1).expect("valid memory group id"),
@@ -158,6 +160,7 @@ mod tests {
                     ));
                     Self {
                         service: services.classes().clone(),
+                        objects: services.objects().clone(),
                         collections: services.collections().clone(),
                         collection_id: fixture.collection.id,
                         group_id: GroupID::new(fixture.owner_group.id)
@@ -323,6 +326,64 @@ mod tests {
             .expect("no-op update should return current state");
         assert_eq!(unchanged, class);
 
+        harness.delete(&class).await;
+        harness.finish().await;
+    }
+
+    #[rstest]
+    #[case::postgres(ContractImplementation::PostgresAdapter)]
+    #[case::memory(ContractImplementation::MemoryModel)]
+    #[actix_web::test]
+    async fn class_contract_rejects_moving_a_populated_class(
+        #[case] backend: ContractImplementation,
+    ) {
+        let harness = ContractHarness::new(backend, "populated_move").await;
+        let destination = harness.create_collection("destination").await;
+        let class = harness.create("class").await;
+        let target = harness
+            .service
+            .resolve(selector(ClassAddress::Id, &class))
+            .await
+            .expect("resolve class");
+        let context = EventContext::system();
+        harness
+            .objects
+            .create(
+                &target,
+                NewHubuumObject {
+                    name: format!("{}_object", harness.prefix),
+                    collection_id: class.collection_id,
+                    hubuum_class_id: class.id,
+                    data: json!({}),
+                    description: String::new(),
+                },
+                &context,
+            )
+            .await
+            .expect("populate class");
+        let result = harness
+            .service
+            .update(
+                &target,
+                UpdateHubuumClass {
+                    name: None,
+                    collection_id: Some(destination.id),
+                    json_schema: None,
+                    validate_schema: None,
+                    description: None,
+                },
+                &context,
+            )
+            .await;
+        assert!(matches!(result, Err(ApiError::Conflict(_))));
+        harness
+            .collections
+            .delete(
+                CollectionID::new(destination.id).expect("destination id"),
+                &context,
+            )
+            .await
+            .expect("delete empty destination");
         harness.delete(&class).await;
         harness.finish().await;
     }

@@ -24,6 +24,9 @@ fn render_export_task_output(output: ExportTaskOutput) -> Result<HttpResponse, A
     response.insert_header((EXPORT_WARNINGS_HEADER, warnings.len().to_string()));
     response.insert_header((EXPORT_TRUNCATED_HEADER, output.truncated.to_string()));
 
+    response
+        .insert_header(("Cache-Control", "private, no-store"))
+        .insert_header(("X-Content-Type-Options", "nosniff"));
     match content_type {
         ExportContentType::ApplicationJson => {
             let body: ExportJsonResponse =
@@ -41,8 +44,6 @@ fn render_export_task_output(output: ExportTaskOutput) -> Result<HttpResponse, A
             response
                 .content_type(content_type.as_mime())
                 .insert_header(("Content-Disposition", "inline"))
-                .insert_header(("Cache-Control", "private, no-store"))
-                .insert_header(("X-Content-Type-Options", "nosniff"))
                 .insert_header((
                     "Content-Security-Policy",
                     "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
@@ -253,6 +254,25 @@ mod tests {
             .unwrap();
         assert!(csp.starts_with("sandbox;"));
         assert!(csp.contains("default-src 'none'"));
+    }
+
+    #[test]
+    fn plain_export_is_private_and_not_sniffed() {
+        let response = render_export_task_output(text_export_output(false, false)).expect("render");
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .expect("cache policy"),
+            "private, no-store"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("x-content-type-options")
+                .expect("content policy"),
+            "nosniff"
+        );
     }
 
     #[test]
