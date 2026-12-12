@@ -430,10 +430,12 @@ For independent verification of the installer itself, pass
 `--installer-sha256 HEX` with a digest obtained through a trusted channel.
 A tag alone does not guarantee immutable contents.
 
-**First upgrade from an older updater.** Schedule downtime, stop writers,
-take a database snapshot and check class ownership below. Then download
-and inspect the updater from the exact target server tag. This updater runs the matching installer in refresh mode
-and preserves operator settings. Replace the variables with published tags.
+**First upgrade from an older updater.** Schedule downtime, stop writers and
+check class ownership below. Retain the previous release’s deployment files,
+image references, keys and configuration securely. Download and inspect the
+updater from the exact target server tag. This updater runs the matching
+installer in refresh mode and preserves operator settings. Replace the
+variables with published tags.
 
 ```bash
 curl --fail --location --output update-single-host.sh \
@@ -450,12 +452,13 @@ refreshes the saved versions.
 ### Check class ownership before upgrading
 
 The `2026-12-12-000001_class_ownership` migration is **offline**. Plan for
-downtime. Stop all writers, take a PostgreSQL snapshot and save the matching
-configuration, keys and image versions. The updater checks the target
-server’s migration mode and stops the API replicas, workers and restore
-executor before migrating. If you need to roll back, restore the snapshot
-before restarting the older binaries. The previous release refuses to start
-on a database containing an unknown migration.
+downtime. The updater checks the target server’s migration mode and stops
+the managed API replicas, workers and restore executor before migrating.
+Stop any additional writers and migration jobs yourself. This change adds a
+unique index and a foreign key. It leaves stored rows in place. The upgrade
+from v0.0.25 and its reversal require no PostgreSQL snapshot or restore.
+Keep routine backups and observe the recovery instructions for any earlier
+offline migrations you have yet to apply.
 
 Before migration, run this read-only query as a database owner. The expected
 result is zero rows.
@@ -473,6 +476,42 @@ If rows appear, pause the upgrade. Review ownership and permissions with the
 affected collection owners and reconcile the records under maintenance
 before retrying. The migration refuses inconsistent data and never transfers
 objects automatically. Allow time for an index build and constraint validation.
+
+### Revert class ownership for v0.0.25
+
+Use this only to return to v0.0.25 after the class ownership migration
+committed. v0.0.25 refuses to start while that migration is recorded.
+A failed ownership check rolls back the whole migration. If the migration
+never committed, skip the revert and verify the previous schema before
+starting the old release.
+
+1. Stop all writers, including other deployments, restore executors and
+   migration jobs. Leave PostgreSQL running. Keep the **new** deployment
+   configuration and image selected until the command succeeds.
+2. Run `hubuum-admin --revert-class-ownership` from the release that added
+   the migration with the normal migration credentials. On a single host
+   using Docker Compose, run the following from the installation directory.
+
+   ```bash
+   sudo docker compose --env-file .env -f compose.yml stop --timeout 75 \
+     hubuum-api hubuum-api-standby hubuum-restore-executor
+   sudo docker compose --env-file .env -f compose.yml --profile administration \
+     run --rm --no-deps -T hubuum-migrate --revert-class-ownership
+   ```
+
+3. On success, select the saved v0.0.25 deployment files, keys and images,
+   start the previous release, and verify API readiness and worker operation.
+   Restrict class moves until you upgrade again. The older software lacks
+   the ownership safeguards.
+4. If the command fails, keep writers stopped. Check the migration history
+   and use a matching release. Never edit the migration table manually.
+
+The command requires the exact migration history through
+`20261212000001`. Diesel removes only the ownership foreign key, its
+supporting index and that migration’s record in one transaction. This
+preserves application writes made after the upgrade. The command refuses
+an incomplete history, a repeat invocation or a database with later
+migrations. It does not reverse earlier offline changes.
 
 ### Run an update
 
@@ -622,14 +661,13 @@ curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.20/scripts/insta
 
 Add per-application tag options to change saved image choices after reviewing
 the upgrade requirements. The refreshed updater reads management scripts from
-the saved ref; changing image tags does not change that ref. Use the installer
-with `--script-ref` when changing the management-script version. The updater
+the selected server release for versioned tags, including when the saved
+script ref points at another release. The updater
 stops if configuration refresh fails to provide the required services.
 
 See [rollout verification](contributing/deployment-verification.md) for the
 historical adoption scenarios and adjacent-release checks. Those checks are
-scoped to each release's migration mode and do not promise rollback after an
-offline migration.
+scoped to each release's migration mode and documented recovery procedure.
 
 ### Re-running The Installer To Update
 

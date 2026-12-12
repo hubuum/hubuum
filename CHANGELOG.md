@@ -12,10 +12,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Breaking change for class moves.** Only empty classes can change
   collections. Grant `DeleteClass` and `UpdateClass` on the source and
   `CreateClass` on the destination. **This migration requires downtime.**
-  Stop all writers, take a database snapshot and
+  Stop all writers and
   [check existing ownership](docs/deployment.md#check-class-ownership-before-upgrading).
-  Resolve mismatches before retrying the upgrade. To roll back, restore the
-  pre-upgrade snapshot before restarting the previous release.
+  Resolve mismatches before retrying the upgrade. For a return to v0.0.25,
+  use the new release’s `hubuum-admin --revert-class-ownership` while writers
+  are stopped. This reverses only the ownership migration in place and
+  preserves subsequent writes without a database snapshot or restore.
 - **Breaking database connection change.** Remote runtime, restore and
   migration connections require verified TLS, including when `sslmode` is
   omitted or set to `prefer`. Configure a trusted CA and matching hostname.

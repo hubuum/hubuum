@@ -408,9 +408,9 @@ hubuum_offline_upgrade() {
   "${COMPOSE_CMD[@]}" stop --timeout 75 \
     hubuum-api hubuum-api-standby hubuum-restore-executor || return 1
   # Do not restart old binaries if migration or startup fails. Some migrations
-  # may already have committed; recovery requires the pre-upgrade snapshot.
+  # may already have committed. Recovery depends on the release pair.
   if ! hubuum_start_stack; then
-    echo "ERROR: offline upgrade failed; keep old binaries stopped. Fix forward or restore the pre-upgrade database snapshot before recovery." >&2
+    echo "ERROR: offline upgrade failed; keep old binaries stopped. Fix forward or follow the release-specific recovery instructions." >&2
     return 1
   fi
   if [[ "$INSTALL_MODE" == "all" ]]; then

@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use diesel::RunQueryDsl;
 use diesel::connection::SimpleConnection;
 use diesel::deserialize::QueryableByName;
-use diesel::migration::MigrationSource;
+use diesel::migration::{MigrationSource, MigrationVersion};
 use diesel::pg::Pg;
 use diesel::sql_types::{BigInt, Text};
 use diesel::{Connection, PgConnection};
@@ -19,6 +21,8 @@ fn connect(url: &str) -> Result<PgConnection, PostgresStorageError> {
 
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
+const CLASS_OWNERSHIP_VERSION: &str = "20261212000001";
+
 // Keep this set aligned with the hash-pinned offline migration reviews.
 const OFFLINE_MIGRATIONS: &[&str] = &[
     "20261001000001",
@@ -26,7 +30,7 @@ const OFFLINE_MIGRATIONS: &[&str] = &[
     "20261021000002",
     "20261110000001",
     "20261206000001",
-    "20261212000001",
+    CLASS_OWNERSHIP_VERSION,
 ];
 
 /// Whether pending migrations permit the previous API to remain online.
@@ -61,12 +65,7 @@ pub fn inspect_migration_mode(
     .get_result::<DisposableRestoreMarkers>(&mut connection)
     .map_err(PostgresStorageError::from)?;
     let applied = if markers.has_migrations {
-        diesel::sql_query("SELECT version::text FROM public.__diesel_schema_migrations")
-            .load::<AppliedMigration>(&mut connection)
-            .map_err(PostgresStorageError::from)?
-            .into_iter()
-            .map(|row| row.version)
-            .collect::<Vec<_>>()
+        applied_versions(&mut connection)?
     } else {
         Vec::new()
     };
@@ -76,6 +75,74 @@ pub fn inspect_migration_mode(
         .map(|migration| migration.name().version().to_string())
         .collect::<Vec<_>>();
     migration_mode_for_versions(&applied, &known).map_err(StorageError::from)
+}
+
+fn applied_versions(connection: &mut PgConnection) -> Result<Vec<String>, PostgresStorageError> {
+    Ok(
+        diesel::sql_query("SELECT version::text FROM public.__diesel_schema_migrations")
+            .load::<AppliedMigration>(connection)?
+            .into_iter()
+            .map(|row| row.version)
+            .collect(),
+    )
+}
+
+/// Undo only the additive class ownership migration for an offline return to
+/// v0.0.25. All writers must be stopped, including any other migration runner.
+pub fn revert_class_ownership(
+    connection_url: &str,
+    roles: Option<&DatabaseRoleNames>,
+) -> Result<(), StorageError> {
+    let mut connection = connect(connection_url)?;
+    connection
+        .transaction::<_, PostgresStorageError, _>(|connection| {
+            if let Some(roles) = roles {
+                connection.batch_execute(&format!("SET LOCAL ROLE {};", roles.owner().quoted()))?;
+            }
+            // Fence the history check and Diesel's removal of this exact version
+            // in the same transaction as the two DDL statements in down.sql.
+            connection.batch_execute(
+                "SET LOCAL search_path = pg_catalog, public;
+                 SET LOCAL lock_timeout = '5s';
+                 SET LOCAL statement_timeout = '60s';
+                 LOCK TABLE public.__diesel_schema_migrations IN ACCESS EXCLUSIVE MODE;",
+            )?;
+            let migrations = <EmbeddedMigrations as MigrationSource<Pg>>::migrations(&MIGRATIONS)
+                .map_err(|error| PostgresStorageError::database(error.to_string()))?;
+            let known = migrations
+                .iter()
+                .map(|m| m.name().version().to_string())
+                .collect();
+            let applied = applied_versions(connection)?.into_iter().collect();
+            require_ownership_schema(&known, &applied)?;
+            let ownership = migrations
+                .iter()
+                .find(|m| m.name().version() == MigrationVersion::from(CLASS_OWNERSHIP_VERSION))
+                .ok_or_else(|| {
+                    PostgresStorageError::database("Missing embedded ownership migration")
+                })?;
+            connection
+                .revert_migration(ownership.as_ref())
+                .map_err(|error| {
+                    PostgresStorageError::database(format!(
+                        "Failed to revert class ownership: {error}"
+                    ))
+                })?;
+            Ok(())
+        })
+        .map_err(StorageError::from)
+}
+
+fn require_ownership_schema(
+    known: &BTreeSet<String>,
+    applied: &BTreeSet<String>,
+) -> Result<(), PostgresStorageError> {
+    if known.last().map(String::as_str) != Some(CLASS_OWNERSHIP_VERSION) || applied != known {
+        return Err(PostgresStorageError::invalid_input(
+            "Reverting class ownership requires the complete migration history ending at 20261212000001",
+        ));
+    }
+    Ok(())
 }
 
 fn migration_mode_for_versions(
@@ -280,7 +347,10 @@ fn run_embedded_migrations_with_roles(
 
 #[cfg(test)]
 mod tests {
-    use super::{MigrationMode, OFFLINE_MIGRATIONS, migration_mode_for_versions};
+    use super::{
+        CLASS_OWNERSHIP_VERSION, MigrationMode, OFFLINE_MIGRATIONS, migration_mode_for_versions,
+        require_ownership_schema,
+    };
     use rstest::rstest;
 
     #[rstest]
@@ -319,6 +389,22 @@ mod tests {
         let error = migration_mode_for_versions(&["20990101000001".to_string()], &[])
             .expect_err("unknown database history must fail closed");
         assert!(error.to_string().contains("use a matching binary"));
+    }
+
+    #[rstest]
+    #[case::already_reverted(&["20261206000001"])]
+    #[case::missing_predecessor(&[CLASS_OWNERSHIP_VERSION])]
+    #[case::newer(&["20261206000001", CLASS_OWNERSHIP_VERSION, "20990101000001"])]
+    #[case::unknown_older(&["20261206000001", "20261208000001", CLASS_OWNERSHIP_VERSION])]
+    fn ownership_revert_rejects_unexpected_history(#[case] history: &[&str]) {
+        let known = ["20261206000001", CLASS_OWNERSHIP_VERSION]
+            .map(str::to_owned)
+            .into();
+        let applied = history
+            .iter()
+            .map(|version| (*version).to_owned())
+            .collect();
+        assert!(require_ownership_schema(&known, &applied).is_err());
     }
 
     #[test]

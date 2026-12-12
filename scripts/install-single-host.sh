@@ -528,8 +528,8 @@ install_management_script() {
   stage="$(mktemp -d "$INSTALL_DIR/.management.XXXXXX")"
   trap 'rm -rf "$stage"' EXIT
   install_management_script install-single-host.sh ""
-  install_management_script update-single-host.sh a19980283e781b4bedc7ae3e3cbfa4829a537c273af6557392e8613b6281ee70
-  install_management_script single-host-rollout.sh e758407fdb2f507cd85c21614d6cf6d772c2117d9dbe871dc86d0d20b0b3d024
+  install_management_script update-single-host.sh 26343828650bbf069847aa4f7091b307c37c95c4bf0daa2f36030706b1da8085
+  install_management_script single-host-rollout.sh a629c6c4843e02b4a45f6e4d2008bfc5ca3d87ce88f90e21f1b823533d3b4caf
   install_management_script single-host-monitoring.sh 1bc2c10d8d19a805ee77d01d0a18b9d81f3f7cc08bca0f5e288b2e9596b88802
   install_management_script stop-single-host.sh 2180b761841186ff5ab1c3521ca2e2de4dfef01c5e8c4c126fe8f26d41ff0f95
   install_management_script uninstall-single-host.sh fcf363295fb21a95acdc6f66a1569a22be277cb1301ed1a4d05a9033a5b67ef9

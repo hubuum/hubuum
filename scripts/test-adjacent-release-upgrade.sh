@@ -768,7 +768,16 @@ upgrade_mode="$("${compose[@]}" run --rm --no-deps -T --entrypoint /usr/local/bi
 case "$upgrade_mode" in
   offline)
     "${compose[@]}" stop --timeout 75 previous-api
-    "${compose[@]}" exec -T postgres pg_dump --username hubuum --dbname hubuum --format=custom > "$snapshot_file"
+    if [[ "$previous_tag" == "v0.0.25" ]]; then
+      # Prove this upgrade needs no database copy. An older snapshot would
+      # silently discard the candidate write checked after the rollback.
+      rollback_mode="revert-class-ownership"
+      previous_history="$(applied_migrations)"
+      [[ "$(jq -r 'last' <<< "$previous_history")" == "20261206000001" ]]
+    else
+      rollback_mode="pre-upgrade-database-snapshot"
+      "${compose[@]}" exec -T postgres pg_dump --username hubuum --dbname hubuum --format=custom > "$snapshot_file"
+    fi
     ;;
   rolling)
     rm -f "$probe_stop_file"
@@ -818,9 +827,22 @@ sleep 2
 verify_worker candidate-api
 
 phase="application-rollback"
+if [[ "$rollback_mode" == "revert-class-ownership" ]]; then
+  api_request candidate-api GET "/api/v1/collections/$collection_id"
+  etag="$(awk 'tolower($1) == "etag:" {sub(/\r$/, "", $2); print $2}' <<< "$api_headers")"
+  [[ -n "$etag" ]]
+  api_request candidate-api PATCH "/api/v1/collections/$collection_id" \
+    '{"description":"preserved across ownership rollback"}' "$etag"
+fi
 "${compose[@]}" stop --timeout 75 candidate-api candidate-worker
-if [[ "$upgrade_mode" == "offline" ]]; then
-  rollback_mode="pre-upgrade-database-snapshot"
+if [[ "$rollback_mode" == "revert-class-ownership" ]]; then
+  "${compose[@]}" run --rm --no-deps -T --entrypoint /usr/local/bin/hubuum-admin \
+    candidate-api --revert-class-ownership
+  [[ "$(applied_migrations)" == "$previous_history" ]]
+  # Do not start the old API or worker unless their own binary accepts this schema.
+  [[ "$("${compose[@]}" run --rm --no-deps -T --entrypoint /usr/local/bin/hubuum-admin \
+    previous-api --migration-mode)" == "rolling" ]]
+elif [[ "$rollback_mode" == "pre-upgrade-database-snapshot" ]]; then
   # This database belongs exclusively to this disposable Compose project.
   "${compose[@]}" exec -T postgres dropdb --username hubuum --force hubuum
   "${compose[@]}" exec -T postgres createdb --username hubuum hubuum
@@ -831,7 +853,9 @@ fi
 "${compose[@]}" up -d previous-api previous-worker
 wait_for_ready previous-api
 api_request previous-api GET "/api/v1/collections/$collection_id"
-if [[ "$upgrade_mode" == "offline" ]]; then
+if [[ "$rollback_mode" == "revert-class-ownership" ]]; then
+  [[ "$(jq --raw-output '.description' <<< "$api_body")" == "preserved across ownership rollback" ]]
+elif [[ "$rollback_mode" == "pre-upgrade-database-snapshot" ]]; then
   [[ "$(jq --raw-output '.description' <<< "$api_body")" == "adjacent release root" ]]
 else
   [[ "$(jq --raw-output '.description' <<< "$api_body")" == "written by candidate during overlap" ]]
