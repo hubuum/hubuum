@@ -7,6 +7,8 @@ SERVICE_NAME=""
 USE_SYSTEMD="true"
 AUTH_CONFIG_HOST_PATH=""
 IMAGE_TAG=""
+INSTALLER_SHA256=""
+REFRESH_ARGS=()
 BACKEND_TAG=""
 FRONTEND_TAG=""
 MONITORING_ARGS=()
@@ -20,6 +22,7 @@ Usage:
 Options:
   --dir PATH              Install directory. Default: /opt/hubuum
   --engine ENGINE         Container engine: auto, docker, or podman. Default: auto
+  --installer-sha256 HEX  Verify the downloaded release installer before running it
   --tag TAG               Set and remember the tag for both app images
   --server-tag TAG        Backend tag, overriding --tag (alias: --backend-tag)
   --frontend-tag TAG      Frontend tag, overriding --tag
@@ -60,13 +63,6 @@ read_env_value() {
   printf '%s' "$line"
 }
 
-quote_env() {
-  local value="$1"
-  value="${value//\\/\\\\}"
-  value="${value//\"/\\\"}"
-  printf '"%s"' "$value"
-}
-
 absolute_config_path() {
   local path="$1"
   local directory
@@ -83,43 +79,11 @@ validate_image_tag() {
     die "$option requires a valid image tag (1-128 letters, digits, underscores, dots or hyphens; must start with a letter, digit or underscore)"
 }
 
-image_with_tag() {
-  local repository="${1%%@*}"
-  local tag="$2"
-  # A colon in the final path component is a tag; a registry port is not.
-  if [[ "${repository##*/}" == *:* ]]; then
-    repository="${repository%:*}"
-  fi
-  printf '%s:%s' "$repository" "$tag"
-}
-
-set_env_value() {
-  local key="$1"
-  local value="$2"
-  local temporary
-  local found="false"
-  local line
-
-  temporary="$(mktemp "${ENV_FILE}.XXXXXX")"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "$line" == "${key}="* ]]; then
-      if [[ "$found" == "false" ]]; then
-        printf '%s=%s\n' "$key" "$(quote_env "$value")"
-        found="true"
-      fi
-    else
-      printf '%s\n' "$line"
-    fi
-  done < "$ENV_FILE" > "$temporary"
-  if [[ "$found" == "false" ]]; then
-    printf '%s=%s\n' "$key" "$(quote_env "$value")" >> "$temporary"
-  fi
-  chmod 0600 "$temporary"
-  mv "$temporary" "$ENV_FILE"
-}
-
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --installer-sha256)
+      [[ "${2:-}" =~ ^[0-9a-f]{64}$ ]] || die "--installer-sha256 requires a lowercase SHA-256 digest"
+      INSTALLER_SHA256="$2"; shift 2 ;;
     --dir) INSTALL_DIR="$2"; shift 2 ;;
     --engine) ENGINE="$2"; shift 2 ;;
     --tag) validate_image_tag "$1" "${2:-}"; IMAGE_TAG="$2"; shift 2 ;;
@@ -150,7 +114,7 @@ if [[ -n "$IMAGE_TAG$BACKEND_TAG$FRONTEND_TAG" && "$BUILD_FROM_SOURCE" == "true"
 fi
 if [[ -n "$AUTH_CONFIG_HOST_PATH" ]]; then
   AUTH_CONFIG_HOST_PATH="$(absolute_config_path "$AUTH_CONFIG_HOST_PATH")"
-  set_env_value HUBUUM_AUTH_CONFIG_HOST_PATH "$AUTH_CONFIG_HOST_PATH"
+  REFRESH_ARGS+=(--auth-config "$AUTH_CONFIG_HOST_PATH")
 fi
 
 INSTALL_MODE="$(read_env_value INSTALL_MODE || printf 'all')"
@@ -212,10 +176,14 @@ refresh_deployment_files() {
       rm -f "$installer_temp"
       die "could not refresh install-single-host.sh from $MANAGEMENT_SCRIPT_BASE_URL"
     fi
+    if [[ -n "$INSTALLER_SHA256" ]] && ! printf '%s  %s\n' "$INSTALLER_SHA256" "$installer_temp" | sha256sum -c - >/dev/null; then
+      rm -f "$installer_temp"
+      die "release installer checksum mismatch"
+    fi
     installer="$installer_temp"
   fi
 
-  if ! bash -n "$installer"; then
+  if [[ ! -s "$installer" ]] || ! bash -n "$installer"; then
     [[ -z "$installer_temp" ]] || rm -f "$installer_temp"
     die "refreshed install-single-host.sh failed shell syntax validation"
   fi
@@ -224,7 +192,7 @@ refresh_deployment_files() {
     --refresh-config \
     --dir "$INSTALL_DIR" \
     --engine "$ENGINE_BIN" \
-    --script-base-url "$MANAGEMENT_SCRIPT_BASE_URL" ${MONITORING_ARGS[@]+"${MONITORING_ARGS[@]}"}; then
+    --script-base-url "$MANAGEMENT_SCRIPT_BASE_URL" ${REFRESH_ARGS[@]+"${REFRESH_ARGS[@]}"} ${MONITORING_ARGS[@]+"${MONITORING_ARGS[@]}"}; then
     [[ -z "$installer_temp" ]] || rm -f "$installer_temp"
     die "could not refresh generated deployment files"
   fi
@@ -242,15 +210,22 @@ cd "$INSTALL_DIR"
 
 BACKEND_TAG="${BACKEND_TAG:-$IMAGE_TAG}"
 FRONTEND_TAG="${FRONTEND_TAG:-$IMAGE_TAG}"
-if [[ -n "$BACKEND_TAG" ]]; then
-  BACKEND_IMAGE="$(read_env_value BACKEND_IMAGE || printf 'ghcr.io/hubuum/hubuum-server:main')"
-  BACKEND_IMAGE="$(image_with_tag "$BACKEND_IMAGE" "$BACKEND_TAG")"
-  set_env_value BACKEND_IMAGE "$BACKEND_IMAGE"
-fi
-if [[ -n "$FRONTEND_TAG" ]]; then
-  FRONTEND_IMAGE="$(read_env_value FRONTEND_IMAGE || printf 'ghcr.io/hubuum/hubuum-frontend:main')"
-  FRONTEND_IMAGE="$(image_with_tag "$FRONTEND_IMAGE" "$FRONTEND_TAG")"
-  set_env_value FRONTEND_IMAGE "$FRONTEND_IMAGE"
+if [[ "$BUILD_FROM_SOURCE" != "true" ]]; then
+  saved_image="$(read_env_value BACKEND_IMAGE || true)"
+  image_name="${saved_image%%@*}"
+  release="${BACKEND_TAG:-${image_name##*:}}"
+  # The migrator, installer and rollout helper must agree on the release.
+  if [[ "$release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9_.-]+)?$ ]]; then
+    MANAGEMENT_SCRIPT_BASE_URL="https://raw.githubusercontent.com/hubuum/hubuum/$release/scripts"
+  elif [[ "$release" == "latest" ]]; then
+    die "select the exact server release with --server-tag vX.Y.Z instead of latest"
+  elif [[ "$release" == "main" && -n "$BACKEND_TAG" ]]; then
+    MANAGEMENT_SCRIPT_BASE_URL="$DEFAULT_MANAGEMENT_SCRIPT_BASE_URL"
+  fi
+  [[ -z "$BACKEND_TAG" ]] || REFRESH_ARGS+=(--server-tag "$BACKEND_TAG")
+  [[ -z "$FRONTEND_TAG" ]] || REFRESH_ARGS+=(--frontend-tag "$FRONTEND_TAG")
+elif [[ -n "$INSTALLER_SHA256" ]]; then
+  die "--installer-sha256 only applies to downloaded installers"
 fi
 
 if [[ "$BUILD_FROM_SOURCE" == "true" ]]; then
@@ -262,6 +237,9 @@ if [[ "$BUILD_FROM_SOURCE" == "true" ]]; then
 fi
 
 refresh_deployment_files
+if [[ -n "$BACKEND_TAG" && "$(read_env_value BACKEND_IMAGE)" != *:"$BACKEND_TAG" ]]; then
+  die "installer did not select the requested server tag; stopping before rollout"
+fi
 
 [[ -f "$INSTALL_DIR/single-host-rollout.sh" ]] || die "configuration refresh did not install single-host-rollout.sh"
 grep -q '^  hubuum-api-standby:' "$INSTALL_DIR/compose.yml" || die "refreshed compose.yml does not support rolling updates"

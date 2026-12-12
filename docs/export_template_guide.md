@@ -803,17 +803,21 @@ host,room,person
   `class_relations`, `object_relations`, `related_objects`); `class_id` is set only for
   `objects_in_class` and `related_objects`, and `include`/`relation_context` apply only to those scopes
 - Template loading for `include`/`import`/`extends` is limited to the same collection
-- HTML export templates are autoescaped; plain text and CSV export_templates should use `tojson` or `csv_cell`
-  when embedding JSON- or CSV-sensitive values
+- HTML and CSV templates escape interpolated values automatically. In plain
+  text templates, apply `tojson` or `csv_cell` when embedding structured values.
 - Hydrated relation export templates are limited to relation depth `<= 2`
 - Rendered output still respects `limits.max_output_bytes`, capped by `HUBUUM_EXPORT_MAX_OUTPUT_BYTES`
 
 ## CSV note
 
-`text/csv` export templates are rendered as plain text.
+For `text/csv`, use one expression per cell and put commas between cells.
+Hubuum quotes interpolated text containing commas, quotes or line breaks and
+prefixes potential spreadsheet formulas with an apostrophe. Numbers remain
+numeric. Existing `|csv_cell` filters still apply once.
 
-Hubuum now provides `|csv_cell` for individual CSV cells. Use it instead of hand-written quoting
-for fields that may contain commas, quotes, or newlines.
+Remove any hand-written cell quotes before upgrading. Combine fragments in
+one expression before interpolation. Literal template text and values marked
+`safe` bypass the automatic cell formatter, so never mark untrusted data safe.
 
 Example:
 

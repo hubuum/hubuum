@@ -22,6 +22,12 @@ Related generic task endpoints:
 
 `GET /api/v1/tasks` can be used to list import and other task records visible to the caller. Non-admin users only see their own tasks; admins can list all tasks and filter by `kind`, `status`, and `submitted_by`.
 
+A scoped token can read retained import details and results only if it covers
+the entire scope recorded at submission. Use an unscoped credential for an
+import submitted without a scope. An insufficient scope hides the details on
+the task and import status routes and returns HTTP 403 for the results page,
+including its totals. The usual task visibility checks still apply.
+
 Import results are intentionally not exposed through a generic shared task-result endpoint. They live behind the import-specific typed result endpoint:
 
 - `GET /api/v1/imports/{task_id}/results`

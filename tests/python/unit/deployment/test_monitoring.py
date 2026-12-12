@@ -55,7 +55,7 @@ class MonitoringTests(InstallerFixture):
                 with self.subTest(engine=engine, mode=mode, routing=routing):
                     shutil.rmtree(self.installation, ignore_errors=True)
                     self.engine = engine
-                    options = ["--mode", mode, "--monitoring"]
+                    options = ["--mode", mode, "--monitoring", "--tag", "main"]
                     if routing:
                         options += ["--web", "api.example.invalid", "--shared-host-routing", routing]
                     result = self.run_script("install-single-host.sh", "--web", "web.example.invalid",

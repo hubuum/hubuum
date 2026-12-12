@@ -3,6 +3,7 @@ use crate::config::runtime::current as get_config;
 use crate::extractors::AccessEventContext;
 use actix_web::{HttpRequest, Responder, get, http::StatusCode, post, web};
 
+use super::tasks::discovery;
 use crate::api::locations as api_locations;
 use crate::config::DEFAULT_IMPORT_MAX_ACTIVE_TASKS_PER_USER;
 use crate::errors::ApiError;
@@ -126,13 +127,14 @@ pub async fn get_import(
     task_id: web::Path<TaskID>,
 ) -> Result<impl Responder, ApiError> {
     ensure_task_worker_running(context.clone());
-    let task = load_authorized_import(
+    let mut task = load_authorized_import(
         &context,
         &requestor.principal,
         task_id.into_inner(),
         requestor.scopes(),
     )
     .await?;
+    discovery::redact(&context, &requestor, std::slice::from_mut(&mut task)).await?;
     Ok(ApiResponse::new(task.to_response()?, StatusCode::OK))
 }
 
@@ -160,10 +162,12 @@ pub async fn get_import_results(
 ) -> Result<impl Responder, ApiError> {
     ensure_task_worker_running(context.clone());
     let task_id = task_id.into_inner();
-    load_authorized_import(&context, &requestor.principal, task_id, requestor.scopes()).await?;
+    let task =
+        load_authorized_import(&context, &requestor.principal, task_id, requestor.scopes()).await?;
     let params = parse_query_parameter(req.query_string())?;
     let search_params = prepare_db_pagination::<ImportTaskResultResponse>(&params)?;
-    let (results, total_count) = list_import_results(&context, task_id, search_params).await?;
+    let (results, total_count) =
+        list_import_results(&context, &task, requestor.scopes(), search_params).await?;
     let results = results
         .into_iter()
         .map(ImportTaskResultResponse::from)

@@ -65,8 +65,12 @@ for script_name in "${management_scripts[@]}"; do
   printf '#!/usr/bin/env bash\nprintf refreshed\n' > "$REMOTE_DIR/$script_name"
 done
 
+stage="$TEST_ROOT/stage"
+mkdir "$stage"
 for script_name in "${management_scripts[@]}"; do
-  install_management_script "$script_name"
+  [[ "$script_name" == "install-single-host.sh" ]] && continue
+  install_management_script "$script_name" "$(sha256sum "$REMOTE_DIR/$script_name" | cut -d' ' -f1)"
+  mv "$stage/$script_name" "$INSTALL_DIR/"
   cmp "$REMOTE_DIR/$script_name" "$INSTALL_DIR/$script_name"
   [[ -x "$INSTALL_DIR/$script_name" ]]
 done
@@ -117,6 +121,8 @@ eval "$refresh_function_source"
 BASH_LOG="$TEST_ROOT/bash.log"
 BUILD_FROM_SOURCE="false"
 MONITORING_ARGS=()
+REFRESH_ARGS=()
+INSTALLER_SHA256=""
 ENGINE_BIN="docker"
 MANAGEMENT_SCRIPT_BASE_URL="$SCRIPT_BASE_URL"
 bash() {

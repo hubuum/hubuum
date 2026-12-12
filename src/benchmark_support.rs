@@ -132,6 +132,10 @@ pub async fn template_multi_root_bidirectional_objects(
         max_depth,
         per_root_cap,
         false,
+        Some(
+            crate::config::DEFAULT_EXPORT_TEMPLATE_MAX_OBJECTS
+                .saturating_sub(root_object_ids.len()),
+        ),
     )
     .await
 }

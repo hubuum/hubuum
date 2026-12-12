@@ -192,12 +192,22 @@ pub(super) fn principal_has_collection_permissions(
     permissions: &[StorageAuthorizationPermission],
 ) -> bool {
     let group_ids = principal_group_ids(state, principal_id);
-    group_ids.iter().any(|group_id| {
-        state
-            .authorization_grants
-            .get(&(collection_id.id(), group_id.id()))
-            .is_some_and(|grant| permissions_include(grant.permissions(), permissions))
-    })
+    let mut current = Some(collection_id);
+    while let Some(collection) = current {
+        if group_ids.iter().any(|group_id| {
+            state
+                .authorization_grants
+                .get(&(collection.id(), group_id.id()))
+                .is_some_and(|grant| permissions_include(grant.permissions(), permissions))
+        }) {
+            return true;
+        }
+        current = state
+            .collections
+            .get(&collection.id())
+            .and_then(StorageCollection::parent_collection_id);
+    }
+    false
 }
 
 pub(super) fn authorization_group_grant(

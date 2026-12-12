@@ -52,8 +52,8 @@ pool is busy.
 - `HUBUUM_DB_STATEMENT_TIMEOUT_MS` is the pool-global PostgreSQL statement
   timeout. The default is `30000` ms. PostgreSQL cancels statements that exceed
   it, freeing the connection for later work.
-- `HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS` can impose a lower export-only
-  statement timeout without shortening unrelated database work.
+- `HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS` defaults to `10000` ms for export
+  queries. Set it to `0` to use only the pool-wide timeout.
 
 The current bb8 defaults maintain no minimum idle count, validate a connection
 when it is checked out, close connections after a maximum lifetime of 30

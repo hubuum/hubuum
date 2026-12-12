@@ -7,6 +7,52 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Security
+
+- **Breaking change for class moves.** Only empty classes can change
+  collections. Grant `DeleteClass` and `UpdateClass` on the source and
+  `CreateClass` on the destination. Before migration, take a snapshot and
+  [check existing ownership](docs/deployment.md#check-class-ownership-before-upgrading).
+  Resolve mismatches before retrying the upgrade.
+- **Breaking database connection change.** Remote runtime, restore and
+  migration connections require verified TLS, including when `sslmode` is
+  omitted or set to `prefer`. Configure a trusted CA and matching hostname.
+  Use `sslmode=disable` only on intentionally unencrypted networks. Refresh
+  managed single-host configuration before starting new containers.
+- **Breaking export changes.** Reduce oversized export pages or includes to
+  fit the 16 MiB capture budget and total hydration limit. Export queries
+  now default to a 10-second timeout, configurable with
+  `HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS`. CSV templates escape cells
+  automatically. Remove manual cell quoting and use one expression per cell.
+  All export downloads disable caching and content sniffing.
+- **Breaking import access change.** Scoped credentials must cover the
+  original import scope to read retained details and item results. Use an
+  unscoped credential for unscoped imports.
+- **Breaking Treetop change.** Configure an HTTPS endpoint outside loopback
+  and ensure direct connectivity. Startup requests no longer use proxies or
+  follow redirects.
+- Protect archive directory permission changes, redact sensitive outbound
+  headers and event sink URLs, restrict the template worker override in
+  production, and update `lettre` and `ecdsa`.
+
+### Changed
+
+- Account-wide login lockouts use the configured base duration on every
+  occurrence. Network-specific throttles retain exponential backoff.
+
+- **Breaking installation change.** Select a server tag or image explicitly
+  for new single-host installs. Replace `latest` with a version tag. For the
+  first upgrade, run the target release's updater. Subsequent updates use
+  the saved or requested server tag for the installer and check helper
+  digests before rollout. See [Updates](docs/deployment.md#updates).
+- **Breaking filter limit.** Split oversized JSON list filters into requests
+  of at most 1,024 entries each.
+
+### Fixed
+
+- Apply inherited collection permissions consistently to resource checks and
+  preserve literal question marks in relation pagination cursors.
+
 ## [0.0.25] - 2026-12-09
 
 ### Added

@@ -1689,7 +1689,14 @@ fn redact_uri_value(value: &serde_json::Value) -> serde_json::Value {
     let Some(uri) = value.as_str() else {
         return redact_event_sink_config(value);
     };
-    serde_json::Value::String(redact_uri_userinfo(uri))
+    let (base, suffix) = uri.split_at(uri.find(['?', '#']).unwrap_or(uri.len()));
+    let mut safe = redact_uri_userinfo(base);
+    // Query parameters and fragments are opaque transport data. Avoid relying
+    // on a list of provider-specific names or decoding rules for credentials.
+    if !suffix.is_empty() {
+        safe.push_str("?[redacted]");
+    }
+    serde_json::Value::String(safe)
 }
 
 fn redact_uri_userinfo(uri: &str) -> String {

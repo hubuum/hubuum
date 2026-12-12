@@ -110,7 +110,7 @@ pub(super) fn parse(values: &HashMap<String, String>) -> Result<TaskDiscoverySea
 }
 
 use crate::extractors::Authenticated;
-use crate::models::{Permissions, TaskRecord};
+use crate::models::{Permissions, TaskKind, TaskRecord};
 use crate::permissions::{AppContext, PermissionDecision, PermissionRequest, PrincipalRef};
 use crate::traits::{scope_allows, scope_allows_resource};
 use hubuum_storage_core::{TaskExplicitTarget, TaskMetadataDetails};
@@ -261,6 +261,15 @@ pub(crate) async fn redact(
     requestor: &Authenticated,
     tasks: &mut [TaskRecord],
 ) -> Result<(), ApiError> {
+    // Import metadata describes a batch and need not have a single target.
+    // Apply the retained result policy even to a page with no references.
+    for task in tasks.iter_mut() {
+        if task.kind == TaskKind::Import.as_str()
+            && task.require_artifact_scope(requestor.scopes()).is_err()
+        {
+            task.discovery_authorized = false;
+        }
+    }
     let unique: BTreeSet<_> = tasks
         .iter()
         .flat_map(references)
@@ -307,7 +316,7 @@ pub(crate) async fn redact(
         }
     }
     for task in tasks {
-        task.discovery_authorized = references(task)
+        task.discovery_authorized &= references(task)
             .into_iter()
             .all(|reference| allowed.contains(&reference.key()));
     }

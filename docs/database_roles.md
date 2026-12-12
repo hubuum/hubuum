@@ -313,8 +313,8 @@ sudo ./scripts/install-single-host.sh \
   --api hubuum-api.example.com \
   --email admin@example.com \
   --database-role-mode split \
-  --database-url 'postgres://hubuum_runtime:.../hubuum?sslmode=require' \
-  --migration-database-url 'postgres://hubuum_migrator:.../hubuum?sslmode=require'
+  --database-url 'postgres://hubuum_runtime:.../hubuum?sslmode=verify-full' \
+  --migration-database-url 'postgres://hubuum_migrator:.../hubuum?sslmode=verify-full'
 ```
 
 The migration URL is stored in the owner-only deployment environment file and

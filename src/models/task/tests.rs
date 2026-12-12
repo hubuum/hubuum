@@ -133,10 +133,9 @@ fn task_id_deserialize_routes_through_new() {
     assert!(serde_json::from_str::<TaskID>("-3").is_err());
 }
 
-#[test]
-fn task_record_debug_redacts_request_and_scope_material() {
+fn import_task_fixture() -> TaskRecord {
     let timestamp = test_timestamp();
-    let task = TaskRecord {
+    TaskRecord {
         discovery_metadata: None,
         discovery_state: Default::default(),
         discovery_authorized: true,
@@ -169,8 +168,26 @@ fn task_record_debug_redacts_request_and_scope_material() {
         attempt_count: 1,
         initiator_user_id: Some(1),
         trace_link: None,
-    };
+    }
+}
 
+#[rstest::rstest]
+#[case::unrestricted_submission(false, 7, false)]
+#[case::different_collection(true, 8, false)]
+#[case::matching_scope(true, 7, true)]
+fn retained_import_scope(#[case] scoped: bool, #[case] collection: i32, #[case] allowed: bool) {
+    use crate::models::TokenScope;
+    let mut task = import_task_fixture();
+    task.submitted_token_scoped = scoped;
+    let scope = |id| serde_json::json!({"resource_scopes":[{"kind":"collection","id":id}]});
+    task.submitted_token_scopes = scope(7);
+    let reader = TokenScope::from_snapshot_json(&scope(collection)).expect("valid scope");
+    assert_eq!(task.require_artifact_scope(Some(&reader)).is_ok(), allowed);
+}
+
+#[test]
+fn task_record_debug_redacts_request_and_scope_material() {
+    let task = import_task_fixture();
     let debug = format!("{task:?}");
 
     assert!(debug.contains("safe summary"));

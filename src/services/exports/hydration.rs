@@ -84,7 +84,7 @@ where
 {
     let pool = exporter.pool();
     if runtime.template.is_none() {
-        return Ok((items.to_vec(), None));
+        return Ok((Vec::new(), None));
     }
 
     let Some(relation_hydration) = relation_hydration else {
@@ -117,6 +117,13 @@ where
                     per_root_cap,
                 )
                 .await?;
+
+            // Reject before copying payloads into neighborhoods or fetching edges.
+            if roots.len().saturating_add(related_rows.len()) > hydration_budget.remaining() {
+                return Err(ApiError::BadRequest(
+                    "Hydrated template object limit exceeded".into(),
+                ));
+            }
 
             // Descendants grouped per root, preserving the query's per-root ordering.
             let mut related_by_root: BTreeMap<i32, Vec<HubuumObjectWithPath>> =
@@ -655,6 +662,7 @@ pub(super) fn hydrate_object(
     let object = neighborhood.objects_by_id.get(&object_id).ok_or_else(|| {
         ApiError::InternalServerError("Missing object while hydrating template".to_string())
     })?;
+    hydration_budget.capture.charge_value(&object.data)?;
     let mut related = BTreeMap::new();
     let mut reachable = BTreeMap::new();
     let mut paths = BTreeMap::new();

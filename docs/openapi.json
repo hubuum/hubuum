@@ -3700,6 +3700,16 @@
               }
             }
           },
+          "409": {
+            "description": "Cannot move a class containing objects",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
           "412": {
             "description": "Precondition failed because If-Match does not match the current resource revision."
           }
@@ -5751,6 +5761,16 @@
           },
           "404": {
             "description": "Class not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Cannot move a class containing objects",
             "content": {
               "application/json": {
                 "schema": {

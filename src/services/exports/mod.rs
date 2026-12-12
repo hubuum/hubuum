@@ -20,6 +20,7 @@ use crate::services::authentication::ExecutionPrincipal;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
+use hubuum_storage_core::StorageGraphCapture;
 use hubuum_task_core::IdempotencyKey;
 use hubuum_templates::SizeLimitedWriter;
 use serde::{Deserialize, Serialize};
@@ -214,6 +215,7 @@ struct ObjectNeighborhood {
 struct HydrationBudget {
     max_objects: usize,
     hydrated_objects: usize,
+    capture: StorageGraphCapture,
 }
 
 impl HydrationBudget {
@@ -221,6 +223,7 @@ impl HydrationBudget {
         Self {
             max_objects,
             hydrated_objects: 0,
+            capture: StorageGraphCapture::default(),
         }
     }
 

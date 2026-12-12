@@ -8,7 +8,14 @@ use diesel::{Connection, PgConnection};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use hubuum_storage_core::StorageError;
 
+use crate::pool::migration_url;
 use crate::{DatabaseRoleNames, PostgresStorageError, database_role_reconciliation_sql};
+
+fn connect(url: &str) -> Result<PgConnection, PostgresStorageError> {
+    let url = migration_url(url)
+        .map_err(|error| PostgresStorageError::invalid_input(error.to_string()))?;
+    PgConnection::establish(&url).map_err(|error| PostgresStorageError::database(error.to_string()))
+}
 
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
@@ -40,8 +47,7 @@ pub fn inspect_migration_mode(
     connection_url: &str,
     roles: Option<&DatabaseRoleNames>,
 ) -> Result<MigrationMode, StorageError> {
-    let mut connection = PgConnection::establish(connection_url)
-        .map_err(|error| PostgresStorageError::database(error.to_string()))?;
+    let mut connection = connect(connection_url)?;
     if let Some(roles) = roles {
         connection
             .batch_execute(&format!("SET ROLE {};", roles.owner().quoted()))
@@ -129,11 +135,7 @@ pub fn prepare_disposable_restore_database(
     connection_url: &str,
     source: &hubuum_storage_core::StorageBackupReplay,
 ) -> Result<usize, StorageError> {
-    let mut connection = PgConnection::establish(connection_url).map_err(|error| {
-        StorageError::from(PostgresStorageError::database(format!(
-            "failed to connect to the disposable restore-test database: {error}"
-        )))
-    })?;
+    let mut connection = connect(connection_url)?;
     let state = diesel::sql_query(
         "SELECT current_database()::text AS database_name, COUNT(*)::bigint AS user_object_count \
          FROM ( \
@@ -214,11 +216,7 @@ pub fn prepare_disposable_restore_database(
 /// after an isolated restore test. This deliberately refuses databases that
 /// do not contain both expected Hubuum marker tables.
 pub fn reset_disposable_restore_database(connection_url: &str) -> Result<(), StorageError> {
-    let mut connection = PgConnection::establish(connection_url).map_err(|error| {
-        StorageError::from(PostgresStorageError::database(format!(
-            "failed to connect for disposable restore-test cleanup: {error}"
-        )))
-    })?;
+    let mut connection = connect(connection_url)?;
     let markers = diesel::sql_query(
         "SELECT to_regclass('public.__diesel_schema_migrations') IS NOT NULL AS has_migrations, \
                 to_regclass('public.collections') IS NOT NULL AS has_collections",
@@ -248,11 +246,7 @@ fn run_embedded_migrations_with_roles(
     roles: Option<&DatabaseRoleNames>,
 ) -> Result<usize, StorageError> {
     inspect_migration_mode(connection_url, roles)?;
-    let mut connection = PgConnection::establish(connection_url).map_err(|error| {
-        StorageError::from(PostgresStorageError::database(format!(
-            "failed to connect for storage migrations: {error}"
-        )))
-    })?;
+    let mut connection = connect(connection_url)?;
     if let Some(roles) = roles {
         connection
             .batch_execute(&format!("SET ROLE {};", roles.owner().quoted()))

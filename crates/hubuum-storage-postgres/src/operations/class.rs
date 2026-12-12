@@ -1,6 +1,7 @@
 //! PostgreSQL implementation of the class lifecycle contract.
 
 use chrono::NaiveDateTime;
+use diesel::dsl::{exists, select};
 use diesel::prelude::{ExpressionMethods, OptionalExtension, QueryDsl};
 use diesel::{AsChangeset, Queryable, Selectable};
 use diesel_async::RunQueryDsl;
@@ -201,6 +202,22 @@ pub(crate) async fn update_class_on(
     }
     let before = lock_resolved_class(connection, target).await?;
     validate_class_update(schema_limits, &changes, &before)?;
+    // Object creation takes the same class lock. The composite foreign key
+    // also enforces ownership across other writers and rolling upgrades.
+    if changes
+        .collection_id()
+        .is_some_and(|id| id.id() != before.collection_id)
+    {
+        use crate::schema::hubuumobject::{hubuum_class_id, table};
+        if select(exists(table.filter(hubuum_class_id.eq(before.id))))
+            .get_result::<bool>(connection)
+            .await?
+        {
+            return Err(PostgresStorageError::conflict(
+                "Cannot move a class containing objects",
+            ));
+        }
+    }
     let update = UpdateClassRow::from(&changes);
     if !update.changes(&before) {
         return Ok(StorageMutationOutcome::unchanged(before.into_storage()?));

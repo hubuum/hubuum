@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from support import ROOT
+from support.installer import pin_fixture_scripts
 from support.installer import InstallerFixture
 
 
@@ -120,6 +121,7 @@ class RolloutTests(InstallerFixture):
         self.engine.write_text(f"#!{sys.executable}\n" + ENGINE)
         shutil.copy(self.engine, self.root / "bin/podman")
         shutil.copy(ROOT / "scripts/single-host-rollout.sh", self.scripts)
+        pin_fixture_scripts(self.scripts)
         curl = self.root / "bin/curl"
         curl.rename(curl.with_name("download"))
         curl.write_text(f"#!{sys.executable}\n" + PROBE_CURL)

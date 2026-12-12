@@ -286,8 +286,8 @@ pub use relation_lifecycle::{
 };
 pub use relation_query::{
     RelationQueryStorage, StorageBidirectionalRelatedObjectsQuery, StorageClassGraphRow,
-    StorageClassRelation, StorageClassRelationParts, StorageGraphClass, StorageGraphObject,
-    StorageGraphResource, StorageObjectGraphRow, StorageObjectRelation,
+    StorageClassRelation, StorageClassRelationParts, StorageGraphCapture, StorageGraphClass,
+    StorageGraphObject, StorageGraphResource, StorageObjectGraphRow, StorageObjectRelation,
     StorageObjectRelationsTouchingIdsQuery, StorageRelatedDirection,
     StorageRelatedObjectForRootRow, StorageRelatedObjectIncludeRow,
     StorageRelatedObjectsForRootsQuery, StorageRelatedSort, StorageRelationGraphQuery,

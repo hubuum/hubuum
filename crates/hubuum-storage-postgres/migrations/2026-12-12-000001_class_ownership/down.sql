@@ -1,0 +1,2 @@
+ALTER TABLE public.hubuumobject DROP CONSTRAINT hubuumobject_class_collection_fk;
+DROP INDEX public.hubuumclass_id_collection_key;

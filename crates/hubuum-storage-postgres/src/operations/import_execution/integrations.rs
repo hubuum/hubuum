@@ -200,10 +200,10 @@ async fn validate_import_template_composition(
             "paths": {},
         },
     });
-    let auto_escape = if content_type == "text/html" {
-        TemplateAutoEscape::Html
-    } else {
-        TemplateAutoEscape::None
+    let auto_escape = match content_type {
+        "text/html" => TemplateAutoEscape::Html,
+        "text/csv" => TemplateAutoEscape::Csv,
+        _ => TemplateAutoEscape::None,
     };
     validate_template_composition(
         name,

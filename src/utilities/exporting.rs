@@ -145,10 +145,10 @@ pub async fn render_template(
     Ok((rendered, warnings))
 }
 fn template_auto_escape(content_type: ExportContentType) -> TemplateAutoEscape {
-    if content_type == ExportContentType::TextHtml {
-        TemplateAutoEscape::Html
-    } else {
-        TemplateAutoEscape::None
+    match content_type {
+        ExportContentType::TextHtml => TemplateAutoEscape::Html,
+        ExportContentType::TextCsv => TemplateAutoEscape::Csv,
+        _ => TemplateAutoEscape::None,
     }
 }
 
@@ -690,6 +690,29 @@ mod tests {
         assert_eq!(rendered, "");
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].message.contains("partial.owner.txt"));
+    }
+
+    #[tokio::test]
+    async fn csv_escapes_interpolated_cells_exactly_once() {
+        let template = template(
+            14,
+            10,
+            "cells.csv",
+            ExportContentType::TextCsv,
+            "{{ formula }},{{ name }},{{ name|csv_cell }},{{ number }}",
+        );
+        let context = serde_json::json!({"formula":" =1+1", "name":"alice,bob", "number":-3});
+        let (rendered, _) = render_template(
+            &template,
+            &[],
+            &context,
+            ExportContentType::TextCsv,
+            ExportMissingDataPolicy::Strict,
+            usize::MAX,
+        )
+        .await
+        .expect("render CSV");
+        assert_eq!(rendered, "' =1+1,\"alice,bob\",\"alice,bob\",-3");
     }
 
     #[tokio::test]
