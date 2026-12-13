@@ -60,6 +60,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- The memory storage adapter now honors catalog sort order, cursors and
+  visibility. Related-object includes and template hydration respect
+  per-root limits, traversal depth, path selection and visibility at each hop.
+- Rust SDK cursor values now compare equivalent decimal and nested JSON
+  numbers consistently. Encoding rejects invalid or out-of-range decimals.
+  Graph capture reports serialization failures separately from size limits.
 - Apply inherited collection permissions consistently to resource checks and
   preserve literal question marks in relation pagination cursors.
 

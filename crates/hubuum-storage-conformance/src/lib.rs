@@ -8,10 +8,12 @@
 use std::collections::HashSet;
 
 mod backup_restore;
+mod relations;
 pub use backup_restore::{
     BackupRestoreFixture, verify_backup_budget_rejected, verify_backup_restore_contract,
     verify_failed_restore_preserves_snapshot,
 };
+pub use relations::verify_related_object_limits;
 use std::error::Error;
 use std::fmt;
 use std::sync::Mutex;

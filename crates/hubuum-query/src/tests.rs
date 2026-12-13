@@ -986,3 +986,27 @@ fn shared_scalar_parsers_reject_invalid_values() {
     assert!(parse_boolean_value("sometimes").is_err());
     assert!(parse_datetime_list("14/08/2026").is_err());
 }
+
+#[rstest]
+#[case::decimal(CursorValue::Decimal("1".into()), CursorValue::Decimal("1.0".into()))]
+#[case::nested_json(CursorValue::Json(serde_json::json!([{"n": 1}])), CursorValue::Json(serde_json::json!([{"n": 1.0}])))]
+fn cursor_numeric_equality_matches_ordering(#[case] left: CursorValue, #[case] right: CursorValue) {
+    assert_eq!(left.cmp(&right), std::cmp::Ordering::Equal);
+    assert_eq!(left, right);
+}
+
+#[test]
+fn cursor_decimal_order_is_transitive_even_for_unvalidated_values() {
+    let [two, ten, invalid] = ["2", "10", "1x"].map(|text| CursorValue::Decimal(text.into()));
+    assert!(two < ten && ten < invalid && two < invalid);
+}
+
+#[rstest]
+#[case("invalid")]
+#[case("1e309")]
+#[case("1e9223372036854775807")]
+#[case("100e9223372036854775807")]
+fn cursor_encoding_rejects_unreadable_decimals(#[case] source: &str) {
+    let sorts = [SortParam::new(FilterField::Id, false)];
+    assert!(encode_cursor_values(&sorts, vec![CursorValue::Decimal(source.into())]).is_err());
+}

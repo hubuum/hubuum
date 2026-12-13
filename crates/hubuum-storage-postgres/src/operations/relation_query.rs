@@ -291,28 +291,30 @@ pub async fn list_object_relations_between_ids(
     runtime: &PostgresRuntime,
     query: StorageRelationIdsQuery,
 ) -> Result<Vec<StorageObjectRelation>, PostgresStorageError> {
-    let max_results = query.max_results();
-    let (ids, visibility) = query.into_parts();
-    if ids.is_empty() || !visibility.allows_permissions(&[OBJECT_RELATION_PERMISSION]) {
+    if query.ids().is_empty()
+        || !query
+            .visibility()
+            .allows_permissions(&[OBJECT_RELATION_PERMISSION])
+    {
         return Ok(Vec::new());
     }
-    let ids = ids.into_iter().map(|id| id.id()).collect::<Vec<_>>();
+    let ids = query.ids().iter().map(|id| id.id()).collect::<Vec<_>>();
     runtime
         .with_read_connection(async move |connection| {
             let collection_ids = CollectionVisibility::resolve(
                 connection,
-                &visibility,
+                query.visibility(),
                 &[OBJECT_RELATION_PERMISSION],
             )
             .await?;
             let options = empty_options();
             let mut records =
-                build_object_relation_query(&options, &visibility, &collection_ids, None)?
+                build_object_relation_query(&options, query.visibility(), &collection_ids, None)?
                     .filter(
                         crate::schema::hubuumobject_relation::from_hubuum_object_id.eq_any(&ids),
                     )
                     .filter(crate::schema::hubuumobject_relation::to_hubuum_object_id.eq_any(&ids));
-            if let Some(max_results) = max_results {
+            if let Some(max_results) = query.max_results() {
                 records = records.limit(i64::from(max_results));
             }
             let rows = records
@@ -1477,24 +1479,26 @@ async fn class_relations_for_ids(
     query: StorageRelationIdsQuery,
     mode: IdMatch,
 ) -> Result<Vec<StorageClassRelation>, PostgresStorageError> {
-    let max_results = query.max_results();
-    let (ids, visibility) = query.into_parts();
-    if ids.is_empty() || !visibility.allows_permissions(&[CLASS_RELATION_PERMISSION]) {
+    if query.ids().is_empty()
+        || !query
+            .visibility()
+            .allows_permissions(&[CLASS_RELATION_PERMISSION])
+    {
         return Ok(Vec::new());
     }
-    let ids = ids.into_iter().map(|id| id.id()).collect::<Vec<_>>();
+    let ids = query.ids().iter().map(|id| id.id()).collect::<Vec<_>>();
     runtime
         .with_read_connection(async move |connection| {
             let collection_ids = CollectionVisibility::resolve(
                 connection,
-                &visibility,
+                query.visibility(),
                 &[CLASS_RELATION_PERMISSION],
             )
             .await?;
             let options = empty_options();
             let records = build_class_relation_query(
                 &options,
-                &visibility,
+                query.visibility(),
                 &collection_ids,
                 None,
                 None,
@@ -1510,7 +1514,7 @@ async fn class_relations_for_ids(
                     .filter(crate::schema::hubuumclass_relation::from_hubuum_class_id.eq_any(&ids))
                     .filter(crate::schema::hubuumclass_relation::to_hubuum_class_id.eq_any(&ids)),
             };
-            if let Some(max_results) = max_results {
+            if let Some(max_results) = query.max_results() {
                 records = records.limit(i64::from(max_results));
             }
             let rows = records

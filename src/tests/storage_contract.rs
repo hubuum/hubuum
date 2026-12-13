@@ -5,6 +5,7 @@ use hubuum_storage_core::{EventSinkGrantAction, StorageAuditSubject, StorageEven
 mod authentication;
 mod authorization_resources;
 mod catalog_filters;
+mod catalog_paging;
 mod credential_approvals;
 mod event_delivery;
 mod history_access;
@@ -1883,6 +1884,7 @@ mod imports;
 mod operations;
 mod postgres_faults;
 mod relation_search;
+mod relation_walk;
 mod resource_lifecycle;
 mod resource_queries;
 mod task_queue;
