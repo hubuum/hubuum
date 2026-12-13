@@ -5658,7 +5658,13 @@ enable <code>related.*</code> and <code>reachable.*</code>.</p>
   output, and work inside filters and operators. MiniJinja 3.1 expanded this
   accounting, so previously accepted templates may need smaller workloads or a
   reviewed fuel increase. Worker heap and output limits remain independent.</li>
-<li>relation hydration enforces a maximum hydrated object count</li>
+<li>The server limits the captured root page and its includes to 16 MiB of
+  compact JSON across all aliases. Each related-object query and template
+  hydration also has a 16 MiB payload budget. Repeated objects count each time.
+  These limits apply before rendering, even when the template would emit a
+  short summary. Reduce the page size, depth or include limits if a job fails.</li>
+<li>Relation hydration counts roots and descendants together. An over-budget
+  neighborhood fails the export to avoid silently omitting relationships.</li>
 <li><code>HUBUUM_EXPORT_STAGE_TIMEOUT_MS</code> is a <strong>post-completion rejection budget</strong>, not
   an in-flight interrupt: an export is rejected only <em>after</em> a stage (query,
   hydration, render) finishes if that stage exceeded the budget. It bounds how
@@ -5669,7 +5675,7 @@ enable <code>related.*</code> and <code>reachable.*</code>.</p>
   makes, not only export stages, so choose a value that accommodates legitimate
   long-running operations (e.g. large imports).</li>
 <li>to cancel slow in-flight queries <strong>only while executing exports</strong>, set
-  <code>HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS</code> (0 = disabled). This is a
+  <code>HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS</code> (default 10,000 ms, 0 disables). This is a
   <strong>export-scoped</strong> Postgres <code>statement_timeout</code>, applied as a transaction-local
   <code>SET LOCAL</code> on export queries (scope query, includes, relation hydration), so
   it bounds export queries aggressively without capping imports, admin

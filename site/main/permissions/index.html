@@ -5354,8 +5354,12 @@ provides two empty groups: atlas-readers inherits read access to the whole
 inventory; atlas-operators can maintain objects only in the operations child
 collection. Assign evaluation principals to the groups to exercise these rules.</p>
 <p>Hubuum divides user-created structures into classes and their objects. Objects are instances of classes. Each class and object belongs to one collection,
-but a class and its objects need not share the same collection. A collection may
-contain multiple classes and objects.</p>
+and objects must belong to their class's collection. Only empty classes can
+move. A move requires <code>UpdateClass</code> and <code>DeleteClass</code> on the source and
+<code>CreateClass</code> on the destination. Under local authorization, one grant must
+include both source permissions. Moving a populated class returns HTTP 409.
+See the <a href="../deployment/#check-class-ownership-before-upgrading">upgrade check</a>
+for databases created by earlier releases.</p>
 <p>Permissions within Hubuum are based on the following principles:</p>
 <ul>
 <li>Permissions are granted to groups (only). If one wishes to grant permissions to a specific user only, create a group with a single member.</li>

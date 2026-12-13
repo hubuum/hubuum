@@ -5456,12 +5456,17 @@ than a complete manifest:</p>
 </code></pre></div>
 <p>Before selecting a rollout strategy, run the candidate's
 <code>hubuum-admin --migration-mode</code> with its migrator credentials. <code>offline</code> requires
-stopping every old API, worker, and restore executor and taking a PostgreSQL
-snapshot before migration. This applies to 0.0.16 to 0.0.17. Start only matching
-candidate processes afterward. Recovery requires restoring that snapshot before
-starting old processes; binary-only rollback is unsupported. Writes after the
-snapshot are lost. Keep old binaries, credentials, and the snapshot until the
-upgrade is accepted. A failed preflight must block deployment.</p>
+stopping every old API, worker and restore executor. Keep old binaries,
+configuration and credentials until the upgrade is accepted. A failed
+preflight must block deployment. Follow the recovery plan for the specific
+release pair.</p>
+<p>For the class ownership upgrade from v0.0.25, reverse the migration in
+place with a one-shot Job using the new image, migrator credentials and
+<code>hubuum-admin --revert-class-ownership</code> while writers are stopped. Require
+success before deploying v0.0.25 again. See the
+<a href="../deployment/#revert-class-ownership-for-v0025">rollback procedure</a>.
+Earlier offline upgrades such as 0.0.16 to 0.0.17 still require a
+pre-upgrade database snapshot and restore for recovery.</p>
 <p>For a <code>rolling</code> migration plan, make the one-shot migration Job a blocking <code>pre-install</code> and
 <code>pre-upgrade</code> hook, or run and await an equivalent uniquely named Job in the
 release pipeline before <code>helm upgrade</code>:</p>

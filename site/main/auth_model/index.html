@@ -6093,8 +6093,10 @@ actionable only when <strong>both endpoints</strong> are inside that boundary. C
 features such as templates, remote targets, audit events, and event subscriptions
 require an explicit collection scope; a class or object entry does not expose its
 parent collection. Runtime-wide system operations remain unavailable to any
-resource-scoped token. Task visibility remains principal-owned rather than part of
-the collection/class/object hierarchy.</p>
+resource-scoped token. Task visibility follows the principal. Access to retained
+import details, import results and export output also requires a token covering
+the original submission scope. An unscoped submission requires an unscoped
+credential to read those artifacts.</p>
 <h3 id="valid-scope-strings">Valid scope strings<a class="headerlink" href="#valid-scope-strings" title="Permanent link">&para;</a></h3>
 <p>Scope strings are the permission names from the permission model
 (<a href="../permissions/">permissions.md</a>):</p>

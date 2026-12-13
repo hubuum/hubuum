@@ -6032,7 +6032,7 @@ delivery semantics, operational health, and retention behavior.</p>
 </tr>
 <tr>
 <td><code>HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS</code></td>
-<td><code>0</code></td>
+<td><code>10000</code></td>
 <td>Export-scoped Postgres <code>statement_timeout</code> in ms (<code>0</code> disables). Cancels slow queries in-flight <strong>only while executing exports</strong> (applied as a transaction-local <code>SET LOCAL</code>), without affecting imports or other DB work. Typically set <code>&lt;= HUBUUM_EXPORT_STAGE_TIMEOUT_MS</code></td>
 </tr>
 </tbody>

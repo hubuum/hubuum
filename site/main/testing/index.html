@@ -5199,6 +5199,12 @@ runs this harness on Linux. Build the production image before using it:</p>
 <a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>python3<span class="w"> </span>tests/python/run.py<span class="w"> </span>integration<span class="w"> </span>corpus<span class="w"> </span>verify<span class="w"> </span>--image<span class="w"> </span>hubuum-server:verify
 <a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>python3<span class="w"> </span>tests/python/run.py<span class="w"> </span>integration<span class="w"> </span>atlas<span class="w"> </span>verify<span class="w"> </span>--image<span class="w"> </span>hubuum-server:verify
 </code></pre></div>
+<p>The Docker builder uses ThinLTO for the image and the static artifacts it
+exports. Release optimization stays at level 3 with one codegen unit. Cargo
+builds dependencies in parallel and links the final programs one at a time
+to reduce peak memory. Builders with more memory can override these defaults
+with <code>--build-arg CARGO_PROFILE_RELEASE_LTO=fat</code> and
+<code>--build-arg CARGO_BUILD_JOBS=4</code>. Native Cargo builds retain fat LTO.</p>
 <p>The monitoring acceptance run imports real data, checks both replicas against SQL,
 compares dashboard queries through Grafana and Prometheus, and drives two webhook
 deliveries of a known API mutation through pending, failed, retryable, dead and

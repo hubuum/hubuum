@@ -5326,6 +5326,10 @@ A login is throttled if <em>any</em> applicable scope is currently locked out.</
 </tr>
 </tbody>
 </table>
+<p>An account-wide lock can temporarily block a legitimate user after failures
+from other networks. Monitor principal lockouts and keep an independent
+recovery path. Multiple replicas should use the shared Valkey backend so
+that failures and reservations are counted across instances.</p>
 <p>The account scope applies across all client IPs, including unknown IPs. Setting
 <code>HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_ACCOUNT=0</code> disables this scope.
 Local account names retain their exact case and whitespace. Provider scope names
@@ -5358,7 +5362,10 @@ fallback state is stale.</p>
 <p>Each scope keeps a sliding window of recent failure timestamps
 (<code>HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS</code>, default <code>300</code>). When the number of failures in
 the window reaches the scope threshold, the scope is <em>locked out</em> and its window is reset.</p>
-<p>Lockouts use exponential backoff. The first lockout lasts
+<p>An account-wide lockout always uses the base duration, subject to the
+configured maximum. This bounds the effect of failures on unrelated networks.
+Further failures can start a new lockout after the previous one expires.</p>
+<p>Name plus IP, IP and subnet lockouts use exponential backoff. The first lockout lasts
 <code>HUBUUM_LOGIN_RATE_LIMIT_BACKOFF_BASE_SECONDS</code> (default <code>300</code>); each subsequent lockout of
 the same scope doubles, capped at <code>HUBUUM_LOGIN_RATE_LIMIT_BACKOFF_MAX_SECONDS</code>
 (default <code>86400</code>, i.e. 24 hours):</p>

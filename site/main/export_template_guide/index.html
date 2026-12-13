@@ -6190,15 +6190,19 @@ appears as <code>items[0]</code>.</p>
   <code>class_relations</code>, <code>object_relations</code>, <code>related_objects</code>); <code>class_id</code> is set only for
   <code>objects_in_class</code> and <code>related_objects</code>, and <code>include</code>/<code>relation_context</code> apply only to those scopes</li>
 <li>Template loading for <code>include</code>/<code>import</code>/<code>extends</code> is limited to the same collection</li>
-<li>HTML export templates are autoescaped; plain text and CSV export_templates should use <code>tojson</code> or <code>csv_cell</code>
-  when embedding JSON- or CSV-sensitive values</li>
+<li>HTML and CSV templates escape interpolated values automatically. In plain
+  text templates, apply <code>tojson</code> or <code>csv_cell</code> when embedding structured values.</li>
 <li>Hydrated relation export templates are limited to relation depth <code>&lt;= 2</code></li>
 <li>Rendered output still respects <code>limits.max_output_bytes</code>, capped by <code>HUBUUM_EXPORT_MAX_OUTPUT_BYTES</code></li>
 </ul>
 <h2 id="csv-note">CSV note<a class="headerlink" href="#csv-note" title="Permanent link">&para;</a></h2>
-<p><code>text/csv</code> export templates are rendered as plain text.</p>
-<p>Hubuum now provides <code>|csv_cell</code> for individual CSV cells. Use it instead of hand-written quoting
-for fields that may contain commas, quotes, or newlines.</p>
+<p>For <code>text/csv</code>, use one expression per cell and put commas between cells.
+Hubuum quotes interpolated text containing commas, quotes or line breaks and
+prefixes potential spreadsheet formulas with an apostrophe. Numbers remain
+numeric. Existing <code>|csv_cell</code> filters still apply once.</p>
+<p>Remove any hand-written cell quotes before upgrading. Combine fragments in
+one expression before interpolation. Literal template text and values marked
+<code>safe</code> bypass the automatic cell formatter, so never mark untrusted data safe.</p>
 <p>Example:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a>name,owner
 <a id="__codelineno-42-2" name="__codelineno-42-2" href="#__codelineno-42-2"></a>{% for item in items %}{{ item.name|csv_cell }},{{ item.data.owner|default("")|csv_cell }}

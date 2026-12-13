@@ -5514,8 +5514,8 @@ split mode:</p>
 <a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="w">  </span>--database-role-mode<span class="w"> </span>split<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">  </span>--database-url<span class="w"> </span><span class="s1">'postgres://hubuum_runtime:.../hubuum?sslmode=require'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">  </span>--migration-database-url<span class="w"> </span><span class="s1">'postgres://hubuum_migrator:.../hubuum?sslmode=require'</span>
+<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">  </span>--database-url<span class="w"> </span><span class="s1">'postgres://hubuum_runtime:.../hubuum?sslmode=verify-full'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">  </span>--migration-database-url<span class="w"> </span><span class="s1">'postgres://hubuum_migrator:.../hubuum?sslmode=verify-full'</span>
 </code></pre></div>
 <p>The migration URL is stored in the owner-only deployment environment file and
 injected only into <code>hubuum-migrate</code> and the isolated restore executor. It is not

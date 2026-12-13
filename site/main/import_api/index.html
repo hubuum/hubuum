@@ -5588,6 +5588,13 @@ fragments below illustrate individual parts of the contract.</p>
 <li><code>GET /api/v1/tasks/{task_id}/events</code></li>
 </ul>
 <p><code>GET /api/v1/tasks</code> can be used to list import and other task records visible to the caller. Non-admin users only see their own tasks; admins can list all tasks and filter by <code>kind</code>, <code>status</code>, and <code>submitted_by</code>.</p>
+<p>A scoped token can read retained import details and results only if it covers
+the entire scope recorded at submission. Use an unscoped credential for an
+import submitted without a scope. An insufficient scope hides the details on
+the task and import status routes and on idempotent submission retries.
+Filters on import details exclude these tasks from matches and totals.
+The results page returns HTTP 403, including for requests for totals.
+The usual task visibility checks still apply.</p>
 <p>Import results are intentionally not exposed through a generic shared task-result endpoint. They live behind the import-specific typed result endpoint:</p>
 <ul>
 <li><code>GET /api/v1/imports/{task_id}/results</code></li>

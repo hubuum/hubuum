@@ -2003,6 +2003,39 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#check-class-ownership-before-upgrading" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Check class ownership before upgrading
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#revert-class-ownership-for-v0025" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Revert class ownership for v0.0.25
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#run-an-update" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Run an update
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#upgrade-to-v0020" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5373,6 +5406,39 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#check-class-ownership-before-upgrading" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Check class ownership before upgrading
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#revert-class-ownership-for-v0025" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Revert class ownership for v0.0.25
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#run-an-update" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Run an update
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#upgrade-to-v0020" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5653,8 +5719,12 @@ read it. Before adding provider credentials, apply the protected ownership and
 permissions described below. Use <code>--auth-config</code> to point the deployment at an
 existing external-auth TOML file instead.</p>
 <p>By default, the installer starts the stack directly with Compose. Pass <code>--systemd</code> to also write <code>/etc/systemd/system/hubuum.service</code>, enable it, and start the stack through that unit.</p>
-<p>Without explicit image options, the installer defaults to development <code>main</code>
-images. Use the release pins above for a released installation.</p>
+<p>New image-based installs require <code>--server-tag</code>, <code>--tag</code> or <code>--backend-image</code>.
+Specify both component tags for a released deployment. An unspecified frontend
+still defaults to <code>main</code>. Use <code>--tag main</code> for development. The installer and
+updater reject both <code>latest</code> and untagged server images, which implicitly select
+<code>latest</code>. Supply an explicit tag or digest. To repair a saved untagged image,
+pass <code>--server-tag</code> with the target release when updating.</p>
 <h3 id="optional-monitoring">Optional monitoring<a class="headerlink" href="#optional-monitoring" title="Permanent link">&para;</a></h3>
 <p>Add <code>--monitoring</code> during installation, or run
 <code>sudo /opt/hubuum/update-single-host.sh --monitoring</code> to enable Prometheus and
@@ -5723,10 +5793,11 @@ still publicly available on the API hostname.</p>
 <h2 id="shared-host-routing">Shared Host Routing<a class="headerlink" href="#shared-host-routing" title="Permanent link">&para;</a></h2>
 <p>You can use the same DNS name and public <code>80</code>/<code>443</code> ports for both frontend and API by setting <code>--web</code> and <code>--api</code> to the same hostname. In that case, choose an explicit routing mode:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span>--api<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">  </span>--shared-host-routing<span class="w"> </span>direct<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.20<span class="w"> </span>--frontend-tag<span class="w"> </span>v0.0.22<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">  </span>--api<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">  </span>--shared-host-routing<span class="w"> </span>direct<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com
 </code></pre></div>
 <p>Modes:</p>
 <ul>
@@ -5771,32 +5842,44 @@ still publicly available on the API hostname.</p>
 </ul>
 <h2 id="backend-only">Backend Only<a class="headerlink" href="#backend-only" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>sudo<span class="w"> </span>./scripts/install-backend.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.20<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com
 </code></pre></div>
 <p>Equivalent explicit form:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span>--mode<span class="w"> </span>backend<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.20<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span>--mode<span class="w"> </span>backend<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com
 </code></pre></div>
 <h2 id="existing-postgres">Existing Postgres<a class="headerlink" href="#existing-postgres" title="Permanent link">&para;</a></h2>
-<p>Pass <code>--database-url</code> to skip the managed Postgres container:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="w">  </span>--database-url<span class="w"> </span><span class="s1">'postgres://hubuum:secret@postgres.example.com:5432/hubuum?sslmode=require'</span>
+<p>Pass <code>--database-url</code> to skip the managed Postgres container. These examples
+require a server release that supports <code>sslmode=verify-full</code>. Server v0.0.20
+from the all-in-one example and v0.0.25 reject this mode. Set <code>SERVER_TAG</code>
+to a published release with verified TLS support and <code>FRONTEND_TAG</code> to a
+compatible frontend release. Download the installer from that server tag
+for either configuration.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>curl<span class="w"> </span>--fail<span class="w"> </span>--location<span class="w"> </span>--output<span class="w"> </span>install-single-host.sh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">  </span><span class="s2">"https://raw.githubusercontent.com/hubuum/hubuum/</span><span class="nv">$SERVER_TAG</span><span class="s2">/scripts/install-single-host.sh"</span>
 </code></pre></div>
-<p>This uses the default single-role topology. To isolate the runtime credential,
-opt into split roles and provide both URLs:</p>
+<p>For the default single-role topology, use one database URL.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">  </span>--database-role-mode<span class="w"> </span>split<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">  </span>--database-url<span class="w"> </span><span class="s1">'postgres://hubuum_runtime:runtime-secret@postgres.example.com:5432/hubuum?sslmode=require'</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a><span class="w">  </span>--migration-database-url<span class="w"> </span><span class="s1">'postgres://hubuum_migrator:migration-secret@postgres.example.com:5432/hubuum?sslmode=require'</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span>--server-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_TAG</span><span class="s2">"</span><span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a><span class="w">  </span>--database-url<span class="w"> </span><span class="s1">'postgres://hubuum:secret@postgres.example.com:5432/hubuum?sslmode=verify-full'</span>
+</code></pre></div>
+<p>To isolate the runtime credential, opt into split roles and provide both URLs.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span>--server-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_TAG</span><span class="s2">"</span><span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">  </span>--database-role-mode<span class="w"> </span>split<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="w">  </span>--database-url<span class="w"> </span><span class="s1">'postgres://hubuum_runtime:runtime-secret@postgres.example.com:5432/hubuum?sslmode=verify-full'</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="w">  </span>--migration-database-url<span class="w"> </span><span class="s1">'postgres://hubuum_migrator:migration-secret@postgres.example.com:5432/hubuum?sslmode=verify-full'</span>
 </code></pre></div>
 <p>For split mode, the runtime and migration identities must be provisioned before
 installation. The migration URL is injected only into the transient migration
@@ -5804,30 +5887,30 @@ container and the isolated restore executor; API and worker containers receive
 only the runtime URL. See
 <a href="../database_roles/">PostgreSQL Database Roles</a> for the required grants,
 managed-service workflow, and upgrade diagnostics.</p>
-<p>Database TLS behavior follows the URL's <code>sslmode</code>:</p>
-<ul>
-<li><code>sslmode=disable</code> uses an unencrypted connection.</li>
-<li><code>sslmode=prefer</code> verifies the server certificate and hostname when the server
-  offers TLS, but permits plaintext when the server does not support TLS.</li>
-<li><code>sslmode=require</code> requires TLS and verifies the server certificate and
-  hostname.</li>
-<li>URLs without <code>sslmode</code> disable TLS for <code>localhost</code> and IP loopback addresses.
-  Other hosts use the verified <code>prefer</code> behavior.</li>
-</ul>
-<p>The platform trust store is used by default. Set <code>PGSSLROOTCERT</code> to a PEM CA
-bundle for private certificate authorities, or to <code>system</code> to explicitly use
-the platform trust store. Custom CA bundles must be regular files no larger than
-4 MiB.</p>
+<p>For remote databases, the runtime, migration and restore connections require
+TLS and verify both the server certificate and hostname. This applies to
+<code>sslmode=verify-full</code>, <code>require</code>, <code>prefer</code> and URLs without an explicit mode.
+There is no fallback to plaintext. For <code>localhost</code> and loopback IPs an omitted
+mode selects plaintext. <code>sslmode=disable</code> explicitly selects plaintext, including
+for the managed PostgreSQL container on the private single-host network.
+A configuration refresh updates matching legacy managed URLs automatically.
+Review any custom database URLs before upgrading.</p>
+<p>The runtime uses the platform trust store. Migrations and restores use libpq
+with <code>verify-full</code> and default to <code>sslrootcert=system</code> (libpq 16 or newer).
+For a private CA, mount a PEM bundle and set <code>PGSSLROOTCERT</code> to its path in
+every database client container, including the migrator and restore executor.
+Runtime bundles must be regular files no larger than 4 MiB.</p>
 <p>The database must already exist and be reachable from containers on the host. Avoid <code>localhost</code> in the URL unless Postgres is inside the same container; from a container, <code>localhost</code> means the API container itself.</p>
 <h2 id="external-authentication-configuration">External Authentication Configuration<a class="headerlink" href="#external-authentication-configuration" title="Permanent link">&para;</a></h2>
 <p>For deployment-owned LDAP, pass an absolute TOML file path with <code>--auth-config</code>.
 For runtime-managed LDAP, OIDC, OAuth and hosted browser routing, follow
 <a href="../authentication/#configure-the-deployment">Authentication setup</a>.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">  </span>--auth-config<span class="w"> </span>/etc/hubuum/auth.toml
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.20<span class="w"> </span>--frontend-tag<span class="w"> </span>v0.0.22<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="w">  </span>--auth-config<span class="w"> </span>/etc/hubuum/auth.toml
 </code></pre></div>
 <p>The installer validates that the file exists and is readable, records its
 absolute host path in <code>/opt/hubuum/.env</code>, and bind-mounts it read-only as
@@ -5837,15 +5920,15 @@ copied into the installation directory.</p>
 <p>Provider files must be readable by the API process inside the container. The
 standard image uses UID/GID <code>10001:10001</code>; keep root ownership and grant that
 group read access before adding credentials. For example:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>sudo<span class="w"> </span>install<span class="w"> </span>-o<span class="w"> </span>root<span class="w"> </span>-g<span class="w"> </span><span class="m">10001</span><span class="w"> </span>-m<span class="w"> </span><span class="m">0640</span><span class="w"> </span>auth.toml<span class="w"> </span>/etc/hubuum/auth.toml
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>sudo<span class="w"> </span>install<span class="w"> </span>-o<span class="w"> </span>root<span class="w"> </span>-g<span class="w"> </span><span class="m">10001</span><span class="w"> </span>-m<span class="w"> </span><span class="m">0640</span><span class="w"> </span>auth.toml<span class="w"> </span>/etc/hubuum/auth.toml
 </code></pre></div>
 <p>For a custom image, use its configured process group instead of <code>10001</code>. The
 installer preserves the contents and permissions of existing provider files;
 it only repairs permissions on its own empty local-only placeholder.</p>
 <p>Re-running the installer without <code>--auth-config</code> preserves the stored host
 path. To use a different file while updating, pass it to the update helper:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="nb">cd</span><span class="w"> </span>/opt/hubuum
-<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--auth-config<span class="w"> </span>/etc/hubuum/auth-next.toml
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="nb">cd</span><span class="w"> </span>/opt/hubuum
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--auth-config<span class="w"> </span>/etc/hubuum/auth-next.toml
 </code></pre></div>
 <p>The update helper validates and persists the new path before rolling both API
 containers. Editing the currently mounted host file still requires the API
@@ -5855,21 +5938,21 @@ such an edit.</p>
 <p>See <a href="../external_auth/">LDAP authentication</a> for the TOML schema and directory examples.</p>
 <h2 id="source-builds">Source Builds<a class="headerlink" href="#source-builds" title="Permanent link">&para;</a></h2>
 <p>The installer does not clone repositories by default. Use <code>--build-from-source</code> only when you need to build local images from Git refs that are not available as published container images:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a><span class="w">  </span>--build-from-source<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a><span class="w">  </span>--backend-ref<span class="w"> </span>main<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-7" name="__codelineno-13-7" href="#__codelineno-13-7"></a><span class="w">  </span>--frontend-ref<span class="w"> </span>main
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a><span class="w">  </span>--build-from-source<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a><span class="w">  </span>--backend-ref<span class="w"> </span>main<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a><span class="w">  </span>--frontend-ref<span class="w"> </span>main
 </code></pre></div>
 <p>In source-build mode, the installer clones the repositories under <code>/opt/hubuum/src</code> and builds <code>local/hubuum-api:single-host</code> and <code>local/hubuum-web:single-host</code>.</p>
 <h2 id="service-management">Service Management<a class="headerlink" href="#service-management" title="Permanent link">&para;</a></h2>
 <p>Systemd service management is opt-in. Install with <code>--systemd</code> to manage the stack with systemd:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>status<span class="w"> </span>hubuum
-<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class="w"> </span>hubuum
-<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>stop<span class="w"> </span>hubuum
-<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>start<span class="w"> </span>hubuum
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>status<span class="w"> </span>hubuum
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>restart<span class="w"> </span>hubuum
+<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>stop<span class="w"> </span>hubuum
+<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a>sudo<span class="w"> </span>systemctl<span class="w"> </span>start<span class="w"> </span>hubuum
 </code></pre></div>
 <p>The containers use <code>restart: unless-stopped</code>; a systemd unit adds an explicit
 host-boot contract. It runs <code>compose up -d</code> on start and <code>compose down</code> on stop
@@ -5878,24 +5961,98 @@ the entire stack and is not the zero-downtime update path; use
 <code>update-single-host.sh</code> for application updates.</p>
 <p>Use <code>--service-name NAME</code> to install the unit under a different name. Without <code>--systemd</code>, manage the stack directly with Compose.</p>
 <h2 id="updates">Updates<a class="headerlink" href="#updates" title="Permanent link">&para;</a></h2>
-<p>The installer copies <code>install-single-host.sh</code>, <code>update-single-host.sh</code>,
-<code>single-host-rollout.sh</code>, <code>stop-single-host.sh</code>, and
-<code>uninstall-single-host.sh</code> into the install directory. Before pulling or
-building application images, the updater refreshes those management scripts
-and regenerates <code>compose.yml</code> and <code>Caddyfile</code> from the current installer:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="nb">cd</span><span class="w"> </span>/opt/hubuum
-<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>sudo<span class="w"> </span>./update-single-host.sh
+<p>For a versioned server image, <code>update-single-host.sh</code> downloads and runs
+<code>scripts/install-single-host.sh --refresh-config</code> from the <strong>server release
+tag</strong>, even for a frontend-only change. The installer checks the helper
+digests before replacing scripts and regenerating the deployment. A failed
+download or checksum stops the update before it pulls images or runs migrations.
+For independent verification of the installer itself, pass
+<code>--installer-sha256 HEX</code> with a digest obtained through a trusted channel.
+A tag alone does not guarantee immutable contents.</p>
+<p><strong>First upgrade from an older updater.</strong> Schedule downtime, stop writers and
+check class ownership below. Retain the previous release’s deployment files,
+image references, keys and configuration securely. Download and inspect the
+updater from the exact target server tag. This updater runs the matching
+installer in refresh mode and preserves operator settings. Replace the
+variables with published tags.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>curl<span class="w"> </span>--fail<span class="w"> </span>--location<span class="w"> </span>--output<span class="w"> </span>update-single-host.sh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="w">  </span><span class="s2">"https://raw.githubusercontent.com/hubuum/hubuum/</span><span class="nv">$SERVER_TAG</span><span class="s2">/scripts/update-single-host.sh"</span>
+<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="w">  </span>--server-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_TAG</span><span class="s2">"</span><span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span>
+</code></pre></div>
+<p>This also replaces the legacy updater. Older updaters may reuse a saved
+script ref even when you change the server tag. For subsequent upgrades run
+the installed updater with the target tags. Running it without arguments
+refreshes the saved versions.</p>
+<h3 id="check-class-ownership-before-upgrading">Check class ownership before upgrading<a class="headerlink" href="#check-class-ownership-before-upgrading" title="Permanent link">&para;</a></h3>
+<p>The <code>2026-12-12-000001_class_ownership</code> migration is <strong>offline</strong>. Plan for
+downtime. The updater checks the target server’s migration mode and stops
+the managed API replicas, workers and restore executor before migrating.
+Stop any additional writers and migration jobs yourself. This change adds a
+unique index and a foreign key. It leaves stored rows in place. The upgrade
+from v0.0.25 and its reversal require no PostgreSQL snapshot or restore.
+Keep routine backups and observe the recovery instructions for any earlier
+offline migrations you have yet to apply.</p>
+<p>Before migration, run this read-only query as a database owner. The expected
+result is zero rows.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="k">SELECT</span><span class="w"> </span><span class="k">c</span><span class="p">.</span><span class="n">id</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">class_id</span><span class="p">,</span><span class="w"> </span><span class="k">c</span><span class="p">.</span><span class="n">collection_id</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">class_collection</span><span class="p">,</span>
+<a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="w">       </span><span class="n">o</span><span class="p">.</span><span class="n">collection_id</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">object_collection</span><span class="p">,</span><span class="w"> </span><span class="k">count</span><span class="p">(</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">object_count</span>
+<a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="k">FROM</span><span class="w"> </span><span class="n">hubuumobject</span><span class="w"> </span><span class="n">o</span>
+<a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="k">JOIN</span><span class="w"> </span><span class="n">hubuumclass</span><span class="w"> </span><span class="k">c</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="k">c</span><span class="p">.</span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">o</span><span class="p">.</span><span class="n">hubuum_class_id</span>
+<a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a><span class="k">WHERE</span><span class="w"> </span><span class="n">o</span><span class="p">.</span><span class="n">collection_id</span><span class="w"> </span><span class="o">&lt;&gt;</span><span class="w"> </span><span class="k">c</span><span class="p">.</span><span class="n">collection_id</span>
+<a id="__codelineno-17-6" name="__codelineno-17-6" href="#__codelineno-17-6"></a><span class="k">GROUP</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="k">c</span><span class="p">.</span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="k">c</span><span class="p">.</span><span class="n">collection_id</span><span class="p">,</span><span class="w"> </span><span class="n">o</span><span class="p">.</span><span class="n">collection_id</span><span class="p">;</span>
+</code></pre></div>
+<p>If rows appear, pause the upgrade. Review ownership and permissions with the
+affected collection owners and reconcile the records under maintenance
+before retrying. The migration refuses inconsistent data and never transfers
+objects automatically. Allow time for an index build and constraint validation.</p>
+<h3 id="revert-class-ownership-for-v0025">Revert class ownership for v0.0.25<a class="headerlink" href="#revert-class-ownership-for-v0025" title="Permanent link">&para;</a></h3>
+<p>Use this only to return to v0.0.25 after the class ownership migration
+committed. v0.0.25 refuses to start while that migration is recorded.
+A failed ownership check rolls back the whole migration. If the migration
+never committed, skip the revert and verify the previous schema before
+starting the old release.</p>
+<ol>
+<li>Stop all writers, including other deployments, restore executors and
+   migration jobs. Leave PostgreSQL running. Keep the <strong>new</strong> deployment
+   configuration and image selected until the command succeeds.</li>
+<li>Run <code>hubuum-admin --revert-class-ownership</code> from the release that added
+   the migration with the normal migration credentials. On a single host
+   using Docker Compose, run the following from the installation directory.</li>
+</ol>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>sudo<span class="w"> </span>docker<span class="w"> </span>compose<span class="w"> </span>--env-file<span class="w"> </span>.env<span class="w"> </span>-f<span class="w"> </span>compose.yml<span class="w"> </span>stop<span class="w"> </span>--timeout<span class="w"> </span><span class="m">75</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="w">  </span>hubuum-api<span class="w"> </span>hubuum-api-standby<span class="w"> </span>hubuum-restore-executor
+<a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>sudo<span class="w"> </span>docker<span class="w"> </span>compose<span class="w"> </span>--env-file<span class="w"> </span>.env<span class="w"> </span>-f<span class="w"> </span>compose.yml<span class="w"> </span>--profile<span class="w"> </span>administration<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a><span class="w">  </span>run<span class="w"> </span>--rm<span class="w"> </span>--no-deps<span class="w"> </span>-T<span class="w"> </span>hubuum-migrate<span class="w"> </span>--revert-class-ownership
+</code></pre></div>
+<ol>
+<li>On success, select the saved v0.0.25 deployment files, keys and images,
+   start the previous release, and verify API readiness and worker operation.
+   Restrict class moves until you upgrade again. The older software lacks
+   the ownership safeguards.</li>
+<li>If the command fails, keep writers stopped. Check the migration history
+   and use a matching release. Never edit the migration table manually.</li>
+</ol>
+<p>The command requires the exact migration history through
+<code>20261212000001</code>. Diesel removes only the ownership foreign key, its
+supporting index and that migration’s record in one transaction. This
+preserves application writes made after the upgrade. The command refuses
+an incomplete history, a repeat invocation or a database with later
+migrations. It does not reverse earlier offline changes.</p>
+<h3 id="run-an-update">Run an update<a class="headerlink" href="#run-an-update" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="nb">cd</span><span class="w"> </span>/opt/hubuum
+<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>sudo<span class="w"> </span>./update-single-host.sh
 </code></pre></div>
 <p>Use the same tag options to override and save the image choices for this and
 future updates:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c1"># Select the compatible server and frontend releases explicitly.</span>
-<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.20<span class="w"> </span>--frontend-tag<span class="w"> </span>v0.0.22
-<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>
-<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="c1"># Pin only the server; keep the saved frontend choice.</span>
-<a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.20
-<a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a>
-<a id="__codelineno-16-7" name="__codelineno-16-7" href="#__codelineno-16-7"></a><span class="c1"># Follow server development builds while keeping the frontend on stable releases.</span>
-<a id="__codelineno-16-8" name="__codelineno-16-8" href="#__codelineno-16-8"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--tag<span class="w"> </span>main<span class="w"> </span>--frontend-tag<span class="w"> </span>v0.0.22
+<div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="c1"># Select the compatible server and frontend releases explicitly.</span>
+<a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.20<span class="w"> </span>--frontend-tag<span class="w"> </span>v0.0.22
+<a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a>
+<a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a><span class="c1"># Pin only the server; keep the saved frontend choice.</span>
+<a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.20
+<a id="__codelineno-20-6" name="__codelineno-20-6" href="#__codelineno-20-6"></a>
+<a id="__codelineno-20-7" name="__codelineno-20-7" href="#__codelineno-20-7"></a><span class="c1"># Follow server development builds while keeping the frontend on stable releases.</span>
+<a id="__codelineno-20-8" name="__codelineno-20-8" href="#__codelineno-20-8"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--tag<span class="w"> </span>main<span class="w"> </span>--frontend-tag<span class="w"> </span>v0.0.22
 </code></pre></div>
 <p>For image-based installs, the update command pulls the latest configured
 images. For source-build installs, it fetches the source checkouts and rebuilds
@@ -6002,26 +6159,25 @@ management helpers and generate the current Compose and Caddy configuration,
 including standby services for installations that predate rolling updates.</p>
 <p>If the installed updater predates these options or automatic configuration
 refresh, use the pinned installer to refresh the scripts and saved configuration:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.20/scripts/install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum<span class="w"> </span>--script-ref<span class="w"> </span>v0.0.20
+<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.20/scripts/install-single-host.sh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum<span class="w"> </span>--script-ref<span class="w"> </span>v0.0.20
 </code></pre></div>
 <p>Add per-application tag options to change saved image choices after reviewing
 the upgrade requirements. The refreshed updater reads management scripts from
-the saved ref; changing image tags does not change that ref. Use the installer
-with <code>--script-ref</code> when changing the management-script version. The updater
+the selected server release for versioned tags, including when the saved
+script ref points at another release. The updater
 stops if configuration refresh fails to provide the required services.</p>
 <p>See <a href="../contributing/deployment-verification/">rollout verification</a> for the
 historical adoption scenarios and adjacent-release checks. Those checks are
-scoped to each release's migration mode and do not promise rollback after an
-offline migration.</p>
+scoped to each release's migration mode and documented recovery procedure.</p>
 <h3 id="re-running-the-installer-to-update">Re-running The Installer To Update<a class="headerlink" href="#re-running-the-installer-to-update" title="Permanent link">&para;</a></h3>
 <p>The installer is idempotent and doubles as an in-place updater. Re-running it against an existing install directory reuses the configuration recorded in <code>.env</code> (mode, hostnames, email, images, refs, ports, network subnet, container engine, and systemd service name) and preserves generated secrets and the managed database, so you only need to pass the arguments you want to change:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="c1"># Pull the latest configured images and apply any changed configuration in place.</span>
-<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.20/scripts/install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum<span class="w"> </span>--script-ref<span class="w"> </span>v0.0.20
-<a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a>
-<a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a><span class="c1"># Change a single setting (for example, pin a new backend image) and reuse the rest.</span>
-<a id="__codelineno-18-6" name="__codelineno-18-6" href="#__codelineno-18-6"></a>sudo<span class="w"> </span>./install-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.20<span class="w"> </span>--frontend-tag<span class="w"> </span>v0.0.22
+<div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="c1"># Pull the latest configured images and apply any changed configuration in place.</span>
+<a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.20/scripts/install-single-host.sh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum<span class="w"> </span>--script-ref<span class="w"> </span>v0.0.20
+<a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a>
+<a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a><span class="c1"># Change a single setting (for example, pin a new backend image) and reuse the rest.</span>
+<a id="__codelineno-22-6" name="__codelineno-22-6" href="#__codelineno-22-6"></a>sudo<span class="w"> </span>./install-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.20<span class="w"> </span>--frontend-tag<span class="w"> </span>v0.0.22
 </code></pre></div>
 <p>Any value passed explicitly on the command line overrides the stored one;
 everything else is taken from the existing <code>.env</code>. Migration preflight selects
@@ -6029,19 +6185,19 @@ an offline or rolling application update. Infrastructure-container changes
 remain pending until the operator schedules their replacement.</p>
 <h2 id="stop-and-uninstall">Stop And Uninstall<a class="headerlink" href="#stop-and-uninstall" title="Permanent link">&para;</a></h2>
 <p>Stop the stack:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="nb">cd</span><span class="w"> </span>/opt/hubuum
-<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>sudo<span class="w"> </span>./stop-single-host.sh
+<div class="highlight"><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="nb">cd</span><span class="w"> </span>/opt/hubuum
+<a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a>sudo<span class="w"> </span>./stop-single-host.sh
 </code></pre></div>
 <p>Equivalent direct form:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>sudo<span class="w"> </span>./install-single-host.sh<span class="w"> </span>--stop<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum
+<div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a>sudo<span class="w"> </span>./install-single-host.sh<span class="w"> </span>--stop<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum
 </code></pre></div>
 <p>Uninstall stops the stack and removes the systemd unit if one exists. By default, it preserves <code>/opt/hubuum</code> and compose volumes:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="nb">cd</span><span class="w"> </span>/opt/hubuum
-<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a>sudo<span class="w"> </span>./uninstall-single-host.sh
+<div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="nb">cd</span><span class="w"> </span>/opt/hubuum
+<a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>sudo<span class="w"> </span>./uninstall-single-host.sh
 </code></pre></div>
 <p>Use <code>--purge</code> to also remove compose volumes and the install directory:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="nb">cd</span><span class="w"> </span>/opt/hubuum
-<a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a>sudo<span class="w"> </span>./uninstall-single-host.sh<span class="w"> </span>--purge
+<div class="highlight"><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="nb">cd</span><span class="w"> </span>/opt/hubuum
+<a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a>sudo<span class="w"> </span>./uninstall-single-host.sh<span class="w"> </span>--purge
 </code></pre></div>
 <h2 id="parameters">Parameters<a class="headerlink" href="#parameters" title="Permanent link">&para;</a></h2>
 <p>Required:</p>
@@ -6066,7 +6222,7 @@ remain pending until the operator schedules their replacement.</p>
 <li><code>--tag</code>: shared application image tag. Fresh install default: <code>main</code>; existing installs reuse saved images.</li>
 <li><code>--server-tag</code> / <code>--backend-tag</code>: backend tag, overriding <code>--tag</code>.</li>
 <li><code>--frontend-tag</code>: frontend tag, overriding <code>--tag</code>.</li>
-<li><code>--backend-image</code>: full backend image reference, overriding tag options. Default: <code>ghcr.io/hubuum/hubuum-server:main</code>.</li>
+<li><code>--backend-image</code> selects a full backend image reference with an explicit tag or digest and overrides tag options.</li>
 <li><code>--frontend-image</code>: full frontend image reference, overriding tag options. Default: <code>ghcr.io/hubuum/hubuum-frontend:main</code>.</li>
 <li><code>--postgres-image</code>: managed PostgreSQL image. Fresh installations use digest-pinned PostgreSQL 18.7 on Alpine 3.24.</li>
 <li><code>--valkey-image</code>: frontend session/cache image. Fresh installations use digest-pinned Valkey 9.2.0 on Alpine.</li>
@@ -6171,14 +6327,14 @@ contents through filenames.</p>
 <p>To place spools on a dedicated host disk, mount that disk at a host path such as
 <code>/srv/hubuum-spool</code>, then add a bind mount and <code>TMPDIR</code> to the existing service
 configuration. This Compose fragment shows the API service:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="nt">services</span><span class="p">:</span>
-<a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="w">  </span><span class="nt">hubuum-api</span><span class="p">:</span>
-<a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a><span class="w">    </span><span class="nt">environment</span><span class="p">:</span>
-<a id="__codelineno-23-4" name="__codelineno-23-4" href="#__codelineno-23-4"></a><span class="w">      </span><span class="nt">TMPDIR</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/var/lib/hubuum/spool</span>
-<a id="__codelineno-23-5" name="__codelineno-23-5" href="#__codelineno-23-5"></a><span class="w">    </span><span class="nt">volumes</span><span class="p">:</span>
-<a id="__codelineno-23-6" name="__codelineno-23-6" href="#__codelineno-23-6"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">bind</span>
-<a id="__codelineno-23-7" name="__codelineno-23-7" href="#__codelineno-23-7"></a><span class="w">        </span><span class="nt">source</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/srv/hubuum-spool</span>
-<a id="__codelineno-23-8" name="__codelineno-23-8" href="#__codelineno-23-8"></a><span class="w">        </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/var/lib/hubuum/spool</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="nt">services</span><span class="p">:</span>
+<a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a><span class="w">  </span><span class="nt">hubuum-api</span><span class="p">:</span>
+<a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a><span class="w">    </span><span class="nt">environment</span><span class="p">:</span>
+<a id="__codelineno-27-4" name="__codelineno-27-4" href="#__codelineno-27-4"></a><span class="w">      </span><span class="nt">TMPDIR</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/var/lib/hubuum/spool</span>
+<a id="__codelineno-27-5" name="__codelineno-27-5" href="#__codelineno-27-5"></a><span class="w">    </span><span class="nt">volumes</span><span class="p">:</span>
+<a id="__codelineno-27-6" name="__codelineno-27-6" href="#__codelineno-27-6"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">bind</span>
+<a id="__codelineno-27-7" name="__codelineno-27-7" href="#__codelineno-27-7"></a><span class="w">        </span><span class="nt">source</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/srv/hubuum-spool</span>
+<a id="__codelineno-27-8" name="__codelineno-27-8" href="#__codelineno-27-8"></a><span class="w">        </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/var/lib/hubuum/spool</span>
 </code></pre></div>
 <p>Pre-create the host directory and make it writable by the container user
 (UID/GID <code>10001:10001</code> in the default image; account for user-namespace mappings
