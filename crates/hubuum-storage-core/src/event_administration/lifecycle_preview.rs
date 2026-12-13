@@ -7,11 +7,38 @@ use hubuum_events_core::{Action, ActorKind, EntityType, EventEnvelope};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+const INTEGRITY_FAILED: &str = "lifecycle.archive.integrity_failed";
+
 fn unavailable() -> StorageError {
     StorageError::invalid_input("Lifecycle notification preview unavailable")
 }
 
+// A verified result can report a single confirmed source failure. Keep
+// diagnostic text and any future audit-only reasons out of templates.
+fn integrity_reason(reasons: &Value) -> Result<&'static str, StorageError> {
+    let Some([reason]) = reasons.as_array().map(Vec::as_slice) else {
+        return Err(unavailable());
+    };
+    match reason.as_str() {
+        Some("verification_failed") => Ok("verification_failed"),
+        Some("evidence_unavailable") => Ok("evidence_unavailable"),
+        _ => Err(unavailable()),
+    }
+}
+
 impl StorageEventNotificationInput {
+    /// Select the evidence to resolve under the current sink grant. An integrity
+    /// finding belongs to the read request even though its name is in the archive
+    /// family. The preview constructor still checks eligibility and identity.
+    pub fn uses_archive_request_scope(audit: &EventEnvelope) -> bool {
+        audit.entity_type() == EntityType::Lifecycle
+            && audit.metadata()["lifecycle"]["name"]
+                .as_str()
+                .is_some_and(|name| {
+                    name == INTEGRITY_FAILED || name.starts_with("lifecycle.data_request.")
+                })
+    }
+
     /// The adapter resolves the original protected membership against the
     /// subscription's current collection before constructing the preview.
     pub fn for_movement_preview(
@@ -83,6 +110,9 @@ impl StorageEventNotificationInput {
         let (revision, outcome, reason) = match (name, audit.action(), audit.actor_kind()) {
             ("lifecycle.data_request.requested", Action::Queued, ActorKind::User) => {
                 ("1", "committed", None)
+            }
+            (INTEGRITY_FAILED, Action::Failed, ActorKind::Worker) => {
+                ("5", "failed", Some(integrity_reason(reasons)?))
             }
             ("lifecycle.data_request.ready", Action::Succeeded, ActorKind::Worker) => {
                 ("6", "committed", None)
@@ -195,5 +225,23 @@ impl StorageEventNotificationInput {
             subscription,
             event,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case::missing(json!(null))]
+    #[case::scalar(json!("verification_failed"))]
+    #[case::empty(json!([]))]
+    #[case::unconfirmed(json!(["provider_unavailable"]))]
+    #[case::diagnostic(json!(["private provider diagnostic"]))]
+    #[case::extra(json!(["verification_failed", "private provider diagnostic"]))]
+    #[case::ambiguous(json!(["verification_failed", "evidence_unavailable"]))]
+    fn refuses_unconfirmed_or_ambiguous_integrity_reasons(#[case] reasons: Value) {
+        assert!(integrity_reason(&reasons).is_err());
     }
 }

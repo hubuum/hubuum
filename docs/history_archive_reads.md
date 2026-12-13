@@ -100,8 +100,12 @@ The ordinary audit retention policy applies. The ready event describes result
 availability. Download still requires current source and caller authorization.
 Administrators can preview the accepted, ready, failed, cancelled and expired
 transitions using a granted webhook template for the original live collection.
-The preview includes the scoped request UUID and the original availability
-window for ready or expired results. It omits principal identities, provider
+They can also preview a confirmed `lifecycle.archive.integrity_failed` event.
+This event uses revision 5 of the request and carries a single reason,
+`verification_failed` or `evidence_unavailable`. A separate ready event at
+revision 6 can describe the verified result with incomplete source coverage.
+Previews include the scoped request UUID. Only ready and expired results
+include the original availability window. Previews omit principal identities, provider
 diagnostics, result locations and access credentials. Preparation and provider
 wait are audit-only. Live delivery stays disabled.
 

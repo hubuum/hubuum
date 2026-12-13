@@ -670,6 +670,53 @@ enum ArchiveIntegrityInput {
     UnknownVersion,
 }
 
+async fn publish_integrity_case(ctx: &TestContext, input: ArchiveIntegrityInput) -> TaskIdentity {
+    let row = ctx.closed().await;
+    let mut version = row.identity().version();
+    match input {
+        ArchiveIntegrityInput::MissingArtifact => {
+            let registered = ctx.descriptor(&row, false, vec![]).await;
+            let missing = ArtifactReference::from_catalog(
+                ArtifactIdentity::new(registered.location().identity().destination()),
+                [1; 32],
+            );
+            ctx.publish(HistoryArchiveDescriptor::new(&row, vec![], 1, missing).unwrap())
+                .await;
+        }
+        ArchiveIntegrityInput::UnregisteredDestination => {
+            let location = ArtifactReference::from_catalog(
+                ArtifactIdentity::new(DestinationId::generate()),
+                [1; 32],
+            );
+            ctx.publish(HistoryArchiveDescriptor::new(&row, vec![], 1, location).unwrap())
+                .await;
+        }
+        ArchiveIntegrityInput::ChangedFrame => {
+            ctx.publish(ctx.descriptor(&row, true, vec![]).await).await;
+        }
+        ArchiveIntegrityInput::MissingDependency => {
+            ctx.publish(
+                ctx.descriptor(&row, false, vec![VersionIdentity::generate()])
+                    .await,
+            )
+            .await;
+        }
+        ArchiveIntegrityInput::UnknownVersion => version = VersionIdentity::generate(),
+    }
+    let task = reviewed_result_task(ctx, version).await;
+    let runtime = ctx.storage.register_runtime().await.unwrap();
+    let worker = task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
+    let finished = process_archive_request(&ctx.storage, &worker, &task).await;
+    ctx.storage.unregister_runtime(runtime).await.unwrap();
+    assert_eq!(
+        finished.status(),
+        StorageTaskStatus::Succeeded,
+        "{:?}",
+        finished.summary()
+    );
+    task.identity().unwrap()
+}
+
 #[rstest]
 #[case::missing_artifact(ArchiveIntegrityInput::MissingArtifact, Some("evidence_unavailable"))]
 #[case::unregistered_destination(ArchiveIntegrityInput::UnregisteredDestination, None)]
@@ -682,53 +729,10 @@ async fn published_archive_integrity_audit_requires_a_source_observation(
     #[case] reason: Option<&'static str>,
 ) {
     with_overflow_backend(async |ctx| {
-        let row = ctx.closed().await;
-        let mut version = row.identity().version();
-        match input {
-            ArchiveIntegrityInput::MissingArtifact => {
-                let registered = ctx.descriptor(&row, false, vec![]).await;
-                let missing = ArtifactReference::from_catalog(
-                    ArtifactIdentity::new(registered.location().identity().destination()),
-                    [1; 32],
-                );
-                ctx.publish(HistoryArchiveDescriptor::new(&row, vec![], 1, missing).unwrap())
-                    .await;
-            }
-            ArchiveIntegrityInput::UnregisteredDestination => {
-                let location = ArtifactReference::from_catalog(
-                    ArtifactIdentity::new(DestinationId::generate()),
-                    [1; 32],
-                );
-                ctx.publish(HistoryArchiveDescriptor::new(&row, vec![], 1, location).unwrap())
-                    .await;
-            }
-            ArchiveIntegrityInput::ChangedFrame => {
-                ctx.publish(ctx.descriptor(&row, true, vec![]).await).await;
-            }
-            ArchiveIntegrityInput::MissingDependency => {
-                ctx.publish(
-                    ctx.descriptor(&row, false, vec![VersionIdentity::generate()])
-                        .await,
-                )
-                .await;
-            }
-            ArchiveIntegrityInput::UnknownVersion => version = VersionIdentity::generate(),
-        }
-        let task = reviewed_result_task(ctx, version).await;
-        let runtime = ctx.storage.register_runtime().await.unwrap();
-        let worker =
-            task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
-        let finished = process_archive_request(&ctx.storage, &worker, &task).await;
-        ctx.storage.unregister_runtime(runtime).await.unwrap();
-        assert_eq!(
-            finished.status(),
-            StorageTaskStatus::Succeeded,
-            "{:?}",
-            finished.summary()
-        );
+        let operation = Box::pin(publish_integrity_case(ctx, input)).await;
         let facts = request_audit_facts(
             ctx,
-            task.identity().unwrap(),
+            operation,
             "lifecycle.archive.integrity_failed",
             Some(ctx.fixture.collection.id()),
         )

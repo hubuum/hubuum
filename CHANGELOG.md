@@ -36,8 +36,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   payload includes the scoped operation and counts. Preview checks the
   current sink grant and the original protected membership. Previews also
   support accepted, ready, failed, cancelled and expired archive data requests
-  for the original live collection. Ready and expiry show the original result
-  window. Actor identities and result locations stay private. Live lifecycle
+  for the original live collection. A confirmed archive integrity failure
+  now has its own preview with a bounded reason code. A ready result can
+  report incomplete source coverage. Ready and expiry show the original
+  result window. Actor identities and result locations stay private. Live lifecycle
   subscriptions and test deliveries remain unavailable.
 
 - Audit readers can filter `GET /api/v1/events` by `resource_uuid`,

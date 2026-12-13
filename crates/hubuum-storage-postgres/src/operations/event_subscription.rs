@@ -1124,10 +1124,7 @@ pub(crate) async fn load_event_notification(
                         "Event sink is unavailable for this collection",
                     ));
                 }
-                if event.metadata()["lifecycle"]["name"]
-                    .as_str()
-                    .is_some_and(|name| name.starts_with("lifecycle.data_request."))
-                {
+                if StorageEventNotificationInput::uses_archive_request_scope(&event) {
                     use crate::schema::collections;
                     let evidence = collections::table
                         .find(collection.id())

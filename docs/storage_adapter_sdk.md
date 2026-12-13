@@ -66,11 +66,15 @@ expired or mismatched version. Measure and load each version in one snapshot.
 When loading a webhook preview for a lifecycle event, verify the sink grant
 and the direct collection's stable UUID against the protected movement
 membership. Use `StorageEventNotificationInput::for_movement_preview` to build
-the allowlisted movement template input. For archive data requests, resolve
-the subscription collection’s current stable UUID under the grant check and
-pass it to `StorageEventNotificationInput::for_archive_request_preview`. Test delivery admission continues to use
-`StorageEventNotificationInput::try_new` so privileged audit documents cannot
-reach the delivery queue.
+the allowlisted movement template input. Use
+`StorageEventNotificationInput::uses_archive_request_scope` to identify
+archive request events, including `lifecycle.archive.integrity_failed`.
+These events belong to the read request even when no movement manifest
+exists. Resolve the subscription collection’s current stable UUID under the
+grant check and pass it to
+`StorageEventNotificationInput::for_archive_request_preview`. Test delivery
+admission continues to use `StorageEventNotificationInput::try_new` so
+privileged audit documents cannot reach the delivery queue.
 
 Recheck clock-dependent review protection while holding the policy commit lock
 after verifying the predecessor and fence. Use
