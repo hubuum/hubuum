@@ -2,6 +2,7 @@
 use super::*;
 use crate::extractors::AdminAccess;
 use crate::services::deletion_recovery::history_policy;
+use crate::services::history::segments::SegmentTimelineBudget;
 use crate::services::identity::get_user;
 use hubuum_storage_core::{HistoryWarmMigrationPublication, StorageTaskExecutionAdmission};
 use hubuum_task_core::{TaskExecutionContext, TaskExecutionLimit};
@@ -251,6 +252,29 @@ pub(super) async fn verify_durable_assignment(
         plan.sources().members()
     );
     assert_eq!(assignment.principal(), principal);
+    // A replica can propose a fresh output after losing the admission response.
+    // The queue must still return the original task and its chosen publisher.
+    let submission = replaced
+        .history_archive_readers()
+        .prepare_migration_submission(
+            user.principal_id,
+            principal,
+            &plan,
+            &mut SegmentTimelineBudget::default(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(submission.output().location(), assignment.location());
+    let replay = storage
+        .run_in_scope(
+            permit.execution_scope().clone(),
+            storage.submit_history_warm_migration_task(submission, permit),
+        )
+        .await
+        .unwrap();
+    assert!(!replay.created());
+    assert_eq!(replay.task().id(), stored.id());
+    assert_eq!(replay.task().request_payload(), stored.request_payload());
     for destination in [old, replacement] {
         let references = fixture
             .storage
@@ -363,6 +387,25 @@ pub(super) async fn verify_durable_assignment(
     assert_eq!(
         first_attempt.attempt().intent().encoded(),
         original.encode().unwrap()
+    );
+    // Replaying a lost reservation response on the same lease cannot renew the deadline.
+    let (_, record) = original_record(&source);
+    let request = HistoryWarmMigrationAttemptRequest::new(
+        stored.identity().unwrap(),
+        HistoryWarmMigrationSources::from_frames(&plan, [record.archive_frame()]).unwrap(),
+        first_attempt.attempt().intent().clone(),
+    );
+    let replay = storage
+        .run_in_scope(
+            first_owner.permit().execution_scope().clone(),
+            storage.reserve_history_warm_migration_attempt(request, first_owner.permit()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay.intent(), first_attempt.attempt().intent());
+    assert_eq!(
+        replay.task_deadline(),
+        first_attempt.attempt().task_deadline()
     );
     let competing = admit().await;
     assert!(matches!(

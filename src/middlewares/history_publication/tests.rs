@@ -49,6 +49,7 @@ impl StorageObserver for Observations {
     }
 }
 impl Observations {
+    #[cfg(all(unix, feature = "integration-test-support"))]
     pub(crate) fn publication_admissions(&self) -> usize {
         self.admitted.load(Ordering::SeqCst) + self.archive_admitted.load(Ordering::SeqCst)
     }

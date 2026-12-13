@@ -23,7 +23,7 @@ use crate::services::history::segments::{
     BLOCK_BYTES, HistorySegment, SegmentTimelineBudget, VerifiedCatalogWindow,
 };
 use crate::storage::{StorageHandle, storage_handle};
-#[cfg(test)]
+#[cfg(all(test, feature = "integration-test-support"))]
 use hubuum_storage_core::HistoryArchiveMigrationSelection;
 
 fn migration_limits() -> Result<ArtifactLimits, ApiError> {
@@ -296,7 +296,7 @@ impl VerifiedWarmMigration {
 
 /// Requires an already admitted immutable output attempt. Retrying the same
 /// owner verifies its sealed or published bytes against the original sources.
-#[cfg(test)]
+#[cfg(all(test, feature = "integration-test-support"))]
 pub(crate) async fn prepare_owned_warm_migration(
     context: &AppContext,
     selection: HistoryArchiveMigrationSelection,

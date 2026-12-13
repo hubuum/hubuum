@@ -9,7 +9,7 @@ pub(crate) use worker::{execute_task, poll_provider};
 
 #[cfg(unix)]
 mod migration;
-#[cfg(all(unix, test))]
+#[cfg(all(unix, test, feature = "integration-test-support"))]
 pub(crate) use migration::prepare_owned_warm_migration;
 #[cfg(unix)]
 pub use migration::{ReservedWarmMigration, VerifiedWarmMigration};
