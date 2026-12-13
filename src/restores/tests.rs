@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Duration as StdDuration;
 
 use chrono::{Duration, NaiveDate};
 use hubuum_domain::{IdentityReference, ResourceIdentity, VersionIdentity};
@@ -12,13 +13,29 @@ use serde_json::json;
 use super::JsonSchemaLimits;
 use super::{
     RESTORE_RECONCILIATION_GRACE_SECONDS, RestoreSettings, confirmation_is_stale,
-    restore_capability_matches, restore_error_for_storage, sha256,
+    restore_capability_matches, restore_error_for_storage, restore_heartbeat_interval, sha256,
 };
 use crate::errors::ApiError;
 use crate::models::{
     BackupDocument, BackupHistory, BackupManifest, BackupState, CURRENT_BACKUP_VERSION,
+    MaintenanceState,
 };
 use crate::storage::{StorageBackupHistorySection, StorageBackupRow, StorageBackupStateSection};
+
+#[rstest]
+#[case::normal(Some(MaintenanceState::Normal), 1_250)]
+#[case::draining(Some(MaintenanceState::Draining), 1_000)]
+#[case::quarantine(Some(MaintenanceState::RecoveryQuarantine), 1_000)]
+#[case::failed_heartbeat(None, 1_000)]
+fn restore_coordinator_slows_only_after_a_normal_heartbeat(
+    #[case] state: Option<MaintenanceState>,
+    #[case] delay_ms: u64,
+) {
+    assert_eq!(
+        restore_heartbeat_interval(state),
+        StdDuration::from_millis(delay_ms)
+    );
+}
 
 fn verify_backup_document(
     bytes: &[u8],

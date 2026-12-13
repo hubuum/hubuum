@@ -709,6 +709,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- The restore coordinator waits 1.25 seconds between successful heartbeats
+  during normal operation to reduce idle database traffic. A new drain may
+  take up to 250 ms longer to detect. Once draining or in recovery quarantine,
+  and after a failed heartbeat, the coordinator keeps the one-second interval.
+
 - **Breaking for large synchronous history lists.** Collection, class, object,
   export-template and remote-target history, including the object population
   of a class at a requested instant and individual as-of versions, can return
