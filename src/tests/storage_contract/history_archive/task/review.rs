@@ -3,6 +3,7 @@ use super::*;
 use crate::services::archive::ArchiveTaskSubmission;
 use hubuum_domain::TokenId;
 
+mod notification_preview;
 #[cfg(unix)]
 mod receipt_erasure;
 #[cfg(unix)]
@@ -1868,13 +1869,20 @@ impl hubuum_artifacts::ArchiveRetrievalProvider for DelayedArchiveProvider {
         &self,
         reference: &ArtifactReference,
         attempts: Vec<HistoryArchiveRetrievalAttempt>,
-    ) -> hubuum_artifacts::ArtifactResult<()> {
+    ) -> hubuum_artifacts::ArtifactResult<Vec<hubuum_storage_core::HistoryArchiveDispatchReceipt>>
+    {
         let source = self.source(reference).await?;
+        let mut receipts = Vec::new();
         for attempt in attempts {
             assert!(attempt.matches(&self.binding(&source, attempt.block().ordinal())?));
             self.requests.issued.record(*attempt.physical_identity());
+            receipts.push(
+                attempt
+                    .confirm_dispatch(HistoryArchiveRetrievalObservation::Restoring)
+                    .unwrap(),
+            );
         }
-        Ok(())
+        Ok(receipts)
     }
 
     async fn observe(

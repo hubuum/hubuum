@@ -513,6 +513,70 @@ async fn audited_status_preserves_exact_membership_and_original_facts() {
 }
 
 #[rstest]
+#[case::pair(false, "pair", true)]
+#[case::only_resource(false, "resource", true)]
+#[case::only_version(false, "version", true)]
+#[case::wrong_pair(false, "wrong", false)]
+#[case::scope_hidden(true, "pair", false)]
+#[actix_web::test]
+async fn protected_erasure_event_list_matches_original_historical_members(
+    #[case] scoped: bool,
+    #[case] selection: &str,
+    #[case] visible: bool,
+) {
+    use actix_web::{App, test, web};
+    use std::collections::BTreeSet;
+    let fixture = Fixture::new(true).await;
+    let (context, raw) = fixture.http_context(scoped).await;
+    fixture.run().await.unwrap();
+    let control = fixture.storage.read_deletion_control().await.unwrap();
+    let audit = control.intents()[&fixture.intent].audit().unwrap();
+    let resource = fixture.target.resource();
+    let version = fixture.target.version();
+    let query = match selection {
+        "pair" => format!("resource_uuid={resource}&version_uuid={version}"),
+        "version" => format!("version_uuid={version}"),
+        "resource" => format!("resource_uuid={resource}"),
+        "wrong" => format!("resource_uuid={}&version_uuid={version}", Uuid::new_v4()),
+        _ => unreachable!(),
+    };
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(context))
+            .configure(crate::api::config),
+    )
+    .await;
+    let request = test::TestRequest::get()
+        .uri(&format!("/api/v1/events?{query}"))
+        .insert_header(("Authorization", format!("Bearer {raw}")))
+        .to_request();
+    let response = test::call_service(&app, request).await;
+    assert_eq!(response.status().as_u16(), 200);
+    let expected: BTreeSet<_> = audit
+        .events()
+        .iter()
+        .filter(|_| visible)
+        .map(|fact| fact.identity())
+        .collect();
+    assert_eq!(
+        response
+            .headers()
+            .get("x-total-count")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        expected.len().to_string()
+    );
+    let rows: Vec<crate::events::EventResponse> = test::read_body_json(response).await;
+    assert_eq!(
+        rows.into_iter()
+            .map(|event| event.event_id)
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+}
+
+#[rstest]
 #[case::retained_member(false, true, "", 200)]
 #[case::first_page_limit(false, true, "?limit=1", 200)]
 #[case::limit_over_budget(false, true, "?limit=251", 400)]

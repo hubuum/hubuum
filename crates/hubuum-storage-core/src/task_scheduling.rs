@@ -85,6 +85,7 @@ pub struct StorageTaskClaimRequest {
     kinds: TaskWorkerKinds,
     lease_duration: StorageTaskLeaseDuration,
     warm_archive_destination: Option<DestinationId>,
+    warm_migration_source: Option<DestinationId>,
 }
 
 impl StorageTaskClaimRequest {
@@ -95,6 +96,7 @@ impl StorageTaskClaimRequest {
             kinds: TaskWorkerKinds::ALL,
             lease_duration,
             warm_archive_destination: None,
+            warm_migration_source: None,
         }
     }
 
@@ -114,6 +116,16 @@ impl StorageTaskClaimRequest {
         self
     }
 
+    /// Advertise one original store opened by this poll's migration worker.
+    #[must_use]
+    pub const fn with_warm_migration_source(mut self, source: DestinationId) -> Self {
+        self.warm_migration_source = Some(source);
+        self
+    }
+
+    pub const fn warm_migration_source(self) -> Option<DestinationId> {
+        self.warm_migration_source
+    }
     pub const fn warm_archive_destination(self) -> Option<DestinationId> {
         self.warm_archive_destination
     }

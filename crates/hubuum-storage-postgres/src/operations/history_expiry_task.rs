@@ -1,6 +1,8 @@
 //! Exact task ownership and native admission share one authority transaction.
 mod admission;
-pub(crate) use admission::{submit, submit_warm};
+pub(crate) use admission::{
+    handoff_migration_on, reserve_migration_on, submit, submit_migration_on, submit_warm,
+};
 mod recovery;
 pub(crate) use recovery::recover;
 
@@ -10,7 +12,8 @@ use diesel::sql_types::{Nullable, Timestamp};
 use diesel_async::RunQueryDsl;
 use hubuum_storage_core::{
     HistoryExpiryTaskCheckpoint, HistoryExpiryTaskRequest, HistoryWarmArchiveTask,
-    StorageExecutionPermit, StorageIdentityEvidence, StorageRecordIdentity, StorageTaskEventInput,
+    HistoryWarmMigrationTask, StorageExecutionPermit, StorageIdentityEvidence,
+    StorageRecordIdentity, StorageTaskEventInput,
 };
 use uuid::Uuid;
 
@@ -158,7 +161,9 @@ pub(super) async fn validated_task_checkpoint(
 ) -> Result<Option<hubuum_storage_core::StorageTaskCheckpoint>, PostgresStorageError> {
     let stored = row.clone().into_storage()?;
     let evidence = task_evidence(connection, row.id).await?;
-    if HistoryWarmArchiveTask::from_task(&stored, &evidence)?.is_some() {
+    if HistoryWarmArchiveTask::from_task(&stored, &evidence)?.is_some()
+        || HistoryWarmMigrationTask::from_task(&stored, &evidence)?.is_some()
+    {
         return Ok(stored.checkpoint().cloned());
     }
     Ok(Some(
@@ -223,6 +228,71 @@ pub(super) async fn claim_continuation(
 
     let stored = row.clone().into_storage()?;
     let evidence = task_evidence(connection, row.id).await?;
+    if let Some(work) = HistoryWarmMigrationTask::from_task(&stored, &evidence)? {
+        use diesel::sql_types::{BigInt, Jsonb};
+        use hubuum_storage_core::HistoryArchiveCatalogGeneration;
+        use hubuum_storage_core::artifacts::ArtifactReference;
+        #[derive(QueryableByName)]
+        struct Migration {
+            #[diesel(sql_type=Timestamptz)]
+            deadline: chrono::DateTime<chrono::Utc>,
+            #[diesel(sql_type=Nullable<BigInt>)]
+            generation: Option<i64>,
+            #[diesel(sql_type=Nullable<Jsonb>)]
+            reference: Option<serde_json::Value>,
+        }
+        let retained = diesel::sql_query("SELECT deadline,generation,reference FROM public.hubuum_history_warm_migration_continuation($1,$2)")
+            .bind::<Integer,_>(row.id)
+            .bind::<SqlUuid,_>(lease_token)
+            .get_result::<Migration>(connection).await.optional()?;
+        let Some(retained) = retained else {
+            work.resume_checkpoint(stored.checkpoint(), None)?;
+            return Ok((row, None));
+        };
+        let publication = match (retained.generation, retained.reference) {
+            (None, None) => None,
+            (Some(generation), Some(reference)) => Some((
+                HistoryArchiveCatalogGeneration::try_from(generation)?,
+                serde_json::from_value::<ArtifactReference>(reference).map_err(|error| {
+                    PostgresStorageError::invalid_persisted_value(
+                        "migration publication reference",
+                        error,
+                    )
+                })?,
+            )),
+            _ => {
+                return Err(PostgresStorageError::conflict(
+                    "Incomplete migration publication receipt",
+                ));
+            }
+        };
+        let checkpoint = work.resume_checkpoint(
+            stored.checkpoint(),
+            publication
+                .as_ref()
+                .map(|(generation, reference)| (*generation, reference)),
+        )?;
+        if stored.checkpoint() == checkpoint.as_ref()
+            && stored
+                .control()
+                .deadline()
+                .is_some_and(|end| end <= retained.deadline)
+        {
+            return Ok((row, None));
+        }
+        let deadline = retained.deadline.naive_utc();
+        let row = diesel::update(tasks::tasks.find(row.id))
+            .set((
+                tasks::task_checkpoint.eq(checkpoint.as_ref().map(|saved| saved.encoded())),
+                tasks::execution_deadline_at.eq(row
+                    .execution_deadline_at
+                    .map_or(deadline, |earlier| earlier.min(deadline))),
+            ))
+            .returning(super::task_rows::TaskRow::as_returning())
+            .get_result(connection)
+            .await?;
+        return Ok((row, None));
+    }
     let Some(work) = HistoryWarmArchiveTask::from_task(&stored, &evidence)? else {
         HistoryExpiryTaskCheckpoint::from_task(&stored, &evidence)?.encode()?;
         return Ok((row, None));

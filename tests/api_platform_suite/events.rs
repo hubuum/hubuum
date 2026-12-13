@@ -316,6 +316,11 @@ mod tests {
 
     #[rstest]
     #[case::invalid_lifecycle_name("lifecycle_name=unknown")]
+    #[case::malformed_resource("resource_uuid=123")]
+    #[case::nil_version("version_uuid=00000000-0000-0000-0000-000000000000")]
+    #[case::repeated_version(
+        "version_uuid=11000000-0000-4000-8000-000000000001&version_uuid=11000000-0000-4000-8000-000000000002"
+    )]
     #[case::ambiguous_lifecycle_name(
         "lifecycle_name=lifecycle.policy.created&lifecycle_name=lifecycle.policy.changed"
     )]

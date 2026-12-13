@@ -251,15 +251,17 @@ async fn crashed_http_publication_retires_only_after_the_renderer_exits() {
         .kill_on_drop(true);
     // A fresh session keeps the stopped renderer out of the test runner's
     // job control. Server death must not trigger an orphan-group hangup.
-    // SAFETY: the forked child calls only setsid and reads errno on failure.
+    let start_session = || {
+        // SAFETY: setsid takes no arguments and requires no pointers or shared state.
+        if unsafe { libc::setsid() } == -1 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    };
+    // SAFETY: the child hook calls only setsid and reads errno on failure.
     unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
+        command.pre_exec(start_session);
     }
     let mut server = command.spawn().unwrap();
     let renderer = RendererProcessGroup(Some(i32::try_from(server.id().unwrap()).unwrap()));

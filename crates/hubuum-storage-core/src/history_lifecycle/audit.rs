@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use super::*;
 use crate::lifecycle_membership::protected_evidence;
-use crate::{LifecycleAuditMembership, StorageRecordIdentity};
-use std::collections::BTreeMap;
+use crate::{LifecycleAuditMemberFilter, LifecycleAuditMembership, StorageRecordIdentity};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn event_identity(operation: Uuid, name: &str) -> EventId {
     let mut digest = Sha256::new();
@@ -297,6 +297,36 @@ impl HistoryExpiryJournal {
 }
 
 impl HistoryExpiryIntent {
+    /// Enumerate committed facts for the original historical member. Legacy
+    /// removal events retain the full collection batch instead of a singleton.
+    pub fn audit_events_for_member(
+        &self,
+        selector: LifecycleAuditMemberFilter,
+        matched: &mut BTreeSet<Uuid>,
+    ) {
+        let collections: BTreeSet<_> = self
+            .manifest()
+            .members()
+            .iter()
+            .filter(|member| selector.matches(member.target()))
+            .flat_map(|member| member.attributions().iter().map(|a| a.collection()))
+            .collect();
+        if collections.is_empty() {
+            return;
+        }
+        for (scope, transition) in self.audit_transitions(None) {
+            let target = transition.removed_target();
+            if collections.contains(&scope.collection)
+                && (!self.canonical_membership()
+                    || target.is_none_or(|member| selector.matches(member)))
+            {
+                matched.insert(
+                    event_identity(scope.operation_for(target), transition.name()).as_uuid(),
+                );
+            }
+        }
+    }
+
     // Preserve the original event order (collection, batch transitions, ordered
     // receipts), including for a relationship with two ends in one collection.
     fn audit_transitions<'a>(

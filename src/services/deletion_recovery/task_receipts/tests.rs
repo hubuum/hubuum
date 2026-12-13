@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::permissions::{AppContext, LocalPermissionBackend};
-use crate::services::deletion_recovery::tests::after_lock_release;
+use crate::services::deletion_recovery::tests::{after_lock_release, after_repository_release};
 use crate::storage::StorageHandle;
 
 mod admission_batches;
@@ -810,7 +810,10 @@ async fn retention_sweep_batches_repair_multiple_unacknowledged_completions() {
     {
         tickets.push(ticket);
     }
-    let session = open_session(fixture.service.configuration().unwrap())
+    // All admissions have finished. A concurrent fork can still briefly
+    // hold the released repository descriptor until exec.
+    let configuration = fixture.service.configuration().unwrap();
+    let session = after_repository_release(|| open_session(configuration))
         .await
         .unwrap();
     let session = publish_current(&fixture.storage, session).await.unwrap();

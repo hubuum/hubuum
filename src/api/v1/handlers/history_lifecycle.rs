@@ -22,6 +22,8 @@ use crate::permissions::AppContext;
 use crate::services::deletion_recovery::history_policy;
 use hubuum_storage_core::{
     HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview, HistoryArchiveExecutionPermit,
+    HistoryArchiveMigrationConfirmation, HistoryArchiveMigrationPreview,
+    HistoryArchiveMigrationSelection,
 };
 
 #[utoipa::path(get, path = "/api/v1/admin/history-lifecycle/warm-filesystems", tag = "admin", security(("bearer_auth" = [])),
@@ -229,6 +231,7 @@ pub async fn operation(
 /// Select versions whose validity overlaps the half-open interval from `from` to `until`.
 /// The operator can confirm the returned fingerprint during offline erasure review.
 /// An empty selection covers only the current archive catalog for this resource.
+/// The interval summary lists gaps in that catalog or identifies overlapping versions.
 #[utoipa::path(post, path = "/api/v1/admin/history-lifecycle/archive-catalog-preview", tag = "admin", security(("bearer_auth" = [])),
     request_body = HistoryArchiveCatalogWindow, responses(
         (status = 200, description = "Exact versions in the current archive catalog overlapping the window", body = HistoryArchiveCatalogWindowReview, headers(("Cache-Control" = String, description = "no-store"))),
@@ -256,6 +259,63 @@ pub async fn archive_catalog_preview(
     Ok(ApiResponse::new_no_store(selection, StatusCode::OK))
 }
 
+#[utoipa::path(post, path = "/api/v1/admin/history-lifecycle/warm-migration-preview", tag = "admin", security(("bearer_auth" = [])),
+    request_body = HistoryArchiveMigrationSelection,
+    responses((status = 200, description = "Current catalog locations, uncovered intervals and overlap status for the requested window. The source reader and active replacement must be registered on this replica.", body = HistoryArchiveMigrationPreview, headers(("Cache-Control" = String, description = "no-store"))),
+              (status = 400, description = "Invalid window or matching source and replacement", body = ApiErrorResponse),
+              (status = 401, description = "Authentication required", body = ApiErrorResponse),
+              (status = 403, description = "Unscoped human administrator required", body = ApiErrorResponse),
+              (status = 404, description = "Source filesystem is not registered on this replica", body = ApiErrorResponse),
+              (status = 409, description = "Replacement is not active or the archive fence changed", body = ApiErrorResponse),
+              (status = 413, description = "More than 1,000 versions intersect the window, or the request budget was exceeded", body = ApiErrorResponse),
+              (status = 503, description = "Archive execution or transport unavailable", body = ApiErrorResponse)))]
+#[post("/warm-migration-preview")]
+pub async fn warm_migration_preview(
+    context: AppContext,
+    administrator: AdminAccess,
+    permit: web::ReqData<HistoryArchiveExecutionPermit>,
+    selection: web::Json<HistoryArchiveMigrationSelection>,
+) -> Result<impl Responder, ApiError> {
+    let review = crate::services::deletion_recovery::preview_archive_migration(
+        &context,
+        &administrator,
+        selection.into_inner(),
+        &permit,
+    )
+    .await?;
+    Ok(ApiResponse::new_no_store(review, StatusCode::OK))
+}
+
+#[utoipa::path(post, path = "/api/v1/admin/history-lifecycle/warm-migration-runs", tag = "admin", security(("bearer_auth" = [])),
+    request_body = HistoryArchiveMigrationConfirmation,
+    responses((status = 202, description = "Transfer admitted for the reviewed source versions", body = crate::models::TaskResponse),
+              (status = 200, description = "Original active transfer for this administrator and exact assignment", body = crate::models::TaskResponse),
+              (status = 400, description = "Invalid selector or fingerprint", body = ApiErrorResponse),
+              (status = 401, description = "Authentication required", body = ApiErrorResponse),
+              (status = 403, description = "Unscoped human administrator required", body = ApiErrorResponse),
+              (status = 404, description = "Source filesystem is unregistered", body = ApiErrorResponse),
+              (status = 409, description = "The reviewed catalog, source frames, effective policy or destination no longer permits this transfer", body = ApiErrorResponse),
+              (status = 413, description = "Archive confirmation exceeded its bounded work allowance", body = ApiErrorResponse),
+              (status = 429, description = "Admission capacity exhausted", body = ApiErrorResponse),
+              (status = 503, description = "Protected online execution or archive transport unavailable", body = ApiErrorResponse)))]
+#[post("/warm-migration-runs")]
+pub async fn warm_migration_run(
+    context: AppContext,
+    administrator: AdminAccess,
+    permit: web::ReqData<HistoryArchiveExecutionPermit>,
+    confirmation: web::Json<HistoryArchiveMigrationConfirmation>,
+) -> Result<impl Responder, ApiError> {
+    task_response(
+        crate::services::deletion_recovery::confirm_archive_migration(
+            &context,
+            &administrator,
+            confirmation.into_inner(),
+            &permit,
+        )
+        .await?,
+    )
+}
+
 pub fn config(config: &mut web::ServiceConfig) {
     config.app_data(
         web::JsonConfig::default()
@@ -278,6 +338,8 @@ pub fn config(config: &mut web::ServiceConfig) {
         .service(run)
         .service(archive_run)
         .service(archive_catalog_preview)
+        .service(warm_migration_preview)
+        .service(warm_migration_run)
         .service(preview)
         .service(apply)
         .service(create_hold)

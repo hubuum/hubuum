@@ -305,6 +305,7 @@ impl HistoryArchivePublicationManifest {
         digest: [u8; 32],
     ) -> HistoryArchiveSourceReceipt {
         HistoryArchiveSourceReceipt {
+            migration: None,
             publication: self.publication_id(),
             identity: self.identity,
             valid_from: self.valid_from,

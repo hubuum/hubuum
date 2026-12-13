@@ -4,6 +4,70 @@ use hubuum_storage_core::{
     StorageApiRequestPolicyUpdate, TaskCapacityLimit,
 };
 
+#[rstest::rstest]
+#[case::source_bytes(ApiRequestRejection::SourceBytes)]
+#[case::reread_candidates(ApiRequestRejection::Candidates)]
+#[actix_web::test]
+async fn admitted_history_pages_charge_the_original_request(#[case] reason: ApiRequestRejection) {
+    use hubuum_storage_core::StorageHistoryPageBudget;
+
+    let _permit = postgres_permit().await;
+    for backend in available_backends() {
+        let fixture = create_backend_object_fixture(
+            &backend,
+            &prefix("history_admission_source"),
+            Vec::new(),
+        )
+        .await;
+        let user = create_backend_user(&backend, &prefix("history_budget_reader")).await;
+        let permit = backend
+            .admit_api_request(user.principal_id, ApiRequestClass::History, 0)
+            .await
+            .unwrap();
+        let scope = StorageExecutionScope::default().with_api_request(permit.clone());
+        let options = prepare_db_pagination::<CollectionHistory>(
+            &crate::models::search::parse_query_parameter("limit=1").unwrap(),
+        )
+        .unwrap();
+        let query = StorageHistoryListQuery::new(
+            ResourceId::new(fixture.collection.id().id()).unwrap(),
+            options,
+            StorageHistoryCollectionScope::All,
+        );
+        let read = || {
+            backend.run_in_scope(
+                scope.clone(),
+                backend.list_collection_history(query.clone()),
+            )
+        };
+        match reason {
+            ApiRequestRejection::SourceBytes => scope
+                .history_page_budget()
+                .unwrap()
+                .charge(0, StorageHistoryPageBudget::MAX_BYTES - 1)
+                .unwrap(),
+            ApiRequestRejection::Candidates => {
+                scope
+                    .history_page_budget()
+                    .unwrap()
+                    .charge(9_999, 0)
+                    .unwrap();
+                let (rows, _) = read().await.unwrap().into_parts();
+                assert_eq!(rows.len(), 1);
+            }
+            _ => unreachable!(),
+        }
+        let error = read()
+            .await
+            .err()
+            .expect("another capture must exceed the original allowance");
+        assert_eq!(error.api_request_rejection(), Some(reason));
+        backend.settle_api_request(permit).await.unwrap();
+        delete_backend_object_fixture(&backend, fixture).await;
+        delete_backend_user(&backend, user).await;
+    }
+}
+
 struct DelayedAdmissionResponse;
 
 #[actix_web::test]

@@ -530,6 +530,8 @@ To select closed versions from one current collection archive catalog, run
 Both timestamps use RFC 3339. A version qualifies when its validity interval
 overlaps the requested half-open window. The report returns the catalog
 generation, exact resource/version pairs, and their copy inventories. An
+interval summary identifies portions with no catalogued member or flags
+overlapping validity intervals. Hot-history availability needs separate evidence. An
 empty window has no rewrite fingerprint. Narrow a window containing more
 than 1,000 versions. A concurrent catalog change during inventory review
 requires a fresh preview.

@@ -3,13 +3,20 @@ use super::*;
 use futures_util::FutureExt;
 use hubuum::test_support::history_replay_fixture_protection;
 use hubuum_domain::{ClassId, CollectionId, ObjectId, PrincipalIdentity};
+use hubuum_query::QueryOptions;
 use hubuum_storage_core::StorageIdentityHistoryKind as Family;
+use hubuum_storage_core::{
+    AuditEventStorage, LifecycleAuditMemberFilter, StorageAuditEventFilters,
+    StorageAuditEventListQuery,
+};
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
+mod class_move;
 mod image;
 mod race;
 mod worker;
@@ -337,6 +344,12 @@ async fn full_history_restore_replays_exact_expiry_and_preserves_first_receipts(
                 (event, admitted_journal.audit_membership(event).unwrap())
             })
             .collect();
+        let selected = manifest.members()[0].target();
+        let expected: BTreeSet<_> = memberships
+            .iter()
+            .filter(|(_, membership)| membership.targets().contains(&selected))
+            .map(|(event, _)| *event)
+            .collect();
         let owner = storage
             .run_in_scope(
                 execution.clone(),
@@ -344,9 +357,33 @@ async fn full_history_restore_replays_exact_expiry_and_preserves_first_receipts(
             )
             .await
             .unwrap();
+        let read_scope = execution.with_history_read(owner.context());
+        let member_query = |collections, include_system| {
+            StorageAuditEventListQuery::new(
+                collections,
+                include_system,
+                StorageAuditEventFilters::new()
+                    .member(Some(LifecycleAuditMemberFilter::Exact(selected))),
+                QueryOptions::empty(),
+            )
+        };
+        // The original expiry facts were published without a live collection ID.
+        // An administrator can still find them after that collection disappears.
+        let system_events = storage
+            .run_in_scope(
+                read_scope.clone(),
+                storage.list_audit_events(member_query(Vec::new(), true)),
+            )
+            .await;
+        let collection_events = storage
+            .run_in_scope(
+                read_scope.clone(),
+                storage.list_audit_events(member_query(vec![class.collection_id()], false)),
+            )
+            .await;
         let inspection = storage
             .run_in_scope(
-                execution.with_history_read(owner.context()),
+                read_scope,
                 storage.scan_history_lifecycle(HistoryLifecycleScan::new(key, 1000).unwrap()),
             )
             .await;
@@ -356,6 +393,18 @@ async fn full_history_restore_replays_exact_expiry_and_preserves_first_receipts(
             .unwrap();
         storage.settle_history_publication(settled).await.unwrap();
         storage.unregister_runtime(runtime).await.unwrap();
+        assert!(!expected.is_empty());
+        let (scoped_rows, scoped_count) = collection_events.unwrap().into_parts();
+        assert!(scoped_rows.is_empty());
+        assert_eq!(scoped_count, Some(0));
+        let (rows, count) = system_events.unwrap().into_parts();
+        assert_eq!(count, Some(expected.len() as i64));
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.as_parts().0.event_id())
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
         let inspection = inspection.unwrap();
         assert!(
             inspection.candidates().iter().all(|candidate| manifest

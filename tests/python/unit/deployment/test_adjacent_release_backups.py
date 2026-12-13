@@ -9,6 +9,44 @@ from pathlib import Path
 from support import SCRIPTS
 
 
+class OwnershipRollbackTests(unittest.TestCase):
+    previous = ["20261001000001", "20261206000001"]
+    project = [previous[0], "20261205000001", previous[1], "20261206000003"]
+    ownership = "20261212000001"
+
+    def rollback(self, candidate, reverted):
+        script = (SCRIPTS / "test-adjacent-release-upgrade.sh").read_text()
+        function = "ownership_rollback_mode() {" + script.split(
+            "ownership_rollback_mode() {", 1
+        )[1].split("\n}\n", 1)[0] + "\n}\n"
+        return subprocess.run([
+            "bash", "-c", function + 'ownership_rollback_mode "$@"', "fixture",
+            json.dumps(self.previous), json.dumps(candidate), json.dumps(reverted),
+        ], capture_output=True, text=True, timeout=10)
+
+    def test_ownership_only_preserves_candidate_writes(self):
+        result = self.rollback([*self.previous, self.ownership], self.previous)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "revert-class-ownership")
+
+    def test_project_migrations_require_the_original_snapshot(self):
+        result = self.rollback([*self.project, self.ownership], self.project)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "pre-upgrade-database-snapshot")
+
+    def test_unexpected_history_cannot_start_the_previous_release(self):
+        candidate = [*self.project, self.ownership]
+        for before, after in (
+            (candidate, candidate),
+            (candidate, self.previous),
+            (candidate, []),
+            ([*candidate, "20261213000001"], candidate),
+            ([self.previous[1], self.ownership], [self.previous[1]]),
+        ):
+            with self.subTest(before=before, after=after):
+                self.assertNotEqual(self.rollback(before, after).returncode, 0)
+
+
 class BackupTransitionTests(unittest.TestCase):
     def restore(self, source_version, candidate_version):
         script = (SCRIPTS / "test-adjacent-release-upgrade.sh").read_text()

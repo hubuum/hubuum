@@ -2126,6 +2126,7 @@
             "complete_event_retention_batch",
             "complete_history_archive_handoff",
             "complete_task",
+            "confirm_history_archive_dispatch",
             "confirm_missing_publication",
             "count_enabled_event_sinks",
             "create_auth_interaction",
@@ -2247,6 +2248,7 @@
             "get_user_details",
             "handoff_archive_survivors",
             "handoff_history_archive",
+            "handoff_history_warm_migration",
             "has_group_collection_permission",
             "has_import_class_relation",
             "has_import_group",
@@ -2420,6 +2422,7 @@
             "request_task_cancellation",
             "reserve_history_archive_read",
             "reserve_history_archive_retrieval",
+            "reserve_history_warm_migration_attempt",
             "reset_local_password",
             "resolve_class",
             "resolve_class_names",
@@ -2438,6 +2441,7 @@
             "resume_terminal_restore",
             "retire_warm_archive_source",
             "review_history_archive_catalog_window",
+            "review_history_archive_destination",
             "review_history_archive_task",
             "review_warm_archive_retirement",
             "revoke_all_local_collection_grants",
@@ -2468,6 +2472,7 @@
             "start_restore_draining",
             "submit_history_expiry_task",
             "submit_history_warm_archive_task",
+            "submit_history_warm_migration_task",
             "sync_external_user",
             "task_capacity_snapshot",
             "task_policy",
@@ -2694,6 +2699,7 @@
             "complete_event_retention_batch",
             "complete_history_archive_handoff",
             "complete_task",
+            "confirm_history_archive_dispatch",
             "confirm_missing_publication",
             "count_enabled_event_sinks",
             "create_auth_interaction",
@@ -2815,6 +2821,7 @@
             "get_user_details",
             "handoff_archive_survivors",
             "handoff_history_archive",
+            "handoff_history_warm_migration",
             "has_group_collection_permission",
             "has_import_class_relation",
             "has_import_group",
@@ -2988,6 +2995,7 @@
             "request_task_cancellation",
             "reserve_history_archive_read",
             "reserve_history_archive_retrieval",
+            "reserve_history_warm_migration_attempt",
             "reset_local_password",
             "resolve_class",
             "resolve_class_names",
@@ -3006,6 +3014,7 @@
             "resume_terminal_restore",
             "retire_warm_archive_source",
             "review_history_archive_catalog_window",
+            "review_history_archive_destination",
             "review_history_archive_task",
             "review_warm_archive_retirement",
             "revoke_all_local_collection_grants",
@@ -3036,6 +3045,7 @@
             "start_restore_draining",
             "submit_history_expiry_task",
             "submit_history_warm_archive_task",
+            "submit_history_warm_migration_task",
             "sync_external_user",
             "task_capacity_snapshot",
             "task_policy",
@@ -12865,6 +12875,28 @@
           "requires": [
             "withdraw_archive_catalog",
             "history_archive_filesystem"
+          ]
+        },
+        {
+          "id": "archive_destination",
+          "long": "archive-destination",
+          "short": null,
+          "environment": null,
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [
+            "archive_catalog_window",
+            "archive_copy_target"
+          ],
+          "requires": [
+            "control_status"
           ]
         },
         {

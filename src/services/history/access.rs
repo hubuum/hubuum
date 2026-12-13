@@ -3,7 +3,7 @@ use crate::models::collection::user_can_on_any;
 use crate::models::search::QueryOptions;
 use crate::models::{HistoryAuthorizationSnapshot, Permissions, TokenScope};
 use crate::permissions::visibility::{
-    authorize_cursor_page_from_storage, authorize_resource_permissions,
+    AuthorizedPageOptions, authorize_cursor_page_from_storage, authorize_resource_permissions,
 };
 use crate::permissions::{AppContext, PrincipalRef, authorize_resources};
 use crate::permissions::{PermissionBackend, ResourceRef, permission_to_storage};
@@ -63,7 +63,7 @@ where
         &principal,
         scopes,
         vec![permission],
-        query_options,
+        AuthorizedPageOptions::History(query_options),
         fetch,
         |candidate| {
             to_snapshot(candidate)
@@ -236,7 +236,7 @@ impl<'a> HistoryAccess<'a> {
             &self.principal,
             self.scopes,
             vec![permission],
-            options,
+            AuthorizedPageOptions::History(options),
             fetch,
             |row| {
                 to_snapshot(row)

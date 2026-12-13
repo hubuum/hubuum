@@ -3,6 +3,11 @@ use crate::services::archive::ClaimedFilesystemHistory;
 use hubuum_artifacts::{ArtifactStore, FilesystemArtifactStore};
 use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
 
+#[cfg(feature = "integration-test-support")]
+mod timeline;
+#[cfg(feature = "integration-test-support")]
+mod warm_migration;
+
 pub(super) struct ArchiveRoot(pub(super) PathBuf);
 
 impl ArchiveRoot {
@@ -21,6 +26,15 @@ impl Drop for ArchiveRoot {
     }
 }
 
+fn binding(
+    destination: &Destination,
+    root: &ArchiveRoot,
+) -> crate::config::artifacts::HistoryArchiveFilesystem {
+    format!("{}={}", String::from(destination.id()), root.0.display())
+        .parse()
+        .unwrap()
+}
+
 async fn configure(
     ctx: &mut TestContext,
     root: &ArchiveRoot,
@@ -28,9 +42,7 @@ async fn configure(
 ) -> FilesystemArtifactStore {
     let store = FilesystemArtifactStore::open(&root.0).await.unwrap();
     store.register_destination(destination).await.unwrap();
-    let config = format!("{}={}", String::from(destination.id()), root.0.display())
-        .parse()
-        .unwrap();
+    let config = binding(destination, root);
     ctx.context = ctx
         .context
         .clone()
@@ -38,6 +50,133 @@ async fn configure(
         .await
         .unwrap();
     store
+}
+
+#[cfg(feature = "integration-test-support")]
+#[rstest::rstest]
+#[case::original_source("source", reqwest::StatusCode::OK)]
+#[case::unregistered_source("missing", reqwest::StatusCode::NOT_FOUND)]
+#[case::inactive_replacement("inactive", reqwest::StatusCode::CONFLICT)]
+#[case::identical_destinations("equal", reqwest::StatusCode::BAD_REQUEST)]
+#[case::unprivileged("denied", reqwest::StatusCode::FORBIDDEN)]
+#[actix_web::test]
+async fn warm_migration_review_uses_the_current_replica_assignment(
+    #[case] scenario: &str,
+    #[case] expected: reqwest::StatusCode,
+) {
+    with_overflow_backend(async |ctx| {
+        let source = Destination::new(DestinationId::generate(), "private-draining-fs").unwrap();
+        let replacement =
+            Destination::new(DestinationId::generate(), "private-writable-fs").unwrap();
+        let source_root = ArchiveRoot::create();
+        let replacement_root = ArchiveRoot::create();
+        let store = configure(ctx, &source_root, &source).await;
+        let row = ctx.closed().await;
+        let (_, generation) =
+            publish_shared_segment_to(ctx, std::slice::from_ref(&row), &store, &source).await;
+        let writable = FilesystemArtifactStore::open(&replacement_root.0)
+            .await
+            .unwrap();
+        writable.register_destination(&replacement).await.unwrap();
+        let policy = Arc::new(MockTreetopBackend::new());
+        if scenario != "denied" {
+            policy.add_admin_rule(ctx.fixture.owned_group.as_ref().unwrap().id().id());
+        }
+        let context = AppContext::new(storage_handle(&ctx.context), policy)
+            .with_history_archive_filesystems(
+                Some(&binding(&replacement, &replacement_root)),
+                &[binding(&source, &source_root)],
+            )
+            .await
+            .unwrap();
+        let (origin, server) = super::http::listen(context);
+        let handle = server.handle();
+        let server = actix_web::rt::spawn(server);
+        let (from, to) = match scenario {
+            "missing" => (DestinationId::generate(), replacement.id()),
+            "inactive" => (replacement.id(), source.id()),
+            "equal" => (source.id(), source.id()),
+            _ => (source.id(), replacement.id()),
+        };
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .unwrap();
+        let from_time = row.valid_from() - TimeDelta::seconds(1);
+        let until_time = row.valid_to().unwrap() + TimeDelta::seconds(1);
+        let window = json!({
+            "resource": ctx.resource,
+            "from": from_time,
+            "until": until_time
+        });
+        let response = client
+            .post(format!(
+                "{origin}/api/v1/admin/history-lifecycle/warm-migration-preview"
+            ))
+            .bearer_auth(&ctx.user.raw_token)
+            .json(&json!({"source": from, "replacement": to, "window": window}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body: serde_json::Value = response.json().await.unwrap();
+        handle.stop(true).await;
+        server.await.unwrap().unwrap();
+        assert_eq!(status, expected, "{body}");
+        if status.is_success() {
+            assert_eq!(body["catalog_generation"], json!(generation));
+            let member = json!({
+                "identity": row.identity(),
+                "valid_from": row.valid_from(),
+                "valid_to": row.valid_to().unwrap(),
+                "location": "source"
+            });
+            assert_eq!(body["members"], json!([member]));
+            assert_eq!(
+                body["catalog_intervals"],
+                json!({"state":"non_overlapping","gaps":[
+                    {"from":from_time,"until":row.valid_from()},
+                    {"from":row.valid_to().unwrap(),"until":until_time}
+                ]})
+            );
+            let wire = body.to_string();
+            assert!(!wire.contains("private-draining-fs"));
+            assert!(!wire.contains(source_root.0.to_str().unwrap()));
+        }
+    })
+    .await;
+}
+
+#[actix_web::test]
+async fn migration_workers_rotate_through_registered_sources() {
+    let backend = StorageHandle::memory();
+    let context = AppContext::new(backend, Arc::new(MockTreetopBackend::new()));
+    let mut roots = Vec::new();
+    let mut registrations = Vec::new();
+    let ids = [1, 2, 3].map(|n| DestinationId::from_bytes([n; 16]).unwrap());
+    for id in ids {
+        let root = ArchiveRoot::create();
+        let destination = Destination::new(id, "migration-worker").unwrap();
+        let store = FilesystemArtifactStore::open(&root.0).await.unwrap();
+        store.register_destination(&destination).await.unwrap();
+        registrations.push(binding(&destination, &root));
+        roots.push(root);
+    }
+    let context = context
+        .with_history_archive_filesystems(
+            Some(&registrations[1]),
+            &[registrations[2].clone(), registrations[0].clone()],
+        )
+        .await
+        .unwrap();
+    let second_worker = context.clone();
+    let polls = [&context, &second_worker, &context, &second_worker]
+        .map(|worker| worker.history_archive_readers().next_migration_source());
+    assert_eq!(
+        polls,
+        [Some(ids[0]), Some(ids[2]), Some(ids[0]), Some(ids[2])]
+    );
 }
 
 #[actix_web::test]
@@ -143,6 +282,20 @@ async fn operator_verifies_recorded_archive_segments_on_registered_filesystem(
             )
             .await
         };
+        let config = format!("{}={}", String::from(destination.id()), root.0.display()).parse().unwrap();
+        let physical = review(ArchiveCopyReview::Destination {
+            destination: destination.id(),
+            filesystems: if draining {
+                HistoryArchiveFilesystems { active: None, readers: vec![config] }
+            } else {
+                HistoryArchiveFilesystems { active: Some(config), readers: vec![] }
+            }
+        }).await.unwrap();
+        let physical = serde_json::to_value(physical).unwrap();
+        assert_eq!(physical["archive_destination_filesystem"], json!({
+            "state":"examined", "active_writer_here":!draining,
+            "entries":{"staging":0,"sealed":0,"published":1,"pending_cleanup":0,"tombstones":0,"attempt_indexes":1,"version_indexes":1}
+        }));
         let prior = review(ArchiveCopyReview::Single(rows[0].identity()))
             .await
             .unwrap();

@@ -21,7 +21,7 @@ struct CatalogRow {
     packed: Option<Vec<u8>>,
 }
 
-pub(super) async fn load(
+pub(crate) async fn load(
     connection: &mut PostgresConnection,
     resource: ResourceIdentity,
     locked: bool,

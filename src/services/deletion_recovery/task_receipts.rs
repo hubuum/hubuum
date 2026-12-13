@@ -24,7 +24,7 @@ use super::repository::{
     AuthenticatedPayloadCache, CheckpointRepository, CheckpointSession, DurableCheckpoint,
     repository_busy,
 };
-use super::task_key::TaskReceiptKey;
+use super::task_key::{ReceiptInput, TaskReceiptKey};
 use super::{invalid_control, unavailable};
 use crate::config::ControlRecoveryOptions;
 use crate::errors::ApiError;
@@ -174,13 +174,13 @@ impl TaskReceiptService {
         Ok(())
     }
 
-    pub(crate) fn prepare_submission<T: Serialize + ?Sized>(
+    pub(crate) fn prepare_submission(
         &self,
         principal: PrincipalIdentity,
         key: &IdempotencyKey,
         kind: StorageTaskKind,
         operation: &str,
-        original: &T,
+        original: impl ReceiptInput,
         legacy_digest: Option<&str>,
     ) -> Result<Option<TaskReceiptBinding>, ApiError> {
         self.configured

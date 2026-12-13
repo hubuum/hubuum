@@ -18,6 +18,9 @@ pub use computed::*;
 mod relations;
 pub use relations::*;
 
+mod page_budget;
+pub use page_budget::StorageHistoryPageBudget;
+
 /// Collection visibility applied by the adapter before counting or paging.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StorageHistoryCollectionScope {

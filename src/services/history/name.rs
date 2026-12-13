@@ -13,7 +13,7 @@ use crate::models::{
 };
 use crate::pagination::prepare_db_pagination;
 use crate::permissions::visibility::{
-    authorize_all_candidates, filter_authorized_cursor_page_from_storage,
+    AuthorizedPageOptions, authorize_all_candidates, filter_authorized_cursor_page_from_storage,
 };
 use crate::permissions::{AppContext, ClassResourceEndpoint, ResourceRef};
 use crate::storage::{
@@ -379,7 +379,7 @@ async fn authorized_object_history(
     }
     let page = filter_authorized_cursor_page_from_storage(
         permission_backend,
-        query.options(),
+        AuthorizedPageOptions::History(query.options()),
         |options| {
             let query = query.clone();
             let storage = &storage;

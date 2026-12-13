@@ -407,6 +407,7 @@ pub enum TaskWaitReason {
 pub enum TaskWaitOperation {
     ArchiveRetrieval,
     WarmSourceRetirement,
+    WarmMigrationSourceRetirement,
 }
 
 impl TaskActivity {
@@ -1818,7 +1819,7 @@ mod tests;
 
 impl TaskRecord {
     fn wait_operation(&self, kind: TaskKind, status: TaskStatus) -> Option<TaskWaitOperation> {
-        use hubuum_storage_core::HistoryWarmArchiveTask;
+        use hubuum_storage_core::{HistoryWarmArchiveTask, HistoryWarmMigrationTask};
 
         if !self.discovery_authorized || status != TaskStatus::Waiting {
             return None;
@@ -1830,10 +1831,21 @@ impl TaskRecord {
                 Some(TaskWaitOperation::ArchiveRetrieval)
             }
             TaskKind::HistoryExpiry => {
-                let assignment =
-                    HistoryWarmArchiveTask::decode(self.request_payload.as_ref()?).ok()??;
-                let published = assignment.publication_checkpoint().ok()?;
-                (&published == checkpoint).then_some(TaskWaitOperation::WarmSourceRetirement)
+                let payload = self.request_payload.as_ref()?;
+                let (published, operation) =
+                    if let Some(task) = HistoryWarmMigrationTask::decode(payload).ok()? {
+                        (
+                            task.publication_checkpoint().ok()?,
+                            TaskWaitOperation::WarmMigrationSourceRetirement,
+                        )
+                    } else {
+                        let task = HistoryWarmArchiveTask::decode(payload).ok()??;
+                        (
+                            task.publication_checkpoint().ok()?,
+                            TaskWaitOperation::WarmSourceRetirement,
+                        )
+                    };
+                (&published == checkpoint).then_some(operation)
             }
             _ => None,
         }

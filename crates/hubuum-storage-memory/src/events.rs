@@ -3,17 +3,17 @@ mod audit_filters;
 use super::*;
 use crate::event_deliveries::{rebuild_event_delivery, with_deferred_reason};
 use audit_filters::AuditFilters;
-use hubuum_events_core::EventSubscriptionScope;
-use hubuum_storage_core::LifecycleAuditMembership;
+use hubuum_events_core::{EventEnvelope, EventSubscriptionScope};
 use hubuum_storage_core::StorageEventDeliveryDisposition;
 use hubuum_storage_core::{
     EventSinkGrantAction, StorageAuditSubject, StorageAuthorizedEventSink,
     StorageEventSinkGrantChange,
 };
+use hubuum_storage_core::{LifecycleAuditMembership, StorageAuditPageBudget};
 use hubuum_storage_core::{ProtectedErasureMembership, StorageEventDeliveryConfiguration};
 use hubuum_storage_core::{StorageEventNotificationInput, StorageEventNotificationSelection};
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeSet, BinaryHeap};
 use std::time::Instant;
 
 #[async_trait]
@@ -27,24 +27,7 @@ impl AuditEventStorage for MemoryStorage {
             StorageHistoryCollectionScope::All => self.state.read_control().await,
             StorageHistoryCollectionScope::Visible(_) => self.state.read().await?,
         };
-        let membership = state.history_archive.movement_membership.get(&event);
-        Ok(membership
-            .filter(|member| match scope {
-                StorageHistoryCollectionScope::All => true,
-                StorageHistoryCollectionScope::Visible(ref ids) => ids.iter().any(|id| {
-                    state.collections.contains_key(&id.id())
-                        && state
-                            .logical_identities
-                            .record_ref(StorageIdentityTarget::Resource {
-                                kind: StorageIdentityResourceKind::Collection,
-                                id: (*id).into(),
-                            })
-                            .ok()
-                            .and_then(|evidence| evidence.subject()?.record_identity())
-                            .is_some_and(|current| current.resource() == member.collection())
-                }),
-            })
-            .cloned())
+        Ok(visible_movement_member(&state, event, &scope).cloned())
     }
 
     async fn read_protected_erasure_membership(
@@ -66,6 +49,32 @@ impl AuditEventStorage for MemoryStorage {
         let state = self.state.read().await?;
         let predicate = AuditFilters::for_query(query.options())?;
         let filters = query.filters();
+        let member_events = if let Some(selector) = filters.member_value() {
+            let mut events = BTreeSet::new();
+            if query.include_collection_less() {
+                state
+                    .deletion_control
+                    .erasure_audit_events_for_member(selector, &mut events)
+                    .map_err(|_| {
+                        StorageError::internal("Invalid retained erasure membership identity")
+                    })?;
+            }
+            for intent in state.history_lifecycle.authority().expiry().intents() {
+                intent.audit_events_for_member(selector, &mut events);
+            }
+            events.extend(state.history_archive.movement_membership.iter().filter_map(
+                |(event, membership)| {
+                    membership
+                        .targets()
+                        .iter()
+                        .any(|&target| selector.matches(target))
+                        .then_some(*event)
+                },
+            ));
+            Some(events)
+        } else {
+            None
+        };
         let operation = filters
             .lifecycle_value()
             .and_then(|filter| filter.operation())
@@ -117,6 +126,11 @@ impl AuditEventStorage for MemoryStorage {
                         .iter()
                         .any(can_read_collection));
             visible
+                && member_events.as_ref().is_none_or(|events| {
+                    event.entity_type() == EntityType::Lifecycle
+                        && event.metadata()["lifecycle"]["projection"] == "audit"
+                        && events.contains(&event.event_id())
+                })
                 && predicate.matches(recorded)
                 && filters.lifecycle_value().is_none_or(|filter| {
                     let fact = &event.metadata()["lifecycle"];
@@ -193,7 +207,7 @@ impl AuditEventStorage for MemoryStorage {
                 Ok((first_value, second_value))
             })
             .transpose()?;
-        let limit = query.options().limit().unwrap_or(usize::MAX);
+        let limit = query.page_candidate_limit();
         let mut selected = BinaryHeap::new();
         let mut total = 0_i64;
         for (index, recorded) in matches {
@@ -213,24 +227,28 @@ impl AuditEventStorage for MemoryStorage {
                 selected.pop();
             }
         }
+        StorageAuditEventListQuery::check_exact_total(selected.len() as i64)?;
+        let mut budget = StorageAuditPageBudget::default();
         let rows = selected
             .into_sorted_vec()
             .into_iter()
             .map(|(_, index)| {
                 let recorded = &state.events[index];
                 let (event, before_revision, after_revision) = recorded.as_parts();
-                if directly_visible(recorded) {
-                    return recorded.clone();
+                let direct = directly_visible(recorded);
+                budget.charge_recorded(recorded, direct)?;
+                if direct {
+                    return Ok(recorded.clone());
                 }
                 let evidence = recorded.logical_identity().expect("stored event identity");
-                StorageAuditEvent::new(
-                    event.clone().without_payloads(),
+                Ok(StorageAuditEvent::new(
+                    event.clone_without_payloads(),
                     before_revision,
                     after_revision,
                 )
-                .with_logical_identity(evidence.clone())
+                .with_logical_identity(evidence.clone()))
             })
-            .collect();
+            .collect::<Result<Vec<_>, StorageError>>()?;
         StoragePage::try_new(rows, query.options().include_total().then_some(total))
             .map_err(invalid_contract_value)
     }
@@ -890,7 +908,57 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
         &self,
         selection: StorageEventNotificationSelection,
     ) -> Result<StorageEventNotificationInput, StorageError> {
-        memory_notification(&*self.state.read().await?, selection)
+        let state = self.state.read().await?;
+        let (sink, subscription, event) = memory_notification(&state, selection)?;
+        if event.entity_type() == EntityType::Lifecycle {
+            let collection = subscription.scope().collection_id().ok_or_else(|| {
+                StorageError::invalid_input("Lifecycle notification preview unavailable")
+            })?;
+            ensure_memory_sink_allowed(&state, subscription.scope(), sink.id())?;
+            if event.metadata()["lifecycle"]["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("lifecycle.data_request."))
+            {
+                let current = state
+                    .collections
+                    .get(&collection.id())
+                    .and_then(|_| {
+                        state
+                            .logical_identities
+                            .record_ref(StorageIdentityTarget::Resource {
+                                kind: StorageIdentityResourceKind::Collection,
+                                id: collection.into(),
+                            })
+                            .ok()?
+                            .subject()?
+                            .record_identity()
+                    })
+                    .ok_or_else(|| {
+                        StorageError::invalid_input("Lifecycle notification preview unavailable")
+                    })?;
+                return StorageEventNotificationInput::for_archive_request_preview(
+                    sink,
+                    subscription,
+                    &event,
+                    current.resource(),
+                );
+            }
+            let member = visible_movement_member(
+                &state,
+                event.event_id(),
+                &StorageHistoryCollectionScope::Visible(vec![collection]),
+            )
+            .ok_or_else(|| {
+                StorageError::invalid_input("Lifecycle notification preview unavailable")
+            })?;
+            return StorageEventNotificationInput::for_movement_preview(
+                sink,
+                subscription,
+                &event,
+                member,
+            );
+        }
+        StorageEventNotificationInput::try_new(sink, subscription, event)
     }
     async fn enqueue_event_notification_test(
         &self,
@@ -898,7 +966,8 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
         context: EventContext,
     ) -> Result<StorageMutationOutcome<StorageEventDelivery>, StorageError> {
         let mut state = self.state.write().await?;
-        let input = memory_notification(&state, selection)?;
+        let (sink, subscription, event) = memory_notification(&state, selection)?;
+        let input = StorageEventNotificationInput::try_new(sink, subscription, event)?;
         let id = EventDeliveryId::new(state.delivery_ids.next()?)
             .map_err(|e| StorageError::internal(e.to_string()))?;
         let now = Utc::now();
@@ -1652,10 +1721,34 @@ fn sink_delivery_deadline(state: &MemoryState, sink: &StorageEventSink) -> Optio
         })
 }
 
+fn visible_movement_member<'a>(
+    state: &'a MemoryState,
+    event: uuid::Uuid,
+    scope: &StorageHistoryCollectionScope,
+) -> Option<&'a LifecycleAuditMembership> {
+    let membership = state.history_archive.movement_membership.get(&event)?;
+    let visible = match scope {
+        StorageHistoryCollectionScope::All => true,
+        StorageHistoryCollectionScope::Visible(ids) => ids.iter().any(|id| {
+            state.collections.contains_key(&id.id())
+                && state
+                    .logical_identities
+                    .record_ref(StorageIdentityTarget::Resource {
+                        kind: StorageIdentityResourceKind::Collection,
+                        id: (*id).into(),
+                    })
+                    .ok()
+                    .and_then(|evidence| evidence.subject()?.record_identity())
+                    .is_some_and(|current| current.resource() == membership.collection())
+        }),
+    };
+    visible.then_some(membership)
+}
+
 fn memory_notification(
     state: &MemoryState,
     selection: StorageEventNotificationSelection,
-) -> Result<StorageEventNotificationInput, StorageError> {
+) -> Result<(StorageEventSink, StorageEventSubscription, EventEnvelope), StorageError> {
     let sink = state
         .event_sinks
         .get(&selection.sink_id().id())
@@ -1669,10 +1762,11 @@ fn memory_notification(
     let event = state
         .events
         .iter()
-        .map(|event| event.clone().into_parts().0)
+        .map(|event| event.as_parts().0)
         .find(|event| event.event_id() == selection.event_id())
+        .cloned()
         .ok_or_else(|| StorageError::not_found("Event not found"))?;
-    StorageEventNotificationInput::try_new(sink, subscription, event)
+    Ok((sink, subscription, event))
 }
 
 fn memory_sink_allowed(
@@ -1862,12 +1956,14 @@ mod tests {
     }
 
     #[rstest]
-    #[case::exact_limit(10_000, true, true)]
-    #[case::overflow(10_001, true, false)]
-    #[case::page_without_total(10_001, false, true)]
+    #[case::exact_limit(10_000, true, Some(1), true)]
+    #[case::overflow(10_001, true, Some(1), false)]
+    #[case::page_without_total(10_001, false, Some(1), true)]
+    #[case::unpaged_without_total(10_001, false, None, false)]
     fn audit_exact_totals_bound_visible_matches(
         #[case] entries: i64,
         #[case] exact: bool,
+        #[case] limit: Option<usize>,
         #[case] accepted: bool,
     ) {
         run(async {
@@ -1880,7 +1976,7 @@ mod tests {
                 .unwrap()
                 .events
                 .extend((1..=entries).map(|id| audit_fact(id, at)));
-            let options = QueryOptions::new(vec![], vec![], Some(1), None, exact).unwrap();
+            let options = QueryOptions::new(vec![], vec![], limit, None, exact).unwrap();
             let page = storage
                 .list_audit_events(StorageAuditEventListQuery::new(
                     vec![],

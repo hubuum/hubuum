@@ -1,4 +1,5 @@
 use super::*;
+use hubuum_storage_core::StorageHistoryPageBudget;
 
 mod tasks;
 
@@ -32,10 +33,7 @@ impl MemoryHistoryValue {
 
     pub(crate) fn history_resource_size(&self) -> Result<MemoryHistoryResourceSize, StorageError> {
         let (_, resource) = self.backup_resource()?;
-        let encoded = bounded_encoded_bytes(
-            &resource,
-            u64::from(HistoryExpiryInputBytes::MAX_BATCH_BYTES),
-        )?;
+        let encoded = bounded_encoded_bytes(&resource, StorageHistoryPageBudget::MAX_BYTES)?;
         // A value outside logical-accounting limits may still be stored and backed up.
         let logical = HistoryLogicalBytes::measure_fields_json_v1(resource.fields()).ok();
         Ok(MemoryHistoryResourceSize { encoded, logical })

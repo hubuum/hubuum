@@ -2,6 +2,7 @@ mod accounting;
 mod expiry;
 use super::*;
 use crate::backup::bounded_encoded_bytes;
+pub(crate) use expiry::create_lifecycle_task;
 use serde_json::Value;
 use std::time::{Duration as StdDuration, Instant};
 

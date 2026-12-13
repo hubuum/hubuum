@@ -186,6 +186,19 @@ impl HistoryArchiveRetiredSource {
     }
 }
 
+/// The protected successor of one original hot-row handoff. A verified migration
+/// can change its current location without changing the original authorization.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryArchiveMigratedCustody {
+    publication: Uuid,
+    identity: StorageRecordIdentity,
+    original: ArtifactReference,
+    location: ArtifactReference,
+    generation: HistoryArchiveCatalogGeneration,
+    run: TaskIdentity,
+}
+
 /// Read-side projection of immutable handoff evidence. A registered runtime
 /// needs neither the original producer's execution binding nor its isolation domain.
 #[derive(Deserialize)]
@@ -198,26 +211,77 @@ pub struct HistoryArchiveSourceReceipt {
     pub(super) generation: HistoryArchiveCatalogGeneration,
     pub(super) location: ArtifactReference,
     pub(super) authorization_digest: [u8; 32],
+    #[serde(default)]
+    pub(super) migration: Option<HistoryArchiveMigratedCustody>,
 }
 
 impl HistoryArchiveSourceReceipt {
+    pub fn with_migrated_custody(mut self, custody: Option<HistoryArchiveMigratedCustody>) -> Self {
+        self.migration = custody;
+        self
+    }
+
+    /// The caller already holds the old catalog and validated the complete update.
+    pub fn transfer(
+        &self,
+        before: &HistoryArchiveCatalog,
+        replacement: &HistoryArchiveDescriptor,
+        published: &HistoryWarmMigrationPublication,
+    ) -> Result<HistoryArchiveMigratedCustody, StorageError> {
+        let previous = self.retained_descriptor(before)?;
+        if !previous.same_relocated_version(replacement)
+            || previous.location().identity().destination()
+                != published.attempt().assignment().selection().source()
+            || published.reference() != replacement.location()
+            || self.identity != replacement.identity()
+        {
+            return Err(StorageError::conflict(
+                "Migration cannot take custody of this original handoff",
+            ));
+        }
+        Ok(HistoryArchiveMigratedCustody {
+            publication: self.publication,
+            identity: self.identity,
+            original: self.location.clone(),
+            location: replacement.location().clone(),
+            generation: before.generation().successor()?,
+            run: published.attempt().run(),
+        })
+    }
+
     fn retained_descriptor<'a>(
         &self,
         catalog: &'a HistoryArchiveCatalog,
     ) -> Result<&'a HistoryArchiveDescriptor, StorageError> {
+        let (location, generation) = match &self.migration {
+            None => (&self.location, self.generation),
+            Some(custody)
+                if custody.publication == self.publication
+                    && custody.identity == self.identity
+                    && custody.original == self.location
+                    && custody.generation.value() > self.generation.value() =>
+            {
+                (&custody.location, custody.generation)
+            }
+            Some(_) => {
+                return Err(StorageError::conflict(
+                    "Migrated custody differs from the original handoff",
+                ));
+            }
+        };
         let (member, overlaps) =
             catalog.member_in_interval(self.identity, self.valid_from, Some(self.valid_to));
         member
             .filter(|member| {
                 self.generation.value() > 0
-                    && catalog.generation().value() >= self.generation.value()
+                    && catalog.generation().value() >= generation.value()
                     && catalog.resource() == self.identity.resource()
                     && !overlaps
                     && member.valid_from() == self.valid_from
                     && member.valid_to() == self.valid_to
                     && member.supported_format()
                     && member.dependencies().is_empty()
-                    && member.location() == &self.location
+                    && member.location() == location
             })
             .ok_or_else(|| StorageError::conflict("Verified archive handoff is no longer readable"))
     }

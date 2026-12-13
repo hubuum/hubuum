@@ -17,6 +17,66 @@ fn query(class: ClassId, at: DateTime<Utc>, params: &str) -> StorageClassObjects
         .unwrap()
 }
 
+#[rstest]
+#[case::population(true)]
+#[case::object(false)]
+#[actix_web::test]
+async fn admitted_history_pages_charge_as_of_objects_before_projection(#[case] population: bool) {
+    use hubuum_storage_core::{
+        ApiRequestAdmissionStorage, ApiRequestClass, ApiRequestRejection, StorageHistoryPageBudget,
+    };
+
+    let _permit = postgres_permit().await;
+    for backend in available_backends() {
+        let fixture = create_backend_object_fixture(
+            &backend,
+            &prefix("population_admission"),
+            vec![json!({"value": 1})],
+        )
+        .await;
+        let at = history_observation_time(&backend).await;
+        let user = create_backend_user(&backend, &prefix("population_reader")).await;
+        let permit = backend
+            .admit_api_request(user.principal_id, ApiRequestClass::History, 0)
+            .await
+            .unwrap();
+        let outer = StorageExecutionScope::default().with_api_request(permit.clone());
+        outer
+            .history_page_budget()
+            .unwrap()
+            .charge(0, StorageHistoryPageBudget::MAX_BYTES - 1)
+            .unwrap();
+        let nested = StorageExecutionScope::default().nested_within(&outer);
+        let error = backend
+            .run_in_scope(nested, async {
+                if population {
+                    backend
+                        .list_class_objects_as_of(query(fixture.class.id(), at, "limit=1"))
+                        .await
+                        .err()
+                } else {
+                    backend
+                        .get_object_history_as_of(StorageObjectHistoryAsOfQuery::new(
+                            fixture.objects[0].id(),
+                            fixture.class.id(),
+                            at,
+                        ))
+                        .await
+                        .err()
+                }
+            })
+            .await
+            .expect("selected object must exceed the remaining allowance");
+        assert_eq!(
+            error.api_request_rejection(),
+            Some(ApiRequestRejection::SourceBytes)
+        );
+        backend.settle_api_request(permit).await.unwrap();
+        delete_backend_object_fixture(&backend, fixture).await;
+        delete_backend_user(&backend, user).await;
+    }
+}
+
 async fn versions(
     backend: &StorageHandle,
     class: ClassId,

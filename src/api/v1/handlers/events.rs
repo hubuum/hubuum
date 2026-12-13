@@ -33,6 +33,8 @@ use uuid::Uuid;
     params(
         ("lifecycle_name" = Option<String>, Query, description = "Exact transition name from the lifecycle audit catalog"),
         ("operation_id" = Option<Uuid>, Query, description = "Stable operation UUID from a lifecycle audit event"),
+        ("resource_uuid" = Option<Uuid>, Query, description = "Historical resource UUID in a committed lifecycle membership manifest"),
+        ("version_uuid" = Option<Uuid>, Query, description = "Historical version UUID in the same manifest member as resource_uuid, if supplied"),
         ("entity_type" = Option<String>, Query, description = "Optional event entity type filter"),
         ("entity_id" = Option<i32>, Query, description = "Optional event entity id filter"),
         ("include_relations" = Option<bool>, Query, description = "Include direct relation events for a class or object entity_type and entity_id; defaults to false"),
@@ -119,7 +121,12 @@ async fn list_visible_events(
     ];
 
     if entity_filter.is_none() {
-        filter_keys.extend(["lifecycle_name", "operation_id"]);
+        filter_keys.extend([
+            "lifecycle_name",
+            "operation_id",
+            "resource_uuid",
+            "version_uuid",
+        ]);
     }
 
     let (params, mut passthrough) =

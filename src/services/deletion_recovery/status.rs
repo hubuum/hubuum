@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::Path;
 
+use hubuum_artifacts::DestinationId;
 use hubuum_budget::ByteLimit;
 use hubuum_storage_core::{
     ApplicationControlState, ApplicationFence, ArchiveCatalogWindowFingerprint,
@@ -8,17 +10,22 @@ use hubuum_storage_core::{
     DeclaredArchiveCopies, DeclaredArchiveCopyFingerprint, DeletionAudit, DeletionControlState,
     DeletionControlStorage, DeletionCopyState, ExecutionStorage, HistoryArchiveCatalogGeneration,
     HistoryArchiveCatalogWindow, HistoryArchiveCatalogWindowReview, HistoryArchiveCopyHistory,
-    HistoryArchiveExecutionPermit, HistoryArchiveHandoffAudit, HistoryArchiveRewriteInventory,
-    HistoryArchiveRewriteTargets, HistoryArchiveSourceRetirement, HistoryArchiveStorage,
-    StorageError, StorageRecordIdentity, TaskRetentionStorage,
+    HistoryArchiveDestinationUsage, HistoryArchiveExecutionPermit, HistoryArchiveHandoffAudit,
+    HistoryArchiveMigrationPreview, HistoryArchiveMigrationSelection,
+    HistoryArchiveRewriteInventory, HistoryArchiveRewriteTargets, HistoryArchiveSourceRetirement,
+    HistoryArchiveStorage, StorageError, StorageRecordIdentity, TaskRetentionStorage,
+};
+use hubuum_storage_core::{
+    HistoryArchiveDestinationReview, HistoryArchiveMigrationConfirmation,
+    HistoryExpiryTaskAdmission,
 };
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::{ArchiveErasureSelection, RecoveryEvidence, evidence};
-use crate::config::artifacts::HistoryArchiveFilesystems;
+use crate::config::artifacts::{HistoryArchiveFilesystem, HistoryArchiveFilesystems};
 use crate::errors::ApiError;
-use crate::extractors::UnscopedRuntimeAdmin;
+use crate::extractors::{AdminAccess, UnscopedRuntimeAdmin};
 use crate::models::lifecycle_receipt::{
     ErasureReceipt, ErasureReceiptArchiveSelection, ErasureReceiptMembership, ErasureReceiptScope,
     NextAction, RecoveryProtection,
@@ -49,6 +56,10 @@ pub(crate) struct DeletionStatusReport {
     intents: Vec<IntentStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_copy_inventory: Option<ArchiveCopyInventory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_destination_review: Option<HistoryArchiveDestinationReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_destination_filesystem: Option<DestinationFilesystemReview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     archive_rewrite_fingerprint: Option<ArchiveRewriteFingerprint>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -117,7 +128,63 @@ impl DeletionStatusReport {
     }
 }
 
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum DestinationFilesystemReview {
+    Unconfigured,
+    #[cfg(unix)]
+    Examined {
+        active_writer_here: bool,
+        entries: hubuum_artifacts::FilesystemDestinationInventory,
+    },
+}
+
+impl DestinationFilesystemReview {
+    async fn inspect(
+        destination: DestinationId,
+        filesystems: &HistoryArchiveFilesystems,
+    ) -> Result<Self, ApiError> {
+        HistoryArchiveFilesystem::validate_bindings(
+            filesystems.active.as_ref(),
+            &filesystems.readers,
+        )?;
+        let registration = filesystems
+            .active
+            .iter()
+            .chain(&filesystems.readers)
+            .find(|config| config.destination() == destination);
+        let Some(registration) = registration else {
+            return Ok(Self::Unconfigured);
+        };
+        #[cfg(unix)]
+        {
+            let (_, store) = registration.open().await?;
+            Ok(Self::Examined {
+                active_writer_here: filesystems
+                    .active
+                    .as_ref()
+                    .is_some_and(|config| config.destination() == destination),
+                entries: store
+                    .inspect_destination(destination)
+                    .await
+                    .map_err(crate::services::artifacts::error)?,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = registration;
+            Err(ApiError::BadRequest(
+                "Filesystem archive inspection requires Unix".into(),
+            ))
+        }
+    }
+}
+
 pub(crate) enum ArchiveCopyReview {
+    Destination {
+        destination: DestinationId,
+        filesystems: HistoryArchiveFilesystems,
+    },
     CatalogWindow {
         window: HistoryArchiveCatalogWindow,
         expected: Option<ArchiveCatalogWindowFingerprint>,
@@ -153,6 +220,7 @@ struct ArchiveCopyInventory {
     catalog_generation: HistoryArchiveCatalogGeneration,
     currently_catalogued: bool,
     recorded_locations: usize,
+    destinations: BTreeMap<DestinationId, HistoryArchiveDestinationUsage>,
     pending_publications: usize,
     retained_source_captures: usize,
     retained_segment_readers: usize,
@@ -174,6 +242,7 @@ impl From<HistoryArchiveCopyHistory> for ArchiveCopyInventory {
             catalog_generation: history.catalog_generation(),
             currently_catalogued: history.current_location().is_some(),
             recorded_locations: history.locations().len(),
+            destinations: history.destination_usage(),
             pending_publications: history.pending_publications().len(),
             retained_source_captures: history.retained_source_captures(),
             retained_segment_readers: history.retained_segment_readers(),
@@ -243,6 +312,21 @@ pub(crate) async fn status(
             ));
         }
         match review {
+            ArchiveCopyReview::Destination {
+                destination,
+                filesystems,
+            } => {
+                let mut observed = storage
+                    .review_history_archive_destination(destination, fence)
+                    .await?;
+                observed.observe_erasure(current.deletion().state());
+                if let Some(protected) = required.as_ref() {
+                    observed.observe_erasure(protected.state());
+                }
+                report.archive_destination_review = Some(observed);
+                report.archive_destination_filesystem =
+                    Some(DestinationFilesystemReview::inspect(destination, &filesystems).await?);
+            }
             ArchiveCopyReview::CatalogWindow { window, expected } => {
                 let observed = report.archive_catalog_window.insert(
                     storage
@@ -388,6 +472,98 @@ pub(crate) async fn preview_archive_catalog_window(
             Ok(window.review(&catalog, permit.application().fence())?)
         })
         .await
+}
+
+pub(crate) async fn preview_archive_migration(
+    context: &AppContext,
+    _administrator: &AdminAccess,
+    selection: HistoryArchiveMigrationSelection,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<HistoryArchiveMigrationPreview, ApiError> {
+    let readers = context.history_archive_readers();
+    require_migration_destinations(readers, selection)?;
+    let storage = storage_handle(context);
+    let scope = permit.reenter_scope(&storage.current_execution_scope())?;
+    storage
+        .run_in_scope(scope, async {
+            let catalog = storage
+                .history_archive_catalog(selection.window().resource(), permit)
+                .await?;
+            Ok(selection.preview(&catalog, permit.application().fence())?)
+        })
+        .await
+}
+
+fn require_migration_destinations(
+    readers: &HistoryArchiveReaders,
+    selection: HistoryArchiveMigrationSelection,
+) -> Result<(), ApiError> {
+    if !readers.serves_filesystem(selection.source()) {
+        return Err(ApiError::NotFound(
+            "Warm migration source is not registered on this replica".into(),
+        ));
+    }
+    if readers.filesystem_destination() != Some(selection.replacement()) {
+        return Err(ApiError::Conflict(
+            "Warm migration replacement must be the active filesystem on this replica".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn confirm_archive_migration(
+    context: &AppContext,
+    administrator: &AdminAccess,
+    request: HistoryArchiveMigrationConfirmation,
+    permit: &HistoryArchiveExecutionPermit,
+) -> Result<HistoryExpiryTaskAdmission, ApiError> {
+    if !context.backend().uses_online_history() || !context.history_retention().configured() {
+        return Err(super::unavailable(
+            "Warm migration requires protected online history execution",
+        ));
+    }
+    let readers = context.history_archive_readers();
+    let selection = request.selection();
+    require_migration_destinations(readers, selection)?;
+    #[cfg(not(unix))]
+    {
+        let _ = (administrator, permit);
+        Err(super::unavailable(
+            "Warm migration requires registered Unix archive filesystems",
+        ))
+    }
+    #[cfg(unix)]
+    {
+        use crate::services::history::segments::SegmentTimelineBudget;
+        use hubuum_domain::PrincipalId;
+        let storage = storage_handle(context);
+        let scope = permit.reenter_scope(&storage.current_execution_scope())?;
+        storage
+            .run_in_scope(scope, async {
+                let principal = super::history_policy::principal(context, administrator).await?;
+                let catalog = storage
+                    .history_archive_catalog(selection.window().resource(), permit)
+                    .await?;
+                let plan = request.confirm(&catalog, permit.application().fence())?;
+                let submission = readers
+                    .prepare_migration_submission(
+                        PrincipalId::new(administrator.user.id)?,
+                        principal,
+                        &plan,
+                        &mut SegmentTimelineBudget::default(),
+                    )
+                    .await?;
+                if super::history_policy::principal(context, administrator).await? != principal {
+                    return Err(ApiError::Forbidden(
+                        "Migration submitter identity changed during confirmation".into(),
+                    ));
+                }
+                Ok(storage
+                    .submit_history_warm_migration_task(submission, permit)
+                    .await?)
+            })
+            .await
+    }
 }
 
 /// Read one offline decision using the same independent protection and
@@ -601,6 +777,8 @@ fn observe(
         archive_copy_inventory: None,
         archive_copy_inventories: Vec::new(),
         archive_catalog_window: None,
+        archive_destination_review: None,
+        archive_destination_filesystem: None,
         archive_rewrite_fingerprint: None,
         verified_archive_segments: None,
         declared_copies: DeclaredArchiveCopies::default(),

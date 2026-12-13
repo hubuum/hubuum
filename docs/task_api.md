@@ -278,6 +278,8 @@ For a recognized archive checkpoint, `observation.wait_operation` identifies
 the work awaiting resumption. `archive_retrieval` means the query is waiting
 for its source. `warm_source_retirement` means the destination has been
 published and the worker must revisit removal of the closed hot version.
+`warm_migration_source_retirement` means the catalog now points to the verified
+replacement and the original archive still has a cleanup obligation.
 Use the ordinary phase and wait reason when this optional field is absent.
 
 `updated_at` is the UTC timestamp of the task row's last persisted update.

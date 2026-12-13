@@ -57,6 +57,10 @@ async fn protected_catalog_withdrawal_retains_shared_physical_copy_across_retry(
         )
         .unwrap();
         let public_preview = preview_catalog_over_http(&ctx, window).await;
+        assert_eq!(
+            public_preview["catalog_intervals"],
+            json!({"state":"non_overlapping","gaps":[]})
+        );
         let expected = public_preview["selection_fingerprint"]
             .as_str()
             .unwrap()

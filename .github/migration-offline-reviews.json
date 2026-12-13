@@ -209,6 +209,13 @@
       "drop_constraints": {}
     },
     {
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-06-000003_lifecycle_audit_and_retrieval_accounting/up.sql",
+      "sha256": "5c3c89b756f1e48d8207a30ee884b6df299ffbbc4e9da0a0e0fbfc2cd7e725a7",
+      "reason": "The audit API gains indexes over historical membership and backfills sizes of retained events. SQL aggregate admission backfills and maintains a conservative input charge per current object before filtering and grouping. Retrieval accounting also binds positive provider acknowledgements to the unique original dispatch owner. Older binaries cannot confirm a dispatch. Warm migration adds an active task index, durable assignments, catalog custody and worker eligibility checks. Older schedulers cannot enforce the assignment or its original deadline.",
+      "upgrade_action": "Stop API, worker and recovery processes. Back up PostgreSQL and the independent recovery repository. Allow for retained-event and current-object backfills and the task index build. Migrate, reconcile runtime grants and restart matching binaries. Legacy and ambiguous retrievals retain their charges. Roll forward if the database contains a warm migration task, attempt, migrated custody or any cumulative physical retrieval settlement. See docs/events.md, docs/api_request_admission.md and docs/history_archive_reads.md.",
+      "drop_constraints": {}
+    },
+    {
       "migration": "crates/hubuum-storage-postgres/migrations/2026-12-12-000001_class_ownership/up.sql",
       "sha256": "d31edbffb2836632b3ddcbac3f5b0e230bccdeec2df1517167a0f678d1a56b97",
       "reason": "Older writers allow unsafe class moves. The previous API and worker reject unknown migration versions on restart.",

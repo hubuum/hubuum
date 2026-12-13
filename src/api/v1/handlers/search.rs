@@ -700,7 +700,7 @@ pub(crate) async fn execute_structured_search(
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),
         (status = 404, description = "Explicit object target class not found", body = ApiErrorResponse),
-        (status = 413, description = "Request body exceeds the structured-search size limit or the requested exact audit-event total exceeds 10,000 visible matches. Narrow the filter or set include_total to false.", body = ApiErrorResponse),
+        (status = 413, description = "The request body exceeds its size limit, the selected audit page exceeds 64 MiB of visible source data (api_capacity_source_bytes), or the requested audit total exceeds 10,000 visible matches (api_capacity_candidates). Reduce the page size, narrow the filter or omit the exact total as appropriate.", body = ApiErrorResponse),
         (status = 415, description = "Content type is not application/json", body = ApiErrorResponse)
     )
 )]

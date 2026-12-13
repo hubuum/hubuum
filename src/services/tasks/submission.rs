@@ -1,3 +1,4 @@
+use crate::services::deletion_recovery::ReceiptInput;
 use hubuum_domain::{PrincipalId, PrincipalIdentity, TaskIdentity};
 use hubuum_storage_core::{
     ExpiredTaskSubmission, HistoryArchiveExecutionPermit, HistoryArchiveRetrievalAttempt,
@@ -7,7 +8,6 @@ use hubuum_storage_core::{
 };
 use hubuum_storage_core::{HistoryArchiveSubmissionKey, HistoryArchiveTaskQuery};
 use hubuum_task_core::IdempotencyKey;
-use serde::Serialize;
 
 use crate::errors::ApiError;
 use crate::models::TaskRecord;
@@ -53,7 +53,7 @@ impl TaskSubmissionAttempt {
         requestor: &S,
         key: Option<IdempotencyKey>,
         operation: TaskSubmissionOperation,
-        original: &impl Serialize,
+        original: impl ReceiptInput,
         legacy_digest: Option<&str>,
         scoped: bool,
     ) -> Result<Self, ApiError> {

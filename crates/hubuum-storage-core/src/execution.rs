@@ -12,8 +12,8 @@ use hubuum_events_core::MutationProvenance;
 use hubuum_task_core::TaskExecutionContext;
 
 use crate::{
-    HistoryReadContext, StorageApiRequestPermit, StorageExecutionPermit, StorageQueryBudget,
-    StorageTaskLease,
+    HistoryReadContext, StorageApiRequestPermit, StorageExecutionPermit, StorageHistoryPageBudget,
+    StorageQueryBudget, StorageTaskLease,
 };
 
 /// Bounded attribution for storage work initiated by one application
@@ -279,6 +279,14 @@ impl StorageExecutionScope {
     #[must_use]
     pub const fn api_request_override(&self) -> Option<&StorageApiRequestPermit> {
         self.api_request.as_ref()
+    }
+
+    /// Nested work charges the same synchronous request across fetches and retries.
+    #[must_use]
+    pub fn history_page_budget(&self) -> Option<StorageHistoryPageBudget> {
+        self.api_request
+            .as_ref()
+            .map(StorageApiRequestPermit::history_page_budget)
     }
 
     #[must_use]

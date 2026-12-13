@@ -937,6 +937,16 @@ async fn wait_for_instances_drained(
     }
 }
 
+fn restore_heartbeat_interval(state: Option<MaintenanceState>) -> StdDuration {
+    match state {
+        // Eight polling intervals fit in the ten-second instance window.
+        Some(MaintenanceState::Normal) => StdDuration::from_millis(1_250),
+        Some(MaintenanceState::Draining | MaintenanceState::RecoveryQuarantine) | None => {
+            StdDuration::from_secs(1)
+        }
+    }
+}
+
 pub fn ensure_restore_coordinator_running<C>(backend: C)
 where
     C: StorageContext,
@@ -953,11 +963,13 @@ where
                         last_run.elapsed()
                             >= StdDuration::from_secs(RESTORE_STAGE_EXPIRY_INTERVAL_SECONDS)
                     });
-                    match heartbeat_instance(&pool, instance_id, expire_validated_jobs).await {
-                        Ok(_) => {
+                    let heartbeat = heartbeat_instance(&pool, instance_id, expire_validated_jobs);
+                    let state = match heartbeat.await {
+                        Ok(snapshot) => {
                             if expire_validated_jobs {
                                 last_expiry_run = Some(Instant::now());
                             }
+                            Some(snapshot.maintenance_state())
                         }
                         Err(error) => {
                             tracing::error!(
@@ -965,11 +977,12 @@ where
                                 instance_id = %instance_id,
                                 error = %error,
                             );
+                            None
                         }
-                    }
+                    };
                     tokio::select! {
                         _ = shutdown.requested() => break,
-                        _ = actix_rt::time::sleep(StdDuration::from_secs(1)) => {}
+                        _ = actix_rt::time::sleep(restore_heartbeat_interval(state)) => {}
                     }
                 }
                 let _ = pool.remove_restore_instance(instance_id).await;

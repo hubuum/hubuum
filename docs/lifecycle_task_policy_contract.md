@@ -7,17 +7,17 @@ preview/apply boundary for [#513](https://github.com/hubuum/hubuum/issues/513).
 The audit and sink-event review remains owned by
 [#550](https://github.com/hubuum/hubuum/issues/550).
 
-The receipt section describes the implementation on server `e6c4ffb6`; it is
-not a released-server compatibility claim. The history policy section is a
-proposed implementation contract. Its routes, schemas and examples do not
-advertise an implemented feature or certify future deletion behavior.
+The receipt section describes the project branch at `8470edb1`. The history
+policy section records the original design review for #513.
 
 ## Receipt outcomes reviewed for #512
 
-The canonical producer fixture is
-[task_submission_outcomes.json at e6c4ffb6](https://github.com/hubuum/hubuum/blob/e6c4ffb6349e03b63a29f9a96ed6b0c3f6d994fe/tests/fixtures/lifecycle/task_submission_outcomes.json).
-Its SHA-256 is
-`28637f643cc800fe24d4886433da21b29f4d1b9328c7e533db05677cdb035e20`.
+The server publishes example status codes, headers and response bodies for
+changed requests, reservations after erasure and expired task details. The
+fixture has SHA-256
+`83acb94903336b1c77697526ce7350061a9b565eac84ca2f07fb62114848fcf4`.
+[Producer fixture at 8470edb1](https://github.com/hubuum/hubuum/blob/8470edb140f15b69306a5f27482db6c06038ad56/tests/fixtures/lifecycle/task_submission_outcomes.json)
+
 The same contract applies to keyed import, backup, export, template export,
 remote invocation and schema-profile submissions.
 
@@ -25,10 +25,11 @@ remote invocation and schema-profile submissions.
 | --- | --- | --- |
 | HTTP 202, existing task reference | Inspect the returned task; this is not proof of another execution. | None for the recognized generation. |
 | HTTP 409, `idempotency_key_conflict` | Preserve the failed outcome. Do not change the key automatically. | None. |
+| HTTP 409, `idempotency_key_reserved` | Keep the original key. The server erased the matching evidence and still reserves the key through its original deadline. | None. |
 | HTTP 410, `task_details_expired` | Preserve recognition of the original submission. Explain that details are unavailable. | None. |
 | HTTP 202 after protected receipt retirement | Treat the returned reference as a new generation with new effects. | Subject to normal authorization and admission. |
 
-Both error responses retain the standard string `error` and `message` fields,
+The 409 and 410 responses retain the standard string `error` and `message` fields,
 use `Cache-Control: no-store`, and omit `Retry-After`. Machine decisions use the
 HTTP status and open-ended `reason` string, never message text. A reader must
 retain unknown optional fields/reasons or expose the original safe error body.
@@ -45,6 +46,16 @@ restore preserve it. Client cache eviction, elapsed client time, HTTP 404 and
 HTTP 410 do not establish protected retirement. Creating a new key must express
 a new user request; it must not be an automatic way around conflict, expiry or
 an ambiguous transport failure.
+
+Archive queries require the original historical authorization before the server
+can disclose a recognized request. After targeted erasure removes that evidence,
+a keyed retry receives HTTP 404 and consumes no task capacity. A returning user
+with current access can recover an available result by signing in and looking up
+its stable task UUID. The result window starts when the worker publishes it.
+During that window an available output protects the task details from purge.
+After expiry, a retained task reports the result as expired and its download URL
+returns HTTP 404. [Task retention](task_retention.md) ·
+[Archive result availability](history_archive_reads.md)
 
 ### Reader evidence and limitations
 

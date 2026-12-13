@@ -406,7 +406,7 @@ async fn relation_history_count(
                             history::valid_from,
                         ));
             }
-            query.count().get_result::<i64>(connection).await?
+            count_matches(connection, query.select(history::history_id)).await?
         }};
     }
     Ok(match resource {

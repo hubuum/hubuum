@@ -16,10 +16,12 @@ mod repository;
 mod status;
 pub(crate) use reapplication::reapply;
 pub(crate) use status::{
-    ArchiveCopyReview, erasure_receipt, preview_archive_catalog_window, status,
+    ArchiveCopyReview, confirm_archive_migration, erasure_receipt, preview_archive_catalog_window,
+    preview_archive_migration, status,
 };
 mod task_admin;
 mod task_key;
+pub(crate) use task_key::ReceiptInput;
 mod task_receipts;
 pub(crate) use task_admin::{TaskRetentionAdminAction, administer_task_retention};
 pub(crate) use task_receipts::{TaskReceiptService, TaskRetentionSweep};

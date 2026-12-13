@@ -86,7 +86,7 @@ pub async fn append_event(
         .get_result::<StoredEventProjection>(connection)
         .await?;
     log_event_append(&row);
-    row.into_audit_event(&HashMap::new(), false)
+    row.into_audit_event(&HashMap::new())
 }
 
 /// Resolve the immutable collection inside the publication transaction. The row
@@ -190,7 +190,7 @@ pub async fn append_events(
     }
     persisted
         .into_iter()
-        .map(|event| event.into_audit_event(&HashMap::new(), false))
+        .map(|event| event.into_audit_event(&HashMap::new()))
         .collect()
 }
 
@@ -198,10 +198,10 @@ fn log_event_append(event: &StoredEventProjection) {
     tracing::debug!(
         backend = "postgresql",
         operation = "append_event",
-        event_id = event.id,
-        entity_type = event.entity_type,
-        entity_id = event.entity_id,
-        actor_user_id = event.actor_user_id,
+        event_id = event.fields.id,
+        entity_type = event.fields.entity_type,
+        entity_id = event.fields.entity_id,
+        actor_user_id = event.fields.actor_user_id,
         "PostgreSQL event append completed"
     );
 }
@@ -230,7 +230,7 @@ pub(crate) async fn list_events_for_test(
                 .load::<StoredEventProjection>(connection)
                 .await?
                 .into_iter()
-                .map(|event| event.into_audit_event(&HashMap::new(), false))
+                .map(|event| event.into_audit_event(&HashMap::new()))
                 .collect()
         })
         .await
@@ -275,7 +275,7 @@ pub(crate) async fn list_events_by_type_for_test(
                 .load::<StoredEventProjection>(connection)
                 .await?
                 .into_iter()
-                .map(|event| event.into_audit_event(&HashMap::new(), false))
+                .map(|event| event.into_audit_event(&HashMap::new()))
                 .collect()
         })
         .await

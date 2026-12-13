@@ -10,6 +10,80 @@ pub(super) fn block(
     source.block(0, physical, ticket.to_vec()).unwrap()
 }
 
+#[rstest]
+#[case::unrelated("unrelated")]
+#[case::catalog_assignment("catalog")]
+#[case::pinned_displacement("displaced")]
+#[case::detached_retrieval("retrieval")]
+#[actix_web::test]
+async fn archive_destination_review_reports_retained_references(#[case] phase: &str) {
+    with_overflow_backend(async |ctx| {
+        let row = ctx.closed().await;
+        let descriptor = ctx.descriptor(&row, false, vec![]).await;
+        let location = descriptor.location().clone();
+        let destination = location.identity().destination();
+        ctx.publish(descriptor).await;
+        let point = HistoryArchivePoint::Exact {
+            version: row.identity().version(),
+        };
+        let selected = if phase == "unrelated" {
+            DestinationId::generate()
+        } else {
+            destination
+        };
+        if phase == "displaced" {
+            ctx.capture(point.clone()).await;
+            ctx.publish(ctx.descriptor(&row, false, vec![]).await).await;
+        }
+        if phase == "retrieval" {
+            let store = ctx.storage.artifact_store();
+            let bytes = ctx
+                .with_archive(store.published_manifest(&location))
+                .await
+                .unwrap();
+            let source = HistoryArchiveRetrievalSource::new(
+                ArtifactManifest::decode(
+                    &bytes,
+                    location.identity(),
+                    ArtifactLimits::format_ceiling(),
+                )
+                .unwrap(),
+            );
+            let read = ctx.query(point).await;
+            read.reserve_retrieval(
+                &ctx.context,
+                &ctx.subject,
+                None,
+                block(&source, b"private-ticket"),
+            )
+            .await
+            .unwrap();
+            read.withdraw_retrieval(&ctx.context, &ctx.subject, None)
+                .await
+                .unwrap();
+        }
+        let review = pin_operator(ctx)
+            .review_history_archive_destination(selected, ctx.permit.fence())
+            .await
+            .unwrap();
+        let references = match phase {
+            "unrelated" => json!([]),
+            "catalog" => json!(["current_catalog"]),
+            "displaced" => json!(["captured_reader", "historical_location"]),
+            "retrieval" => json!(["current_catalog", "captured_reader", "provider_retrieval"]),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            serde_json::to_value(review).unwrap(),
+            json!({
+                "destination": selected,
+                "recorded_references": references
+            })
+        );
+    })
+    .await;
+}
+
 #[actix_web::test]
 async fn erasure_review_tracks_the_physical_attempt_after_its_last_consumer_leaves() {
     with_overflow_backend(async |ctx| {
@@ -423,6 +497,130 @@ async fn replacement_worker_observes_an_orphan_once_without_the_original_capture
             .await
             .unwrap_err();
         assert_eq!(stale.kind(), StorageErrorKind::Conflict);
+    })
+    .await;
+}
+
+#[rstest]
+#[case::direct_after_confirmation(
+    Some(HistoryArchiveRetrievalObservation::Direct),
+    HistoryArchiveRetrievalObservation::Direct,
+    true
+)]
+#[case::lost_dispatch(None, HistoryArchiveRetrievalObservation::Direct, false)]
+#[case::confirmed_without_materialization(
+    Some(HistoryArchiveRetrievalObservation::Restoring),
+    HistoryArchiveRetrievalObservation::Archived,
+    false
+)]
+#[case::expired_and_rearchived(Some(HistoryArchiveRetrievalObservation::Temporary { until: Utc::now() - TimeDelta::minutes(1) }), HistoryArchiveRetrievalObservation::Archived, true)]
+#[case::before_copy_deadline(Some(HistoryArchiveRetrievalObservation::Temporary { until: Utc::now() + TimeDelta::days(1) }), HistoryArchiveRetrievalObservation::Archived, false)]
+#[case::expired_header_still_present(
+    Some(HistoryArchiveRetrievalObservation::Restoring),
+    HistoryArchiveRetrievalObservation::Temporary { until: Utc::now() - TimeDelta::minutes(1) }, false)]
+#[case::missing_publication(
+    Some(HistoryArchiveRetrievalObservation::Restoring),
+    HistoryArchiveRetrievalObservation::Missing,
+    false
+)]
+#[actix_web::test]
+async fn physical_retrieval_settlement_requires_a_closed_dispatch_and_no_consumers(
+    #[case] confirmed: Option<HistoryArchiveRetrievalObservation>,
+    #[case] observed: HistoryArchiveRetrievalObservation,
+    #[case] release: bool,
+) {
+    with_overflow_backend(async |ctx| {
+        let (source, HistoryArchivePoint::Exact { version }) = published(ctx).await else {
+            panic!("expected an archived version");
+        };
+        let target = StorageRecordIdentity::new(ctx.resource, version);
+        let point = HistoryArchivePoint::Exact { version };
+        let first = ctx.capture(point.clone()).await;
+        let second = ctx.capture(point).await;
+        let binding = block(&source, b"confirmed-physical-binding");
+        let permit = &ctx.archive_permit;
+        let reserve = async |capture: &HistoryArchiveCapture| {
+            let request =
+                HistoryArchiveRetrievalRequest::for_capture(capture, binding.clone()).unwrap();
+            ctx.with_archive(
+                ctx.storage
+                    .reserve_history_archive_retrieval(&request, permit),
+            )
+            .await
+            .unwrap()
+        };
+        let HistoryArchiveRetrievalAdmission::New(grant) = reserve(&first).await else {
+            panic!("the first consumer must own the physical grant");
+        };
+        let id = grant.id();
+        assert_eq!(
+            reserve(&second).await,
+            HistoryArchiveRetrievalAdmission::Joined(id)
+        );
+        let claim = || {
+            ctx.with_archive(ctx.storage.claim_history_archive_retrieval_poll(
+                source.reference().identity().destination(),
+                permit,
+            ))
+        };
+        let mut poll = claim().await.unwrap().unwrap();
+        if let Some(confirmed) = confirmed {
+            let receipt = grant.confirm_dispatch(confirmed).unwrap();
+            ctx.with_archive(
+                ctx.storage
+                    .confirm_history_archive_dispatch(&receipt, permit),
+            )
+            .await
+            .unwrap();
+            let stale = ctx
+                .with_archive(ctx.storage.record_history_archive_retrieval_observation(
+                    &poll,
+                    HistoryArchiveRetrievalObservation::Direct,
+                    permit,
+                ))
+                .await
+                .unwrap_err();
+            assert_eq!(stale.kind(), StorageErrorKind::Conflict);
+            poll = claim().await.unwrap().unwrap();
+            // Repeating confirmation cannot invalidate the replacement lease.
+            ctx.with_archive(
+                ctx.storage
+                    .confirm_history_archive_dispatch(&receipt, permit),
+            )
+            .await
+            .unwrap();
+        }
+        ctx.with_archive(
+            ctx.storage
+                .record_history_archive_retrieval_observation(&poll, observed, permit),
+        )
+        .await
+        .unwrap();
+        let withdraw = async |capture: &HistoryArchiveCapture| {
+            ctx.with_archive(ctx.storage.withdraw_history_archive_retrieval(
+                capture.id(),
+                ctx.principal,
+                permit,
+            ))
+            .await
+            .unwrap();
+        };
+        let operator = pin_operator(ctx);
+        let inventory = || operator.history_archive_copy_history(target, ctx.permit.fence());
+        withdraw(&first).await;
+        assert!(claim().await.unwrap().is_none());
+        assert_eq!(inventory().await.unwrap().retrieval_attempts(), &[id]);
+        withdraw(&second).await;
+        assert!(claim().await.unwrap().is_none());
+        assert!(claim().await.unwrap().is_none());
+        assert_eq!(
+            inventory()
+                .await
+                .unwrap()
+                .retrieval_attempts()
+                .contains(&id),
+            !release
+        );
     })
     .await;
 }

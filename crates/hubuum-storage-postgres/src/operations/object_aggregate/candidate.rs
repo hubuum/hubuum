@@ -1,5 +1,9 @@
+use std::num::NonZeroUsize;
+
+use diesel::dsl::array;
+use diesel::pg::sql_types::Record;
 use diesel::prelude::*;
-use diesel::sql_types::{Jsonb, Nullable};
+use diesel::sql_types::{Array, BigInt, Integer, Jsonb, Nullable};
 use diesel_async::RunQueryDsl;
 use futures_util::TryStreamExt;
 use serde::Serialize;
@@ -121,19 +125,45 @@ pub(super) struct ObjectAggregateCandidatePage {
     pub(super) next_cursor: Option<String>,
 }
 
+diesel::define_sql_function! {
+    #[sql_name = "public.hubuum_aggregate_source_work"]
+    fn aggregate_source_work(ids: Array<Integer>) -> Record<(Integer, Nullable<BigInt>)>;
+}
+
 /// Probe one identity past the ceiling in the same snapshot as all later
-/// authorization, filter, total and page reads. No object payload is selected.
+/// authorization, filter, total and page reads. A grouped SQL plan also admits
+/// its complete input charge for every source pass before reading payloads.
 pub(super) async fn admit_aggregate_sources(
     connection: &mut PostgresConnection,
     target: &ObjectAggregateRouteTarget,
     scope: Option<&StorageResourceScope>,
+    grouped_passes: Option<NonZeroUsize>,
 ) -> Result<(), PostgresStorageError> {
     use crate::schema::hubuumobject::{hubuum_class_id, id};
     let collections =
         CollectionVisibility::for_collection(CollectionId::new(target.collection_id)?);
-    let overflow = object_query(&collections, scope)
+    let sources = object_query(&collections, scope)
         .filter(hubuum_class_id.eq(target.class_id))
-        .select(id)
+        .select(id);
+    if let Some(passes) = grouped_passes {
+        let ceiling = StorageObjectAggregateQuery::MAX_SOURCE_CANDIDATES;
+        let ids = array::<Integer, _>(sources.limit(ceiling as i64 + 1));
+        let (candidates, bytes) = diesel::select(aggregate_source_work(ids))
+            .get_result::<(i32, Option<i64>)>(connection)
+            .await?;
+        if i64::from(candidates) > ceiling as i64 {
+            return Err(StorageError::api_request(ApiRequestRejection::Candidates).into());
+        }
+        let bytes = bytes
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| {
+                PostgresStorageError::unavailable("Aggregate source measurement is unavailable")
+            })?;
+        return StorageObjectAggregateSourceBudget::default()
+            .charge_encoded(bytes.saturating_mul(passes.get()))
+            .map_err(Into::into);
+    }
+    let overflow = sources
         .offset(StorageObjectAggregateQuery::MAX_SOURCE_CANDIDATES as i64)
         .limit(1)
         .get_result::<i32>(connection)

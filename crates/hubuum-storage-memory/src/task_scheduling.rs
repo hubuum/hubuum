@@ -3,9 +3,10 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, Utc};
 use hubuum_domain::{PrincipalIdentity, TaskId};
 use hubuum_storage_core::{
-    HistoryExpiryTaskCheckpoint, StorageError, StorageIdentityTarget, StorageTaskClaimRequest,
-    StorageTaskKind, StorageTaskLease, StorageTaskStatus, TaskSchedulingMode,
-    TaskSchedulingSnapshot, TaskSharedCapacityReason, TaskWorkerId, TaskWorkerKinds,
+    HistoryExpiryTaskCheckpoint, HistoryWarmArchiveTask, HistoryWarmMigrationTask, StorageError,
+    StorageIdentityTarget, StorageTaskClaimRequest, StorageTaskKind, StorageTaskLease,
+    StorageTaskStatus, TaskSchedulingMode, TaskSchedulingSnapshot, TaskSharedCapacityReason,
+    TaskWorkerId, TaskWorkerKinds,
 };
 
 use super::MemoryState;
@@ -226,9 +227,18 @@ impl MemoryState {
                         .record(StorageIdentityTarget::Task(task.id))
                         .is_ok_and(|identity| {
                             task.projection().is_ok_and(|stored| {
-                                match hubuum_storage_core::HistoryWarmArchiveTask::from_task(
-                                    &stored, &identity,
-                                ) {
+                                if let Some(work) =
+                                    HistoryWarmMigrationTask::from_task(&stored, &identity)
+                                        .transpose()
+                                {
+                                    return work.is_ok_and(|work| {
+                                        request.warm_archive_destination()
+                                            == Some(work.selection().replacement())
+                                            && request.warm_migration_source()
+                                                == Some(work.selection().source())
+                                    });
+                                }
+                                match HistoryWarmArchiveTask::from_task(&stored, &identity) {
                                     Ok(Some(work)) => {
                                         request.warm_archive_destination()
                                             == Some(work.location().destination())

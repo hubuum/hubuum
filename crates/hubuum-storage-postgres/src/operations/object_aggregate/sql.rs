@@ -68,7 +68,7 @@ macro_rules! visible_filtered_object_query {
 }
 
 macro_rules! visible_filtered_aggregate_query {
-    ($target:expr, $resource_scope:expr, $query_options:expr, $sort_key_sql:expr, $measures_sql:expr, $computed_filter_snapshot:expr) => {{
+    ($target:expr, $resource_scope:expr, $query_options:expr, $sort_key_sql:expr, $measures_sql:expr, $group_count_sql:expr, $computed_filter_snapshot:expr) => {{
         use crate::schema::hubuumobject::dsl::{
             collection_id as object_collection_id, created_at as object_created_at,
             description as object_description, hubuum_class_id, hubuumobject, id as object_id,
@@ -81,6 +81,7 @@ macro_rules! visible_filtered_aggregate_query {
                 sql::<Jsonb>($sort_key_sql),
                 sql::<BigInt>("COUNT(*)"),
                 sql::<Jsonb>($measures_sql),
+                sql::<BigInt>($group_count_sql),
             ))
             .into_boxed()
             .filter(object_collection_id.eq($target.collection_id))
@@ -131,29 +132,21 @@ pub(super) async fn aggregate_visible_filtered_objects_with_sql(
     let computed_filter_snapshot = paging.computed_filter_snapshot.as_ref();
     let sort_key_sql = direct_aggregate_sort_key(spec);
     let measures_sql = direct_measure_response_sql(spec, "hubuumobject");
-    let total = if query_options.include_total() {
-        let query = visible_filtered_object_query!(
-            target,
-            visibility.resources(),
-            query_options,
-            computed_filter_snapshot
-        );
-        Some(
-            query
-                .select(count(sql::<Jsonb>(&sort_key_sql)).aggregate_distinct())
-                .get_result::<i64>(connection)
-                .await?,
-        )
+    // Window functions run after grouping, before the page limit. A cursor's
+    // HAVING clause removes earlier groups, so continuations count separately.
+    let count_page_groups = query_options.include_total() && paging.decoded_cursor.is_none();
+    let group_count_sql = if count_page_groups {
+        "COUNT(*) OVER ()"
     } else {
-        None
+        "0::bigint"
     };
-
     let mut query = visible_filtered_aggregate_query!(
         target,
         visibility.resources(),
         query_options,
         &sort_key_sql,
         &measures_sql,
+        group_count_sql,
         computed_filter_snapshot
     );
     if let Some(cursor) = paging.decoded_cursor.as_ref() {
@@ -201,18 +194,42 @@ pub(super) async fn aggregate_visible_filtered_objects_with_sql(
             .then_order_by(sql::<Jsonb>(&format!("{sort_key_sql} ASC"))),
     };
     query = query.limit(page_query_limit(paging.effective_limit)?);
-    let database_rows = query
-        .load::<(serde_json::Value, i64, serde_json::Value)>(connection)
-        .await?
+    let groups = query
+        .load::<(serde_json::Value, i64, serde_json::Value, i64)>(connection)
+        .await?;
+    let total = if count_page_groups {
+        Some(
+            groups
+                .as_slice()
+                .first()
+                .map_or(0, |(_, _, _, count)| *count),
+        )
+    } else if query_options.include_total() {
+        let sources = visible_filtered_object_query!(
+            target,
+            visibility.resources(),
+            query_options,
+            computed_filter_snapshot
+        );
+        Some(
+            sources
+                .select(count(sql::<Jsonb>(&sort_key_sql)).aggregate_distinct())
+                .get_result::<i64>(connection)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let database_rows = groups
         .into_iter()
-        .map(|(sort_key, object_count, measures)| {
-            Ok::<_, PostgresStorageError>(ObjectAggregateDatabaseRow {
+        .map(
+            |(sort_key, object_count, measures, _)| ObjectAggregateDatabaseRow {
                 sort_key,
                 measures,
                 object_count,
-            })
-        })
-        .collect::<Result<Vec<_>, PostgresStorageError>>()?;
+            },
+        )
+        .collect();
     finish_aggregate_page(database_rows, total, &paging)
 }
 

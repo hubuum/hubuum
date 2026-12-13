@@ -5,6 +5,8 @@ use hubuum_domain::IdentityReference;
 use rstest::rstest;
 use serde_json::json;
 
+mod migration;
+
 fn at(value: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(value, 0).unwrap()
 }
@@ -101,6 +103,240 @@ fn catalog_window_returns_overlapping_versions(
             &[]
         }
     );
+}
+
+#[rstest]
+#[case::adjacent(20, true)]
+#[case::gap(21, true)]
+#[case::overlap(19, false)]
+fn catalog_timeline_plan_validates_the_intervals_before_filtering(
+    #[case] second_start: i64,
+    #[case] valid: bool,
+) {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let source =
+        ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [1; 32]);
+    let first = segment_member(empty.resource(), &source);
+    let mut second = row_in(empty.resource());
+    second.valid_from = at(second_start);
+    second.valid_to = Some(at(30));
+    let second = HistoryArchiveDescriptor::new(&second, vec![], 1, source).unwrap();
+    let catalog = empty
+        .publish(empty.generation(), vec![second, first])
+        .unwrap();
+    let window = HistoryArchiveCatalogWindow::new(empty.resource(), at(9), at(31)).unwrap();
+    match window.plan(&catalog) {
+        Ok(plan) => {
+            assert!(valid);
+            assert_eq!(
+                plan.members()
+                    .iter()
+                    .map(|m| m.valid_from())
+                    .collect::<Vec<_>>(),
+                [at(10), at(second_start)]
+            );
+        }
+        Err(error) => {
+            assert!(!valid);
+            assert_eq!(error.kind(), crate::StorageErrorKind::Conflict);
+            let review = window
+                .review(&catalog, ApplicationFence::new(Uuid::new_v4(), 0).unwrap())
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(review).unwrap()["catalog_intervals"],
+                json!({"state":"overlapping"})
+            );
+        }
+    }
+}
+
+#[rstest]
+#[case::inside_one_member(11, 19, &[])]
+#[case::internal_gap(10, 40, &[(20, 30)])]
+#[case::both_edges(8, 42, &[(8, 10), (20, 30), (40, 42)])]
+#[case::entire_window(20, 30, &[(20, 30)])]
+fn catalog_timeline_keeps_uncovered_intervals(
+    #[case] from: i64,
+    #[case] until: i64,
+    #[case] gaps: &[(i64, i64)],
+) {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let source =
+        ArtifactReference::from_catalog(ArtifactIdentity::new(DestinationId::generate()), [1; 32]);
+    let first = segment_member(empty.resource(), &source);
+    let mut second = row_in(empty.resource());
+    second.valid_from = at(30);
+    second.valid_to = Some(at(40));
+    let catalog = empty
+        .publish(
+            empty.generation(),
+            vec![
+                first,
+                HistoryArchiveDescriptor::new(&second, vec![], 1, source).unwrap(),
+            ],
+        )
+        .unwrap();
+    let plan = HistoryArchiveCatalogWindow::new(empty.resource(), at(from), at(until))
+        .unwrap()
+        .plan(&catalog)
+        .unwrap();
+    let expected: Vec<_> = gaps
+        .iter()
+        .map(|&(from, until)| at(from)..at(until))
+        .collect();
+    assert_eq!(plan.gaps(), expected);
+}
+
+#[rstest]
+#[case::draining_source("source")]
+#[case::already_replaced("replacement")]
+#[case::other_destination("other")]
+fn warm_migration_preview_classifies_the_current_location(#[case] location: &str) {
+    let catalog = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let source = DestinationId::generate();
+    let replacement = DestinationId::generate();
+    let destination = match location {
+        "source" => source,
+        "replacement" => replacement,
+        _ => DestinationId::generate(),
+    };
+    let reference = ArtifactReference::from_catalog(ArtifactIdentity::new(destination), [7; 32]);
+    let descriptor = segment_member(catalog.resource(), &reference);
+    let target = descriptor.identity();
+    let window = HistoryArchiveCatalogWindow::new(
+        catalog.resource(),
+        descriptor.valid_from(),
+        descriptor.valid_to(),
+    )
+    .unwrap();
+    let catalog = catalog
+        .publish(catalog.generation(), vec![descriptor])
+        .unwrap();
+    let selection: HistoryArchiveMigrationSelection = serde_json::from_value(
+        json!({ "window":window,"source":source,"replacement":replacement }),
+    )
+    .unwrap();
+    let review = serde_json::to_value(
+        selection
+            .preview(&catalog, ApplicationFence::new(Uuid::new_v4(), 0).unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        review["members"],
+        json!([{
+            "identity": target, "valid_from":window.interval().start, "valid_to":window.interval().end, "location":location,
+        }])
+    );
+}
+
+#[rstest]
+#[case::new_source(true)]
+#[case::new_replacement(false)]
+fn warm_migration_preview_binds_both_destinations_even_for_an_empty_catalog(
+    #[case] change_source: bool,
+) {
+    let catalog = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let window = HistoryArchiveCatalogWindow::new(catalog.resource(), at(1), at(5)).unwrap();
+    let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+    let preview = |source: DestinationId, replacement: DestinationId| {
+        let selection: HistoryArchiveMigrationSelection = serde_json::from_value(
+            json!({ "window":window,"source":source,"replacement":replacement }),
+        )
+        .unwrap();
+        serde_json::to_value(selection.preview(&catalog, fence).unwrap()).unwrap()["fingerprint"]
+            .clone()
+    };
+    let source = DestinationId::generate();
+    let replacement = DestinationId::generate();
+    let changed = DestinationId::generate();
+    let (next_source, next_replacement) = if change_source {
+        (changed, replacement)
+    } else {
+        (source, changed)
+    };
+    assert_ne!(
+        preview(source, replacement),
+        preview(next_source, next_replacement)
+    );
+}
+
+#[rstest]
+#[case::same_fence(0, false, true)]
+#[case::changed_deletion_revision(1, false, false)]
+#[case::restored_application(0, true, false)]
+fn warm_migration_confirmation_requires_the_reviewed_application(
+    #[case] revision: i64,
+    #[case] restored: bool,
+    #[case] permitted: bool,
+) {
+    let catalog = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+    let selection: HistoryArchiveMigrationSelection = serde_json::from_value(json!({
+        "window": HistoryArchiveCatalogWindow::new(catalog.resource(), at(1), at(5)).unwrap(),
+        "source": DestinationId::generate(), "replacement": DestinationId::generate(),
+    }))
+    .unwrap();
+    let review = selection.preview(&catalog, fence).unwrap();
+    let incarnation = if restored {
+        Uuid::new_v4()
+    } else {
+        fence.incarnation()
+    };
+    let current = ApplicationFence::new(incarnation, revision).unwrap();
+    assert_eq!(
+        selection
+            .confirm(&catalog, current, review.fingerprint())
+            .is_ok(),
+        permitted
+    );
+}
+
+#[rstest]
+#[case::adjacent(20, true)]
+#[case::overlapping(19, false)]
+fn warm_migration_confirmation_checks_other_destinations_before_filtering(
+    #[case] second_start: i64,
+    #[case] permitted: bool,
+) {
+    let empty = HistoryArchiveCatalog::empty(ResourceIdentity::generate());
+    let location = |id| ArtifactReference::from_catalog(ArtifactIdentity::new(id), [1; 32]);
+    let source = DestinationId::generate();
+    let first = segment_member(empty.resource(), &location(source));
+    let expected = first.identity();
+    let mut second = row_in(empty.resource());
+    second.valid_from = at(second_start);
+    second.valid_to = Some(at(30));
+    let second =
+        HistoryArchiveDescriptor::new(&second, vec![], 1, location(DestinationId::generate()))
+            .unwrap();
+    let catalog = empty
+        .publish(empty.generation(), vec![first, second])
+        .unwrap();
+    let selection: HistoryArchiveMigrationSelection = serde_json::from_value(json!({
+        "window": HistoryArchiveCatalogWindow::new(catalog.resource(), at(9), at(31)).unwrap(),
+        "source": source, "replacement": DestinationId::generate()
+    }))
+    .unwrap();
+    let fence = ApplicationFence::new(Uuid::new_v4(), 0).unwrap();
+    let review = selection.preview(&catalog, fence).unwrap();
+    match selection.confirm(&catalog, fence, review.fingerprint()) {
+        Ok(plan) => {
+            assert!(permitted);
+            assert_eq!(
+                plan.sources()
+                    .members()
+                    .iter()
+                    .map(|member| member.identity())
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+        }
+        Err(error) => {
+            assert!(!permitted);
+            assert_eq!(error.kind(), crate::StorageErrorKind::Conflict);
+        }
+    }
 }
 
 #[test]

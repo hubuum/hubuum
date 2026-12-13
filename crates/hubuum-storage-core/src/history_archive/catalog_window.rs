@@ -2,9 +2,13 @@ use chrono::{DateTime, Utc};
 use hubuum_domain::ResourceIdentity;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::ops::Range;
 use std::str::FromStr;
 
-use super::{ArchiveInventoryFingerprint, HistoryArchiveCatalog, HistoryArchiveCatalogGeneration};
+use super::{
+    ArchiveInventoryFingerprint, HistoryArchiveCatalog, HistoryArchiveCatalogGeneration,
+    HistoryArchiveDescriptor,
+};
 use crate::{
     ApplicationFence, HistoryExpiryManifest, StorageError, StorageRecordIdentity,
     StorageValidationError,
@@ -65,6 +69,90 @@ pub struct HistoryArchiveCatalogWindowReview {
     selection_fingerprint: ArchiveCatalogWindowFingerprint,
     #[cfg_attr(feature = "openapi", schema(max_items = 1000))]
     targets: Vec<StorageRecordIdentity>,
+    catalog_intervals: ArchiveCatalogIntervals,
+}
+
+/// Coverage of the selected catalog intervals. Hot-history coverage is independent.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub(super) enum ArchiveCatalogIntervals {
+    NonOverlapping {
+        #[cfg_attr(feature = "openapi", schema(max_items = 1001))]
+        gaps: Vec<ArchiveCatalogGap>,
+    },
+    Overlapping,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub(super) struct ArchiveCatalogGap {
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+}
+
+/// Immutable catalog assignments observed for the archived portion of a collection timeline.
+/// A gap between descriptors requires independent hot-history or removal evidence.
+pub struct HistoryArchiveWindowPlan<'a> {
+    window: HistoryArchiveCatalogWindow,
+    generation: HistoryArchiveCatalogGeneration,
+    members: Vec<&'a HistoryArchiveDescriptor>,
+}
+
+impl<'a> HistoryArchiveWindowPlan<'a> {
+    pub(super) fn at_destination(mut self, destination: super::DestinationId) -> Self {
+        self.members
+            .retain(|member| member.location().identity().destination() == destination);
+        self
+    }
+
+    pub(super) fn ordered(
+        window: HistoryArchiveCatalogWindow,
+        generation: HistoryArchiveCatalogGeneration,
+        mut members: Vec<&'a HistoryArchiveDescriptor>,
+    ) -> Option<Self> {
+        members.sort_unstable_by_key(|member| member.valid_from());
+        if members
+            .windows(2)
+            .any(|pair| pair[0].valid_to() > pair[1].valid_from())
+        {
+            return None;
+        }
+        Some(Self {
+            window,
+            generation,
+            members,
+        })
+    }
+
+    pub const fn window(&self) -> HistoryArchiveCatalogWindow {
+        self.window
+    }
+
+    pub const fn generation(&self) -> HistoryArchiveCatalogGeneration {
+        self.generation
+    }
+
+    pub fn members(&self) -> &[&'a HistoryArchiveDescriptor] {
+        &self.members
+    }
+
+    /// Portions of the requested half-open interval requiring another source.
+    /// A predicate that excludes a verified version does not create a catalog gap.
+    pub fn gaps(&self) -> Vec<Range<DateTime<Utc>>> {
+        let mut gaps = Vec::new();
+        let mut next = self.window.from;
+        for member in &self.members {
+            if next < member.valid_from() {
+                gaps.push(next..member.valid_from());
+            }
+            next = member.valid_to();
+        }
+        if next < self.window.until {
+            gaps.push(next..self.window.until);
+        }
+        gaps
+    }
 }
 
 impl HistoryArchiveCatalogWindow {
@@ -94,28 +182,49 @@ impl HistoryArchiveCatalogWindow {
         self.from..self.until
     }
 
+    /// Capture the original locations in chronological order. Ambiguous intervals
+    /// cannot define a collection timeline, even when a predicate would hide one.
+    pub fn plan(
+        self,
+        catalog: &HistoryArchiveCatalog,
+    ) -> Result<HistoryArchiveWindowPlan<'_>, StorageError> {
+        HistoryArchiveWindowPlan::ordered(self, catalog.generation(), self.selected(catalog)?)
+            .ok_or_else(|| {
+                StorageError::conflict("Archive timeline has overlapping catalog intervals")
+            })
+    }
+
+    pub(super) fn catalog_intervals(
+        self,
+        generation: HistoryArchiveCatalogGeneration,
+        selected: Vec<&HistoryArchiveDescriptor>,
+    ) -> ArchiveCatalogIntervals {
+        match HistoryArchiveWindowPlan::ordered(self, generation, selected) {
+            Some(plan) => ArchiveCatalogIntervals::NonOverlapping {
+                gaps: plan
+                    .gaps()
+                    .into_iter()
+                    .map(|gap| ArchiveCatalogGap {
+                        from: gap.start,
+                        until: gap.end,
+                    })
+                    .collect(),
+            },
+            None => ArchiveCatalogIntervals::Overlapping,
+        }
+    }
+
     pub fn review(
         self,
         catalog: &HistoryArchiveCatalog,
         fence: ApplicationFence,
     ) -> Result<HistoryArchiveCatalogWindowReview, StorageError> {
-        if catalog.resource() != self.resource {
-            return Err(StorageError::conflict(
-                "Archive catalog belongs to a different resource",
-            ));
-        }
-        let mut targets = Vec::new();
-        for descriptor in catalog.versions() {
-            if descriptor.valid_from() < self.until && self.from < descriptor.valid_to() {
-                if targets.len() == HistoryExpiryManifest::MAX_MEMBERS {
-                    return Err(StorageError::input_too_large(
-                        "Archive catalog window exceeds 1000 versions; narrow the interval",
-                    ));
-                }
-                targets.push(descriptor.identity());
-            }
-        }
-        targets.sort_unstable_by_key(|target| target.version());
+        let selected = self.selected(catalog)?;
+        let targets: Vec<_> = selected
+            .iter()
+            .copied()
+            .map(HistoryArchiveDescriptor::identity)
+            .collect();
         let selection_fingerprint = self.fingerprint(catalog.generation(), fence, &targets);
         Ok(HistoryArchiveCatalogWindowReview {
             fence,
@@ -123,7 +232,48 @@ impl HistoryArchiveCatalogWindow {
             catalog_generation: catalog.generation(),
             selection_fingerprint,
             targets,
+            catalog_intervals: self.catalog_intervals(catalog.generation(), selected),
         })
+    }
+
+    pub(super) fn selected(
+        self,
+        catalog: &HistoryArchiveCatalog,
+    ) -> Result<Vec<&HistoryArchiveDescriptor>, StorageError> {
+        if catalog.resource() != self.resource {
+            return Err(StorageError::conflict(
+                "Archive catalog belongs to a different resource",
+            ));
+        }
+        let mut selected = Vec::new();
+        for descriptor in catalog.versions() {
+            if descriptor.valid_from() < self.until && self.from < descriptor.valid_to() {
+                if selected.len() == HistoryExpiryManifest::MAX_MEMBERS {
+                    return Err(StorageError::input_too_large(
+                        "Archive catalog window exceeds 1000 versions; narrow the interval",
+                    ));
+                }
+                selected.push(descriptor);
+            }
+        }
+        selected.sort_unstable_by_key(|descriptor| descriptor.identity().version());
+        Ok(selected)
+    }
+
+    pub(super) fn hash_scope(
+        self,
+        digest: &mut Sha256,
+        generation: HistoryArchiveCatalogGeneration,
+        fence: ApplicationFence,
+    ) {
+        digest.update(fence.incarnation().as_bytes());
+        digest.update(fence.revision().to_be_bytes());
+        digest.update(self.resource.as_bytes());
+        for boundary in [self.from, self.until] {
+            digest.update(boundary.timestamp().to_be_bytes());
+            digest.update(boundary.timestamp_subsec_nanos().to_be_bytes());
+        }
+        digest.update(generation.value().to_be_bytes());
     }
 
     fn fingerprint(
@@ -134,14 +284,7 @@ impl HistoryArchiveCatalogWindow {
     ) -> ArchiveCatalogWindowFingerprint {
         let mut digest = Sha256::new();
         digest.update(b"hubuum/archive-catalog-window/v1\0");
-        digest.update(fence.incarnation().as_bytes());
-        digest.update(fence.revision().to_be_bytes());
-        digest.update(self.resource.as_bytes());
-        for boundary in [self.from, self.until] {
-            digest.update(boundary.timestamp().to_be_bytes());
-            digest.update(boundary.timestamp_subsec_nanos().to_be_bytes());
-        }
-        digest.update(generation.value().to_be_bytes());
+        self.hash_scope(&mut digest, generation, fence);
         for target in targets {
             digest.update(target.version().as_bytes());
         }
