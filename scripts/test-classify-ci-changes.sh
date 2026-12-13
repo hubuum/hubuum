@@ -54,6 +54,8 @@ for auth_contract_input in docs/authentication/openapi.proposed.json docs/authen
 done
 
 for oidc_input in tests/python/integration/auth_transport.py tests/python/integration/keycloak.py tests/python/unit/tooling/test_keycloak_fixture.py \
+  tests/browser/direct-oidc/run.sh tests/browser/direct-oidc/browsers.cjs \
+  tests/browser/direct-oidc/apple.json tests/browser/direct-oidc/simulation.patch \
   tests/python/integration/direct_oidc.py tests/python/unit/tooling/test_direct_oidc.py \
   tests/python/integration/oauth.py tests/python/unit/tooling/test_oauth_fixture.py \
   crates/hubuum-auth-oauth/src/lib.rs crates/hubuum-auth-core/src/protocol/transport.rs \

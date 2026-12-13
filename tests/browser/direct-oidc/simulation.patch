@@ -1,0 +1,53 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -5,2 +5,12 @@
+ async fn main() -> std::io::Result<()> {
++    assert!(cfg!(debug_assertions));
++    assert_eq!(std::env::var("HUBUUM_BIND_IP").unwrap(), "127.0.0.1");
++    assert!(
++        std::env::var("HUBUUM_AUTH_BROWSER")
++            .unwrap()
++            .starts_with("{\"origin\":\"https://auth.hubuum.test:")
++    );
++    let db = std::env::var("HUBUUM_DATABASE_URL").unwrap();
++    assert!(db.starts_with("postgres://fixture:") && db.contains("@127.0.0.1:"));
++    std::os::unix::net::UnixStream::connect("simulation.sock")?;
+     hubuum::run_runtime_from_environment().await
+--- a/crates/hubuum-auth-core/src/protocol/transport.rs
++++ b/crates/hubuum-auth-core/src/protocol/transport.rs
+@@ -101,2 +101,35 @@
+         let url = request.uri().to_string();
++        // The throwaway debug binary only accepts protocol responses from the lab.
++        if cfg!(debug_assertions) {
++            use std::io::{Read, Write};
++            use std::os::unix::net::UnixStream;
++            if !dispatch() {
++                return Err(ProtocolError::Unavailable);
++            }
++            let io = |_| ProtocolError::Unavailable;
++            let mut stream = UnixStream::connect("simulation.sock").map_err(io)?;
++            stream
++                .set_read_timeout(Some(Duration::from_secs(4)))
++                .map_err(io)?;
++            let data = serde_json::json!({
++                "url": url, "method":request.method().as_str(),
++                "basic":request.headers().get("authorization").and_then(|v| v.to_str().ok()),
++                "body":std::str::from_utf8(request.body()).map_err(|_|ProtocolError::InvalidResponse)?
++            });
++            let packet = format!("{data}\n");
++            stream.write_all(packet.as_bytes()).map_err(io)?;
++            let mut header = [0u8; 4];
++            stream.read_exact(&mut header).map_err(io)?;
++            let size = u32::from_be_bytes(header) as usize;
++            if size > RESPONSE_LIMIT {
++                return Err(ProtocolError::InvalidResponse);
++            }
++            let mut body = vec![0; size];
++            stream.read_exact(&mut body).map_err(io)?;
++            return Self::response(
++                200,
++                &serde_json::json!({"content-type":"application/json"}),
++                body,
++            );
++        }
+         let body =
