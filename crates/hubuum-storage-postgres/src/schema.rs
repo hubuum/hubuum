@@ -1184,7 +1184,6 @@ diesel::joinable!(group_memberships -> principals (principal_id));
 diesel::joinable!(groups -> identity_scopes (identity_scope_id));
 diesel::joinable!(hubuumclass -> collections (collection_id));
 diesel::joinable!(hubuumobject -> collections (collection_id));
-diesel::joinable!(hubuumobject -> hubuumclass (hubuum_class_id));
 diesel::joinable!(hubuumobject_relation -> hubuumclass_relation (class_relation_id));
 diesel::joinable!(import_task_results -> tasks (task_id));
 diesel::joinable!(ldap_refresh_claims -> principals (principal_id));

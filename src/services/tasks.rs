@@ -653,9 +653,12 @@ pub(crate) async fn list_task_events(
 
 pub(crate) async fn list_import_results(
     backend: &impl StorageContext,
-    task_id: TaskID,
+    task: &TaskRecord,
+    scopes: Option<&TokenScope>,
     options: QueryOptions,
 ) -> Result<(Vec<ImportTaskResultRecord>, i64), ApiError> {
+    task.require_artifact_scope(scopes)?;
+    let task_id = TaskID::new(task.id)?;
     let (results, total) = storage_handle(backend)
         .list_import_task_results(StorageTaskChildListQuery::new(task_id, options))
         .await?
@@ -732,17 +735,7 @@ pub(crate) async fn export_output(
     task: &TaskRecord,
     scopes: Option<&TokenScope>,
 ) -> Result<ExportOutputLookup<ExportTaskOutput>, ApiError> {
-    if let Some(scopes) = scopes {
-        let covered = task.submitted_token_scoped
-            && scopes.covers(&TokenScope::from_snapshot_json(
-                &task.submitted_token_scopes,
-            )?);
-        if !covered {
-            return Err(ApiError::Forbidden(
-                "Export output requires a token covering the submitting token's scope; create a new export with this token".into(),
-            ));
-        }
-    }
+    task.require_artifact_scope(scopes)?;
     Ok(map_export_lookup(
         storage_handle(backend)
             .get_export_output(TaskID::new(task.id)?)

@@ -142,17 +142,17 @@ where
     let relation_hydration = resolve_relation_hydration_plan(runtime, &mut query_options)?;
     let query_metric =
         metrics::export_phase_timer(metrics::ExportMetricPhase::Query, metric_template_id);
-    let (items, mut warnings, truncated) = export_storage
+    let mut capture = StorageGraphCapture::default();
+    let (mut items, mut warnings, truncated) = export_storage
         .run_in_scope(
             StorageExecutionScope::default().with_query_budget(query_budget),
-            execute_scope(exporter, runtime.scope, query_options),
+            execute_scope(exporter, runtime.scope, query_options, &mut capture),
         )
         .await?;
-    let mut items = items;
     export_storage
         .run_in_scope(
             StorageExecutionScope::default().with_query_budget(query_budget),
-            apply_export_includes(exporter, &runtime.export, &mut items),
+            apply_export_includes(exporter, &runtime.export, &mut items, &mut capture),
         )
         .await?;
     if let Err(error) = enforce_export_stage_timeout(query_metric.elapsed(), "query execution") {

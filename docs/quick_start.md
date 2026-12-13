@@ -200,7 +200,7 @@ delivery semantics, operational health, and retention behavior.
 | `HUBUUM_EXPORT_TEMPLATE_MAX_OBJECTS` | `2000` | Maximum hydrated relation-aware template objects per export |
 | `HUBUUM_EXPORT_MAX_OUTPUT_BYTES` | `262144` | Server maximum for rendered export output size; request-level `limits.max_output_bytes` cannot exceed this |
 | `HUBUUM_EXPORT_STAGE_TIMEOUT_MS` | `10000` | Post-completion rejection budget per export stage (ms). Rejects an export *after* a stage finishes if it exceeded this; it does not interrupt in-flight work. Use `HUBUUM_DB_STATEMENT_TIMEOUT_MS` to actually cancel slow queries |
-| `HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS` | `0` | Export-scoped Postgres `statement_timeout` in ms (`0` disables). Cancels slow queries in-flight **only while executing exports** (applied as a transaction-local `SET LOCAL`), without affecting imports or other DB work. Typically set `<= HUBUUM_EXPORT_STAGE_TIMEOUT_MS` |
+| `HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS` | `10000` | Export-scoped Postgres `statement_timeout` in ms (`0` disables). Cancels slow queries in-flight **only while executing exports** (applied as a transaction-local `SET LOCAL`), without affecting imports or other DB work. Typically set `<= HUBUUM_EXPORT_STAGE_TIMEOUT_MS` |
 
 **Export/template note**: These settings control async export task behavior, including stored output retention, template execution limits, and relation hydration guardrails. See [Export API](export_api.md) and [Export Template Guide](export_template_guide.md) for the user-facing behavior these limits affect.
 

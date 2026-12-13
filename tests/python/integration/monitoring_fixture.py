@@ -17,6 +17,7 @@ import urllib.parse
 import urllib.request
 
 from support import ROOT
+from support.installer import pin_fixture_scripts
 
 
 def live(engine, without_resource_limits=False):
@@ -35,6 +36,7 @@ def live(engine, without_resource_limits=False):
             source = (ROOT / "scripts" / name).read_text().replace('if [[ "$EUID" -ne 0 ]]; then', 'if false; then')
             (scripts / name).write_text(source)
         (scripts / "single-host-rollout.sh").write_text('hubuum_rollout() { :; }\n')
+        pin_fixture_scripts(scripts)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
@@ -62,7 +64,7 @@ def live(engine, without_resource_limits=False):
                 return error.code, error.read().decode()
 
         try:
-            run("bash", str(scripts / "install-single-host.sh"), "--dir", str(installation), "--mode", "backend",
+            run("bash", str(scripts / "install-single-host.sh"), "--dir", str(installation), "--mode", "backend", "--tag", "main",
                 "--api", "localhost", "--email", "test@example.invalid", "--engine", engine, "--monitoring", "--no-pull")
             environment = installation / ".env"
             environment.write_text(environment.read_text().replace("MONITORING_HOST=localhost", f"MONITORING_HOST=localhost:{port}"))

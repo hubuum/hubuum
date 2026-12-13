@@ -44,7 +44,8 @@ use crate::storage::{
 };
 #[cfg(feature = "embedded-migrations")]
 use crate::storage::{
-    inspect_storage_migration_mode, prepare_disposable_restore_database, run_storage_migrations,
+    inspect_storage_migration_mode, prepare_disposable_restore_database,
+    revert_storage_class_ownership, run_storage_migrations,
 };
 use crate::utilities::auth::generate_random_password;
 use crate::utilities::exporting::validate_template_sources_with_limits;
@@ -185,6 +186,16 @@ struct AdminCli {
     #[cfg(feature = "embedded-migrations")]
     #[arg(long, default_value_t = false, conflicts_with = "migrate")]
     migration_mode: bool,
+
+    /// Undo only the class ownership migration for v0.0.25 after stopping all writers
+    #[cfg(feature = "embedded-migrations")]
+    #[arg(long, conflicts_with_all = [
+        "migrate", "migration_mode", "recover_security", "reconcile_query_usage",
+        "backup", "restore", "restore_executor", "verify_backup", "database_role_setup_sql",
+        "database_role_grants_sql", "check_database_privileges", "reset_password",
+        "audit_templates", "export_template_health", "database_ready", "token_key_status"
+    ])]
+    revert_class_ownership: bool,
 
     /// Compatibility alias for --database-role-mode single during migration
     #[cfg(feature = "embedded-migrations")]
@@ -404,7 +415,8 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
     }
 
     #[cfg(feature = "embedded-migrations")]
-    let migration_requested = admin_cli.migrate || admin_cli.migration_mode;
+    let migration_requested =
+        admin_cli.migrate || admin_cli.migration_mode || admin_cli.revert_class_ownership;
     #[cfg(not(feature = "embedded-migrations"))]
     let migration_requested = false;
     #[cfg(feature = "embedded-migrations")]
@@ -483,11 +495,18 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
     }.with_schema_limits(schema_limits);
 
     #[cfg(feature = "embedded-migrations")]
-    if admin_cli.migration_mode {
+    if admin_cli.migration_mode || admin_cli.revert_class_ownership {
         let database_roles = database_role_mode
             .uses_split_roles()
             .then(|| configured_database_roles(&admin_cli))
             .transpose()?;
+        if admin_cli.revert_class_ownership {
+            revert_storage_class_ownership(&storage_settings, database_roles.as_ref())?;
+            println!(
+                "Reverted class ownership for v0.0.25. Restrict class moves until re-upgrade."
+            );
+            return Ok(());
+        }
         println!(
             "{}",
             inspect_storage_migration_mode(&storage_settings, database_roles.as_ref())?.as_str()
@@ -1686,6 +1705,19 @@ mod tests {
         }
         let matches = command.try_get_matches_from(arguments)?;
         AdminCli::from_arg_matches(&matches)
+    }
+
+    #[cfg(feature = "embedded-migrations")]
+    #[rstest::rstest]
+    #[case("--migrate")]
+    #[case("--migration-mode")]
+    #[case("--restore-executor")]
+    #[case("--database-role-setup-sql")]
+    fn ownership_revert_requires_a_separate_invocation(#[case] other: &str) {
+        let result = AdminCli::try_parse_from(["hubuum-admin", "--revert-class-ownership", other]);
+        assert!(
+            matches!(result, Err(error) if error.kind() == clap::error::ErrorKind::ArgumentConflict)
+        );
     }
 
     #[cfg(feature = "embedded-migrations")]

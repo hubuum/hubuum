@@ -12,7 +12,7 @@ use crate::events::{
 };
 use crate::models::search::{FilterField, SortParam};
 use crate::models::{
-    BackupOutputLookup, REDACTED_DEBUG_VALUE, ResourceRevision, redacted_debug_option,
+    BackupOutputLookup, REDACTED_DEBUG_VALUE, ResourceRevision, TokenScope, redacted_debug_option,
 };
 use crate::permissions::{AuthzTarget, ResourceRef};
 use crate::traits::SelfAccessors;
@@ -250,6 +250,25 @@ impl fmt::Debug for TaskRecord {
 }
 
 impl TaskRecord {
+    // Retained results can include identifiers and errors from multiple collections.
+    // Check the original boundary before even looking up the result page or its totals.
+    pub(crate) fn require_artifact_scope(
+        &self,
+        scopes: Option<&TokenScope>,
+    ) -> Result<(), ApiError> {
+        if let Some(reader) = scopes
+            && (!self.submitted_token_scoped
+                || !reader.covers(&TokenScope::from_snapshot_json(
+                    &self.submitted_token_scopes,
+                )?))
+        {
+            return Err(ApiError::Forbidden(
+                "Stored results require a token covering the submitting token's scope".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn worker_provenance(&self) -> MutationProvenance {
         MutationProvenance::worker(
             self.initiator_user_id.map(|initiator_user_id| {

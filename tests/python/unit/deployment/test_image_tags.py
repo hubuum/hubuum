@@ -1,5 +1,6 @@
 """Exercise deployment image selection with local scripts and a fake engine."""
 
+import hashlib
 import os
 import subprocess
 import unittest
@@ -9,12 +10,85 @@ from support.installer import InstallerFixture, SERVER, FRONTEND
 
 
 class ImageTagTests(InstallerFixture):
+    def test_release_update_fetches_installer_and_helpers_from_server_tag(self):
+        self.install("--server-tag", "v0.0.25")
+        self.update("--tag", "v0.0.26", "--server-tag", "v0.0.27")
+        self.update("--frontend-tag", "v0.0.28")
+        base = "https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts"
+        self.assertEqual(self.values()["MANAGEMENT_SCRIPT_BASE_URL"], base)
+        downloads = (self.root / "downloads").read_text().splitlines()
+        self.assertEqual(downloads.count(f"{base}/install-single-host.sh"), 2)
+        self.assertTrue(all(line.startswith(base + "/") for line in downloads))
+
+    def test_installer_matches_repository_helpers(self):
+        scripts = REPOSITORY_ROOT / "scripts"
+        source = (scripts / "install-single-host.sh").read_text()
+        for name in ("update-single-host.sh", "single-host-rollout.sh", "single-host-monitoring.sh",
+                     "stop-single-host.sh", "uninstall-single-host.sh"):
+            digest = hashlib.sha256((scripts / name).read_bytes()).hexdigest()
+            self.assertIn(f"install_management_script {name} {digest}", source, name)
+
+    def test_modified_helper_preserves_installed_release(self):
+        self.install("--server-tag", "v0.0.25")
+        original = {p: p.read_bytes() for p in self.installation.iterdir() if p.is_file()}
+        (self.scripts / "uninstall-single-host.sh").write_text("#!/bin/bash\nexit 1\n")
+        result = self.run_script("update-single-host.sh", "--server-tag", "v0.0.27", success=False)
+        self.assertIn("checksum mismatch", result.stderr)
+        self.assertEqual(original, {p: p.read_bytes() for p in self.installation.iterdir() if p.is_file()})
+
+    def test_bad_installer_digest_leaves_deployment_unchanged(self):
+        self.install()
+        original = (self.installation / ".env").read_bytes()
+        result = self.run_script("update-single-host.sh", "--server-tag", "v0.0.27",
+                                 "--installer-sha256", "0" * 64, success=False)
+        self.assertIn("checksum mismatch", result.stderr)
+        self.assertEqual((self.installation / ".env").read_bytes(), original)
+
+    def test_unavailable_release_helper_aborts_before_rollout(self):
+        self.install()
+        self.commands.write_text("")
+        (self.scripts / "single-host-rollout.sh").unlink()
+        self.run_script("update-single-host.sh", "--server-tag", "v0.0.27", success=False)
+        self.assertNotIn("rollout", self.commands.read_text())
+
+    def test_backend_latest_needs_exact_version(self):
+        self.install()
+        result = self.run_script("update-single-host.sh", "--server-tag", "latest", success=False)
+        self.assertIn("exact server release", result.stderr)
+
+    def test_backend_image_requires_tag_or_digest(self):
+        for image in ("hubuum-server", SERVER, "registry.example.invalid:5000/custom/server"):
+            with self.subTest(image=image):
+                result = self.run_script(
+                    "install-single-host.sh", "--web", "web.example.invalid",
+                    "--api", "api.example.invalid", "--email", "admin@example.invalid",
+                    "--backend-image", image, success=False,
+                )
+                self.assertIn("explicit tag or digest", result.stderr)
+                self.assertFalse(self.installation.exists())
+
+    def test_saved_untagged_backend_needs_an_explicit_override(self):
+        repository = "registry.example.invalid:5000/custom/server"
+        self.install("--backend-image", f"{repository}:main")
+        env = self.installation / ".env"
+        for script in ("install-single-host.sh", "update-single-host.sh"):
+            with self.subTest(script=script):
+                original = env.read_text().replace(f"{repository}:main", repository)
+                env.write_text(original)
+                self.commands.write_text("")
+                result = self.run_script(script, "--frontend-tag", "preview", success=False)
+                self.assertIn("explicit tag or digest", result.stderr)
+                self.assertEqual(env.read_text(), original)
+                self.assertNotIn("rollout", self.commands.read_text())
+                self.run_script(script, "--server-tag", "main")
+                self.assert_images(f"{repository}:main", f"{FRONTEND}:main")
+
     def test_legacy_installation_accepts_updates_with_and_without_tag_overrides(self):
         for script in ("install-single-host.sh", "update-single-host.sh"):
             for saved_server in ("main", "v0.0.14"):
                 for options, server_tag, frontend_tag in (
                     ((), saved_server, "main"),
-                    (("--tag", "latest"), "latest", "latest"),
+                    (("--tag", "preview"), "preview", "preview"),
                     (("--server-tag", "v0.0.14"), "v0.0.14", "main"),
                     (("--frontend-tag", "latest"), saved_server, "latest"),
                 ):
@@ -25,7 +99,7 @@ class ImageTagTests(InstallerFixture):
 
     def test_legacy_credentials_and_database_image_survive_upgrade(self):
         for script in ("install-single-host.sh", "update-single-host.sh"):
-            for options in ((), ("--tag", "latest")):
+            for options in ((), ("--tag", "preview")):
                 with self.subTest(script=script, options=options):
                     original = self.seed_legacy_installation()
                     self.run_script(script, *options)
@@ -34,7 +108,10 @@ class ImageTagTests(InstallerFixture):
                         "POSTGRES_PASSWORD", "HUBUUM_DATABASE_URL",
                         "HUBUUM_TOKEN_HASH_KEY", "POSTGRES_IMAGE",
                     ):
-                        self.assertEqual(actual[key], original[key], key)
+                        expected = original[key]
+                        if key == "HUBUUM_DATABASE_URL":
+                            expected = expected[:-1] + '?sslmode=disable"'
+                        self.assertEqual(actual[key], expected, key)
 
     def test_dependency_image_override_persists_on_reinstall(self):
         self.install()
@@ -70,12 +147,18 @@ class ImageTagTests(InstallerFixture):
                 self.run_script(str(self.installation / "update-single-host.sh"))
                 self.assert_images(f"{SERVER}:v0.0.14", f"{FRONTEND}:main")
 
-    def test_fresh_install_keeps_available_main_defaults(self):
-        self.install()
+    def test_fresh_install_requires_server_selection(self):
+        result = self.run_script("install-single-host.sh", "--web", "web.example.invalid",
+                                 "--api", "api.example.invalid", "--email", "admin@example.invalid", success=False)
+        self.assertIn("select a server release", result.stderr)
+        self.assertFalse(self.installation.exists())
+
+    def test_fresh_install_allows_explicit_development_builds(self):
+        self.install("--tag", "main")
         self.assert_images(f"{SERVER}:main", f"{FRONTEND}:main")
 
     def test_shared_tag_is_used_by_install_and_update(self):
-        for tag in ("latest", "main", "v0.0.14", "_build.1-test", "a" * 128):
+        for tag in ("preview", "main", "v0.0.14", "_build.1-test", "a" * 128):
             for action in (self.install, self.update):
                 with self.subTest(tag=tag, action=action.__name__):
                     action("--tag", tag)
@@ -117,8 +200,8 @@ class ImageTagTests(InstallerFixture):
     def test_explicit_full_image_overrides_install_tag_options(self):
         image = "registry.example.invalid:5000/custom/server@sha256:" + "a" * 64
         for options in (
-            ("--backend-image", image, "--tag", "main", "--server-tag", "latest"),
-            ("--tag", "main", "--server-tag", "latest", "--backend-image", image),
+            ("--backend-image", image, "--tag", "main", "--server-tag", "preview"),
+            ("--tag", "main", "--server-tag", "preview", "--backend-image", image),
         ):
             with self.subTest(options=options):
                 self.install(*options)
@@ -126,7 +209,7 @@ class ImageTagTests(InstallerFixture):
 
     def test_tags_preserve_custom_repositories_and_replace_digests(self):
         repository = "registry.example.invalid:5000/custom/server"
-        for suffix in ("", ":old", "@sha256:" + "a" * 64, ":old@sha256:" + "a" * 64):
+        for suffix in (":old", "@sha256:" + "a" * 64, ":old@sha256:" + "a" * 64):
             for action in (self.install, self.update):
                 with self.subTest(suffix=suffix, action=action.__name__):
                     self.install("--backend-image", repository + suffix)

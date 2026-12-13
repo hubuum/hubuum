@@ -215,7 +215,20 @@ pub async fn get_tasks(
     } else {
         None
     };
-    let (mut tasks, total_count) = if backend.supports_storage_visibility_filtering() {
+    // Filtering on retained import details reveals them through matches, cursors
+    // and totals. Apply the reader's scope before forming the visible page.
+    let import_reader = requestor.scopes().filter(|_| {
+        filters.search.discovery().is_some_and(|search| {
+            search.predicates().iter().any(|predicate| {
+                predicate
+                    .applicable_kinds()
+                    .contains(&StorageTaskKind::Import)
+            })
+        })
+    });
+    let (mut tasks, total_count) = if backend.supports_storage_visibility_filtering()
+        && import_reader.is_none()
+    {
         list_tasks(
             &context,
             submitted_by_filter,
@@ -240,9 +253,18 @@ pub async fn get_tasks(
                 .await
                 .map(|page| page.0)
             },
-            |candidates: Vec<TaskRecord>| {
+            |mut candidates: Vec<TaskRecord>| {
                 let principal = &principal;
                 async move {
+                    if let Some(reader) = import_reader {
+                        candidates.retain(|task| {
+                            task.kind != TaskKind::Import.as_str()
+                                || task.require_artifact_scope(Some(reader)).is_ok()
+                        });
+                    }
+                    if backend.supports_storage_visibility_filtering() || candidates.is_empty() {
+                        return Ok(candidates);
+                    }
                     let resources = candidates.iter().map(task_resource).collect::<Vec<_>>();
                     let decisions = backend.authorize_tasks(principal, &resources).await?;
                     if decisions.len() != candidates.len() {

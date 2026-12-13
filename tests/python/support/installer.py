@@ -1,6 +1,8 @@
 """Fake engine and download fixture for installer regression tests."""
 
 from pathlib import Path
+import hashlib
+import re
 import os
 import shutil
 import subprocess
@@ -12,6 +14,18 @@ from support import ROOT as REPOSITORY_ROOT
 
 SERVER = "ghcr.io/hubuum/hubuum-server"
 FRONTEND = "ghcr.io/hubuum/hubuum-frontend"
+
+def pin_fixture_scripts(directory):
+    """Pin the actual rootless copies and rollout shim in the test installer."""
+    installer = directory / "install-single-host.sh"
+    def pin(match):
+        digest = hashlib.sha256((directory / match[2]).read_bytes()).hexdigest()
+        return match[1] + digest
+
+    installer.write_text(re.sub(
+        r"(install_management_script ([a-z-]+\.sh) )[0-9a-f]{64}", pin, installer.read_text()
+    ))
+
 
 class InstallerFixture(unittest.TestCase):
     def setUp(self):
@@ -44,6 +58,7 @@ class InstallerFixture(unittest.TestCase):
             'hubuum_rollout() { echo rollout >> "$COMMAND_LOG"; }\n'
         )
 
+        pin_fixture_scripts(self.scripts)
         binaries = self.root / "bin"
         binaries.mkdir()
         engine = binaries / "docker"
@@ -60,6 +75,7 @@ class InstallerFixture(unittest.TestCase):
         curl.write_text(
             '#!/usr/bin/env bash\nset -euo pipefail\n'
             '[[ "$1" == "-fsSL" && "$3" == "-o" ]]\n'
+            'echo "$2" >> "$FAKE_REMOTE/../downloads"\n'
             'cp "$FAKE_REMOTE/${2##*/}" "$4"\n'
         )
         curl.chmod(0o755)
@@ -86,6 +102,10 @@ class InstallerFixture(unittest.TestCase):
         return result
 
     def install(self, *arguments):
+        if not (self.installation / ".env").exists() and not set(arguments).intersection(
+            {"--tag", "--backend-image", "--server-tag", "--backend-tag", "--build-from-source"}
+        ):
+            arguments = ("--server-tag", "main", *arguments)
         self.run_script(
             "install-single-host.sh", "--web", "web.example.invalid",
             "--api", "api.example.invalid", "--email", "admin@example.invalid",

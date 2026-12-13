@@ -47,6 +47,13 @@
           "credential_approvals_operation_check"
         ]
       }
+    },
+    {
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-12-000001_class_ownership/up.sql",
+      "sha256": "d31edbffb2836632b3ddcbac3f5b0e230bccdeec2df1517167a0f678d1a56b97",
+      "reason": "Older writers allow unsafe class moves. The previous API and worker reject unknown migration versions on restart.",
+      "upgrade_action": "Stop writers and check class ownership before migration. To return to v0.0.25, stop writers and run the new hubuum-admin --revert-class-ownership before restarting older binaries. See docs/deployment.md#revert-class-ownership-for-v0025.",
+      "drop_constraints": {}
     }
   ]
 }

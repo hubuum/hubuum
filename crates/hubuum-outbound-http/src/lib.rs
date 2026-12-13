@@ -833,7 +833,12 @@ async fn read_response(
 }
 
 fn is_sensitive_response_header(name: &str) -> bool {
-    const SENSITIVE: [&str; 6] = [
+    const SENSITIVE: [&str; 11] = [
+        "x-api-key",
+        "api-key",
+        "x-auth-token",
+        "x-access-token",
+        "authentication-info",
         "set-cookie",
         "set-cookie2",
         "authorization",
@@ -1225,10 +1230,12 @@ mod tests {
     fn sensitive_response_headers_are_redacted() {
         let mut headers = HeaderMap::new();
         headers.insert("set-cookie", "secret=1".parse().unwrap());
+        headers.insert("X-Api-Key", "secret".parse().expect("valid header"));
         headers.insert("x-request-id", "abc".parse().unwrap());
 
         let json = headers_to_json(&headers);
         assert_eq!(json["set-cookie"], "[redacted]");
+        assert_eq!(json["x-api-key"], "[redacted]");
         assert_eq!(json["x-request-id"], "abc");
     }
 

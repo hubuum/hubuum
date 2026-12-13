@@ -49,6 +49,13 @@ members = [
     "crates/hubuum-templates",
 ]
 
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+multiple_unsafe_ops_per_block = "warn"
+rc_buffer = "warn"
+
 [dependencies]
 percent-encoding = "2"
 actix-rt = "2"
@@ -161,6 +168,7 @@ libc = "0.2"
 criterion = "0.8.2"
 gungraun = "0.20.0"
 hubuum-storage-conformance = { path = "crates/hubuum-storage-conformance" }
+hubuum-templates = { path = "crates/hubuum-templates", features = ["integration-test-support"] }
 hubuum-storage-postgres = { path = "crates/hubuum-storage-postgres", features = ["integration-test-support", "query-capture"] }
 regex = "1"
 rstest = "0.28"

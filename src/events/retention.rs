@@ -355,11 +355,34 @@ fn secure_event_archive_directory(path: &Path) -> Result<(), ApiError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).map_err(|error| {
+        // Bind chmod to the inspected directory even if its name is replaced.
+        use std::os::unix::fs::MetadataExt;
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|error| {
+                ApiError::InternalServerError(format!(
+                    "Failed to open event archive directory: {error}"
+                ))
+            })?;
+        let opened = directory.metadata().map_err(|error| {
             ApiError::InternalServerError(format!(
-                "Failed to secure event archive directory: {error}"
+                "Failed to inspect open event archive directory: {error}"
             ))
         })?;
+        if (metadata.dev(), metadata.ino()) != (opened.dev(), opened.ino()) {
+            return Err(ApiError::InternalServerError(
+                "Event archive directory changed during setup".into(),
+            ));
+        }
+        directory
+            .set_permissions(fs::Permissions::from_mode(0o700))
+            .map_err(|error| {
+                ApiError::InternalServerError(format!(
+                    "Failed to secure event archive directory: {error}"
+                ))
+            })?;
     }
     Ok(())
 }

@@ -86,33 +86,39 @@ pub(super) async fn relocate_object(
     source: &BackendObjectFixture,
     target: &BackendObjectFixture,
 ) {
+    relocate_endpoint(environment, id, source.class.id(), target).await;
+}
+
+pub(super) async fn relocate_endpoint(
+    environment: &BackendTestEnvironment,
+    id: ObjectId,
+    class_id: ClassId,
+    target: &BackendObjectFixture,
+) {
     match environment {
         BackendTestEnvironment::Postgres { pool } => {
             hubuum_storage_postgres::test_support::relocate_object_history_fixture(
                 pool,
-                source.class.id(),
+                class_id,
                 id,
                 target.collection.id(),
             )
             .await
-            .unwrap();
+            .expect("move history fixture in one transaction");
         }
         BackendTestEnvironment::Memory { .. } => {
+            // Keep the object in a valid class throughout the simulated move.
             let backend = environment.storage();
-            let object = backend.object_store().get_object(id).await.unwrap();
-            move_class(&backend, source.class.id(), target.collection.id()).await;
-            backend
-                .object_store()
-                .update_object(
-                    &object,
-                    StorageObjectUpdate::builder()
-                        .collection_id(Some(target.collection.id()))
-                        .build(),
-                    &EventContext::system(),
-                )
-                .await
-                .unwrap()
-                .into_value();
+            reclassify_object(environment, id, target).await;
+            move_class(&backend, class_id, target.collection.id()).await;
+            update(
+                &backend,
+                id,
+                StorageObjectUpdate::builder()
+                    .class_id(Some(class_id))
+                    .build(),
+            )
+            .await;
         }
     }
 }
