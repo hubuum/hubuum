@@ -27,6 +27,46 @@ display data. A new subject after a transfer or a Services ID change requires
 explicit review and migration of local grants. Keep the previous provider
 disabled until you can verify ownership. Never match by relay address.
 
+## Run the browser checks without provider accounts
+
+On macOS, run the following from the repository root as an unprivileged user.
+Use Xcode Command Line Tools, Rust and Cargo, Node.js 24 or newer with npm,
+Python 3.11 or newer, and OpenSSL with `req -addext` support. Allow about 15 GB
+of temporary disk space plus the Cargo and npm caches.
+
+```sh
+bash tests/browser/direct-oidc/run.sh
+```
+
+The runner prints the server commit and builds it from `git archive HEAD`.
+Uncommitted server edits are excluded. It downloads checksum-pinned sources
+for PostgreSQL, Valkey, CLI v0.0.24 and frontend v0.0.26, then installs the
+frontend's locked Playwright browsers. Network access is also needed for
+dependencies, DNS, public provider discovery and signing keys. Supply no
+credentials. The runner creates temporary databases, browser profiles, TLS
+certificates and keys. All test services listen on loopback.
+
+- The unmodified server exercises the hosted login pages in Chromium, Firefox
+  and WebKit. Local provider pages return cancellations. The checks cover
+  Google redirects, Apple's cross-site form POST, cookie selection, origin
+  rejection and replay.
+- A separate debug build in the temporary directory uses `simulation.patch`
+  to send protocol requests to a local socket. The fixture serves recorded
+  discovery documents, generated keys and signed test tokens. This exercises
+  candidate verification and activation, denial, nonce and PKCE checks,
+  signing-key rollover, repeat sign-in and retention of Apple's initial profile.
+  Only the simulated databases activate providers. Never deploy this build.
+- The tagged clients exercise the frontend, local CLI and `--no-browser`
+  flows in Chromium. Both CLI modes run on the same machine. The runner checks
+  the principal and signs out after each login.
+
+Each browser case emits a redacted JSON line. A complete run covers six
+cancellations, eighteen simulated browser cases and eight client cases
+including two setup previews. A failed group makes the command exit nonzero.
+These checks are opt-in. Keep live qualification open for registration,
+consent, actual provider exchanges, Apple PKCE enforcement, relay behavior,
+renewal, revocation and a separate browser device.
+
 ## Prepare the test installation
 
 1. Record the server commit and image digest, CLI version and frontend image
