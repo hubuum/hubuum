@@ -915,10 +915,7 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
                 StorageError::invalid_input("Lifecycle notification preview unavailable")
             })?;
             ensure_memory_sink_allowed(&state, subscription.scope(), sink.id())?;
-            if event.metadata()["lifecycle"]["name"]
-                .as_str()
-                .is_some_and(|name| name.starts_with("lifecycle.data_request."))
-            {
+            if StorageEventNotificationInput::uses_archive_request_scope(&event) {
                 let current = state
                     .collections
                     .get(&collection.id())

@@ -2,6 +2,7 @@ use super::*;
 use crate::models::EventNotificationRequest;
 use crate::services::event_administration::preview_event_notification;
 use crate::tests::storage_contract::history_archive::preview_sink::ArchivePreviewSink;
+use hubuum_domain::validate_json_value;
 
 #[rstest]
 #[case::published("lifecycle.data_request.ready")]
@@ -20,6 +21,23 @@ async fn check_webhook_preview(ctx: &TestContext, phase: &str) {
     let task = reviewed_result_task(ctx, version).await;
     let operation = task.identity().unwrap();
     Box::pin(record_transition(ctx, &task, phase)).await;
+    check_committed_preview(ctx, phase, operation).await;
+}
+
+#[rstest]
+#[case::missing_artifact(ArchiveIntegrityInput::MissingArtifact)]
+#[case::corrupt_frame(ArchiveIntegrityInput::ChangedFrame)]
+#[case::missing_dependency(ArchiveIntegrityInput::MissingDependency)]
+#[actix_web::test]
+async fn confirmed_archive_integrity_webhook_preview(#[case] input: ArchiveIntegrityInput) {
+    with_overflow_backend(async |ctx| {
+        let operation = Box::pin(publish_integrity_case(ctx, input)).await;
+        check_committed_preview(ctx, "lifecycle.archive.integrity_failed", operation).await;
+    })
+    .await;
+}
+
+async fn check_committed_preview(ctx: &TestContext, phase: &str, operation: TaskIdentity) {
     let collection = ctx.fixture.collection.id();
     let filter = LifecycleAuditFilter::new(
         Some(phase),
@@ -52,6 +70,11 @@ async fn check_webhook_preview(ctx: &TestContext, phase: &str) {
         assert!(result.is_err());
     } else {
         let payload = result.unwrap().payload;
+        let schema = serde_json::from_str(include_str!(
+            "../../../../../../docs/contracts/lifecycle-audit/sink-event.schema.json"
+        ))
+        .unwrap();
+        validate_json_value(&schema, &payload).unwrap();
         let fact = &event.metadata()["lifecycle"];
         assert_eq!(
             payload["metadata"],
@@ -72,7 +95,10 @@ async fn check_webhook_preview(ctx: &TestContext, phase: &str) {
         assert!(!payload.to_string().contains("private failure detail"));
         let selection =
             StorageEventNotificationSelection::new(sink.sink, sink.subscription, event.event_id());
-        if phase == "lifecycle.data_request.requested" {
+        if matches!(
+            phase,
+            "lifecycle.data_request.requested" | "lifecycle.archive.integrity_failed"
+        ) {
             let original = ctx
                 .storage
                 .load_event_notification(selection)
