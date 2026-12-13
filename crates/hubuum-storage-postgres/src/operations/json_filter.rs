@@ -59,7 +59,7 @@ pub(crate) fn json_filter_sql(
             ));
         }
         Operator::All => {
-            let values = comma_values(value, "all")?;
+            let values = comma_values(value);
             let placeholders = placeholders(values.len());
             let expression = json_value_path_expression(json_expression, path);
             return Ok(negated_json_component(
@@ -84,7 +84,7 @@ pub(crate) fn json_filter_sql(
             });
         }
         Operator::In => {
-            let values = comma_values(value, "in")?;
+            let values = comma_values(value);
             let scalar_placeholders = placeholders(values.len());
             let array_placeholders = placeholders(values.len());
             let json_value_expression = json_value_path_expression(json_expression, path);
@@ -310,15 +310,9 @@ fn json_value_path_expression(expression: &str, path: JsonFieldPathRef<'_>) -> S
     format!("{expression} #> '{{{path}}}'")
 }
 
-fn comma_values(value: &str, operator: &str) -> Result<Vec<String>, PostgresStorageError> {
-    let values = value.split(',').map(str::to_string).collect::<Vec<_>>();
-    if values.is_empty() {
-        Err(PostgresStorageError::invalid_input(format!(
-            "'{operator}' requires at least one value"
-        )))
-    } else {
-        Ok(values)
-    }
+fn comma_values(value: &str) -> Vec<String> {
+    // ParsedQueryParam has already bounded JSON lists for every backend.
+    value.split(',').map(str::to_owned).collect()
 }
 
 fn placeholders(count: usize) -> String {

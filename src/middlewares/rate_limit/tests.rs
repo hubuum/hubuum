@@ -563,6 +563,22 @@ fn scope_locks_after_reaching_threshold() {
     assert_eq!(state.lockout_level, 1);
 }
 
+#[rstest]
+#[case("p:account", 1)]
+#[case("u:user-ip", 2)]
+#[case("i:ip", 2)]
+#[case("s:subnet", 2)]
+fn repeated_failures_only_escalate_network_scopes(#[case] key: &str, #[case] level: u32) {
+    let config = cfg();
+    let now = Instant::now();
+    let policy = LockoutPolicy::for_key(key);
+    let mut state = ScopeState::default();
+    state.register_failure(now, 1, policy, &config);
+    let resume = state.locked_until.expect("first lockout");
+    state.register_failure(resume, 1, policy, &config);
+    assert_eq!(state.lockout_level, level);
+}
+
 #[test]
 fn repeated_lockouts_increase_backoff_level() {
     let now = Instant::now();
@@ -587,7 +603,7 @@ fn backoff_escalates_when_sustained_but_resets_after_cooloff() {
 
     // First episode: reach the threshold -> lockout level 1.
     for _ in 0..config.max_attempts {
-        state.register_failure(t0, config.max_attempts, &config);
+        state.register_failure(t0, config.max_attempts, LockoutPolicy::Escalating, &config);
     }
     assert_eq!(state.lockout_level, 1);
 
@@ -595,7 +611,12 @@ fn backoff_escalates_when_sustained_but_resets_after_cooloff() {
     // escalation persists and the next lockout is level 2.
     let resume = state.locked_until.unwrap() + Duration::from_secs(1);
     for _ in 0..config.max_attempts {
-        state.register_failure(resume, config.max_attempts, &config);
+        state.register_failure(
+            resume,
+            config.max_attempts,
+            LockoutPolicy::Escalating,
+            &config,
+        );
     }
     assert_eq!(
         state.lockout_level, 2,
@@ -604,7 +625,12 @@ fn backoff_escalates_when_sustained_but_resets_after_cooloff() {
 
     // Cool-off: stay quiet past expiry + a full window -> escalation resets.
     let cooled = state.locked_until.unwrap() + window + Duration::from_secs(1);
-    state.register_failure(cooled, config.max_attempts, &config);
+    state.register_failure(
+        cooled,
+        config.max_attempts,
+        LockoutPolicy::Escalating,
+        &config,
+    );
     assert_eq!(state.lockout_level, 0, "a genuine cool-off resets backoff");
     assert!(state.locked_until.is_none());
     assert_eq!(state.attempts.len(), 1);

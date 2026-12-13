@@ -1,5 +1,6 @@
-"""Host-file permissions for the non-root API authentication mount."""
+"""Authentication settings and file mounts in packaged deployments."""
 
+from support import ROOT
 from support.installer import InstallerFixture
 
 
@@ -38,3 +39,37 @@ class AuthConfigTests(InstallerFixture):
         self.install('--auth-config', str(auth))
         self.update()
         self.assertEqual(auth.stat().st_mode & 0o777, 0o600)
+
+    def test_reinstall_and_update_retain_browser_settings_verbatim(self):
+        self.install()
+        settings = [
+            """HUBUUM_AUTH_BROWSER='{"origin":"https://api.example","return_targets":[]}'""",
+            'HUBUUM_AUTH_RUNTIME_ALLOW_PRIVATE_TARGETS=true',
+            'HUBUUM_AUTH_RUNTIME_LOCKED_PROVIDERS=staff,partners',
+            'AUTH_BROWSER_ORIGIN=https://api.example',
+            'AUTH_BFF_RETURN_TARGET_ID=operator-frontend',
+        ]
+        env = self.installation / '.env'
+        with env.open('a') as output:
+            output.write('\n'.join(settings) + '\n')
+        for operation in (self.install, self.update):
+            with self.subTest(operation=operation.__name__):
+                operation()
+                lines = env.read_text().splitlines()
+                for setting in settings:
+                    self.assertEqual(lines.count(setting), 1, setting.partition('=')[0])
+
+    def test_generated_compose_passes_optional_settings_to_their_consumers(self):
+        self.install()
+        compose = (self.installation / 'compose.yml').read_text()
+        api = compose.split('  hubuum-api: &hubuum-api', 1)[1].split('\n  hubuum-api-standby:', 1)[0]
+        web = compose.split('  hubuum-web: &hubuum-web', 1)[1].split('\n  hubuum-web-standby:', 1)[0]
+        dev = (ROOT / 'docker-compose.yml').read_text().split('  hubuum-migrate:', 1)[0]
+        for key in ('HUBUUM_AUTH_BROWSER', 'HUBUUM_AUTH_RUNTIME_ALLOW_PRIVATE_TARGETS',
+                    'HUBUUM_AUTH_RUNTIME_LOCKED_PROVIDERS'):
+            self.assertIn(f'\n      {key}:\n', api)
+            self.assertIn(f'\n      {key}:\n', dev)
+            self.assertNotIn(key, web)
+        for key in ('AUTH_BROWSER_ORIGIN', 'AUTH_BFF_RETURN_TARGET_ID'):
+            self.assertIn(f'\n      {key}:\n', web)
+            self.assertNotIn(key, api)

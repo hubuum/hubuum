@@ -1,17 +1,77 @@
 use super::super::*;
-use hubuum_storage_core::StorageExternalSyncFailure;
+use chrono::{DateTime, Utc};
+use hubuum_domain::ResourceRevision;
+use hubuum_domain::{InteractionBrowserBinding, InteractionDigest};
+use hubuum_storage_core::StorageTokenRevocations;
 use hubuum_storage_core::{
     CredentialActivityPolicy, ObservedSource, StorageActivityQuery, StorageCredentialActivity,
     StorageCredentialCreation,
 };
+use hubuum_storage_core::{LdapRefreshClaim, StorageExternalSyncFailure};
 use hubuum_storage_core::{
     RefreshCredential, SessionRevocation, StorageSessionCreate, StorageSessionIssued,
     StorageSessionRotate, StorageSessionRotation,
 };
 use hubuum_storage_core::{StorageAuthorizationResource, StorageAuthorizationResourcesQuery};
+use hubuum_storage_core::{
+    StorageInteractionAccess, StorageInteractionCommand, StorageInteractionComplete,
+    StorageInteractionCompletion, StorageInteractionCreate, StorageInteractionOutcome,
+    StorageInteractionView,
+};
+use hubuum_storage_core::{
+    StorageUpstreamFailure, StorageUpstreamRevocation, StorageUpstreamSession,
+};
 
 #[async_trait]
 impl AuthenticationStorage for PostgresStorage {
+    async fn create_auth_interaction(
+        &self,
+        request: StorageInteractionCreate,
+    ) -> Result<StorageInteractionView, StorageError> {
+        crate::operations::auth_interactions::create(self.runtime(), request)
+            .await
+            .map_err(StorageError::from)
+    }
+    async fn bind_auth_interaction_browser(
+        &self,
+        code: InteractionDigest,
+        browser: InteractionBrowserBinding,
+    ) -> Result<StorageInteractionOutcome, StorageError> {
+        crate::operations::auth_interactions::bind_browser(self.runtime(), code, browser)
+            .await
+            .map_err(StorageError::from)
+    }
+    async fn advance_auth_interaction(
+        &self,
+        command: StorageInteractionCommand,
+    ) -> Result<StorageInteractionOutcome, StorageError> {
+        crate::operations::auth_interactions::advance(self.runtime(), command)
+            .await
+            .map_err(StorageError::from)
+    }
+    async fn complete_auth_interaction(
+        &self,
+        request: StorageInteractionComplete,
+    ) -> Result<StorageInteractionCompletion, StorageError> {
+        crate::operations::auth_interactions::complete(self.runtime(), request)
+            .await
+            .map_err(StorageError::from)
+    }
+    async fn revoke_auth_interaction_session(
+        &self,
+        access: StorageInteractionAccess,
+        context: EventContext,
+    ) -> Result<StorageMutationOutcome<Option<StorageUpstreamSession>>, StorageError> {
+        crate::operations::auth_interactions::revoke(self.runtime(), access, context)
+            .await
+            .map_err(StorageError::from)
+    }
+    async fn purge_auth_interactions(&self, limit: usize) -> Result<usize, StorageError> {
+        crate::operations::auth_interactions::purge(self.runtime(), limit)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn record_credential_creation(
         &self,
         token: TokenId,
@@ -60,8 +120,9 @@ impl AuthenticationStorage for PostgresStorage {
     async fn refresh_principal(
         &self,
         credential: RefreshCredential,
-    ) -> Result<PrincipalId, StorageError> {
-        crate::operations::auth_sessions::refresh_principal(self.runtime(), credential)
+        client: hubuum_storage_core::SessionClientId,
+    ) -> Result<hubuum_storage_core::RefreshPrincipal, StorageError> {
+        crate::operations::auth_sessions::refresh_principal(self.runtime(), credential, client)
             .await
             .map_err(StorageError::from)
     }
@@ -77,7 +138,7 @@ impl AuthenticationStorage for PostgresStorage {
         &self,
         target: SessionRevocation,
         context: EventContext,
-    ) -> Result<StorageMutationOutcome<usize>, StorageError> {
+    ) -> Result<StorageMutationOutcome<StorageTokenRevocations>, StorageError> {
         crate::operations::auth_sessions::revoke(self.runtime(), target, context)
             .await
             .map_err(StorageError::from)
@@ -372,6 +433,63 @@ impl ServiceAccountStorage for PostgresStorage {
 
 #[async_trait]
 impl ExternalIdentityStorage for PostgresStorage {
+    async fn upstream_approval_session(
+        &self,
+        proof: hubuum_domain::FreshExternalAuthentication,
+    ) -> Result<Option<hubuum_storage_core::StorageUpstreamApproval>, StorageError> {
+        crate::operations::upstream_authentication::approval_session(self.runtime(), proof)
+            .await
+            .map_err(StorageError::from)
+    }
+    async fn fail_upstream_renewal(
+        &self,
+        claim: hubuum_storage_core::StorageUpstreamClaim,
+        failure: StorageUpstreamFailure,
+    ) -> Result<(), StorageError> {
+        crate::operations::upstream_authentication::fail(self.runtime(), claim, failure)
+            .await
+            .map_err(StorageError::from)
+    }
+    async fn claim_upstream_credential(
+        &self,
+        revision: ResourceRevision,
+        principal: PrincipalId,
+        observed_verification: Option<DateTime<Utc>>,
+    ) -> Result<hubuum_storage_core::StorageUpstreamClaimOutcome, StorageError> {
+        crate::operations::upstream_authentication::claim(
+            self.runtime(),
+            revision,
+            principal,
+            observed_verification,
+        )
+        .await
+        .map_err(StorageError::from)
+    }
+    async fn finish_upstream_renewal(
+        &self,
+        request: hubuum_storage_core::StorageUpstreamRenewal,
+    ) -> Result<(), StorageError> {
+        crate::operations::upstream_authentication::finish(self.runtime(), request)
+            .await
+            .map_err(StorageError::from)
+    }
+    async fn upstream_logout_credentials(
+        &self,
+        target: StorageUpstreamRevocation,
+    ) -> Result<Vec<StorageUpstreamSession>, StorageError> {
+        crate::operations::upstream_authentication::logout_credentials(self.runtime(), target)
+            .await
+            .map_err(StorageError::from)
+    }
+    async fn find_external_identity(
+        &self,
+        identity: hubuum_domain::ExternalIdentity,
+    ) -> Result<Option<PrincipalId>, StorageError> {
+        crate::operations::external_identity::find_external_identity(self.runtime(), identity)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn get_external_principal_state(
         &self,
         principal_id: PrincipalId,
@@ -384,13 +502,41 @@ impl ExternalIdentityStorage for PostgresStorage {
         .map_err(StorageError::from)
     }
 
+    async fn claim_ldap_refresh(
+        &self,
+        revision: ResourceRevision,
+        principal: PrincipalId,
+        observed: StorageExternalPrincipalState,
+    ) -> Result<Option<LdapRefreshClaim>, StorageError> {
+        crate::operations::external_identity::claim_ldap_refresh(
+            self.runtime(),
+            revision,
+            principal,
+            observed,
+        )
+        .await
+        .map_err(StorageError::from)
+    }
+
+    async fn finish_ldap_refresh(
+        &self,
+        claim: LdapRefreshClaim,
+        result: Result<StorageExternalUserSync, StorageExternalSyncFailure>,
+    ) -> Result<bool, StorageError> {
+        crate::operations::external_identity::finish_ldap_refresh(self.runtime(), claim, result)
+            .await
+            .map_err(StorageError::from)
+    }
+
     async fn record_external_sync_failure(
         &self,
+        revision: ResourceRevision,
         principal_id: PrincipalId,
         failure: StorageExternalSyncFailure,
     ) -> Result<(), StorageError> {
         crate::operations::external_identity::record_external_sync_failure(
             self.runtime(),
+            revision,
             principal_id.id(),
             failure,
         )
@@ -400,9 +546,10 @@ impl ExternalIdentityStorage for PostgresStorage {
 
     async fn sync_external_user(
         &self,
+        revision: ResourceRevision,
         request: StorageExternalUserSync,
     ) -> Result<StorageMutationOutcome<StorageSyncedHuman>, StorageError> {
-        crate::operations::external_identity::sync_external_user(self.runtime(), request)
+        crate::operations::external_identity::sync_external_user(self.runtime(), revision, request)
             .await
             .map_err(StorageError::from)
     }
@@ -575,7 +722,7 @@ impl TokenStorage for PostgresStorage {
     async fn revoke_token(
         &self,
         request: StorageTokenRevoke,
-    ) -> Result<StorageMutationOutcome<usize>, StorageError> {
+    ) -> Result<StorageMutationOutcome<StorageTokenRevocations>, StorageError> {
         crate::operations::token::revoke_token(self.runtime(), request)
             .await
             .map_err(StorageError::from)
@@ -584,7 +731,7 @@ impl TokenStorage for PostgresStorage {
     async fn revoke_token_by_hash(
         &self,
         request: StorageTokenHashRevoke,
-    ) -> Result<StorageMutationOutcome<usize>, StorageError> {
+    ) -> Result<StorageMutationOutcome<Option<StorageUpstreamSession>>, StorageError> {
         crate::operations::token::revoke_token_by_hash(self.runtime(), request)
             .await
             .map_err(StorageError::from)
@@ -593,7 +740,7 @@ impl TokenStorage for PostgresStorage {
     async fn revoke_all_principal_tokens(
         &self,
         request: StoragePrincipalTokensRevoke,
-    ) -> Result<StorageMutationOutcome<usize>, StorageError> {
+    ) -> Result<StorageMutationOutcome<StorageTokenRevocations>, StorageError> {
         crate::operations::token::revoke_all_principal_tokens(self.runtime(), request)
             .await
             .map_err(StorageError::from)

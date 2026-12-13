@@ -506,10 +506,23 @@ pub mod tests {
         assert!(!updated_class_from_patch.validate_schema);
     }
 
+    enum SourceGrant {
+        UpdateOnly,
+        Split,
+        Combined,
+    }
+
     #[rstest]
+    #[case::missing_source_delete(SourceGrant::UpdateOnly, true, StatusCode::FORBIDDEN)]
+    #[case::split_source_grants(SourceGrant::Split, true, StatusCode::FORBIDDEN)]
+    #[case::missing_target_create(SourceGrant::Combined, false, StatusCode::FORBIDDEN)]
+    #[case::authorized(SourceGrant::Combined, true, StatusCode::OK)]
     #[actix_web::test]
-    async fn test_api_classes_patch_requires_target_collection_permission(
+    async fn moving_empty_class_requires_source_and_target_permissions(
         #[future(awt)] test_context: TestContext,
+        #[case] source_grant: SourceGrant,
+        #[case] create_target: bool,
+        #[case] expected: StatusCode,
     ) {
         use crate::models::UpdateHubuumClass;
 
@@ -527,18 +540,41 @@ pub mod tests {
             .add_member_without_events(&context.pool, &context.normal_user)
             .await
             .unwrap();
+        let mut permissions = vec![Permissions::UpdateClass];
+        if matches!(source_grant, SourceGrant::Combined) {
+            permissions.push(Permissions::DeleteClass);
+        }
+        let delete_group = if matches!(source_grant, SourceGrant::Split) {
+            let other = create_test_group(&context.pool).await;
+            other
+                .add_member_without_events(&context.pool, &context.normal_user)
+                .await
+                .unwrap();
+            source
+                .collection
+                .grant_without_events(
+                    &context.pool,
+                    GroupID::new(other.id).unwrap(),
+                    PermissionsList::new([Permissions::DeleteClass]),
+                )
+                .await
+                .unwrap();
+            Some(other)
+        } else {
+            None
+        };
         source
             .collection
             .grant_without_events(
                 &context.pool,
                 GroupID::new(group.id).unwrap(),
-                PermissionsList::new([Permissions::UpdateClass]),
+                PermissionsList::new(permissions),
             )
             .await
             .unwrap();
 
         let created_class = NewHubuumClass {
-            name: "api_patch_class_move".to_string(),
+            name: context.scoped_name("api_patch_class_move"),
             description: "api_patch_class_move".to_string(),
             collection_id: source.collection.id,
             json_schema: None,
@@ -557,27 +593,30 @@ pub mod tests {
         };
         let url = format!("{}/{}", CLASSES_ENDPOINT, created_class.id);
 
+        if create_target {
+            target
+                .collection
+                .grant_without_events(
+                    &context.pool,
+                    GroupID::new(group.id).unwrap(),
+                    PermissionsList::new([Permissions::CreateClass]),
+                )
+                .await
+                .unwrap();
+        }
         let resp = patch_request(&context.pool, &context.normal_token, &url, &update_class).await;
-        let _ = assert_response_status(resp, StatusCode::FORBIDDEN).await;
-
-        target
-            .collection
-            .grant_without_events(
-                &context.pool,
-                GroupID::new(group.id).unwrap(),
-                PermissionsList::new([Permissions::CreateClass]),
-            )
-            .await
-            .unwrap();
-
-        let resp = patch_request(&context.pool, &context.normal_token, &url, &update_class).await;
-        let resp = assert_response_status(resp, StatusCode::OK).await;
-        let updated_class: HubuumClassExpanded = test::read_body_json(resp).await;
-        assert_eq!(updated_class.collection.id, target.collection.id);
+        let resp = assert_response_status(resp, expected).await;
+        if expected == StatusCode::OK {
+            let updated: HubuumClassExpanded = test::read_body_json(resp).await;
+            assert_eq!(updated.collection.id, target.collection.id);
+        }
 
         source.cleanup().await.unwrap();
         target.cleanup().await.unwrap();
         group.delete_without_events(&context.pool).await.unwrap();
+        if let Some(other) = delete_group {
+            other.delete_without_events(&context.pool).await.unwrap();
+        }
     }
 
     #[rstest]

@@ -285,11 +285,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Storage SDK adapters must serialize reviewed inventory reads with archive
   writes through the intent commit. The original transition rejects new
   reviewed requests until the adapter implements this check.
-
-- `hubuum-server --validate` checks the selected role, required secrets,
-  listener configuration and storage readiness, then exits before starting
-  workers or serving traffic.
-
 - Unscoped administrators can read the exact resource and version for a protected
   offline erasure event at `GET /api/v1/events/{event_uuid}/members`, including
   after ordinary event retention. Apply the protected membership migration and
@@ -677,6 +672,26 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Container builds and static binaries built with Docker use ThinLTO and
+  serialize the final builds to lower peak memory. Native builds retain fat LTO.
+  Docker build contexts now exclude local `.env` files and `.worktrees/`.
+- Account-wide login lockouts use the configured base duration on every
+  occurrence. Network-specific throttles retain exponential backoff.
+- **Breaking installation change.** Select a server tag or image explicitly
+  for new single-host installs. Replace `latest` or untagged server images
+  with a version tag or digest. For the
+  first upgrade, run the target release's updater. Subsequent updates use
+  the saved or requested server tag for the installer and check helper
+  digests before rollout. See [Updates](docs/deployment.md#updates).
+- **Breaking filter limit.** Split oversized JSON list filters into requests
+  of at most 1,024 entries each.
+- **Breaking upgrade for early Project 3 databases.** The project archive
+  expiry migration now uses version `20261205000001` to avoid the released
+  external authentication version. Before upgrading a project database that
+  ran the old expiry migration, stop writers, back up PostgreSQL and recovery
+  state, and [relabel the archive migration](docs/history_archive_reads.md#upgrading-a-december-6-project-database).
+  Stable installations do not need this step.
+
 - **Breaking for clients that request large audit totals.** Exact counts return
   HTTP 413 with `api_capacity_candidates` above 10,000 visible matching events.
   Narrow the filters or page with `include_total=false` to read a larger result.
@@ -714,24 +729,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   **Breaking storage SDK 0.20 change.** Custom adapters must implement
   `HistoryArchiveStorage::history_archive_rewrite_inventory` and release the
   snapshot before the planner opens any artifacts.
-
-- **Breaking deployment change.** Every API and worker requires a resolvable
-  32-byte key named by `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` at
-  startup. Provision the same key on all replicas before upgrading. The
-  single-host installer generates and preserves it. Credential-bearing import
-  requests are encrypted when queued. Drain older requests before upgrading.
-- **Breaking change:** Review credentialed URLs before upgrading. Replace dynamic
-  query names and template control blocks with literal parameter names and value
-  expressions. Credential-bearing remote targets now bind the rendered request to the
-  administrator-approved path prefix, not only the origin, preventing
-  server-held credentials from being sent to other endpoints on the same
-  service.
-- **Breaking change:** Configure external scraper networks using
-  `--metrics-allow-cidr` during installer refresh. The single-host installer restricts `/metrics` to `--metrics-allow-cidr`
-  (default: the container bridge subnet) and disables the per-IP and
-  per-subnet login scopes that would otherwise turn a shared proxy address
-  into a deployment-wide lockout.
-
 - PostgreSQL retains the digest and JSON-encoded length of 1–4 MiB collection
   history descriptions for archive verification. Apply the migration with
   history writers stopped to backfill existing rows before starting updated
@@ -933,6 +930,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Apply inherited collection permissions consistently to resource checks and
+  preserve literal question marks in relation pagination cursors.
 - Audit pages and totals from the memory storage adapter now honor revision
   filters and nested structured audit predicates.
 
@@ -1271,13 +1270,231 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- **Breaking change for class moves.** Only empty classes can change
+  collections. Grant `DeleteClass` and `UpdateClass` together on the source and
+  `CreateClass` on the destination. **This migration requires downtime.**
+  Stop all writers and
+  [check existing ownership](docs/deployment.md#check-class-ownership-before-upgrading).
+  Resolve mismatches before retrying the upgrade. Back up PostgreSQL and
+  the independent recovery repository together. On this project branch,
+  `hubuum-admin --revert-class-ownership` reverses only the ownership
+  migration. The remaining lifecycle migrations prevent a v0.0.25 restart.
+- **Breaking database connection change.** Remote runtime, restore and
+  migration connections require verified TLS, including when `sslmode` is
+  omitted or set to `prefer`. Configure a trusted CA and matching hostname.
+  Use `sslmode=disable` only on intentionally unencrypted networks. Refresh
+  managed single-host configuration before starting new containers.
+- **Breaking export changes.** Reduce oversized export pages or includes to
+  fit the 16 MiB capture budget and total hydration limit. Repeated metadata
+  and path objects count toward the byte limit. Export queries
+  now default to a 10-second timeout, configurable with
+  `HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS`. CSV templates escape cells
+  automatically, including inside macros and captured blocks. Remove manual
+  cell quoting and use one expression per cell.
+  All export downloads disable caching and content sniffing.
+- **Breaking import access change.** Scoped credentials must cover the
+  original import scope to read retained details and item results. This also
+  applies to import detail filters and idempotent retries. Use an unscoped
+  credential for unscoped imports.
+- **Breaking Treetop change.** Configure an HTTPS endpoint outside loopback
+  and ensure direct connectivity. Startup requests no longer use proxies or
+  follow redirects.
+- Protect archive directory permission changes, redact sensitive outbound
+  headers and event sink URLs, restrict the template worker override in
+  production, and update `lettre` and `ecdsa`.
 - Lifecycle audit events require direct access to their collection. Only
   unscoped administrators can read system lifecycle events. Related-collection
   membership grants no access to those events or their totals.
 
+## [0.0.25] - 2026-12-09
+
+### Added
+
+- People can sign in with Keycloak OIDC, a GitHub.com OAuth App, or an OAuth
+  provider with a compatible JSON user profile. The server handles the browser
+  exchange for the CLI and frontend. Local and LDAP password login remain
+  available. [Choose and configure a login method](https://hubuum.github.io/hubuum/v0.0.25/authentication/).
+
+- Clients can discover login methods, complete a browser sign-in by polling or
+  through a registered frontend return target, and revoke the issued session
+  after a lost response. Local, LDAP and Keycloak users can approve a specific
+  credential operation after fresh authentication. GitHub and generic OAuth
+  return `capability_unsupported` for this operation.
+  [Authentication interactions](https://hubuum.github.io/hubuum/v0.0.25/authentication_interactions/).
+
+- Local administrators can test a provider with a real sign-in, inspect the
+  identity and group preview, then activate the verified configuration. Treetop
+  connection changes use the same candidate workflow. Offline recovery can
+  restore local login and authorization.
+  [Administer security settings](https://hubuum.github.io/hubuum/v0.0.25/security_candidates/).
+
+- Keycloak webapps can present user access tokens to supported catalog
+  operations. Configure the audience and allowed calling clients, then have
+  each user sign in to Hubuum through that provider first.
+  [Delegated access](https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#delegated-access-for-a-webapp).
+
+- OIDC providers can use ML-DSA-44, ML-DSA-65 or ML-DSA-87 signatures for
+  login and refresh. The tested stock Keycloak configuration uses RS256.
+  [Signing algorithms and key rotation](https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#signing-algorithms-and-transport).
+
+- The development Compose stack and single-host installer pass hosted login and
+  runtime provider policy settings to the server. Single-host frontend deployments
+  can also set the public browser origin and BFF return target. Development
+  Compose sets PostgreSQL 18’s data directory to the existing volume mount so
+  a fresh installation starts successfully. See the
+  [authentication setup guide](https://hubuum.github.io/hubuum/v0.0.25/authentication/).
+
+### Changed
+
+- **Breaking deployment change.** Upgrading from v0.0.24 adds one offline
+  PostgreSQL migration, `2026-12-06-000001_external_authentication`. Back up the
+  database and deployment configuration, stop all API and worker replicas,
+  migrate and reconcile role grants, then start matching binaries. Rollback
+  requires the pre-upgrade snapshot. Rebuild development databases that ran
+  preliminary authentication migrations or restore a snapshot taken before
+  those migrations. [Upgrade and recovery](https://hubuum.github.io/hubuum/v0.0.25/security_candidates/#upgrade-and-recovery).
+
+- **Breaking (deployment and administrator clients):** authentication preflight
+  writes and direct authorization/security-group edits now require the candidate
+  workflow. Legacy writes return HTTP 409.
+  Stop all older replicas before the security-candidates migration,
+  upgrade OpenAPI clients and complete Rust storage adapters, and explicitly allow
+  private authentication targets when needed. Provider changes revoke affected
+  external credentials while retaining manual grants. See
+  [upgrade and recovery](https://hubuum.github.io/hubuum/v0.0.25/security_candidates/#upgrade-and-recovery).
+
+- **Breaking for storage adapter authors.** Upgrade all ten SDK crates together
+  from `0.7.0` to `0.11.0`. Implement candidate activation and recovery, durable
+  interactions and approvals, identity and membership verification, coordinated
+  LDAP refresh, and the encrypted upstream credential lifecycle on every
+  backend. Handle client-bound refresh and replay, capture grants during local
+  revocation, and update exhaustive signing-algorithm matches. The
+  [adapter upgrade guide](https://hubuum.github.io/hubuum/v0.0.25/storage_adapter_sdk/#upgrading-from-07-to-011)
+  covers the required operations, result variants and transaction boundaries.
+
+- **Breaking for deployments restoring OIDC or OAuth users.** Configure matching
+  scope names, provider kinds and identity namespaces at the destination.
+  If a backup contains browser scopes without namespace evidence, take a new
+  backup after upgrading the source. [Backup and restore](https://hubuum.github.io/hubuum/v0.0.25/backup-restore/).
+
+### Fixed
+
+- Replicas coordinate LDAP eligibility checks and discard outdated directory
+  and browser renewal results. Provider outages respect the configured
+  maximum age for cached memberships. A group mapping change requires fresh
+  verification, including for queued work.
+
+- A browser can resume a pending provider sign-in after a lost response.
+  Unchanged providers keep their credentials across configuration changes.
+  A due eligibility check can use another session’s available grant when the
+  first grant has expired or is waiting to retry.
+
+- Local logout, bulk revocation and cleanup of an orphaned session commit
+  during a provider outage. Explicit revocation uses the captured credentials
+  and original provider settings. Keycloak renewal discards unused grants
+  locally to preserve shared upstream sessions. [Keycloak session behavior](https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#freshness-refresh-and-logout).
+
+- LDAP metadata edits preserve a saved bind credential when both password
+  fields are omitted. Candidate verification supports multiple browser
+  providers and complete group previews. Treetop candidates using system
+  trust can be verified while the optional deployment CA is unavailable.
+
+- HTTPS endpoints with literal IPv6 addresses now use the configured
+  private-target policy.
+
+- PostgreSQL records token revocations at or after issuance when password resets,
+  logouts and other revocations overlap token creation. The offline migration
+  repairs retained tokens whose revocation timestamp preceded issuance, so their
+  metadata can be read again. These tokens stay revoked.
+
+- Restore draining now counts admitted HTTP requests until their handlers return,
+  preventing restore replay from overtaking active interaction requests.
+
+### Security
+
+- **Breaking for provider administrators.** Saved LDAP and browser credentials
+  are bound to their original destination. Supply a replacement when changing
+  the bind account or client, and supply the acting local administrator’s
+  current `admin_password` when assigning a secret alias. Verify existing LDAP
+  selections to bind their directory identity. Use a new scope for a different
+  directory and recreate pending candidates after upgrade.
+
+- **Breaking for delegated Keycloak clients.** Set the access-token lifespan
+  to 15 minutes or less. Delegated verification caches issuer keys and has a
+  separate concurrency limit from interactive sign-in.
+
+- **Breaking for OIDC deployments with incompatible signing keys.** Advertise
+  the configured algorithm in discovery, publish its matching public key, and
+  use distinct key IDs during rollover. Replace RS256 keys shorter than 2048
+  bits. Upgrade replicas and administrator clients before selecting ML-DSA.
+
+- **Breaking for GitHub OAuth callbacks.** The callback must include the
+  issuer `https://github.com/login/oauth`. Upgrade all replicas and start a
+  fresh sign-in for expired or failed interactions. OAuth token and profile
+  responses require one JSON media type. [OAuth provider requirements](https://hubuum.github.io/hubuum/v0.0.25/authentication/oauth/).
+
+- Hosted approval pages identify polling clients as unverified and display the
+  registered return origin for frontend sign-in. Users should enter only a code
+  shown by an application they opened. Restart pending external logins after
+  upgrading. Invalid refresh credentials cannot trigger upstream renewal.
+
+- Runtime Treetop connections can trust only the deployment CA bundle. Default
+  outbound screening blocks local-use NAT64 and IPv6 site-local destinations.
+  [Authentication upgrade and security](https://hubuum.github.io/hubuum/v0.0.25/authentication/security_review/).
+
+- Update `curve25519-dalek` to 5.1.0 to fix incorrect scalar multiplication
+  in its x86-64 AVX-512 backend.
+  [RustSec advisory RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620)
+
+- Hosted browser interactions use `cookie` 0.18.3 or later in the 0.18 series.
+  Hubuum uses opaque session cookies and does not enable private cookie jars.
+
+## [0.0.24] - 2026-12-08
+
+### Added
+
+- `hubuum-server --validate` checks the selected role, required secrets,
+  listener configuration and storage readiness, then exits before starting
+  workers or serving traffic.
+
+### Changed
+
+- **Breaking deployment change.** Every API and worker requires a resolvable
+  32-byte key named by `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` at
+  startup. Provision the same key on all replicas before upgrading. The
+  single-host installer generates and preserves it. Credential-bearing import
+  requests are encrypted when queued. Drain older requests before upgrading.
+
+- PostgreSQL computed-field rebuild and read-repair workers now read only the
+  task settings row when selecting the size of each batch.
+
+- **Breaking change:** Review credentialed URLs before upgrading. Replace dynamic
+  query names and template control blocks with literal parameter names and value
+  expressions. Credential-bearing remote targets now bind the rendered request to the
+  administrator-approved path prefix, not only the origin, preventing
+  server-held credentials from being sent to other endpoints on the same
+  service.
+- **Breaking change:** Configure external scraper networks using
+  `--metrics-allow-cidr` during installer refresh. The single-host installer restricts `/metrics` to `--metrics-allow-cidr`
+  (default: the container bridge subnet) and disables the per-IP and
+  per-subnet login scopes that would otherwise turn a shared proxy address
+  into a deployment-wide lockout.
+
+### Security
+
+- Update aHash to 0.8.14, which includes the fix for collisions in its AES
+  hashing implementation. [Upstream release notes](https://github.com/tkaitchuck/aHash/releases/tag/v0.8.13)
+
+- Require `serde_json` 1.0.157 or later to validate raw JSON read from a map
+  and prevent a stack overflow when parsing untrusted JSON.
+  [Raw JSON advisory](https://rustsec.org/advisories/RUSTSEC-2026-0649.html) ·
+  [Stack overflow advisory](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)
+
 - **Breaking for legacy TLS clients.** The OpenSSL HTTPS listener supports TLS 1.3 and hybrid key exchange
   with compatible peers and OpenSSL builds. Its minimum TLS version is 1.2.
-  Upgrade clients that require TLS 1.0 or 1.1 before upgrading the server.
+  Upgrade clients that require TLS 1.0 or 1.1. TLS 1.2 clients that offer only
+  CBC suites or static RSA key exchange must enable a supported suite, such as
+  `ECDHE-RSA-AES128-GCM-SHA256` for a server with an RSA certificate.
 
 - Update `pin-project-lite` to 0.2.19, which rejects incompatible macro options
   that could violate Rust's pinning guarantees.
@@ -1296,6 +1513,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Deployment-configured files read through the bounded-file helper now reject
   a path replacement between inspection and open while still following
   administrator-managed symlinks.
+
+- Remove the unused Actix Web cookie feature and its dependency on
+  `cookie` 0.16.2 (RUSTSEC-2026-0594).
+
 - **Breaking change:** Scoped credentials can list and read only tasks
   submitted by their principal, including with delegated authorization. Use
   an authorized unscoped credential for cross-principal task management.
@@ -1306,22 +1527,44 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Trusted-proxy resolution falls back to the connection peer when every
   forwarded hop is trusted, and the documentation warns against broad
   `HUBUUM_TRUSTED_PROXIES` ranges.
+
+- Require `url` 2.5.9 or later to fix a stack overflow during URL origin
+  calculation (RUSTSEC-2026-0592).
+
 - **Breaking deployment change.** Template rendering requires working host
   isolation. Enable seccomp in Linux deployments, allow the worker to install
   its macOS sandbox, or provision AppContainer access to the Windows worker
   executable and a writable local profile for the service account as described
   in the template worker guide.
 
-- Require Actix Web 4.18.2 or later and use the patched Actix HTTP dependency
-  to reject malformed chunked request trailers and bound compressed request-body
-  decoding, including large-window Brotli streams (RUSTSEC-2026-0446,
-  RUSTSEC-2026-0447, RUSTSEC-2026-0448 and RUSTSEC-2026-0455).
+### Fixed
 
-- Remove the unused Actix Web cookie feature and its dependency on
-  `cookie` 0.16.2 (RUSTSEC-2026-0594).
+- The single-host updater checks Caddy's published HTTP and HTTPS ports from
+  the host before rolling a running deployment and before reporting success.
+  Failed checks report the phase, Caddy container address and port mappings.
 
-- Require `url` 2.5.9 or later to fix a stack overflow during URL origin
-  calculation (RUSTSEC-2026-0592).
+- Restore uploads reject oversized declarations before reading the body and return
+  HTTP 429 when staging capacity is exhausted. Backup validation now runs on a
+  blocking worker.
+
+- Best-effort imports can resolve a parent collection by name after an
+  earlier item failed to find it and a later item planned its creation.
+
+- **Breaking permission change.** Import planning now requires read access to
+  collection and class selectors. Grant the read actions and parent collection
+  scopes required by existing imports before upgrading.
+
+- Imports on the experimental memory backend preserve concurrent writes.
+  Restoring an import that used the last available result ID preserves its
+  receipts and prevents a later import from reusing that ID.
+
+- The experimental memory backend preserves identifier high-water marks across
+  restores and rejects exhausted writes without publishing partial history or
+  audit records. Live processes must acknowledge a new restore drain before
+  it can complete.
+- On the memory backend, a failed event configuration change preserves the
+  previous settings. Deleting a subscription in the wrong scope leaves the
+  subscription and its pending deliveries intact.
 
 ## [0.0.23] - 2026-11-21
 

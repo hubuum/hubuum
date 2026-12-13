@@ -508,7 +508,20 @@ mod tests {
         #[future(awt)] test_context: TestContext,
         #[case] addressing: SelectorAddressing,
     ) {
-        let fixture = fixture(&test_context, "stale class collection").await;
+        let fixture = test_context
+            .object_fixture(
+                "stale class collection",
+                NewHubuumClass {
+                    collection_id: 0,
+                    name: test_context.scoped_name("moving empty class"),
+                    description: "empty class".into(),
+                    json_schema: None,
+                    validate_schema: Some(false),
+                },
+                Vec::new(),
+            )
+            .await
+            .unwrap();
         let destination = test_context
             .collection_fixture("class move destination")
             .await;

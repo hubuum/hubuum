@@ -41,3 +41,6 @@ pub(crate) mod schema_profiling;
 
 pub mod history_lifecycle;
 pub mod lifecycle_receipts;
+pub mod security_candidates;
+
+pub mod auth_interactions;

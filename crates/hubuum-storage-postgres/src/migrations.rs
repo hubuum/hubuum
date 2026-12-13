@@ -1,16 +1,27 @@
+use std::collections::BTreeSet;
+
 use diesel::RunQueryDsl;
 use diesel::connection::SimpleConnection;
 use diesel::deserialize::QueryableByName;
-use diesel::migration::MigrationSource;
+use diesel::migration::{MigrationSource, MigrationVersion};
 use diesel::pg::Pg;
 use diesel::sql_types::{BigInt, Integer, Text};
 use diesel::{Connection, PgConnection};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 use hubuum_storage_core::StorageError;
 
+use crate::pool::migration_url;
 use crate::{DatabaseRoleNames, PostgresStorageError, database_role_reconciliation_sql};
 
+fn connect(url: &str) -> Result<PgConnection, PostgresStorageError> {
+    let url = migration_url(url)
+        .map_err(|error| PostgresStorageError::invalid_input(error.to_string()))?;
+    PgConnection::establish(&url).map_err(|error| PostgresStorageError::database(error.to_string()))
+}
+
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
+
+const CLASS_OWNERSHIP_VERSION: &str = "20261212000001";
 
 // Keep this set aligned with the hash-pinned offline migration reviews.
 const OFFLINE_MIGRATIONS: &[&str] = &[
@@ -31,8 +42,10 @@ const OFFLINE_MIGRATIONS: &[&str] = &[
     "20261202000001",
     "20261203000001",
     "20261203000003",
+    "20261205000001",
     "20261206000001",
     "20261206000002",
+    CLASS_OWNERSHIP_VERSION,
 ];
 
 /// Whether pending migrations permit the previous API to remain online.
@@ -87,8 +100,7 @@ pub fn inspect_migration_mode(
     connection_url: &str,
     roles: Option<&DatabaseRoleNames>,
 ) -> Result<MigrationMode, StorageError> {
-    let mut connection = PgConnection::establish(connection_url)
-        .map_err(|error| PostgresStorageError::database(error.to_string()))?;
+    let mut connection = connect(connection_url)?;
     if let Some(roles) = roles {
         connection
             .batch_execute(&format!("SET ROLE {};", roles.owner().quoted()))
@@ -101,12 +113,7 @@ pub fn inspect_migration_mode(
     .get_result::<DisposableRestoreMarkers>(&mut connection)
     .map_err(PostgresStorageError::from)?;
     let applied = if markers.has_migrations {
-        diesel::sql_query("SELECT version::text FROM public.__diesel_schema_migrations")
-            .load::<AppliedMigration>(&mut connection)
-            .map_err(PostgresStorageError::from)?
-            .into_iter()
-            .map(|row| row.version)
-            .collect::<Vec<_>>()
+        applied_versions(&mut connection)?
     } else {
         Vec::new()
     };
@@ -123,13 +130,81 @@ fn embedded_migration_versions() -> Result<Vec<String>, PostgresStorageError> {
         .collect())
 }
 
+fn applied_versions(connection: &mut PgConnection) -> Result<Vec<String>, PostgresStorageError> {
+    Ok(
+        diesel::sql_query("SELECT version::text FROM public.__diesel_schema_migrations")
+            .load::<AppliedMigration>(connection)?
+            .into_iter()
+            .map(|row| row.version)
+            .collect(),
+    )
+}
+
+/// Undo only the additive class ownership migration. All writers must be
+/// stopped, including any other migration runner. Lifecycle migrations remain.
+pub fn revert_class_ownership(
+    connection_url: &str,
+    roles: Option<&DatabaseRoleNames>,
+) -> Result<(), StorageError> {
+    let mut connection = connect(connection_url)?;
+    connection
+        .transaction::<_, PostgresStorageError, _>(|connection| {
+            if let Some(roles) = roles {
+                connection.batch_execute(&format!("SET LOCAL ROLE {};", roles.owner().quoted()))?;
+            }
+            // Fence the history check and Diesel's removal of this exact version
+            // in the same transaction as the two DDL statements in down.sql.
+            connection.batch_execute(
+                "SET LOCAL search_path = pg_catalog, public;
+                 SET LOCAL lock_timeout = '5s';
+                 SET LOCAL statement_timeout = '60s';
+                 LOCK TABLE public.__diesel_schema_migrations IN ACCESS EXCLUSIVE MODE;",
+            )?;
+            let migrations = <EmbeddedMigrations as MigrationSource<Pg>>::migrations(&MIGRATIONS)
+                .map_err(|error| PostgresStorageError::database(error.to_string()))?;
+            let known = migrations
+                .iter()
+                .map(|m| m.name().version().to_string())
+                .collect();
+            let applied = applied_versions(connection)?.into_iter().collect();
+            require_ownership_schema(&known, &applied)?;
+            let ownership = migrations
+                .iter()
+                .find(|m| m.name().version() == MigrationVersion::from(CLASS_OWNERSHIP_VERSION))
+                .ok_or_else(|| {
+                    PostgresStorageError::database("Missing embedded ownership migration")
+                })?;
+            connection
+                .revert_migration(ownership.as_ref())
+                .map_err(|error| {
+                    PostgresStorageError::database(format!(
+                        "Failed to revert class ownership: {error}"
+                    ))
+                })?;
+            Ok(())
+        })
+        .map_err(StorageError::from)
+}
+
+fn require_ownership_schema(
+    known: &BTreeSet<String>,
+    applied: &BTreeSet<String>,
+) -> Result<(), PostgresStorageError> {
+    if known.last().map(String::as_str) != Some(CLASS_OWNERSHIP_VERSION) || applied != known {
+        return Err(PostgresStorageError::invalid_input(
+            "Reverting class ownership requires the complete migration history ending at 20261212000001",
+        ));
+    }
+    Ok(())
+}
+
 fn migration_mode_for_versions(
     applied: &[String],
     known: &[String],
 ) -> Result<MigrationMode, PostgresStorageError> {
     if applied.iter().any(|version| !known.contains(version)) {
         return Err(PostgresStorageError::database(
-            "Database contains migrations unknown to this binary; restore a pre-upgrade database snapshot before downgrading",
+            "Database contains migrations unknown to this binary; use a matching binary and preserve independent deletion authority and recovery material; database downgrade is not supported",
         ));
     }
     Ok(
@@ -177,12 +252,11 @@ pub fn run_embedded_migrations_as(
 /// isolated restore verification. The emptiness check and migrations share
 /// one connection so a caller cannot accidentally point this path at an
 /// already initialized Hubuum database.
-pub fn prepare_disposable_restore_database(connection_url: &str) -> Result<usize, StorageError> {
-    let mut connection = PgConnection::establish(connection_url).map_err(|error| {
-        StorageError::from(PostgresStorageError::database(format!(
-            "failed to connect to the disposable restore-test database: {error}"
-        )))
-    })?;
+pub fn prepare_disposable_restore_database(
+    connection_url: &str,
+    source: &hubuum_storage_core::StorageBackupReplay,
+) -> Result<usize, StorageError> {
+    let mut connection = connect(connection_url)?;
     let state = diesel::sql_query(
         "SELECT current_database()::text AS database_name, COUNT(*)::bigint AS user_object_count \
          FROM ( \
@@ -242,6 +316,21 @@ pub fn prepare_disposable_restore_database(connection_url: &str) -> Result<usize
         })
         .map(|migrations| migrations.len())?;
     backfill_logical_identities(&mut connection)?;
+    let seeded = connection.transaction::<_, PostgresStorageError, _>(|connection| {
+        for row in source.state_rows(hubuum_storage_core::StorageBackupStateSection::IdentityScopes) {
+            let row = row.map_err(|error| PostgresStorageError::invalid_input(error.to_string()))?;
+            if let Some(binding) = row.disposable_browser_binding().map_err(|error| PostgresStorageError::invalid_input(error.to_string()))? {
+                diesel::sql_query("INSERT INTO authentication_provider_bindings(name,provider_id,kind,namespace) VALUES ($1,$2,$3,$4)")
+                    .bind::<Text,_>(binding.name()).bind::<diesel::sql_types::Uuid,_>(binding.id())
+                    .bind::<Text,_>(binding.kind().as_str()).bind::<Text,_>(binding.namespace()).execute(connection)?;
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = seeded {
+        reset_disposable_restore_database(connection_url)?;
+        return Err(error.into());
+    }
     Ok(count)
 }
 
@@ -249,11 +338,7 @@ pub fn prepare_disposable_restore_database(connection_url: &str) -> Result<usize
 /// after an isolated restore test. This deliberately refuses databases that
 /// do not contain both expected Hubuum marker tables.
 pub fn reset_disposable_restore_database(connection_url: &str) -> Result<(), StorageError> {
-    let mut connection = PgConnection::establish(connection_url).map_err(|error| {
-        StorageError::from(PostgresStorageError::database(format!(
-            "failed to connect for disposable restore-test cleanup: {error}"
-        )))
-    })?;
+    let mut connection = connect(connection_url)?;
     let markers = diesel::sql_query(
         "SELECT to_regclass('public.__diesel_schema_migrations') IS NOT NULL AS has_migrations, \
                 to_regclass('public.collections') IS NOT NULL AS has_collections",
@@ -284,11 +369,8 @@ fn run_embedded_migrations_with_roles(
     connection_url: &str,
     roles: Option<&DatabaseRoleNames>,
 ) -> Result<usize, StorageError> {
-    let mut connection = PgConnection::establish(connection_url).map_err(|error| {
-        StorageError::from(PostgresStorageError::database(format!(
-            "failed to connect for storage migrations: {error}"
-        )))
-    })?;
+    inspect_migration_mode(connection_url, roles)?;
+    let mut connection = connect(connection_url)?;
     if let Some(roles) = roles {
         connection
             .batch_execute(&format!("SET ROLE {};", roles.owner().quoted()))
@@ -323,7 +405,8 @@ fn run_embedded_migrations_with_roles(
 #[cfg(test)]
 mod tests {
     use super::{
-        MigrationMode, OFFLINE_MIGRATIONS, embedded_migration_versions, migration_mode_for_versions,
+        CLASS_OWNERSHIP_VERSION, MigrationMode, OFFLINE_MIGRATIONS, embedded_migration_versions,
+        migration_mode_for_versions, require_ownership_schema,
     };
     use rstest::rstest;
 
@@ -358,7 +441,9 @@ mod tests {
 
     #[rstest]
     #[case::segment_readers("20261203000003")]
-    #[case::result_expiry("20261206000001")]
+    #[case::result_expiry("20261205000001")]
+    #[case::external_authentication("20261206000001")]
+    #[case::class_ownership(CLASS_OWNERSHIP_VERSION)]
     #[case::receipt_erasure("20261206000002")]
     fn pending_lifecycle_migration_requires_an_offline_upgrade(#[case] pending: &str) {
         let known = embedded_migration_versions().unwrap();
@@ -386,7 +471,11 @@ mod tests {
     fn unknown_applied_migrations_reject_downgrades() {
         let error = migration_mode_for_versions(&["20990101000001".to_string()], &[])
             .expect_err("unknown database history must fail closed");
-        assert!(error.to_string().contains("pre-upgrade database snapshot"));
+        assert!(
+            error
+                .to_string()
+                .contains("database downgrade is not supported")
+        );
     }
 
     #[test]
@@ -399,6 +488,22 @@ mod tests {
                 "Two embedded migrations share a Diesel version"
             );
         }
+    }
+
+    #[rstest]
+    #[case::already_reverted(&["20261206000001"])]
+    #[case::missing_predecessor(&[CLASS_OWNERSHIP_VERSION])]
+    #[case::newer(&["20261206000001", CLASS_OWNERSHIP_VERSION, "20990101000001"])]
+    #[case::unknown_older(&["20261206000001", "20261208000001", CLASS_OWNERSHIP_VERSION])]
+    fn ownership_revert_rejects_unexpected_history(#[case] history: &[&str]) {
+        let known = ["20261206000001", CLASS_OWNERSHIP_VERSION]
+            .map(str::to_owned)
+            .into();
+        let applied = history
+            .iter()
+            .map(|version| (*version).to_owned())
+            .collect();
+        assert!(require_ownership_schema(&known, &applied).is_err());
     }
 
     #[test]

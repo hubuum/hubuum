@@ -9,6 +9,21 @@ use crate::{
     StorageValidationError,
 };
 
+/// Local eligibility checked before contacting an upstream identity provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshPrincipal {
+    Active(PrincipalId),
+    Replay(PrincipalId),
+}
+
+impl RefreshPrincipal {
+    pub fn principal(self) -> PrincipalId {
+        match self {
+            Self::Active(id) | Self::Replay(id) => id,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionClientId(String);
 impl SessionClientId {
@@ -353,6 +368,7 @@ pub enum StorageSessionRotation {
 pub enum SessionRevocation {
     Current(TokenId),
     All(PrincipalId),
+    Session(AuthSessionId),
 }
 
 #[cfg(test)]

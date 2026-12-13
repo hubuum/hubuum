@@ -228,7 +228,7 @@ artifact or a separate retention worker can already have removed it. Each
 maintenance pass can record one expiry and process one physical cleanup batch.
 
 Stop API, worker and recovery processes before installing
-`2026-12-06-000001_archive_result_expiry`. Back up PostgreSQL and matching
+`2026-12-05-000001_archive_result_expiry`. Back up PostgreSQL and matching
 recovery state, apply the migration and reconcile runtime grants. Every retained
 published output needs original attribution from its capture, task or ready
 event. If the available records disagree or all have expired, restore the
@@ -602,6 +602,48 @@ Both the primary version and the published bytes survive completion.
 Apply `2026-12-01-000001_archive_history_and_erasure` and refresh runtime function
 grants before starting the updated producer. After the first live completion,
 use roll-forward recovery.
+
+## Upgrading a December 6 project database
+
+**Only for early Project 3 builds.** The original project migration for
+archive result expiry and the released v0.0.25 external authentication
+migration both used Diesel version `20261206000001`. The project now uses
+`20261205000001` for the same archive SQL. Fresh installations and upgrades
+from stable releases need no manual step.
+
+Before upgrading an existing project installation that already applied
+`2026-12-06-000001_archive_result_expiry`, stop every writer and take matching
+backups of PostgreSQL and the independent recovery repository. Run the
+following transaction as the schema owner. It preserves the original
+application time, expiry records and deletion authority. Stop and investigate
+if the database does not match the expected project schema.
+
+```sql
+BEGIN;
+LOCK TABLE public.__diesel_schema_migrations IN ACCESS EXCLUSIVE MODE;
+DO $upgrade$
+BEGIN
+    IF to_regclass('hubuum_control.archive_result_expiries') IS NULL
+       OR to_regprocedure('public.hubuum_due_archive_result_expiry()') IS NULL
+       OR to_regclass('public.security_candidates') IS NOT NULL
+       OR to_regclass('public.auth_interactions') IS NOT NULL THEN
+        RAISE EXCEPTION 'Expected the original Project 3 archive expiry schema';
+    END IF;
+
+    UPDATE public.__diesel_schema_migrations
+    SET version = '20261205000001'
+    WHERE version = '20261206000001';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Original archive expiry migration missing';
+    END IF;
+END
+$upgrade$;
+COMMIT;
+```
+
+Run the offline migrator to install external authentication and reconcile
+runtime grants. Verify both versions are present before restarting the matching
+API and worker binaries. Keep all existing recovery checkpoints and keys.
 
 ## Synchronizing runtime migrations
 

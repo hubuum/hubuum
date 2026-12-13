@@ -1,4 +1,4 @@
-use super::history_fixtures::{move_class, update};
+use super::history_fixtures::{relocate_endpoint, update};
 use super::*;
 use crate::models::search::parse_query_parameter;
 use crate::models::{HistoricalEndpointContext, Permissions, TokenResourceScope, TokenScope};
@@ -918,42 +918,13 @@ async fn relationship_local_policy_checks_moved_endpoint_collection(#[case] obje
             1,
             "the edge must be visible before its endpoint moves"
         );
-        if objects {
-            match environment {
-                BackendTestEnvironment::Postgres { ref pool } => {
-                    hubuum_storage_postgres::test_support::relocate_object_history_fixture(
-                        pool,
-                        fixture.classes[1].id(),
-                        fixture.objects[1].id(),
-                        target.collection.id(),
-                    )
-                    .await
-                    .unwrap()
-                }
-                BackendTestEnvironment::Memory { .. } => {
-                    let object = backend
-                        .object_store()
-                        .get_object(fixture.objects[1].id())
-                        .await
-                        .unwrap();
-                    move_class(&backend, fixture.classes[1].id(), target.collection.id()).await;
-                    backend
-                        .object_store()
-                        .update_object(
-                            &object,
-                            StorageObjectUpdate::builder()
-                                .collection_id(Some(target.collection.id()))
-                                .build(),
-                            &EventContext::system(),
-                        )
-                        .await
-                        .unwrap()
-                        .into_value();
-                }
-            }
-        } else {
-            move_class(&backend, fixture.classes[1].id(), target.collection.id()).await;
-        }
+        relocate_endpoint(
+            &environment,
+            fixture.objects[1].id(),
+            fixture.classes[1].id(),
+            &target,
+        )
+        .await;
         let (rows, total) = reader
             .relationships(
                 StorageRelationHistorySelection::At(at),

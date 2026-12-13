@@ -47,6 +47,7 @@ pub fn prepare_template(source: &str) -> PreparedTemplate<'_> {
 pub enum TemplateAutoEscape {
     None,
     Html,
+    Csv,
 }
 
 /// Validate one named template together with every source it may include.

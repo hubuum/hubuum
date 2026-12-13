@@ -362,12 +362,15 @@ def main(argv=None):
     )
     if worker.returncode:
         return worker.returncode
+    executables = worker.stdout.strip().splitlines()
+    if len(executables) != 1:
+        raise RuntimeError("Expected exactly one template worker executable")
     containers = []
     servers = []
     networks = []
     with tempfile.TemporaryDirectory(prefix="hubuum-transport-contract-") as temporary:
         try:
-            result = run(Path(temporary), containers, servers, networks, worker.stdout.strip())
+            result = run(Path(temporary), containers, servers, networks, executables[0])
         finally:
             for server in servers:
                 server.shutdown()

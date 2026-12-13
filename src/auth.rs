@@ -1,12 +1,13 @@
 use chrono::NaiveDateTime;
-#[cfg(feature = "integration-test-support")]
 use hubuum_auth_core::AuthenticatedExternalUser;
 use hubuum_auth_core::{AuthProviderError, ExternalIdentityProvider, ExternalUserRefreshRequest};
 use hubuum_auth_ldap::{LdapIdentityProvider, LdapScopeConfig, LdapSecretSource};
+use hubuum_domain::{PrincipalId, ResourceRevision};
 use hubuum_secrets::{SecretValue, SecretVersion};
 use hubuum_storage_core::{
-    RUNTIME_AUTHENTICATION_PASSWORD_ENVELOPE_FIELD, StorageAuthenticationProvider,
-    StorageAuthenticationProviderKind, StorageAuthenticationProviders, StorageExternalSyncFailure,
+    ExternalIdentityStorage, LdapRefreshClaim, RUNTIME_AUTHENTICATION_PASSWORD_ENVELOPE_FIELD,
+    StorageAuthenticationProvider, StorageAuthenticationProviderKind,
+    StorageAuthenticationProviders, StorageExternalPrincipalState, StorageExternalSyncFailure,
     StorageUser,
 };
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,9 @@ use std::future::Future;
 use std::io::Read;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, LazyLock, Mutex as StdMutex, RwLock as StdRwLock, Weak};
-use tokio::sync::Mutex;
+use std::sync::{Arc, LazyLock, RwLock as StdRwLock};
+
+use tokio::time::{Instant, timeout_at};
 use tracing::{Instrument, field, info_span};
 
 use crate::errors::ApiError;
@@ -29,7 +31,7 @@ use crate::models::user::{User, ValidatedLogin, auth_failure};
 use crate::models::{LDAP_PROVIDER_KIND, LOCAL_IDENTITY_SCOPE, LOCAL_PROVIDER_KIND};
 use crate::services::identity::ensure_identity_scope;
 use crate::services::identity::{
-    ExternalPrincipalState, get_external_principal_state, record_external_sync_failure,
+    ExternalPrincipalState, external_state_from_storage, external_sync_request,
     sync_external_credential as sync_external_user_from_backend,
 };
 
@@ -37,40 +39,8 @@ const DEFAULT_REFRESH_TTL_SECONDS: i64 = 300;
 const DEFAULT_MAX_STALE_SECONDS: i64 = 3600;
 const MAX_AUTH_CONFIG_BYTES: usize = 1024 * 1024;
 
-static REFRESH_LOCKS: LazyLock<RefreshLockRegistry> = LazyLock::new(RefreshLockRegistry::default);
 static AUTH_PROVIDER_REGISTRY: LazyLock<StdRwLock<Option<Arc<AuthProviderRegistry>>>> =
     LazyLock::new(|| StdRwLock::new(None));
-
-#[derive(Default)]
-struct RefreshLockRegistry {
-    locks: StdMutex<HashMap<i32, Weak<Mutex<()>>>>,
-}
-
-impl RefreshLockRegistry {
-    fn lock_for(&self, principal_id: i32) -> Arc<Mutex<()>> {
-        let mut locks = self
-            .locks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        locks.retain(|_, lock| lock.strong_count() > 0);
-
-        if let Some(lock) = locks.get(&principal_id).and_then(Weak::upgrade) {
-            return lock;
-        }
-
-        let lock = Arc::new(Mutex::new(()));
-        locks.insert(principal_id, Arc::downgrade(&lock));
-        lock
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.locks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len()
-    }
-}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AuthProvidersConfig {
@@ -87,7 +57,22 @@ pub struct ConfiguredLdapScope {
 }
 
 impl ConfiguredLdapScope {
-    fn refresh_policy(&self) -> Result<RefreshPolicy, ApiError> {
+    pub(crate) fn directory_namespace(&self) -> Result<String, ApiError> {
+        use sha2::{Digest, Sha256};
+        let url = reqwest::Url::parse(&self.ldap.url)
+            .map_err(|_| ApiError::BadRequest("Invalid LDAP directory URL".into()))?;
+        let descriptor = serde_json::to_vec(&(
+            url.as_str(),
+            &self.ldap.user_base_dn,
+            &self.ldap.user_scope,
+            self.ldap.subject_attribute.to_ascii_lowercase(),
+        ))?;
+        Ok(format!(
+            "ldap:v1:{}",
+            crate::models::security_candidate::hex(&Sha256::digest(descriptor))
+        ))
+    }
+    pub(crate) fn refresh_policy(&self) -> Result<RefreshPolicy, ApiError> {
         RefreshPolicy::new(
             self.refresh_ttl_seconds
                 .unwrap_or(DEFAULT_REFRESH_TTL_SECONDS),
@@ -97,6 +82,7 @@ impl ConfiguredLdapScope {
 }
 
 struct AuthProviderRegistry {
+    revision: Option<ResourceRevision>,
     providers: HashMap<String, RegisteredAuthProvider>,
     unavailable: HashMap<String, bool>,
     statuses: HashMap<String, RuntimeAuthenticationProviderStatus>,
@@ -124,8 +110,9 @@ pub(crate) async fn protect_runtime_authentication_settings(
         .clone();
     let mut protected = Vec::with_capacity(providers.len());
     for request in providers {
-        let (name, kind, enabled, mut configuration) = match request {
+        let (provider_id, name, kind, enabled, mut configuration) = match request {
             RuntimeAuthenticationProviderRequest::Deployment {
+                provider_id,
                 name,
                 kind,
                 enabled,
@@ -140,13 +127,19 @@ pub(crate) async fn protect_runtime_authentication_settings(
                         "Deployment authentication provider '{name}' is not configured on this replica"
                     )));
                 }
-                protected.push(
+                let provider =
                     StorageAuthenticationProvider::deployment(name, kind.into(), enabled)
+                        .map_err(|error| ApiError::BadRequest(error.to_string()))?;
+                protected.push(match provider_id {
+                    Some(id) => provider
+                        .with_id(id)
                         .map_err(|error| ApiError::BadRequest(error.to_string()))?,
-                );
+                    None => provider,
+                });
                 continue;
             }
             RuntimeAuthenticationProviderRequest::Runtime {
+                provider_id,
                 name,
                 kind,
                 enabled,
@@ -170,6 +163,7 @@ pub(crate) async fn protect_runtime_authentication_settings(
                     )));
                 }
                 (
+                    provider_id,
                     name,
                     StorageAuthenticationProviderKind::from(kind),
                     enabled,
@@ -192,19 +186,40 @@ pub(crate) async fn protect_runtime_authentication_settings(
                 "Authentication provider '{name}' must use the same LDAP scope"
             )));
         }
-        let previous_envelope = current
+        let previous_configuration = current
             .and_then(|current| {
                 current
                     .providers()
                     .iter()
                     .find(|provider| provider.name() == name && provider.kind() == kind)
             })
-            .and_then(|provider| {
-                provider
-                    .configuration()
-                    .and_then(|config| config.get(RUNTIME_AUTHENTICATION_PASSWORD_ENVELOPE_FIELD))
-            })
+            .and_then(StorageAuthenticationProvider::configuration);
+        if let Some(old) = previous_configuration
+            && ["url", "bind_dn"]
+                .iter()
+                .any(|key| old.get(key) != config.get(*key))
+            && !config.contains_key("bind_password")
+            && (old
+                .get(RUNTIME_AUTHENTICATION_PASSWORD_ENVELOPE_FIELD)
+                .is_some()
+                || (old
+                    .get("bind_password_ref")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some()
+                    && !config.contains_key("bind_password_ref")))
+        {
+            return Err(ApiError::BadRequest("A changed LDAP bind destination or account requires an explicit replacement credential or null to clear it".into()));
+        }
+        let previous_envelope = previous_configuration
+            .and_then(|config| config.get(RUNTIME_AUTHENTICATION_PASSWORD_ENVELOPE_FIELD))
             .cloned();
+        if !config.contains_key("bind_password")
+            && !config.contains_key("bind_password_ref")
+            && let Some(reference) =
+                previous_configuration.and_then(|config| config.get("bind_password_ref"))
+        {
+            config.insert("bind_password_ref".to_string(), reference.clone());
+        }
         match config.remove("bind_password") {
             Some(serde_json::Value::String(password)) => {
                 if password.is_empty() {
@@ -282,17 +297,21 @@ pub(crate) async fn protect_runtime_authentication_settings(
                 ldap: vec![parse_runtime_provider_configuration(&name, validation)?],
             })?;
         }
-        protected.push(
-            StorageAuthenticationProvider::try_new(name, kind, configuration)
-                .map_err(|error| ApiError::BadRequest(error.message().to_string()))?
-                .with_enabled(enabled),
-        );
+        let provider = StorageAuthenticationProvider::try_new(name, kind, configuration)
+            .map_err(|error| ApiError::BadRequest(error.message().to_string()))?
+            .with_enabled(enabled);
+        protected.push(match provider_id {
+            Some(id) => provider
+                .with_id(id)
+                .map_err(|error| ApiError::BadRequest(error.to_string()))?,
+            None => provider,
+        });
     }
     StorageAuthenticationProviders::try_new(protected)
         .map_err(|error| ApiError::BadRequest(error.message().to_string()))
 }
 
-async fn runtime_provider_configuration(
+pub(crate) async fn runtime_provider_configuration(
     provider: &StorageAuthenticationProvider,
 ) -> Result<ConfiguredLdapScope, ApiError> {
     let mut configuration = provider.configuration().cloned().ok_or_else(|| {
@@ -393,32 +412,21 @@ fn contains_unknown_fields(input: &serde_json::Value, known: &serde_json::Value)
 
 type AuthProviderFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ApiError>> + Send + 'a>>;
 type AuthProviderRefreshFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), AuthProviderRefreshError>> + Send + 'a>>;
-
-enum AuthProviderRefreshError {
-    Provider(AuthProviderError),
-    Internal(ApiError),
-}
+    Pin<Box<dyn Future<Output = Result<AuthenticatedExternalUser, AuthProviderError>> + Send + 'a>>;
 
 trait AuthProviderBackend: Send + Sync {
     fn authenticate<'a>(
         &'a self,
         storage: &'a crate::storage::StorageHandle,
+        revision: ResourceRevision,
         login: ValidatedLogin,
     ) -> AuthProviderFuture<'a, StorageUser>;
 
-    fn refresh<'a>(
-        &'a self,
-        storage: &'a crate::storage::StorageHandle,
-        state: &'a ExternalUserState,
-    ) -> AuthProviderRefreshFuture<'a>;
-
-    fn preflight(&self) -> AuthProviderFuture<'_, ()> {
-        Box::pin(async { Ok(()) })
-    }
+    fn refresh<'a>(&'a self, state: &'a ExternalUserState) -> AuthProviderRefreshFuture<'a>;
 }
 
 struct RegisteredAuthProvider {
+    ldap_namespace: Option<String>,
     name: String,
     kind: String,
     display_order: u16,
@@ -427,7 +435,7 @@ struct RegisteredAuthProvider {
 }
 
 #[derive(Clone, Copy)]
-struct RefreshPolicy {
+pub(crate) struct RefreshPolicy {
     refresh_ttl: RefreshTtl,
     max_stale: MaxStale,
 }
@@ -513,6 +521,7 @@ struct LdapAuthProvider {
 impl AuthProviderRegistry {
     fn from_config(config: AuthProvidersConfig) -> Result<Self, ApiError> {
         let mut registry = Self {
+            revision: None,
             providers: HashMap::new(),
             unavailable: HashMap::new(),
             statuses: HashMap::new(),
@@ -536,10 +545,14 @@ impl AuthProviderRegistry {
             registry.statuses.insert(
                 provider.ldap.scope.clone(),
                 RuntimeAuthenticationProviderStatus {
+                    provider_id: None,
+                    kind: LDAP_PROVIDER_KIND.into(),
                     name: provider.ldap.scope.clone(),
                     source: RuntimeSettingsSource::Deployment,
                     enabled: false,
                     definition_mutable: false,
+                    runtime_definition: None,
+                    credential_configured: false,
                     available: false,
                 },
             );
@@ -551,16 +564,43 @@ impl AuthProviderRegistry {
                 RuntimeSettingsSource::Deployment
             };
             let mut status = RuntimeAuthenticationProviderStatus {
+                provider_id: definition.id(),
+                kind: definition.kind().as_str().into(),
                 name: definition.name().to_string(),
                 source,
                 enabled: definition.enabled(),
                 definition_mutable: source == RuntimeSettingsSource::Runtime,
+                runtime_definition: None,
+                credential_configured: false,
                 available: false,
             };
             if !definition.enabled() {
                 registry
                     .statuses
                     .insert(definition.name().to_string(), status);
+                continue;
+            }
+            if definition.kind() != StorageAuthenticationProviderKind::Ldap {
+                if definition.browser_definition().is_none() {
+                    return Err(ApiError::ServiceUnavailable(
+                        "Validated browser provider definition required".into(),
+                    ));
+                }
+                status.credential_configured =
+                    definition.configuration().is_some_and(|configuration| {
+                        configuration.get("protected_credential").is_some()
+                    });
+                status.available = matches!(
+                    crate::services::security_candidates::providers::browser_secret(definition)
+                        .await,
+                    Ok(Some(_))
+                );
+                if !status.available {
+                    registry.unavailable.insert(definition.name().into(), true);
+                }
+                registry
+                    .statuses
+                    .insert(definition.name().to_owned(), status);
                 continue;
             }
             let configuration = if definition.configuration().is_some() {
@@ -627,14 +667,6 @@ impl AuthProviderRegistry {
         Ok(())
     }
 
-    async fn preflight(&self) -> Result<(), ApiError> {
-        self.check_availability()?;
-        for provider in self.providers.values() {
-            provider.backend.preflight().await?;
-        }
-        Ok(())
-    }
-
     fn register(&mut self, provider: RegisteredAuthProvider) -> Result<(), ApiError> {
         let name = provider.name.clone();
         if self.providers.contains_key(&name) {
@@ -642,14 +674,19 @@ impl AuthProviderRegistry {
                 "duplicate auth provider name '{name}'"
             )));
         }
+        let kind = provider.kind.clone();
         self.providers.insert(name.clone(), provider);
         self.statuses.insert(
             name.clone(),
             RuntimeAuthenticationProviderStatus {
+                provider_id: None,
+                kind,
                 name,
                 source: RuntimeSettingsSource::Deployment,
                 enabled: true,
                 definition_mutable: false,
+                runtime_definition: None,
+                credential_configured: false,
                 available: true,
             },
         );
@@ -667,7 +704,16 @@ impl AuthProviderRegistry {
             .into_iter()
             .map(|provider| provider.name.clone())
             .collect::<Vec<_>>();
-        let mut unavailable = self.unavailable.keys().cloned().collect::<Vec<_>>();
+        let mut unavailable = self
+            .unavailable
+            .keys()
+            .filter(|name| {
+                self.statuses
+                    .get(*name)
+                    .is_some_and(|status| status.kind == LDAP_PROVIDER_KIND)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         unavailable.sort_unstable();
         names.extend(unavailable);
         names
@@ -690,6 +736,28 @@ impl AuthProviderRegistry {
     }
 }
 
+/// Resolve password-capable names from one immutable, reconciled registry.
+pub(crate) fn interaction_password_providers(
+    revision: ResourceRevision,
+) -> Result<Vec<(String, String)>, ApiError> {
+    let registry = auth_provider_registry()?;
+    if registry
+        .providers()
+        .any(|provider| provider.name != LOCAL_IDENTITY_SCOPE)
+        && registry.revision != Some(revision)
+    {
+        return Err(crate::errors::InteractionError::ProviderUnavailable.into());
+    }
+    let mut providers = registry
+        .providers()
+        .map(|provider| (provider.name.clone(), provider.kind.clone()))
+        .collect::<Vec<_>>();
+    providers.sort_by(|left, right| {
+        (left.0 != LOCAL_IDENTITY_SCOPE, &left.0).cmp(&(right.0 != LOCAL_IDENTITY_SCOPE, &right.0))
+    });
+    Ok(providers)
+}
+
 pub fn auth_provider_names() -> Result<Vec<String>, ApiError> {
     Ok(auth_provider_registry()?.provider_names())
 }
@@ -702,6 +770,7 @@ pub(crate) fn auth_provider_statuses() -> Result<Vec<RuntimeAuthenticationProvid
 impl LocalAuthProvider {
     fn register(registry: &mut AuthProviderRegistry) -> Result<(), ApiError> {
         registry.register(RegisteredAuthProvider {
+            ldap_namespace: None,
             name: LOCAL_IDENTITY_SCOPE.to_string(),
             kind: LOCAL_PROVIDER_KIND.to_string(),
             display_order: 0,
@@ -715,6 +784,7 @@ impl AuthProviderBackend for LocalAuthProvider {
     fn authenticate<'a>(
         &'a self,
         storage: &'a crate::storage::StorageHandle,
+        _revision: ResourceRevision,
         login: ValidatedLogin,
     ) -> AuthProviderFuture<'a, StorageUser> {
         Box::pin(async move {
@@ -722,22 +792,12 @@ impl AuthProviderBackend for LocalAuthProvider {
         })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        _storage: &'a crate::storage::StorageHandle,
-        _state: &'a ExternalUserState,
-    ) -> AuthProviderRefreshFuture<'a> {
+    fn refresh<'a>(&'a self, _state: &'a ExternalUserState) -> AuthProviderRefreshFuture<'a> {
         Box::pin(async {
-            Err(AuthProviderRefreshError::Internal(
-                ApiError::InternalServerError(
-                    "Local authentication provider does not support external refresh".to_string(),
-                ),
+            Err(AuthProviderError::Config(
+                "Local provider does not support directory refresh".into(),
             ))
         })
-    }
-
-    fn preflight(&self) -> AuthProviderFuture<'_, ()> {
-        Box::pin(async { Ok(()) })
     }
 }
 
@@ -746,14 +806,17 @@ impl LdapAuthProvider {
         configured: ConfiguredLdapScope,
         registry: &mut AuthProviderRegistry,
     ) -> Result<(), ApiError> {
+        let namespace = configured.directory_namespace()?;
         let refresh_policy = configured.refresh_policy()?;
         let scope = configured.ldap.scope.clone();
         let provider = LdapIdentityProvider::with_secret_source(
             configured.ldap,
             Arc::new(ApplicationLdapSecretSource),
         )
-        .map_err(provider_config_error)?;
+        .map_err(provider_config_error)?
+        .with_transport(Arc::new(ApplicationLdapTransport));
         registry.register(RegisteredAuthProvider {
+            ldap_namespace: Some(namespace),
             name: scope.clone(),
             kind: LDAP_PROVIDER_KIND.to_string(),
             display_order: 100,
@@ -767,6 +830,7 @@ impl AuthProviderBackend for LdapAuthProvider {
     fn authenticate<'a>(
         &'a self,
         storage: &'a crate::storage::StorageHandle,
+        revision: ResourceRevision,
         login: ValidatedLogin,
     ) -> AuthProviderFuture<'a, StorageUser> {
         Box::pin(async move {
@@ -775,36 +839,19 @@ impl AuthProviderBackend for LdapAuthProvider {
                 .authenticate(login.name(), login.password().as_str())
                 .await
                 .map_err(login_provider_error)?;
-            sync_external_user_from_backend(storage, &self.scope, LDAP_PROVIDER_KIND, authenticated)
-                .await
+            sync_external_user_from_backend(
+                storage,
+                revision,
+                &self.scope,
+                LDAP_PROVIDER_KIND,
+                authenticated,
+            )
+            .await
         })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        storage: &'a crate::storage::StorageHandle,
-        state: &'a ExternalUserState,
-    ) -> AuthProviderRefreshFuture<'a> {
-        Box::pin(async move {
-            let refreshed = self
-                .provider
-                .refresh_user(&state.refresh_request)
-                .await
-                .map_err(AuthProviderRefreshError::Provider)?;
-            sync_external_user_from_backend(storage, &self.scope, LDAP_PROVIDER_KIND, refreshed)
-                .await
-                .map(|_| ())
-                .map_err(AuthProviderRefreshError::Internal)
-        })
-    }
-
-    fn preflight(&self) -> AuthProviderFuture<'_, ()> {
-        Box::pin(async move {
-            self.provider
-                .test_connection()
-                .await
-                .map_err(|_| ApiError::BadRequest("LDAP connectivity preflight failed".to_string()))
-        })
+    fn refresh<'a>(&'a self, state: &'a ExternalUserState) -> AuthProviderRefreshFuture<'a> {
+        Box::pin(self.provider.refresh_user(&state.refresh_request))
     }
 }
 
@@ -815,9 +862,13 @@ pub struct AuthenticatedLogin {
     credential: StorageUser,
     identity_scope: String,
     provider_kind: String,
+    authentication_revision: Option<ResourceRevision>,
 }
 
 impl AuthenticatedLogin {
+    pub(crate) const fn authentication_revision(&self) -> Option<ResourceRevision> {
+        self.authentication_revision
+    }
     pub(crate) fn credential(&self) -> &StorageUser {
         &self.credential
     }
@@ -839,10 +890,21 @@ pub async fn login(
     storage: &impl crate::storage::StorageContext,
     login: ValidatedLogin,
 ) -> Result<AuthenticatedLogin, ApiError> {
-    crate::storage::storage_handle(storage)
-        .applied_runtime_settings()
-        .ensure_security_current()?;
+    let applied = crate::storage::storage_handle(storage).applied_runtime_settings();
+    applied.ensure_security_current()?;
     let registry = auth_provider_registry()?;
+    if login.identity_scope() != LOCAL_IDENTITY_SCOPE {
+        let revision = applied.snapshot().map(|snapshot| {
+            snapshot
+                .record(hubuum_storage_core::StorageRuntimeSettingsGroup::Authentication)
+                .revision()
+        });
+        if revision.is_none() || registry.revision != revision {
+            return Err(ApiError::ServiceUnavailable(
+                "Authentication configuration is not reconciled".into(),
+            ));
+        }
+    }
     login_with_registry(storage, login, &registry).await
 }
 
@@ -853,6 +915,15 @@ async fn login_with_registry(
 ) -> Result<AuthenticatedLogin, ApiError> {
     let storage = crate::storage::storage_handle(storage);
     let scope = login.identity_scope().to_owned();
+    // Pin the proof to the same immutable registry that authenticates the user.
+    // The shared settings snapshot can advance while this login is in flight.
+    let authentication_revision = if scope == LOCAL_IDENTITY_SCOPE {
+        None
+    } else {
+        Some(registry.revision.ok_or_else(|| {
+            ApiError::ServiceUnavailable("Authentication configuration is not reconciled".into())
+        })?)
+    };
     let provider = registry.provider(&scope)?;
     let span = info_span!(
         "auth.provider",
@@ -862,7 +933,11 @@ async fn login_with_registry(
     );
     let result = provider
         .backend
-        .authenticate(&storage, login)
+        .authenticate(
+            &storage,
+            authentication_revision.unwrap_or(ResourceRevision::INITIAL),
+            login,
+        )
         .instrument(span.clone())
         .await;
     span.record(
@@ -878,6 +953,7 @@ async fn login_with_registry(
         credential,
         identity_scope: scope,
         provider_kind: provider.kind.clone(),
+        authentication_revision,
     })
 }
 
@@ -897,115 +973,126 @@ pub async fn refresh_principal_if_needed(
     storage
         .applied_runtime_settings()
         .ensure_security_current()?;
-    let Some(state) = get_external_principal_state(&storage, principal_id).await? else {
+    let id = PrincipalId::new(principal_id)?;
+    let Some(state) = storage.get_external_principal_state(id).await? else {
         return Ok(());
     };
     let registry = auth_provider_registry()?;
-    refresh_principal_with_registry(&storage, principal_id, state, &registry).await
+    let password_provider = registry
+        .provider(state.identity_scope())
+        .is_ok_and(|provider| provider.kind == LDAP_PROVIDER_KIND);
+    if !password_provider
+        && crate::services::auth_interactions::external::check_existing_authority(
+            &storage, id, &state,
+        )
+        .await?
+    {
+        return Ok(());
+    }
+    refresh_principal_with_registry(&storage, id, state, &registry).await
 }
 
 async fn refresh_principal_with_registry(
     storage: &crate::storage::StorageHandle,
-    principal_id: i32,
-    state: ExternalPrincipalState,
+    principal: PrincipalId,
+    observed: StorageExternalPrincipalState,
     registry: &AuthProviderRegistry,
 ) -> Result<(), ApiError> {
-    let state = ExternalUserState::from_registry(state, registry)?;
-
+    let state =
+        ExternalUserState::from_registry(external_state_from_storage(observed.clone()), registry)?;
     match refresh_status(&state) {
         RefreshStatus::Fresh => return Ok(()),
         RefreshStatus::Backoff => return cached_external_state_result(&state),
         RefreshStatus::Due => {}
     }
-
-    let lock = REFRESH_LOCKS.lock_for(principal_id);
-    {
-        let _guard = lock.lock().await;
-
-        match external_user_state(storage, principal_id, registry).await {
-            Err(err) => Err(err),
-            Ok(None) => Ok(()),
-            Ok(Some(state)) => match refresh_status(&state) {
-                RefreshStatus::Fresh => Ok(()),
-                RefreshStatus::Backoff => cached_external_state_result(&state),
-                RefreshStatus::Due => match registry.provider(&state.identity_scope) {
-                    Err(err) => Err(err),
-                    Ok(configured) => {
-                        let span = info_span!(
-                            "auth.identity_refresh",
-                            auth.provider.kind = bounded_provider_kind(&configured.kind),
-                            auth.operation = "identity_refresh",
-                            auth.result = field::Empty,
-                        );
-                        let refresh_result = configured
-                            .backend
-                            .refresh(storage, &state)
-                            .instrument(span.clone())
-                            .await;
-                        span.record(
-                            "auth.result",
-                            match &refresh_result {
-                                Ok(()) => "refreshed",
-                                Err(AuthProviderRefreshError::Provider(_)) => "provider_error",
-                                Err(AuthProviderRefreshError::Internal(_)) => "internal_error",
-                            },
-                        );
-                        match refresh_result {
-                            Ok(()) => Ok(()),
-                            Err(AuthProviderRefreshError::Internal(err)) => Err(err),
-                            Err(AuthProviderRefreshError::Provider(
-                                error @ (AuthProviderError::AuthenticationFailed
-                                | AuthProviderError::Config(_)
-                                | AuthProviderError::Protocol(_)),
-                            )) => {
-                                record_external_sync_failure(
-                                    storage,
-                                    principal_id,
-                                    StorageExternalSyncFailure::Rejected,
-                                )
-                                .await?;
-                                Err(provider_error(error))
-                            }
-                            Err(AuthProviderRefreshError::Provider(
-                                AuthProviderError::Unavailable(err),
-                            )) => {
-                                match record_external_sync_failure(
-                                    storage,
-                                    principal_id,
-                                    StorageExternalSyncFailure::Unavailable,
-                                )
-                                .await
-                                {
-                                    Err(mark_err) => Err(mark_err),
-                                    Ok(()) => {
-                                        if within_max_stale(
-                                            state.last_sync_success_at,
-                                            state.refresh_policy.max_stale,
-                                        ) {
-                                            tracing::warn!(
-                                                principal_id,
-                                                identity_scope = state.identity_scope,
-                                                error = %err,
-                                                "External identity refresh failed; using cached memberships inside max-stale window"
-                                            );
-                                            Ok(())
-                                        } else {
-                                            tracing::error!(
-                                                principal_id,
-                                                identity_scope = state.identity_scope,
-                                                error = %err,
-                                                "External identity refresh failed; cached memberships exceed max-stale window"
-                                            );
-                                            stale_external_state_error()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-            },
+    let revision = registry.revision.ok_or_else(|| {
+        ApiError::ServiceUnavailable("Authentication configuration is not reconciled".into())
+    })?;
+    let provider = registry.provider(&state.identity_scope)?;
+    // Start the clock before acquiring the claim. Reserve time to persist a timeout
+    // while this replica still owns the lease, so peers share the outage backoff.
+    let lookup_budget = (LdapRefreshClaim::LEASE - chrono::Duration::seconds(5))
+        .to_std()
+        .expect("LDAP lease exceeds its completion margin");
+    let deadline = Instant::now() + lookup_budget;
+    let Some(claim) = storage
+        .claim_ldap_refresh(revision, principal, observed)
+        .await?
+    else {
+        return current_ldap_authority(storage, principal, registry).await;
+    };
+    let span = info_span!(
+        "auth.identity_refresh",
+        auth.provider.kind = "ldap",
+        auth.operation = "identity_refresh",
+        auth.result = field::Empty
+    );
+    let result = ldap_lookup_before(deadline, provider.backend.refresh(&state))
+        .instrument(span.clone())
+        .await;
+    let (result, error) = match result {
+        Ok(user) => (
+            Ok(external_sync_request(
+                &state.identity_scope,
+                LDAP_PROVIDER_KIND,
+                user,
+            )),
+            None,
+        ),
+        Err(error @ AuthProviderError::Unavailable(_)) => {
+            (Err(StorageExternalSyncFailure::Unavailable), Some(error))
         }
+        Err(error) => (Err(StorageExternalSyncFailure::Rejected), Some(error)),
+    };
+    span.record(
+        "auth.result",
+        if error.is_some() {
+            "provider_error"
+        } else {
+            "refreshed"
+        },
+    );
+    if !storage.finish_ldap_refresh(claim, result).await? {
+        return current_ldap_authority(storage, principal, registry).await;
+    }
+    match error {
+        None => Ok(()),
+        Some(AuthProviderError::Unavailable(_)) => {
+            current_ldap_authority(storage, principal, registry).await
+        }
+        Some(error) => Err(provider_error(error)),
+    }
+}
+
+async fn ldap_lookup_before(
+    deadline: Instant,
+    lookup: AuthProviderRefreshFuture<'_>,
+) -> Result<AuthenticatedExternalUser, AuthProviderError> {
+    timeout_at(deadline, lookup).await.unwrap_or_else(|_| {
+        Err(AuthProviderError::Unavailable(
+            "LDAP refresh timed out".into(),
+        ))
+    })
+}
+
+// Re-read committed authority after losing a claim or recording an outage. A peer
+// may already have invalidated the snapshot used to start this request.
+async fn current_ldap_authority(
+    storage: &crate::storage::StorageHandle,
+    principal: PrincipalId,
+    registry: &AuthProviderRegistry,
+) -> Result<(), ApiError> {
+    let current = storage
+        .get_external_principal_state(principal)
+        .await?
+        .ok_or_else(auth_failure)?;
+    let state = ExternalUserState::from_registry(external_state_from_storage(current), registry)?;
+    match refresh_status(&state) {
+        RefreshStatus::Fresh => Ok(()),
+        RefreshStatus::Backoff => cached_external_state_result(&state),
+        RefreshStatus::Due => Err(ApiError::DirectoryRefreshUnavailable {
+            retry_after_seconds: 1,
+        }),
     }
 }
 
@@ -1020,10 +1107,12 @@ pub async fn ensure_configured_identity_scopes(
 }
 
 pub(crate) async fn apply_runtime_authentication_settings(
+    storage: &crate::storage::StorageHandle,
     providers: Option<&StorageAuthenticationProviders>,
+    revision: ResourceRevision,
 ) -> Result<bool, ApiError> {
-    let registry = registry_for_settings(providers).await;
-    let registry = match registry {
+    let registry = registry_for_settings(storage, providers).await;
+    let mut registry = match registry {
         Ok(registry) => registry,
         Err(error) => {
             // Never continue using a removed runtime provider after a failed
@@ -1034,6 +1123,7 @@ pub(crate) async fn apply_runtime_authentication_settings(
             return Err(error);
         }
     };
+    registry.revision = Some(revision);
     let complete = registry.all_providers_available();
     *AUTH_PROVIDER_REGISTRY
         .write()
@@ -1043,30 +1133,6 @@ pub(crate) async fn apply_runtime_authentication_settings(
 
 pub(crate) fn authentication_is_ready() -> bool {
     auth_provider_registry().is_ok()
-}
-
-pub(crate) async fn preflight_runtime_authentication_settings(
-    providers: &StorageAuthenticationProviders,
-    storage: &crate::storage::StorageHandle,
-    deployment: &AuthProvidersConfig,
-) -> Result<(), ApiError> {
-    let registry = AuthProviderRegistry::from_runtime_providers(providers, deployment).await?;
-    registry.preflight().await?;
-    for provider in providers.providers() {
-        ensure_identity_scope(storage, provider.name(), LDAP_PROVIDER_KIND).await?;
-    }
-    Ok(())
-}
-
-pub(crate) async fn preflight_deployment_authentication_settings(
-    storage: &crate::storage::StorageHandle,
-) -> Result<(), ApiError> {
-    let registry = build_auth_provider_registry()?;
-    registry.preflight().await?;
-    for provider in registry.providers() {
-        ensure_identity_scope(storage, &provider.name, &provider.kind).await?;
-    }
-    Ok(())
 }
 
 fn auth_provider_registry() -> Result<Arc<AuthProviderRegistry>, ApiError> {
@@ -1085,21 +1151,43 @@ fn auth_provider_registry() -> Result<Arc<AuthProviderRegistry>, ApiError> {
 }
 
 pub(crate) async fn validate_authentication_settings(
+    storage: &crate::storage::StorageHandle,
     providers: Option<&StorageAuthenticationProviders>,
 ) -> Result<(), ApiError> {
-    registry_for_settings(providers).await?.check_availability()
+    registry_for_settings(storage, providers)
+        .await?
+        .check_availability()
 }
 
 async fn registry_for_settings(
+    storage: &crate::storage::StorageHandle,
     providers: Option<&StorageAuthenticationProviders>,
 ) -> Result<AuthProviderRegistry, ApiError> {
-    match providers {
+    let registry = match providers {
         Some(providers) => {
             AuthProviderRegistry::from_runtime_providers(providers, &runtime_deployment_config())
                 .await
         }
         None => build_auth_provider_registry(),
+    }?;
+    use hubuum_storage_core::RuntimeSettingsStorage;
+    for provider in registry.providers() {
+        if let Some(namespace) = &provider.ldap_namespace
+            && let Some(bound) = storage
+                .authentication_provider_binding(
+                    hubuum_domain::IdentityScopeName::new(provider.name.clone())
+                        .map_err(|error| ApiError::BadRequest(error.to_string()))?,
+                )
+                .await?
+            && (bound.kind() != StorageAuthenticationProviderKind::Ldap
+                || (bound.namespace() != bound.name() && bound.namespace() != namespace))
+        {
+            return Err(ApiError::ServiceUnavailable(
+                "LDAP configuration differs from the bound directory namespace".into(),
+            ));
+        }
     }
+    Ok(registry)
 }
 
 fn build_auth_provider_registry() -> Result<AuthProviderRegistry, ApiError> {
@@ -1258,10 +1346,6 @@ fn refresh_status_at(
     }
 }
 
-fn within_max_stale(last_success: Option<NaiveDateTime>, max_stale: MaxStale) -> bool {
-    within_max_stale_at(now(), last_success, max_stale)
-}
-
 fn within_max_stale_at(
     current: NaiveDateTime,
     last_success: Option<NaiveDateTime>,
@@ -1298,14 +1382,16 @@ fn cached_external_state_result_at(
             last_sync_success_at = ?state.last_sync_success_at,
             "External identity refresh is in retry backoff; cached memberships exceed max-stale window"
         );
-        stale_external_state_error()
+        let elapsed = state
+            .last_sync_attempted_at
+            .map_or(chrono::Duration::zero(), |attempt| current - attempt);
+        // Round the remaining fraction up so clients do not retry inside backoff.
+        let remaining =
+            state.refresh_policy.refresh_ttl.duration().num_seconds() - elapsed.num_seconds();
+        Err(ApiError::DirectoryRefreshUnavailable {
+            retry_after_seconds: remaining.max(1) as u64,
+        })
     }
-}
-
-fn stale_external_state_error() -> Result<(), ApiError> {
-    Err(ApiError::ServiceUnavailable(
-        "External identity provider is unavailable and cached memberships are stale".to_string(),
-    ))
 }
 
 struct ExternalUserState {
@@ -1351,31 +1437,71 @@ impl ExternalUserState {
     }
 }
 
-async fn external_user_state(
-    pool: &impl crate::storage::StorageContext,
-    principal_id_value: i32,
-    registry: &AuthProviderRegistry,
-) -> Result<Option<ExternalUserState>, ApiError> {
-    let Some(state) = get_external_principal_state(pool, principal_id_value).await? else {
-        return Ok(None);
-    };
-    ExternalUserState::from_registry(state, registry).map(Some)
-}
-
 #[cfg(feature = "integration-test-support")]
 pub(crate) async fn sync_external_user(
     pool: &impl crate::storage::StorageContext,
     configured: &ConfiguredLdapScope,
     authenticated: AuthenticatedExternalUser,
 ) -> Result<User, ApiError> {
+    use hubuum_storage_core::RuntimeSettingsStorage;
     sync_external_user_from_backend(
         pool,
+        crate::storage::storage_handle(pool)
+            .load_runtime_settings()
+            .await?
+            .record(hubuum_storage_core::StorageRuntimeSettingsGroup::Authentication)
+            .revision(),
         &configured.ldap.scope,
         LDAP_PROVIDER_KIND,
         authenticated,
     )
     .await
     .map(crate::services::identity::user_from_storage)
+}
+
+/// Screen DNS on every LDAP connection and connect only to the screened socket.
+/// TLS remains owned by the LDAP adapter and validates the configured hostname.
+pub(crate) struct ApplicationLdapTransport;
+
+#[async_trait::async_trait]
+impl hubuum_auth_ldap::LdapTransport for ApplicationLdapTransport {
+    async fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        timeout: std::time::Duration,
+    ) -> Result<std::net::TcpStream, hubuum_auth_core::AuthProviderError> {
+        use hubuum_auth_core::AuthProviderError;
+        let allow_private = crate::config::get_config()
+            .map_err(|_| {
+                AuthProviderError::Config("Authentication egress policy unavailable".into())
+            })?
+            .auth_runtime_allow_private_targets;
+        tokio::time::timeout(timeout, async {
+            let addresses = hubuum_outbound_http::screen_host(
+                host.trim_matches(['[', ']']),
+                port,
+                allow_private,
+                false,
+            )
+            .await
+            .map_err(|error| {
+                if error.is_dns_failure() {
+                    AuthProviderError::Unavailable("LDAP DNS resolution failed".into())
+                } else {
+                    AuthProviderError::Config("LDAP destination is prohibited".into())
+                }
+            })?;
+            let stream = tokio::net::TcpStream::connect(addresses.as_slice())
+                .await
+                .map_err(|_| AuthProviderError::Unavailable("LDAP connection failed".into()))?;
+            stream
+                .into_std()
+                .map_err(|_| AuthProviderError::Unavailable("LDAP connection unavailable".into()))
+        })
+        .await
+        .map_err(|_| AuthProviderError::Unavailable("LDAP connection timed out".into()))?
+    }
 }
 
 #[cfg(test)]

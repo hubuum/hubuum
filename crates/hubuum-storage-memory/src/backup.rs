@@ -175,12 +175,18 @@ pub(super) fn restore(
     control: crate::task_capacity::MemoryTaskCapacity,
     artifacts: crate::artifacts::Artifacts,
 ) -> Result<MemoryState, StorageError> {
-    let mut state = restore_without_repairs(snapshot, control, artifacts)?;
+    let mut state = restore_without_repairs(
+        crate::runtime_settings::MemoryRuntimeSettings::new(),
+        snapshot,
+        control,
+        artifacts,
+    )?;
     enqueue_restored_repairs(&mut state)?;
     Ok(state)
 }
 
 pub(super) fn restore_without_repairs(
+    runtime_settings: crate::runtime_settings::MemoryRuntimeSettings,
     snapshot: StorageBackupSnapshot,
     control: crate::task_capacity::MemoryTaskCapacity,
     artifacts: crate::artifacts::Artifacts,
@@ -190,9 +196,19 @@ pub(super) fn restore_without_repairs(
     let mut state = MemoryState::new();
     state.task_capacity = control.restore_control()?;
     state.artifacts = artifacts;
+    state.runtime_settings = runtime_settings;
     resources::restore(&sections, &mut state)?;
     schemas::restore(&sections, &mut state, schema_limits)?;
     identity::restore(&sections, &mut state)?;
+    let local_only: Vec<_> = state
+        .runtime_settings
+        .authentication_assignment()
+        .local_only_provider_names()
+        .filter_map(|name| state.identity_scope_by_name(name).map(|scope| scope.id()))
+        .collect();
+    for scope in local_only {
+        state.clear_provider_memberships(scope);
+    }
     workflows::restore(&sections, &mut state)?;
     workflows::restore_history(
         history.ok_or_else(|| invalid("prepared history"))?,

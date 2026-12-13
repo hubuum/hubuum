@@ -59,7 +59,10 @@ See [download verification and retries](artifact_staging.md#integrity-and-downlo
 Full backups contain integration configuration but exclude password hashes,
 authentication tokens, and token scopes. Passwords and tokens must be reset or
 reissued after a restore. Environment-backed secret values are also outside the
-database backup.
+database backup. Logical restore preserves the destination's runtime security
+configuration, discards pending login interactions and destroys retained
+upstream credentials. External users must sign in again.
+[Provider setup](authentication/index.md).
 
 The server writes format 12 and accepts formats 6 through 12. Upgrade restore
 readers before producing format 12 backups. Format 12 carries retained export
@@ -89,6 +92,13 @@ permission grants, classes, query usage declarations, computed-field definitions
 relations, objects, export templates, remote targets, event sinks, sink collection
 grants, and event subscriptions. History sections describe resource history, terminal tasks and results, audit events,
 and terminal event deliveries.
+
+OIDC and OAuth identity scope rows include their non-secret identity namespace.
+Before restoring those scopes, configure each destination binding with the source
+scope name, provider kind and namespace. The destination provider ID can differ.
+Restore rejects a browser scope if its source namespace is missing or differs
+from the destination. Take a fresh backup on the source installation after
+upgrading if an older backup contains browser scopes.
 
 Schema state additionally includes retained revisions, active identities,
 allocation and population state, and object validation evidence. History includes
@@ -160,14 +170,13 @@ capability or restore metadata.
 
 Staging and validation do not enter maintenance mode or lock application data.
 
-Confirm the validated stage with the administrator token, one-time capability,
-exact SHA-256, and destructive phrase:
-
-Before confirmation, obtain a `confirm_restore`
-[fresh authentication approval](credential_approvals.md) using the acting
-administrator's password, the staged restore ID, and the complete confirmation
-body below. The approval binds the capability, digest, and confirmation phrase.
-It is consumed atomically when confirmation enters draining maintenance.
+Using the staging administrator’s session, obtain a `confirm_restore`
+[fresh authentication approval](credential_approvals.md) for the staged
+restore ID and the complete confirmation body below. Use the administrator’s
+local or LDAP password, or a fresh Keycloak browser interaction. Send the
+approval with the administrator token, one-time capability, SHA-256 digest
+and destructive phrase. Hubuum consumes the approval when it enters draining
+maintenance.
 
 ```http
 POST /api/v1/restores/{restore_id}/confirm
@@ -287,6 +296,8 @@ backups. Format 9 introduced portable query usage declarations. Reconcile
 adapter-owned indexes on the restore target.
 [Query usage recovery](query_usage.md#storage-and-recovery)
 
+For upgrades from v0.0.24, follow the [external authentication migration steps](security_candidates.md#upgrade-and-recovery).
+Check OIDC and OAuth identity namespaces at the destination before restoring browser identities.
 When also crossing the collection integration update, stop all APIs, workers,
 and restore executors and take a PostgreSQL snapshot before migration. Binary-only
 rollback is unsupported: restore that snapshot and matching old binaries to recover,

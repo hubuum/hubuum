@@ -45,6 +45,10 @@ class RustCiFixtureTests(unittest.TestCase):
         migrator = urlsplit(env["HUBUUM_RESTORE_TEST_MIGRATION_DATABASE_URL"])
         self.assertNotEqual(runtime.username, migrator.username)
         self.assertEqual(runtime.path, migrator.path)
+        drill = urlsplit(env["HUBUUM_RESTORE_DRILL_DATABASE_URL"])
+        self.assertEqual(drill.username, migrator.username)
+        self.assertNotIn(drill.path, ("/application", runtime.path))
+        self.assertIn(f"DROP DATABASE IF EXISTS {drill.path[1:]}", calls[-1][1]["input"])
         self.assertNotEqual(runtime.path, "/application")
         self.assertEqual((runtime.port, runtime.query), (5433, "sslmode=require"))
         self.assertEqual(env["HUBUUM_DATABASE_URL"], "postgres://root@localhost/application")
@@ -106,7 +110,7 @@ class RustCiFixtureTests(unittest.TestCase):
                 code, calls = self.exercise(failure)
                 self.assertEqual(code, 17)
                 self.assertFalse(any(command[0] == "cargo" for command, _ in calls))
-                self.assertEqual(calls[-1][1]["input"].count("DROP DATABASE IF EXISTS"), 7)
+                self.assertEqual(calls[-1][1]["input"].count("DROP DATABASE IF EXISTS"), 8)
 
     def test_failed_test_command_preserves_its_exit_code_and_cleans_up(self):
         code, calls = self.exercise()

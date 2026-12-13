@@ -16,7 +16,7 @@ release-train = "storage-sdk"
 
 [dependencies]
 # Unicode tables and parser behavior are part of the portable language contract.
-regex-syntax = "=0.8.11"
+regex-syntax = "=0.8.12"
 
 [dev-dependencies]
 rstest = "0.28"

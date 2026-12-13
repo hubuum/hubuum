@@ -18,13 +18,13 @@ fn digest() -> StorageTokenDigest {
     )
     .unwrap()
 }
-fn credentials() -> SessionCredentials {
+pub(super) fn credentials() -> SessionCredentials {
     SessionCredentials::try_new(digest(), digest()).unwrap()
 }
 fn client() -> SessionClientId {
     SessionClientId::try_new("test-client").unwrap()
 }
-async fn create(
+pub(super) async fn create(
     backend: &StorageHandle,
     user: &BackendUserFixture,
     credentials: SessionCredentials,
@@ -69,7 +69,7 @@ fn rotation(current: &SessionCredentials, next: SessionCredentials) -> StorageSe
         EventContext::system(),
     )
 }
-async fn authenticates(backend: &StorageHandle, digest: StorageTokenDigest) -> bool {
+pub(super) async fn authenticates(backend: &StorageHandle, digest: StorageTokenDigest) -> bool {
     backend
         .authenticate_bearer_token(
             StorageAuthenticationAttempt::try_new(
@@ -104,6 +104,13 @@ async fn rotation_preserves_deadline_and_replay_revokes_every_access_token() {
             original.absolute_expires_at()
         );
         assert!(authenticates(&backend, second.access().clone()).await);
+        assert!(matches!(
+            backend
+                .refresh_principal(RefreshCredential::new(first.refresh().clone()), client())
+                .await
+                .unwrap(),
+            hubuum_storage_core::RefreshPrincipal::Replay(_)
+        ));
         let replay = backend
             .rotate_auth_session(rotation(&first, credentials()))
             .await
@@ -167,6 +174,15 @@ async fn wrong_client_does_not_consume_refresh_credential() {
         let user = create_backend_user(&backend, &prefix("session_client")).await;
         let first = credentials();
         create(&backend, &user, first.clone()).await;
+        assert!(
+            backend
+                .refresh_principal(
+                    RefreshCredential::new(first.refresh().clone()),
+                    SessionClientId::try_new("other").unwrap()
+                )
+                .await
+                .is_err()
+        );
         let request = StorageSessionRotate::new(
             RefreshCredential::new(first.refresh().clone()),
             SessionClientId::try_new("other").unwrap(),
@@ -272,7 +288,7 @@ async fn credential_roles_are_disjoint(#[case] refresh_as_bearer: bool) {
         } else {
             assert!(
                 backend
-                    .refresh_principal(RefreshCredential::new(first.access().clone()))
+                    .refresh_principal(RefreshCredential::new(first.access().clone()), client())
                     .await
                     .is_err()
             );
@@ -379,6 +395,12 @@ async fn expired_sessions_cannot_rotate(#[case] absolute: i64) {
         )
         .await;
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        assert!(
+            backend
+                .refresh_principal(RefreshCredential::new(first.refresh().clone()), client())
+                .await
+                .is_err()
+        );
         assert!(matches!(
             backend
                 .rotate_auth_session(rotation(&first, credentials()))
@@ -402,7 +424,7 @@ async fn principal_deletion_removes_refresh_lookup() {
         delete_backend_user(&backend, user).await;
         assert!(
             backend
-                .refresh_principal(RefreshCredential::new(first.refresh().clone()))
+                .refresh_principal(RefreshCredential::new(first.refresh().clone()), client())
                 .await
                 .is_err()
         );

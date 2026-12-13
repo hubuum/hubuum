@@ -13,7 +13,8 @@ use crate::isolation::{
     RenderedTemplate, WorkerFailure, WorkerRequest, WorkerTemplate,
 };
 use crate::{
-    MissingValue, TemplateAutoEscape, json_value_to_template_value, register_curated_helpers,
+    MissingValue, TemplateAutoEscape, csv_cell_filter, json_value_to_template_value,
+    register_curated_helpers,
 };
 
 thread_local! {
@@ -155,6 +156,9 @@ fn render(
     });
     environment.set_auto_escape_callback(move |_| match request.auto_escape {
         TemplateAutoEscape::None => AutoEscape::None,
+        // MiniJinja marks rendered macros and captured blocks safe only when
+        // autoescaping is enabled. Their interpolations have already run here.
+        TemplateAutoEscape::Csv => AutoEscape::Custom("csv".into()),
         TemplateAutoEscape::Html => AutoEscape::Html,
     });
     environment.set_formatter(move |out, state, value| {
@@ -170,6 +174,13 @@ fn render(
                 out.write_str("null")?;
             }
             Ok(())
+        } else if request.auto_escape == TemplateAutoEscape::Csv {
+            if value.is_safe() || value.is_undefined() || value.is_number() {
+                write!(out, "{value}")?;
+            } else {
+                out.write_str(&csv_cell_filter(value.clone()))?;
+            }
+            Ok(())
         } else {
             escape_formatter(out, state, value)
         }
@@ -183,6 +194,13 @@ fn render(
         Ok(sources.get(name).cloned())
     });
     register_curated_helpers(&mut environment, Some(record));
+    if request.auto_escape == TemplateAutoEscape::Csv {
+        // Mark explicitly escaped cells safe only in CSV. An HTML template
+        // using the same filter must still go through HTML escaping.
+        environment.add_filter("csv_cell", |value: Value| {
+            Value::from_safe_string(csv_cell_filter(value))
+        });
+    }
     environment.add_template_owned(request.name.to_string(), request.source.into_owned())?;
     if matches!(operation, Operation::Syntax) {
         return Ok(RenderedTemplate::new(String::new(), vec![]));

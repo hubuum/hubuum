@@ -314,7 +314,7 @@ if name == "python3" and args[:1] == ["-c"]:
                 application_name = restore_name.removesuffix("_restore")
                 sql = [call["args"][-1] for call in calls
                        if call["tool"] == "psql" and "-c" in call["args"]]
-                for name in (restore_name, application_name, application_name + "_archive",
+                for name in (restore_name, application_name + "_drill", application_name, application_name + "_archive",
                              application_name + "_crash", application_name + "_claim",
                              application_name + "_erasure", application_name + "_retention",
                              application_name + "_receipt"):

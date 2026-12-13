@@ -2,6 +2,8 @@
 FROM docker.io/library/rust:1.100.0-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS builder
 
 ARG CARGO_BUILD_FLAGS="-F tls-rustls -F tls-openssl --locked --release"
+# Keep both build steps on the same optimized profile with a smaller link working set.
+ARG CARGO_PROFILE_RELEASE_LTO=thin
 
 WORKDIR /usr/src/hubuum
 
@@ -18,6 +20,8 @@ COPY crates/hubuum-budget/Cargo.toml ./crates/hubuum-budget/Cargo.toml
 COPY crates/hubuum-event-rendering/Cargo.toml ./crates/hubuum-event-rendering/Cargo.toml
 COPY crates/hubuum-auth-core/Cargo.toml ./crates/hubuum-auth-core/Cargo.toml
 COPY crates/hubuum-auth-ldap/Cargo.toml ./crates/hubuum-auth-ldap/Cargo.toml
+COPY crates/hubuum-auth-oidc/Cargo.toml ./crates/hubuum-auth-oidc/Cargo.toml
+COPY crates/hubuum-auth-oauth/Cargo.toml ./crates/hubuum-auth-oauth/Cargo.toml
 COPY crates/hubuum-computed-fields/Cargo.toml ./crates/hubuum-computed-fields/Cargo.toml
 COPY crates/hubuum-domain/Cargo.toml ./crates/hubuum-domain/Cargo.toml
 COPY crates/hubuum-event-sink-amqp/Cargo.toml ./crates/hubuum-event-sink-amqp/Cargo.toml
@@ -81,6 +85,8 @@ RUN find . -name Cargo.toml -exec sh -c ' \
     done \
     ' sh {} +
 
+# Link one release binary at a time. Keep the dependency cache stage parallel.
+ARG CARGO_BUILD_JOBS=1
 ARG HUBUUM_BUILD_GIT_SHA="unknown"
 RUN find ./src ./crates -path '*/src/*' -type f -exec touch {} + && \
     HUBUUM_BUILD_GIT_SHA="${HUBUUM_BUILD_GIT_SHA}" \
