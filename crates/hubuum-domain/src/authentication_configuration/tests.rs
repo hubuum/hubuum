@@ -100,3 +100,40 @@ fn membership_pointer_accepts_rfc6901_escapes(#[case] pointer: &str) {
 fn membership_pointer_rejects_ambiguous_paths(#[case] pointer: &str) {
     assert!(validate_pointer(pointer).is_err());
 }
+
+#[rstest]
+#[case(OidcProfile::APPLE_ISSUER, "client_secret_post", "name", true)]
+#[case(OidcProfile::APPLE_ISSUER, "client_secret_basic", "name", false)]
+#[case("https://appleid.apple.com/", "client_secret_post", "name", false)]
+#[case("https://other.example", "client_secret_post", "name", false)]
+#[case(OidcProfile::APPLE_ISSUER, "client_secret_post", "profile", false)]
+#[case(OidcProfile::GOOGLE_ISSUER, "client_secret_basic", "profile", true)]
+#[case(OidcProfile::GOOGLE_ISSUER, "client_secret_post", "profile", false)]
+#[case(OidcProfile::GOOGLE_ISSUER, "client_secret_basic", "groups", false)]
+fn direct_issuer_limits_client_authentication_and_scopes(
+    #[case] issuer: &str,
+    #[case] authentication: &str,
+    #[case] scope: &str,
+    #[case] valid: bool,
+) {
+    let mut value = oidc();
+    value["issuer"] = json!(issuer);
+    value["client_authentication"] = json!(authentication);
+    value["scopes"] = json!(["openid", "email", scope]);
+    assert_eq!(
+        serde_json::from_value::<OidcProviderDefinition>(value).is_ok(),
+        valid
+    );
+}
+
+#[rstest]
+#[case(OidcProfile::GOOGLE_ISSUER, "client_secret_basic")]
+#[case(OidcProfile::APPLE_ISSUER, "client_secret_post")]
+fn direct_providers_never_supply_groups(#[case] issuer: &str, #[case] auth: &str) {
+    let mut value = oidc();
+    value["issuer"] = json!(issuer);
+    value["client_authentication"] = json!(auth);
+    value["membership"] = json!({"mode":"provider_groups","claim_source":"id_token","claim_pointer":"/hd",
+        "key_mode":"immutable_id","refresh_interval_seconds":300,"max_stale_seconds":900});
+    assert!(serde_json::from_value::<OidcProviderDefinition>(value).is_err());
+}

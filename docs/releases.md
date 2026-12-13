@@ -43,7 +43,7 @@ and [backup and restore](backup-restore.md) guidance. A client using only normal
 object reads can have different upgrade needs from an administrator automating
 credential management or restores.
 
-For the external authentication upgrade from v0.0.24, schedule the offline authentication
+When upgrading from v0.0.24 to v0.0.25, schedule downtime for the authentication
 migration and update administrator clients before changing providers. External
 storage adapters need the complete SDK 0.11 contract.
 [Operator upgrade steps](authentication/security_review.md#upgrade-an-existing-installation) ·

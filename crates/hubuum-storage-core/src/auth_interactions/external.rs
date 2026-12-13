@@ -1,7 +1,8 @@
 use super::*;
 use crate::{StorageExternalGroup, StorageExternalUserSync, StorageSyncedHuman};
 use hubuum_domain::{
-    ExternalIdentity, FreshExternalAuthentication, PrincipalKind, VerifiedExternalAuthentication,
+    ExternalIdentity, FreshExternalAuthentication, OidcProfile, PrincipalKind,
+    VerifiedExternalAuthentication,
 };
 
 /// Browser evidence remains a proof until the locked interaction and stable
@@ -167,15 +168,43 @@ impl StorageAdmittedExternalIdentity {
         self.authentication().identity()
     }
     pub fn synchronization(&self) -> StorageExternalUserSync {
+        self.synchronization_with_previous_profile(None, None)
+    }
+
+    /// Only an already admitted Apple subject has a first-authorization profile.
+    /// Read it under the same identity lock as the synchronization.
+    pub fn previous_apple_principal(&self) -> Option<PrincipalId> {
+        self.existing.filter(|_| {
+            self.identity().provider_kind() == "oidc"
+                && self.identity().namespace() == OidcProfile::APPLE_ISSUER
+        })
+    }
+
+    pub fn synchronization_with_previous_profile(
+        &self,
+        previous_name: Option<String>,
+        previous_email: Option<String>,
+    ) -> StorageExternalUserSync {
         let profile = self.authentication().profile();
+        let (name, email) = if self.previous_apple_principal().is_some() {
+            (
+                previous_name.or_else(|| profile.name().map(ToOwned::to_owned)),
+                profile.email().map(ToOwned::to_owned).or(previous_email),
+            )
+        } else {
+            (
+                profile.name().map(ToOwned::to_owned),
+                profile.email().map(ToOwned::to_owned),
+            )
+        };
         StorageExternalUserSync::builder(
             self.identity().scope().as_str(),
             self.identity().provider_kind(),
             self.identity().subject().as_str(),
             self.name(),
         )
-        .proper_name(profile.name().map(ToOwned::to_owned))
-        .email(profile.email().map(ToOwned::to_owned))
+        .proper_name(name)
+        .email(email)
         .groups(
             self.authentication()
                 .memberships()
@@ -188,6 +217,12 @@ impl StorageAdmittedExternalIdentity {
         .build()
     }
     fn name(&self) -> &str {
+        // Display names need not be unique, and Apple only supplies them once.
+        if self.identity().provider_kind() == "oidc"
+            && OidcProfile::for_issuer(self.identity().namespace()) != OidcProfile::Standard
+        {
+            return self.identity().subject().as_str();
+        }
         self.authentication()
             .profile()
             .name()
@@ -229,5 +264,73 @@ impl StorageAdmittedExternalIdentity {
         let login =
             StorageLogin::external(subject, user, self.authentication().binding().revision())?;
         StorageInteractionAuthentication::from_login(proof, &login, self.proof.authenticated_at())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hubuum_domain::{
+        ExternalAuthenticationContext, ExternalIdentityProfile, ExternalSubject, IdentityScopeName,
+        InteractionAuthority, InteractionProviderId, MembershipClaimSource, MembershipClaims,
+    };
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(None, None, "A. Person", "first@privaterelay.appleid.com")]
+    #[case(Some("Other"), Some("new@example.org"), "A. Person", "new@example.org")]
+    fn repeat_apple_login_preserves_first_name_and_uses_signed_email(
+        #[case] name: Option<&str>,
+        #[case] email: Option<&str>,
+        #[case] expected_name: &str,
+        #[case] expected_email: &str,
+    ) {
+        let binding = InteractionBinding::try_new(
+            InteractionId::new(Uuid::new_v4()).unwrap(),
+            InteractionProviderId::external(Uuid::new_v4()).unwrap(),
+            InteractionClientId::new("cli").unwrap(),
+            ResourceRevision::new(1).unwrap(),
+            InteractionAuthority::login(),
+        )
+        .unwrap();
+        let definition=serde_json::from_value(json!({
+            "issuer":OidcProfile::APPLE_ISSUER,"client_id":"app","client_authentication":"client_secret_post",
+            "scopes":["openid","email","name"],"signing_algorithms":["RS256"],
+            "membership":{"mode":"local_only","refresh_interval_seconds":300,"max_stale_seconds":900},
+            "admission":{"mode":"existing_only"}
+        })).unwrap();
+        let context = ExternalAuthenticationContext::oidc(
+            binding,
+            IdentityScopeName::new("apple").unwrap(),
+            &definition,
+        )
+        .unwrap();
+        let proof = context
+            .verified_oidc(
+                OidcProfile::APPLE_ISSUER,
+                ExternalIdentityProfile::new(
+                    ExternalSubject::new("stable").unwrap(),
+                    name.map(str::to_owned),
+                    email.map(str::to_owned),
+                )
+                .unwrap(),
+                MembershipClaims::Complete {
+                    source: MembershipClaimSource::IdToken,
+                    document: &json!({}),
+                },
+                Utc::now(),
+            )
+            .unwrap();
+        let admitted = StorageExternalInteractionAuthentication::Login(proof)
+            .admit(Some(PrincipalId::new(3).unwrap()))
+            .unwrap();
+        let sync = admitted.synchronization_with_previous_profile(
+            Some("A. Person".into()),
+            Some("first@privaterelay.appleid.com".into()),
+        );
+        assert_eq!(
+            (sync.name(), sync.proper_name(), sync.email()),
+            ("stable", Some(expected_name), Some(expected_email))
+        );
     }
 }
