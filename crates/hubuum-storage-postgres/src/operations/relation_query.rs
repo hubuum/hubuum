@@ -4,7 +4,7 @@ use crate::cursor::{
     CursorSqlField, CursorSqlType, cursor_filter_sql_for_fields, order_sql_clause_for_field,
 };
 use crate::filters::regex_operand;
-use crate::operations::dynamic_sql::SqlValue;
+use crate::operations::dynamic_sql::{SqlValue, indexed_bind_placeholders};
 use crate::operations::json_filter::json_filter_sql;
 use crate::operations::relation::{ClassRelationRow, ObjectRelationRow};
 use crate::operations::visibility::{
@@ -523,21 +523,27 @@ impl RawSqlQuerySpec {
     }
 
     fn into_indexed_sql(self) -> Self {
-        let mut parameter = 0;
-        let mut sql = String::with_capacity(self.sql.len());
-        for character in self.sql.chars() {
-            if character == '?' {
-                parameter += 1;
-                sql.push('$');
-                sql.push_str(&parameter.to_string());
-            } else {
-                sql.push(character);
-            }
-        }
         Self {
-            sql,
+            sql: indexed_bind_placeholders(&self.sql),
             bind_variables: self.bind_variables,
         }
+    }
+}
+
+#[cfg(test)]
+mod placeholder_tests {
+    use super::RawSqlQuerySpec;
+
+    #[test]
+    fn cursor_punctuation_does_not_consume_a_bind_index() {
+        let query = RawSqlQuerySpec {
+            sql: "WHERE id > ? AND name > E'What''s new?' LIMIT ?".to_owned(),
+            bind_variables: Vec::new(),
+        };
+        assert_eq!(
+            query.into_indexed_sql().sql,
+            "WHERE id > $1 AND name > E'What''s new?' LIMIT $2"
+        );
     }
 }
 

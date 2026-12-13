@@ -8,7 +8,11 @@ Shared limiter operations, login processing or external authorization are failin
 
 ## First checks
 
-Check controlled authentication logs, LDAP and Treetop reachability, Valkey status, secret-file permissions, and non-secret administrator configuration. Login internal errors do not uniquely identify LDAP failures.
+Identify which login method is failing. Check directory reachability for LDAP,
+the configured issuer or profile endpoint for browser providers, and Treetop
+readiness for external authorization. Compare the applied settings revision
+across replicas, then check Valkey, secret-file permissions and authentication
+logs. Use `GET /api/v1/auth/methods` to see what the client can discover.
 
 ```promql
 sum by (deployment, class) (increase(hubuum_api_errors_total{class="permission_backend_unavailable"}[10m]))
@@ -48,4 +52,4 @@ Thresholds and `for` windows live in the shared Prometheus rules. Tune them to
 the deployment's workload and documented objective, keeping the two windows of
 an SLO alert consistent.
 
-See [the operator package](../README.md) and [the detailed guide](../../docs/external_auth.md).
+See [the operator package](../README.md) and [authentication setup](../../docs/authentication/index.md).

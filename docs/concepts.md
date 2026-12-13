@@ -47,8 +47,8 @@ its authority through a scope; a token cannot grant authority the principal
 does not have.
 
 Use human identities for interactive work and service accounts for automation.
-Credential changes require [fresh password approval](credential_approvals.md)
-from an authorized human. [Authentication and authorization](auth_model.md)
+Credential changes require an authorized human to [approve the specific operation
+with fresh authentication](credential_approvals.md). [Authentication and authorization](auth_model.md)
 describes the complete model.
 
 ## Work that continues in the background

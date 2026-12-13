@@ -28,6 +28,8 @@ def run_tests(command, admin, database_url, *, execute=None):
     host = f"[{source.hostname}]" if ":" in source.hostname else source.hostname
     authority = host + (f":{source.port}" if source.port else "")
 
+    drill = f"{database}_drill"
+
     def url(role, target=database):
         return urlunsplit((source.scheme, f"{role}:{password}@{authority}", f"/{target}", source.query, ""))
 
@@ -47,7 +49,8 @@ def run_tests(command, admin, database_url, *, execute=None):
             f"CREATE DATABASE {database} OWNER {owner};\n"
             f"CREATE DATABASE {archive_database} OWNER {owner};\n"
             f"CREATE DATABASE {crash_database} OWNER {owner};\n"
-            f"CREATE DATABASE {claim_database} OWNER {owner};\n")
+            f"CREATE DATABASE {claim_database} OWNER {owner};\n"
+            f"CREATE DATABASE {drill} OWNER {migrator};\n")
         migration_env = {**os.environ,
                          "HUBUUM_DATABASE_ROLE_MODE": "split",
                          "HUBUUM_DATABASE_OWNER_ROLE": owner,
@@ -62,6 +65,7 @@ def run_tests(command, admin, database_url, *, execute=None):
         for target in (erasure_database, retention_database, receipt_database):
             sql(f"CREATE DATABASE {target} TEMPLATE {claim_database} OWNER {owner};")
         test_env = {**os.environ,
+                    "HUBUUM_RESTORE_DRILL_DATABASE_URL": url(migrator, drill),
                     "HUBUUM_RESTORE_TEST_DATABASE_URL": url(runtime),
                     "HUBUUM_RESTORE_TEST_MIGRATION_DATABASE_URL": url(migrator),
                     "HUBUUM_ARCHIVE_TEST_DATABASE_URL": url(runtime, archive_database),
@@ -80,7 +84,8 @@ def run_tests(command, admin, database_url, *, execute=None):
             return execute(command, test_env)
         return subprocess.run(command, env=test_env, cwd=ROOT, check=False).returncode
     finally:
-        sql(f"DROP DATABASE IF EXISTS {receipt_database} WITH (FORCE);\n"
+        sql(f"DROP DATABASE IF EXISTS {drill} WITH (FORCE);\n"
+            f"DROP DATABASE IF EXISTS {receipt_database} WITH (FORCE);\n"
             f"DROP DATABASE IF EXISTS {retention_database} WITH (FORCE);\n"
             f"DROP DATABASE IF EXISTS {erasure_database} WITH (FORCE);\n"
             f"DROP DATABASE IF EXISTS {claim_database} WITH (FORCE);\n"

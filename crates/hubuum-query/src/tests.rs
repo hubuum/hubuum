@@ -2,6 +2,45 @@ use super::*;
 use rstest::rstest;
 
 #[rstest]
+#[case::empty(0, false)]
+#[case::at_limit(MAX_INTEGER_FILTER_VALUES, true)]
+#[case::over_limit(MAX_INTEGER_FILTER_VALUES + 1, false)]
+fn json_lists_are_bounded_before_storage(
+    #[case] count: usize,
+    #[case] valid: bool,
+    #[values(
+        "json_data",
+        "json_schema",
+        "from_json_data",
+        "related.room.object.json_data"
+    )]
+    field: &str,
+    #[values(SearchOperator::In { is_negated: false }, SearchOperator::All { is_negated: true })]
+    operator: SearchOperator,
+) {
+    let input = format!("tags={}", vec!["v"; count].join(","));
+    assert_eq!(
+        ParsedQueryParam::new(field, Some(operator), &input).is_ok(),
+        valid
+    );
+}
+
+#[test]
+fn remapping_a_list_to_json_checks_the_json_limit() {
+    let input = format!(
+        "tags={}",
+        vec!["v"; MAX_INTEGER_FILTER_VALUES + 1].join(",")
+    );
+    let param = ParsedQueryParam::new(
+        "name",
+        Some(SearchOperator::In { is_negated: false }),
+        &input,
+    )
+    .unwrap();
+    assert!(param.with_field(FilterField::JsonData).is_err());
+}
+
+#[rstest]
 fn regex_operands_are_validated_before_storage(
     #[values(
         "name",

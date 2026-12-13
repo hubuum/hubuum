@@ -17,8 +17,8 @@ The website opens the latest released documentation. Select a release version
 or explicitly choose `main` for development documentation, and check
 [client compatibility](docs/integrations/clients.md#choose-compatible-versions).
 
-The latest release is [Hubuum `0.0.23`](https://github.com/hubuum/hubuum/releases/tag/v0.0.23),
-published on November 21, 2026. Hubuum is suitable for evaluation and early deployments,
+The latest release is [Hubuum `0.0.25`](https://github.com/hubuum/hubuum/releases/tag/v0.0.25),
+dated December 9, 2026. Hubuum is suitable for evaluation and early deployments,
 but its API and configuration may change before `1.0.0`. Pin deployments to an explicit
 version instead of using the moving `main` image tag. See [Releases](#releases) for recent
 changes and upgrade guidance.
@@ -39,7 +39,7 @@ Install matching versions of all three together; template rendering and validati
 require the worker executable beside the server and administrator binaries.
 
 ```sh
-docker pull ghcr.io/hubuum/hubuum-server:v0.0.23
+docker pull ghcr.io/hubuum/hubuum-server:v0.0.25
 ```
 
 Run `hubuum-admin --migrate` as a one-shot workload before starting or upgrading the
@@ -48,8 +48,7 @@ database role mode uses the existing `HUBUUM_DATABASE_URL`; separate owner, migr
 and runtime roles are optional. Web restores also require a separately supervised
 `hubuum-admin --restore-executor` process.
 
-When deploying the development branch, provision the same 32-byte runtime
-encryption key on every API and worker and set
+Provision the same 32-byte runtime encryption key on every API and worker and set
 `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` to its alias. After migrating,
 run `hubuum-server --validate` with the settings for each replica.
 
@@ -74,7 +73,7 @@ HTTP/2 to clients, terminate it at a reverse proxy using HTTP/1.1 upstream.
 
 ## Concept
 
-Most content management systems (CMDBs) are strongly opinionated. They provide fairly strict models with user interfaces designed for those models and all their data. This design may not be ideal for every use case.
+Most configuration management databases (CMDBs) are strongly opinionated. They provide fairly strict models with user interfaces designed for those models and all their data. This design may not be ideal for every use case.
 
 CMDBs also like to be authoritative for any data they possess. The problem with this in this day and age, very often other highly dedicated systems are the authoritative sources of lots and lots data, and these sources typically come with very domain specific scraping tools.
 
@@ -105,6 +104,10 @@ the workspace package classifications and promotion policy.
 - OpenAPI JSON is served at `/api-doc/openapi.json`.
 - Swagger UI is served at `/swagger-ui/` when built with the `swagger-ui` feature.
 
+The [authentication setup guide](docs/authentication/index.md) covers local and
+LDAP login, Keycloak OIDC, GitHub OAuth, and credentials for automation.
+For servers running v0.0.24, use the [v0.0.24 authentication guide](https://hubuum.github.io/hubuum/v0.0.24/auth_model/).
+
 ### Authentication in OpenAPI/Swagger
 
 Most endpoints require bearer authentication.
@@ -118,8 +121,7 @@ lifecycle, token scopes, and the request-authority gates are documented in
 [docs/auth_model.md](docs/auth_model.md).
 Credential management requires [fresh authentication approvals](docs/credential_approvals.md);
 CLI and frontend migration instructions are included.
-External identity scopes are documented in
-[docs/external_auth.md](docs/external_auth.md).
+For browser providers, see [external identities and access](docs/authentication/contract.md).
 
 Quick example:
 
@@ -226,14 +228,14 @@ propagation, sampling, TLS, security, and failure behavior.
 
 ### Login Rate Limiting
 
-Login throttling is layered across three scopes - per `(username, IP)`, per IP, and per
-subnet - so that single-account brute force, password spraying across many usernames from
-one host, and distributed spraying from one network are all throttled. When a scope crosses
-its threshold within the window it is locked out, and repeated lockouts back off
-exponentially (doubling from the backoff base up to the backoff maximum).
+Login throttling tracks an account across networks, the username and IP pair,
+the IP address, and the subnet. Repeated network-specific lockouts double in
+duration up to the configured maximum. Each account-wide lockout lasts the
+base duration. Use shared Valkey state for deployments with multiple replicas.
 
 - `HUBUUM_LOGIN_RATE_LIMIT_ENABLED` master switch for login throttling; defaults to `true`.
 - `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS` max failed attempts per `(username, IP)` per window; defaults to `5`.
+- `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_ACCOUNT` defaults to `20` across all networks (`0` disables this scope).
 - `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_IP` max failed attempts per client IP per window; defaults to `20` (`0` disables this scope).
 - `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_SUBNET` max failed attempts per client subnet per window; defaults to `100` (`0` disables this scope).
 - `HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS` sliding window in seconds; defaults to `300`.
@@ -318,6 +320,8 @@ Recent published releases:
 
 | Release | Date | Highlights |
 | --- | --- | --- |
+| [0.0.25](https://github.com/hubuum/hubuum/releases/tag/v0.0.25) | 2026-12-09 | Adds Keycloak and OAuth sign-in, delegated Keycloak access, and verified provider and authorization changes. Requires an offline migration and upgrades to administrator clients and external storage adapters. |
+| [0.0.24](https://github.com/hubuum/hubuum/releases/tag/v0.0.24) | 2026-12-08 | Encrypts queued import credentials, isolates template rendering, adds startup validation and enables TLS 1.3 on OpenSSL listeners. Tightens task, group and import permissions. |
 | [0.0.23](https://github.com/hubuum/hubuum/releases/tag/v0.0.23) | 2026-11-21 | Updates HTTP and SMTP dependencies and the single-host container images. Adds runtime controls for operational policies and requires an offline database migration. |
 | [0.0.22](https://github.com/hubuum/hubuum/releases/tag/v0.0.22) | 2026-11-09 | Adds audited, revision-checked runtime settings for pagination, query observations, authentication providers, and authorization. Clients discover editable fields, types, limits, explanations, and enum help from the server. Requires a migration, coordinated process upgrades, and migration away from the legacy query-observation endpoints; advances the storage SDK source contract to 0.7. |
 | [0.0.21](https://github.com/hubuum/hubuum/releases/tag/v0.0.21) | 2026-10-26 | Adds bounded field discovery and asynchronous schema suggestions with policy presets and sampled replay. Streams backup/restore through disk spools, moves computed read repair to durable workers, and fixes deletion contention with those workers. Requires migrations, writable temporary storage, and clients that recognize profiling tasks; advances the storage SDK to 0.6. |
@@ -331,6 +335,35 @@ Recent published releases:
 | [0.0.13](https://github.com/hubuum/hubuum/releases/tag/v0.0.13) | 2026-09-09 | Fixes full-restore coordination with live servers and preserves JSON `null` during PostgreSQL restores. Existing format 5 backups remain compatible. |
 | [0.0.12](https://github.com/hubuum/hubuum/releases/tag/v0.0.12) | 2026-09-08 | Adds OpenTelemetry tracing, mounted-file secrets, token hash key rotation, backup verification, optional split database roles, and isolated template and restore execution. Includes breaking deployment and resource-limit changes. |
 | [0.0.11](https://github.com/hubuum/hubuum/releases/tag/v0.0.11) | 2026-08-30 | Adds the experimental memory storage backend and a coordinated public storage adapter SDK, with bounded authorization queries. |
+
+### Upgrading from 0.0.24 to 0.0.25
+
+Schedule downtime for the external authentication migration. Back up the
+database and deployment configuration, stop the API and workers, migrate and
+reconcile role grants, then start matching binaries. Administrator clients use
+verified candidates to change providers or authorization. External storage
+adapters move from SDK 0.7 to 0.11. Follow the [operator upgrade steps](docs/authentication/security_review.md)
+and the [adapter upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-07-to-011).
+
+### Upgrading from 0.0.23 to 0.0.24
+
+- Drain queued imports that contain credentials. Provision the shared runtime
+  encryption key before restarting any replica. The single-host installer
+  generates and preserves this key. Run `hubuum-server --validate` for each role.
+- Verify that the template worker can start its operating-system sandbox.
+  Linux requires seccomp, macOS requires sandbox access, and Windows requires
+  AppContainer access and a writable profile for the service account.
+- Use an authorized unscoped credential for cross-principal task management.
+  Read group membership as an administrator or member of the group. Give import
+  users read access to the collection and class selectors their imports use.
+- Review credentialed remote-target URLs. Use literal query parameter names,
+  keep template expressions in values, and check the approved path prefix.
+  Pass external scraper networks to the installer with `--metrics-allow-cidr`.
+  Clients connecting to the OpenSSL listener must support TLS 1.2 or later
+  with a supported cipher suite. Upgrade clients limited to CBC or static RSA.
+
+See the [v0.0.24 changelog](CHANGELOG.md#0024---2026-12-08) for security fixes
+and the full upgrade notes.
 
 ### Upgrading from 0.0.22 to 0.0.23
 

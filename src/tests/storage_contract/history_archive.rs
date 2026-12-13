@@ -71,7 +71,9 @@ async fn with_isolated_archive_backend(
         }
     };
     let result = AssertUnwindSafe(TestContext::run(backend, async |ctx| {
-        let outcome = AssertUnwindSafe(test(ctx)).catch_unwind().await;
+        // Keep the archive scenario out of the nested restore and cleanup
+        // futures so debug builds fit on the default test thread stack.
+        let outcome = AssertUnwindSafe(Box::pin(test(ctx))).catch_unwind().await;
         if kind == StorageBackendKind::Postgres {
             hubuum_storage_postgres::test_support::delete_isolated_history_archive_captures(
                 &owner_pool,

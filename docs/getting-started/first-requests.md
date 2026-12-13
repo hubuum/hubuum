@@ -8,7 +8,9 @@ and response shapes; substitute your URL and values in your HTTP client.
 ## Sign in
 
 Authentication uses versioned `/api/v1/auth` routes. Resource operations use
-`/api/v1`. Log in with the account's `name`, not a `username` field:
+`/api/v1`. For a local account, send its `name` and password as shown below.
+For LDAP, also send the directory's `identity_scope`. For Keycloak or OAuth,
+use the CLI or frontend's [browser sign-in](../authentication_interactions.md#hosted-browser-flow).
 
 ```http
 POST /api/v1/auth/login
@@ -27,9 +29,6 @@ and send only `access_token` as `Authorization: Bearer <token>` on subsequent
 requests. Before access expiry, exchange `refresh_token` once at
 `POST /api/v1/auth/refresh` with the same `client_id`; atomically retain the new
 pair. See [session lifetimes and replay handling](../auth_model.md#interactive-sessions).
-For an
-external identity provider, supply the appropriate `identity_scope`; see
-[external authentication](../external_auth.md).
 
 ## Find your collection
 

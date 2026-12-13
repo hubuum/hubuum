@@ -2,6 +2,7 @@ use crate::api::response::{ApiErrorResponse, ApiResponse};
 use crate::models::TaskDetailsExpiredResponse;
 use crate::services::tasks::TaskSubmissionAttempt;
 use crate::services::tasks::TaskSubmissionOperation;
+use actix_web::http::header::{CACHE_CONTROL, HeaderValue};
 use actix_web::{HttpRequest, HttpResponse, Responder, get, http::StatusCode, post, web};
 
 use crate::api::locations as api_locations;
@@ -51,13 +52,13 @@ async fn render_export_task_output(
         serde_json::from_value(std::mem::take(&mut output.warnings_json))?;
     let mut response = HttpResponse::Ok();
     response
+        .insert_header(("X-Content-Type-Options", "nosniff"))
         .content_type(output.content_type.as_str())
         .insert_header((EXPORT_WARNINGS_HEADER, warnings.len().to_string()))
         .insert_header((EXPORT_TRUNCATED_HEADER, output.truncated.to_string()));
     let html = ExportContentType::from_mime(&output.content_type)? == ExportContentType::TextHtml;
     if html {
         response.insert_header(("Content-Disposition", "inline"))
-            .insert_header(("X-Content-Type-Options", "nosniff"))
             .insert_header(("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"));
     }
     let body = match output.artifact_reference.take() {
@@ -65,12 +66,9 @@ async fn render_export_task_output(
         None => OutputDownload::inline(inline_export_bytes(output)?),
     };
     let mut response = body.respond(&mut response);
-    if html {
-        use actix_web::http::header::{CACHE_CONTROL, HeaderValue};
-        response
-            .headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
-    }
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
     Ok(response)
 }
 
@@ -297,6 +295,22 @@ mod tests {
             .unwrap();
         assert!(csp.starts_with("sandbox;"));
         assert!(csp.contains("default-src 'none'"));
+    }
+
+    #[actix_web::test]
+    async fn plain_export_is_private_and_not_sniffed() {
+        let response =
+            render_export_task_output(&StorageHandle::memory(), text_export_output(false, false))
+                .await
+                .expect("render");
+        assert_eq!(
+            response.headers().get("cache-control").unwrap(),
+            "private, no-store"
+        );
+        assert_eq!(
+            response.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
     }
 
     #[rstest]

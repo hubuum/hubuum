@@ -233,12 +233,18 @@ spec:
 
 Before selecting a rollout strategy, run the candidate's
 `hubuum-admin --migration-mode` with its migrator credentials. `offline` requires
-stopping every old API, worker, and restore executor and taking a PostgreSQL
-snapshot before migration. This applies to 0.0.16 to 0.0.17. Start only matching
-candidate processes afterward. Recovery requires restoring that snapshot before
-starting old processes; binary-only rollback is unsupported. Writes after the
-snapshot are lost. Keep old binaries, credentials, and the snapshot until the
-upgrade is accepted. A failed preflight must block deployment.
+stopping every old API, worker and restore executor. Keep old binaries,
+configuration and credentials until the upgrade is accepted. A failed
+preflight must block deployment. Follow the recovery plan for the specific
+release pair.
+
+Back up PostgreSQL and the independent recovery repository together before
+applying project migrations. With writers stopped, a one-shot Job using
+the new image and migrator credentials can
+[reverse the ownership migration](deployment.md#revert-only-the-class-ownership-migration).
+All lifecycle migrations remain in place. Keep v0.0.25 binaries offline.
+Earlier offline upgrades such as 0.0.16 to 0.0.17 still require a
+pre-upgrade database snapshot and restore for recovery.
 
 For a `rolling` migration plan, make the one-shot migration Job a blocking `pre-install` and
 `pre-upgrade` hook, or run and await an equivalent uniquely named Job in the
@@ -294,8 +300,11 @@ identity or behavior. In particular:
 - Set `HUBUUM_RUNTIME_SETTINGS_ENCRYPTION_KEY_REF` on every API and worker.
   Distribute the same active key and any keys still needed to decrypt stored
   credentials. Run `hubuum-server --validate` on each replica before rollout.
-- Authentication-provider configuration and referenced credentials must be
-  equivalent on every API and worker replica.
+- Give each replica the same deployment-owned LDAP definitions, provider secret
+  references and credentials. For hosted login, set the same public origin and
+  registered return targets in `HUBUUM_AUTH_BROWSER`. After activating a runtime
+  provider, check that each replica has applied the committed revision.
+  [Authentication setup](authentication/index.md#configure-the-deployment).
 - Task lease and event lock durations should be consistent across worker
   replicas.
 - Client-visible pagination defaults and maxima must be consistent across API

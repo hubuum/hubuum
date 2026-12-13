@@ -11,6 +11,7 @@ mod collections;
 #[doc(hidden)]
 pub mod computed_fields;
 pub(crate) mod computed_objects;
+pub(crate) mod delegated_access;
 pub(crate) mod event_administration;
 pub(crate) mod groups;
 pub(crate) mod history;
@@ -145,3 +146,6 @@ pub(crate) mod deletion_recovery;
 pub(crate) mod schema_profiling;
 
 pub use history::archive;
+pub mod security_candidates;
+
+pub mod auth_interactions;

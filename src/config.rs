@@ -1,4 +1,5 @@
 use hubuum_storage_core::{StorageBackupBudget, StorageRuntimeSettingsGroup};
+pub mod auth_browser;
 pub mod environment;
 pub mod running;
 pub(crate) mod runtime;
@@ -874,7 +875,7 @@ pub struct AppConfig {
     /// work sharing the pool. This lets operators cap export queries aggressively
     /// without capping legitimately long-running work. When set it should
     /// typically be `<= export_stage_timeout_ms` (the post-completion wall-clock
-    /// budget). Disabled by default to preserve existing behavior.
+    /// budget). Defaults to ten seconds. Set zero to disable this limit.
     #[clap(
         long,
         env = "HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS",
@@ -1127,7 +1128,7 @@ pub struct AppConfig {
     pub max_transitive_depth: i32,
 
     /// The name of the admin group
-    #[clap(long, env = "HUBUUM_ADMIN_GROUPNAME", default_value = "admin")]
+    #[clap(long, env = "HUBUUM_ADMIN_GROUPNAME", default_value = DEFAULT_ADMIN_GROUPNAME)]
     pub admin_groupname: String,
 
     /// Identity scope that contains the admin group.
@@ -1137,6 +1138,26 @@ pub struct AppConfig {
     /// Optional path to TOML auth provider configuration.
     #[clap(long, env = "HUBUUM_AUTH_CONFIG_PATH", default_value = None)]
     pub auth_config_path: Option<String>,
+
+    /// Browser origin and exact client-bound BFF return targets as JSON; disabled by default.
+    #[clap(long, env = "HUBUUM_AUTH_BROWSER", default_value = "{}")]
+    pub auth_browser: auth_browser::BrowserSettings,
+
+    /// Permit private destinations for runtime authentication and authorization profiles.
+    #[clap(
+        long,
+        env = "HUBUUM_AUTH_RUNTIME_ALLOW_PRIVATE_TARGETS",
+        default_value_t = false
+    )]
+    pub auth_runtime_allow_private_targets: bool,
+
+    /// Comma-separated provider scope names whose definitions and activation are deployment-locked.
+    #[clap(
+        long,
+        env = "HUBUUM_AUTH_RUNTIME_LOCKED_PROVIDERS",
+        value_delimiter = ','
+    )]
+    pub auth_runtime_locked_providers: Vec<String>,
 
     /// Required secret-source name of the active 32-byte encryption key for all API and worker roles.
     #[clap(

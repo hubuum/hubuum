@@ -2,6 +2,7 @@ use crate::tests::asserts::expect_legacy_task;
 use hubuum_domain::ResourceIdentity;
 use hubuum_storage_core::{HistoryPolicyScope, StorageRestoreStageArtifact};
 use hubuum_storage_core::{StorageTaskClaimRequest, TaskWorkerId};
+mod auth_interactions;
 mod auth_sessions;
 use hubuum_storage_core::{EventSinkGrantAction, StorageAuditSubject, StorageEventSinkGrantChange};
 mod api_request_admission;

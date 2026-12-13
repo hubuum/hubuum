@@ -3,7 +3,6 @@ use crate::api::response::{
     ApiErrorResponse, ApiRequestAdmissionErrorResponse, CountsResponse, LoginResponse,
     MessageResponse,
 };
-use crate::api::v1::handlers::auth;
 use crate::api::v1::handlers::collection_event_sinks;
 use crate::api::v1::handlers::history::HistoryResponse;
 use crate::api::v1::handlers::{
@@ -11,8 +10,9 @@ use crate::api::v1::handlers::{
     credential_approvals, event_deliveries, event_sinks, event_subscriptions, events,
     export_templates, exports, groups, history_lifecycle, imports, lifecycle_receipts, me,
     principals, query_usage, relations, remote_targets, restores, runtime_config, schema_evolution,
-    search, service_accounts, system_event_subscriptions, tasks, users,
+    search, security_candidates, service_accounts, system_event_subscriptions, tasks, users,
 };
+use crate::api::v1::handlers::{auth, auth_interactions};
 use crate::config::running::{
     AuthenticationConfig, BackupConfig, ClientAllowlistStatus, ClientConfig,
     ClientPaginationConfig, DatabaseConfig, EventConfig, ExportConfig,
@@ -108,6 +108,10 @@ use utoipa::{Modify, OpenApi};
     ),
     servers((url = "/", description = "Current deployment base URL")),
     paths(
+        security_candidates::create_candidate,
+        security_candidates::candidate_status,
+        security_candidates::verify_ldap,
+        security_candidates::activate_candidate,
         probes::healthz,
         probes::readyz,
         client_config::get_client_config,
@@ -152,6 +156,20 @@ use utoipa::{Modify, OpenApi};
         meta::get_login_rate_limit_state,
         meta::release_login_rate_limit_entry,
         meta::clear_login_rate_limit,
+        auth_interactions::methods,
+        auth_interactions::browser::entry,
+        auth_interactions::browser::attach,
+        auth_interactions::browser::resume,
+        auth_interactions::browser::provider_start,
+        auth_interactions::browser::oidc_callback,
+        auth_interactions::browser::credentials,
+        auth_interactions::browser::decide,
+        auth_interactions::begin,
+        auth_interactions::credentials,
+        auth_interactions::status,
+        auth_interactions::complete,
+        auth_interactions::cancel,
+        auth_interactions::revoke,
         auth::get_auth_providers,
         auth::login,
         auth::refresh,
@@ -703,6 +721,17 @@ impl Modify for SecurityAddon {
         components.add_security_scheme(
             "bearer_auth",
             SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+        );
+        let mut delegated = Http::new(HttpAuthScheme::Bearer);
+        delegated.bearer_format = Some("JWT".into());
+        delegated.description = Some("Keycloak user access token for this API and an allowed calling client. Requires an enabled delegated bearer policy.".into());
+        components.add_security_scheme("delegated_keycloak", SecurityScheme::Http(delegated));
+        components.add_security_scheme(
+            "interaction_secret",
+            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+                "Authorization",
+                "Hubuum-Interaction <redemption_secret>; never a normal API bearer token",
+            ))),
         );
         components.add_security_scheme(
             "restore_capability",

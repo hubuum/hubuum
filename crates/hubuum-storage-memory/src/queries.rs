@@ -1,5 +1,6 @@
 use super::*;
 use crate::object_filters::ObjectFilters;
+use hubuum_storage_core::StorageGraphCapture;
 use hubuum_storage_core::{ApiRequestRejection, StorageObjectAggregateSourceBudget};
 
 #[async_trait]
@@ -1341,6 +1342,7 @@ impl RelationQueryStorage for MemoryStorage {
             return Ok(Vec::new());
         }
         let state = self.state.read().await?;
+        let mut capture = StorageGraphCapture::default();
         let mut rows = Vec::new();
         for root_id in root_ids {
             let Some(root) = state.objects.get(&root_id.id()) else {
@@ -1380,10 +1382,10 @@ impl RelationQueryStorage for MemoryStorage {
                         "Graph traversal exceeded the work budget",
                     ));
                 }
-                rows.push(
-                    StorageRelatedObjectIncludeRow::try_new(root_id, graph_row)
-                        .map_err(invalid_contract_value)?,
-                );
+                let row = StorageRelatedObjectIncludeRow::try_new(root_id, graph_row)
+                    .map_err(invalid_contract_value)?;
+                capture.charge_include(&row)?;
+                rows.push(row);
                 if rows.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
                     return Ok(rows);
                 }
@@ -1396,11 +1398,13 @@ impl RelationQueryStorage for MemoryStorage {
         &self,
         query: StorageBidirectionalRelatedObjectsQuery,
     ) -> Result<Vec<StorageRelatedObjectForRootRow>, StorageError> {
+        let capture_limit = query.capture_limit();
         let (root_ids, traversal, per_root_cap, _, _) = query.into_parts();
         if per_root_cap <= 0 {
             return Ok(Vec::new());
         }
         let state = self.state.read().await?;
+        let mut capture = StorageGraphCapture::default();
         let mut rows = Vec::new();
         for root_id in root_ids {
             let mut root_count = 0_i32;
@@ -1423,15 +1427,20 @@ impl RelationQueryStorage for MemoryStorage {
                         "Graph traversal exceeded the work budget",
                     ));
                 }
-                rows.push(
-                    StorageRelatedObjectForRootRow::try_new(
-                        root_id,
-                        graph_object(descendant)?,
-                        1,
-                        vec![root_id, descendant_id],
-                    )
-                    .map_err(invalid_contract_value)?,
-                );
+                let row = StorageRelatedObjectForRootRow::try_new(
+                    root_id,
+                    graph_object(descendant)?,
+                    1,
+                    vec![root_id, descendant_id],
+                )
+                .map_err(invalid_contract_value)?;
+                if capture_limit.is_some_and(|limit| rows.len() >= limit) {
+                    return Err(StorageError::invalid_input(
+                        "Hydrated template object limit exceeded",
+                    ));
+                }
+                capture.charge_hydration(&row)?;
+                rows.push(row);
                 root_count += 1;
             }
         }

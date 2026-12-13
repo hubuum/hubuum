@@ -2063,7 +2063,7 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
             .await
             .unwrap()
             .into_value();
-        assert_eq!(revoked, 1);
+        assert_eq!(revoked.count(), 1);
         // A worker for a different store cannot spend the original poll.
         // The matching worker observes the exact block still restoring, then stops.
         let runtime = ctx.storage.register_runtime().await.unwrap();

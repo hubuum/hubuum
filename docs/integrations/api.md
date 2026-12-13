@@ -25,8 +25,8 @@ the `Authorization` header. See [first requests](../getting-started/first-reques
 and the [authentication model](../auth_model.md).
 
 Some operations require more than an ordinary bearer token. Credential changes
-require a [single-use password approval](../credential_approvals.md); confirmed
-restore status uses its own capability. Follow each operation's contract.
+require a [single-use fresh authentication approval](../credential_approvals.md).
+Confirmed restore status uses its own capability. Follow each operation's contract.
 
 ## Shared API behavior
 

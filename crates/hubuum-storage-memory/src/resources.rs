@@ -503,6 +503,13 @@ impl ClassStorage for MemoryStorage {
         }
         let name = changes.name().unwrap_or(current.name());
         let collection_id = changes.collection_id().unwrap_or(current.collection_id());
+        if collection_id != current.collection_id()
+            && state.objects.values().any(|object| object.class_id() == id)
+        {
+            return Err(StorageError::conflict(
+                "Cannot move a class containing objects",
+            ));
+        }
         let schema_policy = changes
             .resolve_schema_policy(current.schema_policy())
             .map_err(StorageValidationError::into_request_error)?;

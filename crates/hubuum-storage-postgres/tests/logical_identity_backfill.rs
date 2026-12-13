@@ -184,7 +184,9 @@ async fn backfill_preserves_legacy_graph_rows_and_modification_times() {
             JOIN public.hubuumclass_relation r ON r.to_hubuum_class_id=b.hubuum_class_id
             WHERE a.name=$1 || '_a' AND b.name=$1 || '_b' AND r.from_hubuum_class_id=a.hubuum_class_id")
             .bind::<Text,_>(&name).execute(connection).await?;
-        connection.batch_execute("DO $fixture$ DECLARE relation TEXT; BEGIN
+        // Flush the deferred ownership checks before ALTER TABLE restores the triggers.
+        connection.batch_execute("SET CONSTRAINTS public.hubuumobject_class_collection_fk IMMEDIATE;
+            DO $fixture$ DECLARE relation TEXT; BEGIN
                 FOREACH relation IN ARRAY ARRAY['hubuumclass','hubuumclass_history',
                     'hubuumobject','hubuumobject_history','hubuumclass_relation',
                     'hubuumclass_relation_history','hubuumobject_relation','hubuumobject_relation_history'] LOOP

@@ -17,6 +17,7 @@ to every interface.
 
 | Integration goal | Server contract |
 | --- | --- |
+| Sign people in through a CLI or web frontend | [Authentication interactions](../authentication_interactions.md) |
 | Synchronize an inventory graph | [Import API](../import_api.md), including idempotency and per-item results |
 | Extract data or render a report | [Export API](../export_api.md) and [template guide](../export_template_guide.md) |
 | Discover and traverse related resources | [Search](../search_api.md) and [relationships](../relationship_endpoints.md) |

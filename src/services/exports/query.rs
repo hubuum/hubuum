@@ -484,6 +484,7 @@ where
                 max_depth,
                 per_root_cap,
                 false,
+                Some(max_hydrated_template_objects().saturating_sub(root_ids.len())),
             )
             .await;
         }
@@ -494,6 +495,7 @@ where
             max_depth,
             i32::MAX,
             true,
+            None,
         )
         .await?;
         let authorized_graph = self
@@ -659,6 +661,7 @@ pub(super) async fn apply_export_includes<C, S>(
     exporter: &PermissionAwareExport<'_, C, S>,
     export: &ExportRequest,
     items: &mut [serde_json::Value],
+    capture: &mut StorageGraphCapture,
 ) -> Result<(), ApiError>
 where
     C: AuthorizationContext,
@@ -713,6 +716,7 @@ where
             };
             let related_object = row.to_descendant_object_with_path();
             let related_value = serde_json::to_value(related_object).map_err(ApiError::from)?;
+            capture.charge_value(&related_value)?;
             push_related_alias_value(&mut items[*item_index], alias, related_value)?;
         }
     }

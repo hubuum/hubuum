@@ -11,7 +11,7 @@ use crate::storage::storage_handle;
     path = "/api/v1/classes/{class_id}/",
     tag = "classes",
     description = "Lists objects in the path class. Enabled computed fields can be filtered with computed.shared.<key> or computed.personal.<key> using the normal __operator suffix, and sorted with the same names. Named related.<alias> groups filter objects by bounded, permission-visible paths to independent target objects. Computed querying supports at most two computed filter parameters and two explicit sort fields per request.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID"),
         ("include" = Option<String>, Query, description = "Set to computed to enrich each object"),
@@ -30,7 +30,7 @@ use crate::storage::storage_handle;
 #[get("/{class_id}/")]
 async fn get_objects_in_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: web::Path<HubuumClassID>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -43,7 +43,7 @@ async fn get_objects_in_class(
     tag = "classes",
     summary = "List objects in a class by class name",
     description = "Name-addressed alias for listing the current objects in a class. Numeric-looking class names remain names. Named related.<alias> groups filter objects by bounded, permission-visible paths to independent target objects.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_name" = String, Path, description = "Globally unique class name"),
         ("include" = Option<String>, Query, description = "Set to computed to enrich each object"),
@@ -62,7 +62,7 @@ async fn get_objects_in_class(
 #[get("/by-name/{class_name}/objects")]
 async fn get_objects_in_class_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_name: web::Path<String>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -88,7 +88,7 @@ async fn class_for_object_list(
 
 async fn list_objects_in_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: HubuumClassID,
     resolved_class: Option<HubuumClass>,
     req: HttpRequest,
@@ -157,7 +157,7 @@ async fn list_objects_in_class(
 
 async fn load_raw_object_page(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     params: &QueryOptions,
 ) -> Result<(Page<HubuumObject>, i64), ApiError> {
     let user = &requestor.principal;
@@ -233,7 +233,7 @@ async fn load_raw_object_page(
     post,
     path = "/api/v1/classes/{class_id}/",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID")
     ),
@@ -248,7 +248,7 @@ async fn load_raw_object_page(
 #[post("/{class_id}/")]
 async fn create_object_in_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: web::Path<HubuumClassID>,
     object_data: web::Json<NewHubuumObjectRequest>,
     req: HttpRequest,
@@ -275,7 +275,7 @@ async fn create_object_in_class(
     tag = "classes",
     summary = "Create an object in a class by class name",
     description = "Name-addressed alias for object creation. The original class name and resolved ID are rechecked under the same transaction that creates the object.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(("class_name" = String, Path, description = "Globally unique current class name")),
     request_body = NewHubuumObjectRequest,
     responses(
@@ -290,7 +290,7 @@ async fn create_object_in_class(
 #[post("/by-name/{class_name}/objects")]
 async fn create_object_in_class_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_name: web::Path<String>,
     object_data: web::Json<NewHubuumObjectRequest>,
     req: HttpRequest,
@@ -313,7 +313,7 @@ async fn create_object_in_class_by_name(
 
 async fn create_object_in_resolved_class(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     req: &HttpRequest,
     target: ResolvedClassTarget,
     object: NewHubuumObjectRequest,
@@ -342,7 +342,7 @@ async fn create_object_in_resolved_class(
 
 async fn read_resolved_object(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     req: &HttpRequest,
     target: ResolvedObjectTarget,
 ) -> Result<ApiResponse<HubuumObjectReadResponse>, ApiError> {
@@ -383,7 +383,7 @@ async fn read_resolved_object(
     get,
     path = "/api/v1/classes/{class_id}/{object_id}",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID"),
         ("object_id" = i32, Path, description = "Object ID"),
@@ -398,7 +398,7 @@ async fn read_resolved_object(
 #[get("/{class_id}/{object_id}")]
 async fn get_object_in_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumObjectID)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -425,7 +425,7 @@ async fn get_object_in_class(
     tag = "classes",
     summary = "Get an object by class and object name",
     description = "Fully name-addressed alias for the object endpoint. Numeric-looking path values remain names.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_name" = String, Path, description = "Globally unique class name"),
         ("object_name" = String, Path, description = "Object name, unique within the class"),
@@ -441,7 +441,7 @@ async fn get_object_in_class(
 #[get("/by-name/{class_name}/objects/by-name/{object_name}")]
 async fn get_object_in_class_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(String, String)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -455,7 +455,7 @@ async fn get_object_in_class_by_name(
 
 async fn apply_resolved_object_update(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     req: &HttpRequest,
     target: ResolvedObjectTarget,
     update: UpdateHubuumObject,
@@ -485,7 +485,7 @@ async fn apply_resolved_object_update(
     patch,
     path = "/api/v1/classes/{class_id}/{object_id}",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID"),
         ("object_id" = i32, Path, description = "Object ID")
@@ -501,7 +501,7 @@ async fn apply_resolved_object_update(
 #[patch("/{class_id}/{object_id}")]
 async fn patch_object_in_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumObjectID)>,
     object_data: web::Json<UpdateHubuumObjectRequest>,
     req: HttpRequest,
@@ -532,7 +532,7 @@ async fn patch_object_in_class(
     tag = "classes",
     summary = "Update an object by class and object name",
     description = "Fully name-addressed alias for object update. The original natural key and resolved IDs are rechecked under the transactional row lock.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_name" = String, Path, description = "Globally unique current class name"),
         ("object_name" = String, Path, description = "Current object name, unique within the class")
@@ -549,7 +549,7 @@ async fn patch_object_in_class(
 #[patch("/by-name/{class_name}/objects/by-name/{object_name}")]
 async fn patch_object_in_class_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(String, String)>,
     object_data: web::Json<UpdateHubuumObjectRequest>,
     req: HttpRequest,
@@ -572,7 +572,7 @@ async fn patch_object_in_class_by_name(
 
 async fn apply_object_data_patch(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     req: &HttpRequest,
     target: ResolvedObjectTarget,
     patch: ObjectDataPatchDocument,
@@ -606,7 +606,7 @@ async fn apply_object_data_patch(
     tag = "classes",
     summary = "Apply JSON Patch to object data",
     description = "Atomically applies an RFC 6902 JSON Patch document to the object's raw `data` document. Every `path` and `from` is an RFC 6901 JSON Pointer relative to the root of `data`; an empty path replaces the complete document. Operations are evaluated against the latest row-locked data. A successful change updates schema validation, computed-field materialization, history, timestamps, and the object update event in one transaction. A patch that produces no data change returns the current object without changing its timestamp or emitting an update event.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID"),
         ("object_id" = i32, Path, description = "Object ID")
@@ -632,7 +632,7 @@ async fn apply_object_data_patch(
 #[patch("/{class_id}/{object_id}/data")]
 async fn patch_object_data_in_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumObjectID)>,
     patch: ObjectDataPatchPayload,
     req: HttpRequest,
@@ -662,7 +662,7 @@ async fn patch_object_data_in_class(
     tag = "classes",
     summary = "Apply JSON Patch to object data by object name",
     description = "Fully name-addressed alias for the atomic object-data JSON Patch endpoint. Class names are globally unique, object names are unique within their class, and both names are URL percent-decoded. The server resolves the natural key for authorization, then requires that same object ID, class ID, class name, and object name when taking the transactional row lock so a concurrent rename cannot redirect the patch. Numeric-looking names are always treated as names on this route. Every `path` and `from` remains relative to the root of the raw `data` document.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_name" = String, Path, description = "Globally unique class name, URL percent-encoded as needed"),
         ("object_name" = String, Path, description = "Class-scoped object name, URL percent-encoded as needed")
@@ -688,7 +688,7 @@ async fn patch_object_data_in_class(
 #[patch("/by-name/{class_name}/objects/by-name/{object_name}/data")]
 async fn patch_object_data_by_name_in_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(String, String)>,
     patch: ObjectDataPatchPayload,
     req: HttpRequest,
@@ -714,7 +714,7 @@ async fn patch_object_data_by_name_in_class(
 
 async fn delete_resolved_object(
     context: &AppContext,
-    requestor: &Authenticated,
+    requestor: &CatalogAccess,
     req: &HttpRequest,
     target: ResolvedObjectTarget,
 ) -> Result<crate::api::etag::EntityTag, ApiError> {
@@ -742,7 +742,7 @@ async fn delete_resolved_object(
     delete,
     path = "/api/v1/classes/{class_id}/{object_id}",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID"),
         ("object_id" = i32, Path, description = "Object ID")
@@ -756,7 +756,7 @@ async fn delete_resolved_object(
 #[delete("/{class_id}/{object_id}")]
 async fn delete_object_in_class(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumObjectID)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -784,7 +784,7 @@ async fn delete_object_in_class(
     tag = "classes",
     summary = "Delete an object by class and object name",
     description = "Fully name-addressed alias for object deletion. The original natural key and resolved IDs are rechecked under the transactional row lock.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_name" = String, Path, description = "Globally unique current class name"),
         ("object_name" = String, Path, description = "Current object name, unique within the class")
@@ -799,7 +799,7 @@ async fn delete_object_in_class(
 #[delete("/by-name/{class_name}/objects/by-name/{object_name}")]
 async fn delete_object_in_class_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(String, String)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {

@@ -226,6 +226,7 @@ where
     let mut related_bytes = 0;
     let mut hydration_budget = HydrationBudget::new(max_hydrated_template_objects());
     let mut candidate_budget = CandidateBudget::default();
+    let mut capture = StorageGraphCapture::default();
     let truncated = loop {
         crate::tasks::control::checkpoint()?;
         let page_size = 4.min(max_items - collected);
@@ -244,11 +245,14 @@ where
                 ),
             )
             .await?;
+        for item in &items {
+            capture.charge_value(item)?;
+        }
         collected += items.len();
         export_storage
             .run_in_scope(
                 StorageExecutionScope::default().with_query_budget(query_budget),
-                apply_export_includes(exporter, &runtime.export, &mut items),
+                apply_export_includes(exporter, &runtime.export, &mut items, &mut capture),
             )
             .await?;
         let last_page = continuation.is_none() || collected == max_items;

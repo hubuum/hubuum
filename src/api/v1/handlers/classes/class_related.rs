@@ -4,7 +4,7 @@ use super::*;
     get,
     path = "/api/v1/classes/{class_id}/related/classes",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID")
     ),
@@ -20,7 +20,7 @@ use super::*;
 #[get("/{class_id}/related/classes/")]
 async fn get_related_classes(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: web::Path<HubuumClassID>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -36,7 +36,7 @@ async fn get_related_classes(
     path = "/api/v1/classes/by-name/{class_name}/related/classes",
     tag = "classes",
     summary = "Get related classes by class name",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(("class_name" = String, Path, description = "Globally unique class name")),
     responses(
         (status = 200, description = "Classes connected to the class", body = [HubuumClassWithPath]),
@@ -48,7 +48,7 @@ async fn get_related_classes(
 #[get("/by-name/{class_name}/related/classes")]
 async fn get_related_classes_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_name: web::Path<String>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -61,7 +61,7 @@ async fn get_related_classes_by_name(
 
 async fn read_related_classes(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     target: ResolvedClassTarget,
     req: HttpRequest,
 ) -> Result<ApiResponse<Vec<HubuumClassWithPath>>, ApiError> {
@@ -91,7 +91,7 @@ async fn read_related_classes(
     post,
     path = "/api/v1/classes/{class_id}/relations",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID")
     ),
@@ -108,7 +108,7 @@ async fn read_related_classes(
 #[post("/{class_id}/relations/")]
 async fn create_class_relation(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: web::Path<HubuumClassID>,
     relation_data: web::Json<NewHubuumClassRelationFromClass>,
     req: HttpRequest,
@@ -156,7 +156,7 @@ async fn create_class_relation(
     get,
     path = "/api/v1/classes/{class_id}/relations/{relation_id}",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID"),
         ("relation_id" = i32, Path, description = "Class relation ID")
@@ -170,7 +170,7 @@ async fn create_class_relation(
 #[get("/{class_id}/relations/{relation_id}")]
 async fn get_class_relation(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumClassRelationID)>,
 ) -> Result<impl Responder, ApiError> {
     let (class_id, relation_id) = paths.into_inner();
@@ -198,7 +198,7 @@ async fn get_class_relation(
     delete,
     path = "/api/v1/classes/{class_id}/relations/{relation_id}",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID"),
         ("relation_id" = i32, Path, description = "Class relation ID")
@@ -213,7 +213,7 @@ async fn get_class_relation(
 #[delete("/{class_id}/relations/{relation_id}")]
 async fn delete_class_relation(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     paths: web::Path<(HubuumClassID, HubuumClassRelationID)>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -278,7 +278,7 @@ async fn delete_class_relation(
     get,
     path = "/api/v1/classes/{class_id}/related/relations",
     tag = "classes",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID")
     ),
@@ -294,7 +294,7 @@ async fn delete_class_relation(
 #[get("/{class_id}/related/relations/")]
 async fn get_related_class_relations(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: web::Path<HubuumClassID>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -310,7 +310,7 @@ async fn get_related_class_relations(
     path = "/api/v1/classes/by-name/{class_name}/related/relations",
     tag = "classes",
     summary = "Get related class relations by class name",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(("class_name" = String, Path, description = "Globally unique class name")),
     responses(
         (status = 200, description = "Direct relations touching the class", body = [HubuumClassRelation]),
@@ -322,7 +322,7 @@ async fn get_related_class_relations(
 #[get("/by-name/{class_name}/related/relations")]
 async fn get_related_class_relations_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_name: web::Path<String>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -335,7 +335,7 @@ async fn get_related_class_relations_by_name(
 
 async fn read_related_class_relations(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     target: ResolvedClassTarget,
     req: HttpRequest,
 ) -> Result<ApiResponse<Vec<HubuumClassRelation>>, ApiError> {
@@ -411,7 +411,7 @@ async fn read_related_class_relations(
     path = "/api/v1/classes/{class_id}/related/graph",
     tag = "classes",
     description = "Returns the complete bounded neighborhood graph as one response. This endpoint is not paginated: limit is a maximum related-node safety bound, include_total has no effect, and X-Total-Count is not returned.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID")
     ),
@@ -427,7 +427,7 @@ async fn read_related_class_relations(
 #[get("/{class_id}/related/graph/")]
 async fn get_related_class_graph(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: web::Path<HubuumClassID>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -444,7 +444,7 @@ async fn get_related_class_graph(
     tag = "classes",
     summary = "Get the related-class graph by class name",
     description = "Returns the complete bounded neighborhood graph as one response. This endpoint is not paginated: limit is a maximum related-node safety bound, include_total has no effect, and X-Total-Count is not returned.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(("class_name" = String, Path, description = "Globally unique class name")),
     responses(
         (status = 200, description = "Neighborhood graph for the class", body = RelatedClassGraph),
@@ -456,7 +456,7 @@ async fn get_related_class_graph(
 #[get("/by-name/{class_name}/related/graph")]
 async fn get_related_class_graph_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_name: web::Path<String>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -469,7 +469,7 @@ async fn get_related_class_graph_by_name(
 
 async fn read_related_class_graph(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     target: ResolvedClassTarget,
     req: HttpRequest,
 ) -> Result<ApiResponse<RelatedClassGraph>, ApiError> {

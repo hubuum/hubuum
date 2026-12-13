@@ -1181,9 +1181,38 @@ mod worker_future_tests {
 
 #[cfg(test)]
 mod task_span_outcome_tests {
+    use std::future::Future;
+    use std::mem::size_of;
+
     use rstest::rstest;
 
-    use super::{TaskStatus, task_span_outcome};
+    use super::{
+        AppContext, BackupSettings, ShutdownSignal, TaskStatus, TaskWorkerId, TaskWorkerKinds,
+        process_one_task_snapshot, task_span_outcome,
+    };
+
+    #[test]
+    fn task_supervision_future_fits_worker_stack_budget() {
+        fn future_size<F: Future>(
+            _: impl FnOnce(
+                &'static AppContext,
+                TaskWorkerId,
+                Option<&'static ShutdownSignal>,
+                &'static BackupSettings,
+                TaskWorkerKinds,
+            ) -> F,
+        ) -> usize {
+            size_of::<F>()
+        }
+
+        // Nested cancellation/provenance scopes poll this on a default-size
+        // worker stack. Task implementations must not inflate every scope.
+        let bytes = future_size(process_one_task_snapshot);
+        assert!(
+            bytes <= 32 * 1024,
+            "task supervision future uses {bytes} bytes"
+        );
+    }
 
     #[rstest]
     #[case::succeeded(Some(TaskStatus::Succeeded), "succeeded")]

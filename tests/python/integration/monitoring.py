@@ -26,6 +26,7 @@ import urllib.request
 import uuid
 
 from support import ROOT
+from support.installer import pin_fixture_scripts
 
 
 def require(condition, message):
@@ -113,6 +114,7 @@ class Installation:
                      'single-host-monitoring.sh', 'stop-single-host.sh', 'uninstall-single-host.sh'):
             source = (ROOT / 'scripts' / name).read_text()
             (self.scripts / name).write_text(source.replace('if [[ "$EUID" -ne 0 ]]; then', 'if false; then'))
+        pin_fixture_scripts(self.scripts)
         self.prepare_adapters()
 
     def run(self, *arguments, env=None):

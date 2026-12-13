@@ -7,7 +7,7 @@ use tracing::debug;
 
 use super::computed_personal_owner;
 use crate::errors::ApiError;
-use crate::extractors::Authenticated;
+use crate::extractors::CatalogAccess;
 use crate::models::object_aggregate::parse_object_aggregate_query;
 use crate::models::search::QueryParamsExt;
 use crate::models::{
@@ -24,7 +24,7 @@ use crate::services::object_aggregates;
     path = "/api/v1/classes/{class_id}/object-aggregates",
     tag = "classes",
     description = "Permission-scoped object aggregation. Normal object filters and up to two enabled shared or owned personal computed filters are applied before optional grouping and numeric measures.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_id" = i32, Path, description = "Class ID"),
         ("group_by" = Option<Vec<String>>, Query, description = "Up to three repeated ordered dimensions: name, description, collection_id, created_at, updated_at, json_data.<comma-separated-path>, computed.shared.<key>, or computed.personal.<key>"),
@@ -44,7 +44,7 @@ use crate::services::object_aggregates;
 #[get("/{class_id}/object-aggregates/")]
 pub(crate) async fn get_object_aggregates(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_id: web::Path<HubuumClassID>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -61,7 +61,7 @@ pub(crate) async fn get_object_aggregates(
     tag = "classes",
     summary = "Aggregate objects in a class by class name",
     description = "Name-addressed alias for permission-scoped object aggregation. Numeric-looking class names remain names. Normal object filters and up to two enabled shared or owned personal computed filters are applied before optional grouping and numeric measures.",
-    security(("bearer_auth" = [])),
+    security(("bearer_auth" = []), ("delegated_keycloak" = [])),
     params(
         ("class_name" = String, Path, description = "Globally unique class name"),
         ("group_by" = Option<Vec<String>>, Query, description = "Up to three repeated ordered dimensions: name, description, collection_id, created_at, updated_at, json_data.<comma-separated-path>, computed.shared.<key>, or computed.personal.<key>"),
@@ -79,7 +79,7 @@ pub(crate) async fn get_object_aggregates(
 #[get("/by-name/{class_name}/object-aggregates")]
 pub(crate) async fn get_object_aggregates_by_name(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_name: web::Path<String>,
     req: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -92,7 +92,7 @@ pub(crate) async fn get_object_aggregates_by_name(
 
 async fn read_object_aggregates(
     context: AppContext,
-    requestor: Authenticated,
+    requestor: CatalogAccess,
     class_target: ResolvedClassTarget,
     req: HttpRequest,
 ) -> Result<ApiResponse<Vec<ObjectAggregateRow>>, ApiError> {

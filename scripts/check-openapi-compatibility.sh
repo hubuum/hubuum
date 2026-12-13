@@ -225,9 +225,21 @@ jq '[
   )
 ]' "$raw_diff" > "$synthetic_changes"
 
-jq --slurp 'add | unique_by(.fingerprint)' \
-  "$raw_changes" \
-  "$synthetic_changes" > "$all_changes"
+# Security requirement objects in an operation's array are alternatives. Oasdiff
+# also reports api-security-added for a new alternative alongside existing ones.
+jq --slurp --slurpfile old "$baseline_path" --slurpfile new "$candidate_path" '
+  def adds_security_alternative:
+    (.operation | ascii_downcase) as $method
+    | $old[0].paths[.path][$method].security as $before
+    | $new[0].paths[.path][$method].security as $after
+    | ($before | type == "array" and length > 0)
+      and ($after | type == "array" and length > ($before | length))
+      and (($before - $after) | length == 0);
+  add | unique_by(.fingerprint) | map(
+    if .id == "api-security-added" and adds_security_alternative
+    then .level = 1 else . end
+  )
+' "$raw_changes" "$synthetic_changes" > "$all_changes"
 
 checked_changelog_path="$report_dir/checked-changelog.md"
 awk '

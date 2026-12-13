@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "release": "0.0.23",
+  "release": "0.0.25",
   "metrics": [
     {
       "name": "hubuum_api_errors_total",
@@ -11,6 +11,17 @@
           "name": "class",
           "bounded_by": "enumerated values",
           "values": [
+            "interaction_invalid",
+            "configuration_changed",
+            "interaction_expired",
+            "interaction_consumed",
+            "interaction_cancelled",
+            "access_denied",
+            "interaction_failed",
+            "interaction_pending",
+            "slow_down",
+            "capability_unsupported",
+            "provider_unavailable",
             "cancel_requested",
             "deadline_exceeded",
             "unauthorized",
@@ -1843,6 +1854,8 @@
             "event_sink",
             "remote_target",
             "ldap",
+            "oidc",
+            "oauth",
             "runtime_settings",
             "token_hash"
           ]
@@ -1904,6 +1917,8 @@
             "event_sink",
             "remote_target",
             "ldap",
+            "oidc",
+            "oauth",
             "runtime_settings",
             "token_hash"
           ]
@@ -2046,6 +2061,7 @@
             "acknowledge_runtime_drain",
             "acknowledge_task_stop",
             "activate_schema_revision",
+            "activate_security_candidate",
             "activate_task_submission",
             "add_group_member",
             "admit_api_request",
@@ -2055,6 +2071,7 @@
             "admit_history_producer",
             "admit_history_publication",
             "admit_task_execution",
+            "advance_auth_interaction",
             "advance_task_receipt_erasure",
             "aggregate_objects",
             "analyze_query_usage",
@@ -2069,6 +2086,7 @@
             "apply_local_collection_grant",
             "apply_restore_replay",
             "authenticate_bearer_token",
+            "authentication_provider_binding",
             "authorize_archive_segment_retirement",
             "authorize_local_collection",
             "authorize_local_collection_batch",
@@ -2076,6 +2094,7 @@
             "backfill_task_receipts",
             "begin_event_delivery",
             "begin_remote_dispatch",
+            "bind_auth_interaction_browser",
             "bind_task",
             "block",
             "bootstrap_default_admin",
@@ -2094,19 +2113,23 @@
             "claim_event_retention_batch",
             "claim_history_archive_publication",
             "claim_history_archive_retrieval_poll",
+            "claim_ldap_refresh",
             "claim_next_task",
+            "claim_upstream_credential",
             "cleanup",
             "cleanup_batch",
             "cleanup_hot_object_history",
             "commit_deletion_control",
             "commit_history_lifecycle",
             "commit_task_control",
+            "complete_auth_interaction",
             "complete_event_retention_batch",
             "complete_history_archive_handoff",
             "complete_task",
             "confirm_history_archive_dispatch",
             "confirm_missing_publication",
             "count_enabled_event_sinks",
+            "create_auth_interaction",
             "create_auth_session",
             "create_class",
             "create_class_relation",
@@ -2121,6 +2144,7 @@
             "create_personal_computed_field",
             "create_query_usage",
             "create_remote_target",
+            "create_security_candidate",
             "create_service_account",
             "create_shared_computed_field",
             "create_task",
@@ -2152,7 +2176,11 @@
             "expire_task_receipts",
             "fail_restore_and_resume",
             "fail_task",
+            "fail_upstream_renewal",
+            "find_external_identity",
             "finish_event_delivery",
+            "finish_ldap_refresh",
+            "finish_upstream_renewal",
             "get_authentication_identity",
             "get_authentication_token_scope",
             "get_authorization_policy_snapshot",
@@ -2208,6 +2236,7 @@
             "get_schema_state",
             "get_schema_work",
             "get_schema_work_report",
+            "get_security_candidate",
             "get_service_account",
             "get_service_account_details",
             "get_task_access",
@@ -2342,12 +2371,14 @@
             "publish",
             "publish_history_archive",
             "published_manifest",
+            "purge_auth_interactions",
             "purge_auth_sessions",
             "purge_credential_sources",
             "purge_expired_backup_outputs",
             "purge_expired_export_outputs",
             "purge_expired_schema_profile_outputs",
             "purge_expired_tokens",
+            "purge_security_candidates",
             "purge_task_details_batch",
             "read_application_control",
             "read_archive_movement_membership",
@@ -2368,6 +2399,7 @@
             "recover_expired_task_leases",
             "recover_history_expiry_task",
             "recover_history_lifecycle",
+            "recover_security_settings",
             "recover_task_control",
             "refresh_principal",
             "register_destination",
@@ -2414,6 +2446,7 @@
             "review_warm_archive_retirement",
             "revoke_all_local_collection_grants",
             "revoke_all_principal_tokens",
+            "revoke_auth_interaction_session",
             "revoke_auth_sessions",
             "revoke_local_collection_grant",
             "revoke_token",
@@ -2461,9 +2494,12 @@
             "update_shared_computed_field",
             "update_task_state",
             "update_user",
+            "upstream_approval_session",
+            "upstream_logout_credentials",
             "validate_object",
             "validate_object_create",
             "validate_object_update",
+            "verify_security_candidate",
             "wait_task",
             "with_transaction",
             "withdraw_archive_catalogs",
@@ -2598,6 +2634,7 @@
             "acknowledge_runtime_drain",
             "acknowledge_task_stop",
             "activate_schema_revision",
+            "activate_security_candidate",
             "activate_task_submission",
             "add_group_member",
             "admit_api_request",
@@ -2607,6 +2644,7 @@
             "admit_history_producer",
             "admit_history_publication",
             "admit_task_execution",
+            "advance_auth_interaction",
             "advance_task_receipt_erasure",
             "aggregate_objects",
             "analyze_query_usage",
@@ -2621,6 +2659,7 @@
             "apply_local_collection_grant",
             "apply_restore_replay",
             "authenticate_bearer_token",
+            "authentication_provider_binding",
             "authorize_archive_segment_retirement",
             "authorize_local_collection",
             "authorize_local_collection_batch",
@@ -2628,6 +2667,7 @@
             "backfill_task_receipts",
             "begin_event_delivery",
             "begin_remote_dispatch",
+            "bind_auth_interaction_browser",
             "bind_task",
             "block",
             "bootstrap_default_admin",
@@ -2646,19 +2686,23 @@
             "claim_event_retention_batch",
             "claim_history_archive_publication",
             "claim_history_archive_retrieval_poll",
+            "claim_ldap_refresh",
             "claim_next_task",
+            "claim_upstream_credential",
             "cleanup",
             "cleanup_batch",
             "cleanup_hot_object_history",
             "commit_deletion_control",
             "commit_history_lifecycle",
             "commit_task_control",
+            "complete_auth_interaction",
             "complete_event_retention_batch",
             "complete_history_archive_handoff",
             "complete_task",
             "confirm_history_archive_dispatch",
             "confirm_missing_publication",
             "count_enabled_event_sinks",
+            "create_auth_interaction",
             "create_auth_session",
             "create_class",
             "create_class_relation",
@@ -2673,6 +2717,7 @@
             "create_personal_computed_field",
             "create_query_usage",
             "create_remote_target",
+            "create_security_candidate",
             "create_service_account",
             "create_shared_computed_field",
             "create_task",
@@ -2704,7 +2749,11 @@
             "expire_task_receipts",
             "fail_restore_and_resume",
             "fail_task",
+            "fail_upstream_renewal",
+            "find_external_identity",
             "finish_event_delivery",
+            "finish_ldap_refresh",
+            "finish_upstream_renewal",
             "get_authentication_identity",
             "get_authentication_token_scope",
             "get_authorization_policy_snapshot",
@@ -2760,6 +2809,7 @@
             "get_schema_state",
             "get_schema_work",
             "get_schema_work_report",
+            "get_security_candidate",
             "get_service_account",
             "get_service_account_details",
             "get_task_access",
@@ -2894,12 +2944,14 @@
             "publish",
             "publish_history_archive",
             "published_manifest",
+            "purge_auth_interactions",
             "purge_auth_sessions",
             "purge_credential_sources",
             "purge_expired_backup_outputs",
             "purge_expired_export_outputs",
             "purge_expired_schema_profile_outputs",
             "purge_expired_tokens",
+            "purge_security_candidates",
             "purge_task_details_batch",
             "read_application_control",
             "read_archive_movement_membership",
@@ -2920,6 +2972,7 @@
             "recover_expired_task_leases",
             "recover_history_expiry_task",
             "recover_history_lifecycle",
+            "recover_security_settings",
             "recover_task_control",
             "refresh_principal",
             "register_destination",
@@ -2966,6 +3019,7 @@
             "review_warm_archive_retirement",
             "revoke_all_local_collection_grants",
             "revoke_all_principal_tokens",
+            "revoke_auth_interaction_session",
             "revoke_auth_sessions",
             "revoke_local_collection_grant",
             "revoke_token",
@@ -3013,9 +3067,12 @@
             "update_shared_computed_field",
             "update_task_state",
             "update_user",
+            "upstream_approval_session",
+            "upstream_logout_credentials",
             "validate_object",
             "validate_object_create",
             "validate_object_update",
+            "verify_security_candidate",
             "wait_task",
             "with_transaction",
             "withdraw_archive_catalogs",
@@ -4051,7 +4108,8 @@
       "runtime_roles": [
         "all",
         "api",
-        "worker"
+        "worker",
+        "admin"
       ],
       "appears_in_running_configuration": true,
       "source": "server",
@@ -4206,6 +4264,28 @@
       "dynamic_prefix": false
     },
     {
+      "name": "HUBUUM_AUTH_BROWSER",
+      "owner": "authentication",
+      "exposure": "public",
+      "value_kind": "string",
+      "default_is_set": true,
+      "default": [
+        "{}"
+      ],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "all",
+        "api",
+        "worker"
+      ],
+      "appears_in_running_configuration": true,
+      "source": "server",
+      "dynamic_prefix": false
+    },
+    {
       "name": "HUBUUM_AUTH_CONFIG_HOST_PATH",
       "owner": "operations",
       "exposure": "sensitive_metadata",
@@ -4229,6 +4309,48 @@
       "name": "HUBUUM_AUTH_CONFIG_PATH",
       "owner": "authentication",
       "exposure": "sensitive_metadata",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "all",
+        "api",
+        "worker"
+      ],
+      "appears_in_running_configuration": true,
+      "source": "server",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_AUTH_RUNTIME_ALLOW_PRIVATE_TARGETS",
+      "owner": "authentication",
+      "exposure": "public",
+      "value_kind": "boolean",
+      "default_is_set": true,
+      "default": [
+        "false"
+      ],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "all",
+        "api",
+        "worker"
+      ],
+      "appears_in_running_configuration": true,
+      "source": "server",
+      "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_AUTH_RUNTIME_LOCKED_PROVIDERS",
+      "owner": "authentication",
+      "exposure": "public",
       "value_kind": "string",
       "default_is_set": false,
       "default": [],
@@ -5370,7 +5492,7 @@
       "value_kind": "integer",
       "default_is_set": true,
       "default": [
-        "0"
+        "10000"
       ],
       "dynamic_default": null,
       "allowed_values": [],
@@ -6125,6 +6247,48 @@
       "appears_in_running_configuration": false,
       "source": "process",
       "dynamic_prefix": false
+    },
+    {
+      "name": "HUBUUM_OAUTH_SECRET_*",
+      "owner": "authentication",
+      "exposure": "secret",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "all",
+        "api",
+        "worker",
+        "admin"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "dynamic secret namespace",
+      "dynamic_prefix": true
+    },
+    {
+      "name": "HUBUUM_OIDC_SECRET_*",
+      "owner": "authentication",
+      "exposure": "secret",
+      "value_kind": "string",
+      "default_is_set": false,
+      "default": [],
+      "dynamic_default": null,
+      "allowed_values": [],
+      "minimum": null,
+      "maximum": null,
+      "runtime_roles": [
+        "all",
+        "api",
+        "worker",
+        "admin"
+      ],
+      "appears_in_running_configuration": false,
+      "source": "dynamic secret namespace",
+      "dynamic_prefix": true
     },
     {
       "name": "HUBUUM_PERMISSION_BACKEND",
@@ -11211,7 +11375,7 @@
             "maximum": 1
           },
           "default": [
-            "0"
+            "10000"
           ],
           "dynamic_default": null,
           "allowed_values": [],
@@ -11871,6 +12035,61 @@
           "long": "auth-config-path",
           "short": null,
           "environment": "HUBUUM_AUTH_CONFIG_PATH",
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": []
+        },
+        {
+          "id": "auth_browser",
+          "long": "auth-browser",
+          "short": null,
+          "environment": "HUBUUM_AUTH_BROWSER",
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [
+            "{}"
+          ],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": []
+        },
+        {
+          "id": "auth_runtime_allow_private_targets",
+          "long": "auth-runtime-allow-private-targets",
+          "short": null,
+          "environment": "HUBUUM_AUTH_RUNTIME_ALLOW_PRIVATE_TARGETS",
+          "value_kind": "boolean",
+          "value_count": {
+            "minimum": 0,
+            "maximum": 0
+          },
+          "default": [
+            "false"
+          ],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": []
+        },
+        {
+          "id": "auth_runtime_locked_providers",
+          "long": "auth-runtime-locked-providers",
+          "short": null,
+          "environment": "HUBUUM_AUTH_RUNTIME_LOCKED_PROVIDERS",
           "value_kind": "string",
           "value_count": {
             "minimum": 1,
@@ -13253,6 +13472,101 @@
           "requires": []
         },
         {
+          "id": "recover_security",
+          "long": "recover-security",
+          "short": null,
+          "environment": null,
+          "value_kind": "boolean",
+          "value_count": {
+            "minimum": 0,
+            "maximum": 0
+          },
+          "default": [
+            "false"
+          ],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [
+            "audit_templates",
+            "backup",
+            "check_database_privileges",
+            "database_ready",
+            "database_role_grants_sql",
+            "database_role_setup_sql",
+            "export_template_health",
+            "reconcile_query_usage",
+            "reset_password",
+            "restore",
+            "restore_executor",
+            "token_key_status",
+            "verify_backup"
+          ],
+          "requires": [
+            "recovery_administrator_id",
+            "writes_quiesced"
+          ]
+        },
+        {
+          "id": "recovery_administrator_id",
+          "long": "recovery-administrator-id",
+          "short": null,
+          "environment": null,
+          "value_kind": "integer",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "recover_security"
+          ]
+        },
+        {
+          "id": "recovery_admin_group",
+          "long": "recovery-admin-group",
+          "short": null,
+          "environment": "HUBUUM_ADMIN_GROUPNAME",
+          "value_kind": "string",
+          "value_count": {
+            "minimum": 1,
+            "maximum": 1
+          },
+          "default": [
+            "admin"
+          ],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": []
+        },
+        {
+          "id": "writes_quiesced",
+          "long": "writes-quiesced",
+          "short": null,
+          "environment": null,
+          "value_kind": "boolean",
+          "value_count": {
+            "minimum": 0,
+            "maximum": 0
+          },
+          "default": [
+            "false"
+          ],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [],
+          "requires": [
+            "recover_security"
+          ]
+        },
+        {
           "id": "reconcile_query_usage",
           "long": "reconcile-query-usage",
           "short": null,
@@ -13646,6 +13960,42 @@
           "required": false,
           "conflicts_with": [
             "migrate"
+          ],
+          "requires": []
+        },
+        {
+          "id": "revert_class_ownership",
+          "long": "revert-class-ownership",
+          "short": null,
+          "environment": null,
+          "value_kind": "boolean",
+          "value_count": {
+            "minimum": 0,
+            "maximum": 0
+          },
+          "default": [
+            "false"
+          ],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [
+            "audit_templates",
+            "backup",
+            "check_database_privileges",
+            "database_ready",
+            "database_role_grants_sql",
+            "database_role_setup_sql",
+            "export_template_health",
+            "migrate",
+            "migration_mode",
+            "reconcile_query_usage",
+            "recover_security",
+            "reset_password",
+            "restore",
+            "restore_executor",
+            "token_key_status",
+            "verify_backup"
           ],
           "requires": []
         },

@@ -134,10 +134,13 @@ hubuum_service_is_healthy() {
 hubuum_ensure_infrastructure_service() {
   local service="$1"
 
-  if [[ -z "$(hubuum_service_container_id "$service")" ]]; then
-    echo "Starting required infrastructure service $service..."
-    "${COMPOSE_CMD[@]}" up -d --no-deps --no-recreate "$service" || return 1
-  fi
+  # Podman may list stopped containers even without `ps --all`.
+  case "$(hubuum_service_health "$service")" in
+    missing|exited)
+      echo "Starting required infrastructure service $service..."
+      "${COMPOSE_CMD[@]}" up -d --no-deps --no-recreate "$service" || return 1
+      ;;
+  esac
   hubuum_wait_for_rollout_health "$service"
 }
 
@@ -405,9 +408,9 @@ hubuum_offline_upgrade() {
   "${COMPOSE_CMD[@]}" stop --timeout 75 \
     hubuum-api hubuum-api-standby hubuum-restore-executor || return 1
   # Do not restart old binaries if migration or startup fails. Some migrations
-  # may already have committed; recovery requires the pre-upgrade snapshot.
+  # may already have committed. Recovery depends on the release pair.
   if ! hubuum_start_stack; then
-    echo "ERROR: offline upgrade failed; keep old binaries stopped. Fix forward or restore the pre-upgrade database snapshot before recovery." >&2
+    echo "ERROR: offline upgrade failed; keep old binaries stopped. Fix forward or follow the release-specific recovery instructions." >&2
     return 1
   fi
   if [[ "$INSTALL_MODE" == "all" ]]; then
@@ -486,6 +489,11 @@ hubuum_roll_services() {
   # The updater requires preflight even after compose down removed containers
   # but retained the database. Fresh installs may still need to create roles.
   if [[ -n "$application_containers" || "${HUBUUM_ROLLOUT_REQUIRE_PREFLIGHT:-false}" == "true" ]]; then
+    # Ordinary uninstall preserves the database volume but removes its container.
+    # The preflight uses --no-deps, so only bring up the managed database here.
+    if [[ "${DATABASE_MANAGED:-true}" == "true" ]]; then
+      hubuum_ensure_infrastructure_service postgres || return 1
+    fi
     # Podman Compose can filter profiled services before resolving an explicit
     # run target. Activate the migrator's profile for this one-shot command.
     if ! migration_mode="$("${COMPOSE_CMD[@]}" --profile administration run --rm --no-deps -T hubuum-migrate --migration-mode)"; then

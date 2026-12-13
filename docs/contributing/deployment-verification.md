@@ -26,10 +26,15 @@ draining the worker, the candidate's migration preflight chooses the test path:
 
 - **Rolling:** keep the old API available, exercise reads and writes through both
   versions after migration, and test an application-only rollback.
-- **Offline:** stop the old API, snapshot PostgreSQL, and migrate with no old
-  writers. Recovery restores that snapshot before starting the old binaries.
+- **Offline from v0.0.25** stops writers and applies the class ownership
+  migration. The candidate writes a change, then its administrator command
+  reverses the migration in place. The previous API must start with the exact
+  earlier migration history and read the candidate change. No PostgreSQL
+  dump or restore is involved in the rollback.
+- **Other offline upgrades** stop writers and use the documented pre-upgrade
+  snapshot for recovery.
 
-Both paths verify worker operation and return to the candidate. The test also
+All paths verify worker operation and return to the candidate. The test also
 checks backup creation and isolated restores. Its evidence applies to the
 specific tested versions and migration mode; it does not establish compatibility
 with every older release or a database downgrade path.

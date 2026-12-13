@@ -43,12 +43,13 @@ class FixtureFailureTests(unittest.TestCase):
             return 0
 
         success = subprocess.CompletedProcess([], 0, stdout="")
+        worker = subprocess.CompletedProcess([], 0, stdout="/build/hubuum-template-worker\n")
         expired = subprocess.TimeoutExpired(["docker", "fixture-secret"], 30)
         errors = io.StringIO()
         with patch.object(runner.sys, "platform", "linux"), \
                 patch.object(runner, "run", side_effect=fixtures), \
                 patch.object(runner.subprocess, "run",
-                             side_effect=[success, success, expired, success, success]) as run, \
+                             side_effect=[success, worker, expired, success, success]) as run, \
                 patch.object(sys, "stderr", errors):
             self.assertEqual(runner.main(), 1)
         self.assertEqual([call.args[0][-1] for call in run.call_args_list[2:]],
@@ -66,6 +67,15 @@ class FixtureFailureTests(unittest.TestCase):
         self.assertEqual(commands.call_args.args[0],
                          [runner.ROOT / "scripts" / "build-template-worker.sh"])
         self.assertEqual(fixtures.call_args.args[-1], executable)
+
+    def test_missing_worker_artifact_fails_before_starting_fixtures(self):
+        success = subprocess.CompletedProcess([], 0, stdout="")
+        with patch.object(runner.sys, "platform", "linux"), \
+                patch.object(runner.subprocess, "run", return_value=success), \
+                patch.object(runner, "run") as fixtures:
+            with self.assertRaisesRegex(RuntimeError, "exactly one template worker"):
+                runner.main()
+            fixtures.assert_not_called()
 
     def test_unsupported_platform_fails_before_building_or_provisioning(self):
         for platform in ("darwin", "win32"):

@@ -55,7 +55,7 @@ class MonitoringTests(InstallerFixture):
                 with self.subTest(engine=engine, mode=mode, routing=routing):
                     shutil.rmtree(self.installation, ignore_errors=True)
                     self.engine = engine
-                    options = ["--mode", mode, "--monitoring"]
+                    options = ["--mode", mode, "--monitoring", "--tag", "main"]
                     if routing:
                         options += ["--web", "api.example.invalid", "--shared-host-routing", routing]
                     result = self.run_script("install-single-host.sh", "--web", "web.example.invalid",
@@ -179,6 +179,11 @@ class MonitoringTests(InstallerFixture):
                 self.assertIn("PGDATA: /var/lib/postgresql/data", postgres)
                 self.assertIn("postgres_data:/var/lib/postgresql/data", postgres)
                 self.assertIn("- /var/lib/postgresql:size=16m,mode=1777", postgres)
+
+    def test_development_postgres_uses_its_mounted_data_directory(self):
+        postgres = (ROOT / "docker-compose.yml").read_text().split("  db:\n", 1)[1]
+        self.assertIn("PGDATA: /var/lib/postgresql/data", postgres)
+        self.assertIn("postgres_data:/var/lib/postgresql/data", postgres)
 
     def test_restore_executor_has_a_non_http_liveness_probe(self):
         self.install()
