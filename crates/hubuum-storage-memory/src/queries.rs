@@ -1,7 +1,6 @@
 use super::*;
-use crate::graph_walk;
 use crate::object_filters::ObjectFilters;
-use crate::visibility::{VisibleResources, required_permissions};
+use crate::{graph_page, graph_walk};
 
 #[async_trait]
 impl ComputedFieldStorage for MemoryStorage {
@@ -887,51 +886,6 @@ impl ObjectAggregateStorage for MemoryStorage {
     }
 }
 
-struct GraphRegexOptions {
-    from: QueryOptions,
-    to: QueryOptions,
-}
-
-impl GraphRegexOptions {
-    fn new(options: &QueryOptions, objects: bool) -> Result<Self, StorageError> {
-        let mut from = Vec::new();
-        let mut to = Vec::new();
-        for parameter in options
-            .filters()
-            .iter()
-            .filter(|filter| filter.regex_pattern().is_some())
-        {
-            let (target, field) = match parameter.field() {
-                FilterField::NameFrom => (&mut from, FilterField::Name),
-                FilterField::Name | FilterField::NameTo => (&mut to, FilterField::Name),
-                FilterField::DescriptionFrom => (&mut from, FilterField::Description),
-                FilterField::Description | FilterField::DescriptionTo => {
-                    (&mut to, FilterField::Description)
-                }
-                FilterField::JsonDataFrom if objects => (&mut from, FilterField::JsonData),
-                FilterField::JsonDataTo if objects => (&mut to, FilterField::JsonData),
-                field => {
-                    return Err(StorageError::invalid_input(format!(
-                        "Regex is not supported for graph field '{field}'"
-                    )));
-                }
-            };
-            target.push(
-                parameter
-                    .clone()
-                    .with_field(field)
-                    .map_err(|error| StorageError::invalid_input(error.to_string()))?,
-            );
-        }
-        Ok(Self {
-            from: QueryOptions::new(from, vec![], None, None, false)
-                .map_err(|error| StorageError::invalid_input(error.to_string()))?,
-            to: QueryOptions::new(to, vec![], None, None, false)
-                .map_err(|error| StorageError::invalid_input(error.to_string()))?,
-        })
-    }
-}
-
 #[async_trait]
 impl RelationQueryStorage for MemoryStorage {
     async fn list_class_relations(
@@ -939,14 +893,8 @@ impl RelationQueryStorage for MemoryStorage {
         query: StorageRelationListQuery,
     ) -> Result<StoragePage<StorageClassRelation>, StorageError> {
         let (options, visibility) = query.into_parts();
-        let filters = ResourceFilters::new(&options)?;
         let state = self.state.read().await;
-        let rows = state
-            .visible_class_relations(&visibility, options.filters())?
-            .filter(|relation| filters.matches(relation.metadata().id().id(), "", ""))
-            .cloned()
-            .collect();
-        page(rows, &options)
+        state.class_relation_page(None, options, &visibility)
     }
 
     async fn list_object_relations(
@@ -955,45 +903,25 @@ impl RelationQueryStorage for MemoryStorage {
     ) -> Result<StoragePage<StorageObjectRelation>, StorageError> {
         let (options, visibility) = query.into_parts();
         let state = self.state.read().await;
-        let rows = state
-            .visible_object_relations(&visibility, options.filters())?
-            .cloned()
-            .collect();
-        page(rows, &options)
+        state.object_relation_page(None, &options, &visibility)
     }
 
     async fn list_class_relations_touching(
         &self,
         query: StorageRelationTouchingQuery,
     ) -> Result<StoragePage<StorageClassRelation>, StorageError> {
-        let (anchor_id, options, visibility) = query.into_parts();
-        let anchor = ClassId::from(anchor_id);
+        let (anchor, options, visibility) = query.into_parts();
         let state = self.state.read().await;
-        let rows = state
-            .visible_class_relations(&visibility, options.filters())?
-            .filter(|relation| {
-                relation.from_class_id() == anchor || relation.to_class_id() == anchor
-            })
-            .cloned()
-            .collect();
-        page(rows, &options)
+        state.class_relation_page(Some(anchor.into()), options, &visibility)
     }
 
     async fn list_object_relations_touching(
         &self,
         query: StorageRelationTouchingQuery,
     ) -> Result<StoragePage<StorageObjectRelation>, StorageError> {
-        let (anchor_id, options, visibility) = query.into_parts();
-        let anchor = ObjectId::from(anchor_id);
+        let (anchor, options, visibility) = query.into_parts();
         let state = self.state.read().await;
-        let rows = state
-            .visible_object_relations(&visibility, options.filters())?
-            .filter(|relation| {
-                relation.from_object_id() == anchor || relation.to_object_id() == anchor
-            })
-            .cloned()
-            .collect();
-        page(rows, &options)
+        state.object_relation_page(Some(anchor.into()), &options, &visibility)
     }
 
     async fn list_class_relations_touching_ids(
@@ -1096,138 +1024,16 @@ impl RelationQueryStorage for MemoryStorage {
         &self,
         query: StorageRelationGraphQuery,
     ) -> Result<StoragePage<StorageClassGraphRow>, StorageError> {
-        let (root_id, traversal, options, visibility) = query.into_parts();
-        let required = required_permissions(
-            options.filters(),
-            &[
-                StorageAuthorizationPermission::ReadClass,
-                StorageAuthorizationPermission::ReadClassRelation,
-            ],
-        )?;
-        let regex_options = GraphRegexOptions::new(&options, false)?;
-        let from_filters = ResourceFilters::new(&regex_options.from)?;
-        let to_filters = ResourceFilters::new(&regex_options.to)?;
-        let root_id = ClassId::from(root_id);
         let state = self.state.read().await;
-        let visible = VisibleResources::new(&state, &visibility, &required);
-        let Some(root) = state
-            .classes
-            .get(&root_id.id())
-            .filter(|row| visible.class(row))
-        else {
-            return page(Vec::new(), &options);
-        };
-        let mut rows = Vec::new();
-        for (visited, relation) in state
-            .class_relations
-            .values()
-            .filter(|relation| {
-                relation.from_class_id() == root_id || relation.to_class_id() == root_id
-            })
-            .enumerate()
-        {
-            let descendant_id = if relation.from_class_id() == root_id {
-                relation.to_class_id()
-            } else {
-                relation.from_class_id()
-            };
-            let descendant = state
-                .classes
-                .get(&descendant_id.id())
-                .ok_or_else(|| StorageError::internal("related class is missing"))?;
-            if visited >= traversal.max_work_rows() as usize {
-                return Err(StorageError::invalid_input(
-                    "Graph traversal exceeded the work budget",
-                ));
-            }
-            if !visible.class(descendant)
-                || !from_filters.matches(root.id().id(), root.name(), root.description())
-                || !to_filters.matches(
-                    descendant.id().id(),
-                    descendant.name(),
-                    descendant.description(),
-                )
-            {
-                continue;
-            }
-            rows.push(
-                StorageClassGraphRow::try_new(
-                    graph_class(root)?,
-                    graph_class(descendant)?,
-                    1,
-                    vec![root_id, descendant_id],
-                )
-                .map_err(invalid_contract_value)?,
-            );
-        }
-        page(rows, &options)
+        graph_page::classes(&state, query)
     }
 
     async fn list_related_objects(
         &self,
         query: StorageRelationGraphQuery,
     ) -> Result<StoragePage<StorageObjectGraphRow>, StorageError> {
-        let (root_id, traversal, options, visibility) = query.into_parts();
-        let required = required_permissions(
-            options.filters(),
-            &[
-                StorageAuthorizationPermission::ReadObject,
-                StorageAuthorizationPermission::ReadObjectRelation,
-            ],
-        )?;
-        let regex_options = GraphRegexOptions::new(&options, true)?;
-        let from_filters = ObjectFilters::new(regex_options.from.filters())?;
-        let to_filters = ObjectFilters::new(regex_options.to.filters())?;
-        let root_id = ObjectId::from(root_id);
         let state = self.state.read().await;
-        let visible = VisibleResources::new(&state, &visibility, &required);
-        let Some(root) = state
-            .objects
-            .get(&root_id.id())
-            .filter(|row| visible.object(row))
-        else {
-            return page(Vec::new(), &options);
-        };
-        let mut rows = Vec::new();
-        for (visited, relation) in state
-            .object_relations
-            .values()
-            .filter(|relation| {
-                relation.from_object_id() == root_id || relation.to_object_id() == root_id
-            })
-            .enumerate()
-        {
-            let descendant_id = if relation.from_object_id() == root_id {
-                relation.to_object_id()
-            } else {
-                relation.from_object_id()
-            };
-            let descendant = state
-                .objects
-                .get(&descendant_id.id())
-                .ok_or_else(|| StorageError::internal("related object is missing"))?;
-            if visited >= traversal.max_work_rows() as usize {
-                return Err(StorageError::invalid_input(
-                    "Graph traversal exceeded the work budget",
-                ));
-            }
-            if !visible.object(descendant)
-                || !from_filters.matches(root)
-                || !to_filters.matches(descendant)
-            {
-                continue;
-            }
-            rows.push(
-                StorageObjectGraphRow::try_new(
-                    graph_object(root)?,
-                    graph_object(descendant)?,
-                    1,
-                    vec![root_id, descendant_id],
-                )
-                .map_err(invalid_contract_value)?,
-            );
-        }
-        page(rows, &options)
+        graph_page::objects(&state, query)
     }
 
     async fn list_related_objects_for_roots(

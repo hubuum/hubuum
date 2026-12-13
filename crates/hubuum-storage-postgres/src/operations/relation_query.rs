@@ -177,14 +177,16 @@ pub async fn list_class_relations_touching(
         .with_read_only_snapshot(async move |connection| {
             let collection_ids =
                 CollectionVisibility::resolve(connection, &visibility, &permissions).await?;
+            let (from_name_ids, to_name_ids) =
+                class_name_filter_ids(connection, &options, &visibility).await?;
             let build_query = || {
                 build_class_relation_query(
                     &options,
                     &visibility,
                     &collection_ids,
                     Some(class_id.id()),
-                    None,
-                    None,
+                    from_name_ids.as_deref(),
+                    to_name_ids.as_deref(),
                 )
             };
             let total = if include_total {

@@ -1,4 +1,4 @@
-//! Bounded graph walks for includes and template hydration. Keep only
+//! Bounded graph walks for relation queries, includes and hydration. Keep only
 //! references and paths until each root's result has been ranked and capped.
 
 use std::collections::BTreeMap;
@@ -45,7 +45,7 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn edges<'a>(&self, state: &'a MemoryState) -> BTreeMap<ObjectId, Vec<&'a StorageObject>> {
+    fn edges(&self, state: &MemoryState) -> BTreeMap<ObjectId, Vec<ObjectId>> {
         let visible = VisibleResources::new(
             state,
             self.visibility,
@@ -72,10 +72,10 @@ impl Walk<'_> {
                 continue;
             }
             if self.direction != StorageRelatedDirection::Incoming {
-                edges.entry(from.id()).or_default().push(to);
+                edges.entry(from.id()).or_default().push(to.id());
             }
             if self.direction != StorageRelatedDirection::Outgoing {
-                edges.entry(to.id()).or_default().push(from);
+                edges.entry(to.id()).or_default().push(from.id());
             }
         }
         edges
@@ -124,19 +124,13 @@ impl Walk<'_> {
             let Some(root) = state.objects.get(&roots[0].id()) else {
                 continue;
             };
-            let mut visits = Vec::new();
-            for &id in roots {
-                extend_paths(&edges, &[id], id, &mut remaining, &mut visits)?;
-            }
-            // The growing vector is also the breadth-first work queue.
-            let mut index = 0;
-            while index < visits.len() && visits[index].depth() < self.traversal.max_depth() {
-                let visit = &visits[index];
-                let id = visit.target.id();
-                let path = visit.path.clone();
-                extend_paths(&edges, &path, id, &mut remaining, &mut visits)?;
-                index += 1;
-            }
+            let mut visits = paths(&edges, roots, self.traversal.max_depth(), &mut remaining)?
+                .into_iter()
+                .map(|path| Visit {
+                    target: &state.objects[&path.last().expect("nonempty walk").id()],
+                    path,
+                })
+                .collect::<Vec<_>>();
             self.rank(&mut visits);
             for visit in visits.into_iter().take(limit) {
                 rows.push(project(root, visit)?);
@@ -146,26 +140,45 @@ impl Walk<'_> {
     }
 }
 
-fn extend_paths<'a>(
-    edges: &BTreeMap<ObjectId, Vec<&'a StorageObject>>,
-    path: &[ObjectId],
-    id: ObjectId,
+/// Generate simple paths in breadth-first order. Count work before
+/// deduplication and pagination, sharing the counter across roots.
+pub(super) fn paths<I: Copy + Ord>(
+    edges: &BTreeMap<I, Vec<I>>,
+    roots: &[I],
+    max_depth: i32,
     remaining: &mut usize,
-    visits: &mut Vec<Visit<'a>>,
-) -> Result<(), StorageError> {
-    for &target in edges.get(&id).into_iter().flatten() {
-        if path.contains(&target.id()) {
-            continue;
+) -> Result<Vec<Vec<I>>, StorageError> {
+    let mut paths = Vec::new();
+    let mut frontier: Vec<_> = roots.iter().map(|&id| vec![id]).collect();
+    for depth in 1..=max_depth {
+        let mut next = Vec::new();
+        for path in &frontier {
+            let id = path.last().expect("walk starts at a root");
+            for &target in edges.get(id).into_iter().flatten() {
+                if path.contains(&target) {
+                    continue;
+                }
+                *remaining = remaining.checked_sub(1).ok_or_else(|| {
+                    StorageError::invalid_input("Graph traversal exceeded the server work budget")
+                })?;
+                let mut extended = Vec::with_capacity(path.len() + 1);
+                extended.extend_from_slice(path);
+                extended.push(target);
+                next.push(extended);
+            }
         }
-        *remaining = remaining.checked_sub(1).ok_or_else(|| {
-            StorageError::invalid_input("Graph traversal exceeded the server work budget")
-        })?;
-        let mut next = Vec::with_capacity(path.len() + 1);
-        next.extend_from_slice(path);
-        next.push(target.id());
-        visits.push(Visit { target, path: next });
+        if depth > 1 {
+            paths.append(&mut frontier);
+        }
+        if next.is_empty() {
+            return Ok(paths);
+        }
+        frontier = next;
     }
-    Ok(())
+    if max_depth > 0 {
+        paths.append(&mut frontier);
+    }
+    Ok(paths)
 }
 
 pub(super) fn includes(

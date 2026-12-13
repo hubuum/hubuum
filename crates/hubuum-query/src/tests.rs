@@ -936,13 +936,10 @@ fn cursor_codec_canonicalizes_bounded_decimals_on_decode() {
         field: FilterField::Id,
         descending: false,
     }];
-    let cursor =
-        encode_cursor_values(&sorts, vec![CursorValue::Decimal("1.00".to_string())]).unwrap();
-
-    assert_eq!(
-        decode_cursor_values(&cursor, &sorts).unwrap(),
-        [CursorValue::Decimal("1".to_string())]
-    );
+    // A legacy token containing "1.00". Today's encoder would already normalize it.
+    let cursor = "eyJzb3J0cyI6W3siZmllbGQiOiJpZCIsImRlc2NlbmRpbmciOmZhbHNlfV0sInZhbHVlcyI6W3sidHlwZSI6ImRlY2ltYWwiLCJ2YWx1ZSI6IjEuMDAifV19";
+    let values = decode_cursor_values(cursor, &sorts).unwrap();
+    assert!(matches!(values.as_slice(), [CursorValue::Decimal(text)] if text == "1"));
 }
 
 #[rstest]

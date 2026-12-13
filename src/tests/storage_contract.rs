@@ -339,6 +339,25 @@ async fn delete_backend_user(backend: &StorageHandle, user: BackendUserFixture) 
         .into_value();
 }
 
+async fn create_backend_group(backend: &StorageHandle) -> crate::storage::StorageIdentityGroup {
+    backend
+        .create_group(
+            StorageGroupCreate::new(None, prefix("owner"), None),
+            &EventContext::system(),
+        )
+        .await
+        .unwrap()
+        .into_value()
+}
+
+async fn delete_backend_group(backend: &StorageHandle, id: GroupId) {
+    backend
+        .delete_group(id, &EventContext::system())
+        .await
+        .unwrap()
+        .into_value();
+}
+
 struct BackendObjectFixture {
     collection: crate::storage::StorageCollection,
     class: crate::storage::StorageClass,
@@ -1883,6 +1902,7 @@ mod identity_operations;
 mod imports;
 mod operations;
 mod postgres_faults;
+mod relation_paging;
 mod relation_search;
 mod relation_walk;
 mod resource_lifecycle;
