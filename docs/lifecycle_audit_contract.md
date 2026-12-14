@@ -335,6 +335,13 @@ overload and unavailable history explicit.
 
 ### Bounded delivery and gap evidence
 
+The server persists the [delivery limits](runtime_settings.md#lifecycle-delivery-limits)
+on the `events` settings revision. Administrator discovery reports the field
+schema and the settings API reports the applied values. The storage SDK
+calculates remaining capacity from retained counts. Durable reservations,
+gap records and live fan-out still require implementation. Configuring limits
+alone does not enable subscriptions or test sends.
+
 Before lifecycle subscriptions can activate, require one persisted, validated
 delivery policy revision with deployment and per-scope retained-row and reserved
 payload-byte ceilings, a subscription/gap-slot ceiling, and finite delivery/gap

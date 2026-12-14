@@ -431,6 +431,13 @@ are shared across configuration and persistence; `TrustedProxies::nets()` and
 `ClientAllowlist::Nets` intentionally retain the existing `ipnet::IpNet`
 integration surface. Upgrade every reader before introducing new group rows.
 
+`StorageEventsPolicy::lifecycle_delivery` returns optional validated
+`StorageLifecycleDeliveryLimits` under the existing events revision.
+Documents without limits keep their original shape. Upgrade readers before
+writing limits, including readers of historical revisions. See the
+[adapter contract](../storage_adapter_sdk.md#lifecycle-delivery-settings)
+for the retained-row, byte and gap-slot calculations.
+
 ## Reviewed hot-copy deletion
 
 For a new reviewed `HotObjectHistoryDeletion`, use

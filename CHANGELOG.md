@@ -9,6 +9,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Administrators can set or clear lifecycle delivery limits in the revisioned
+  `events` runtime settings. The policy covers retained rows and payload bytes
+  per scope and across the deployment, gap slots and visibility windows.
+  Existing settings remain unconfigured. Upgrade every replica before writing
+  this field. Earlier binaries cannot read a configured policy or its audit
+  history. Live lifecycle delivery and test sends remain disabled.
+
 - Administrators can review the current catalog assignments for a warm
   filesystem migration window. The review identifies versions still on the
   draining source, already on the configured replacement or held elsewhere.

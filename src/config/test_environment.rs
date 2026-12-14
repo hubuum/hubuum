@@ -98,6 +98,7 @@ pub(super) fn get_config_from_env() -> Result<AppConfig, ApiError> {
         control_recovery: ControlRecoveryOptions::from_environment(),
         validation: None,
         runtime_managed_groups: BTreeSet::new(),
+        lifecycle_delivery: None,
         schema_validation: SchemaValidationOptions::from_environment()?,
         query_observations: QueryObservationOptions::from_environment()?,
         artifacts: artifacts::ArtifactOptions::from_environment()?,
