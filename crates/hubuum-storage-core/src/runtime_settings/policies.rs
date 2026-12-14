@@ -5,6 +5,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt::Display;
 
+const UNCONFIGURED: &str = "unconfigured";
+
+// Missing optional policies retain the legacy document shape. PATCH replaces
+// a whole nested policy and uses an explicit reset because null is invalid.
+fn optional_policy<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value == UNCONFIGURED {
+        return Ok(None);
+    }
+    T::deserialize(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
 fn bounded<T: PartialOrd + Display>(
     value: &T,
     minimum: T,
@@ -39,23 +57,32 @@ macro_rules! validate_field {
 
 // The deserializer is the fallible constructor: private fields cannot bypass validation.
 macro_rules! policy {
-    ($name:ident { $( $field:ident: $ty:ty => ($description:literal, $kind:ident $bounds:tt) ),+ $(,)? } validate $validate:expr) => {
+    ($name:ident { $( $field:ident: $ty:ty => ($description:literal, $kind:ident $bounds:tt) ),+ $(,)? }
+        $(optional $optional:ident: $extra:ty => $help:literal)?
+        validate $validate:expr) => {
         #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-        pub struct $name { $( $field: $ty, )+ }
+        pub struct $name {
+            $( $field: $ty, )+
+            $( #[serde(skip_serializing_if = "Option::is_none")] $optional: Option<$extra>, )?
+        }
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
-                struct Input { $( $field: $ty, )+ }
+                struct Input {
+                    $( $field: $ty, )+
+                    $( #[serde(default, deserialize_with = "optional_policy")] $optional: Option<$extra>, )?
+                }
                 let input = Input::deserialize(deserializer)?;
                 $( validate_field!(&input.$field, stringify!($field), $kind $bounds).map_err(serde::de::Error::custom)?; )+
-                let value = Self { $( $field: input.$field, )+ };
+                let value = Self { $( $field: input.$field, )+ $( $optional: input.$optional, )? };
                 ($validate)(&value).map_err(serde::de::Error::custom)?;
                 Ok(value)
             }
         }
         impl $name {
             $( #[doc = $description] pub fn $field(&self) -> &$ty { &self.$field } )+
+            $( #[doc = $help] pub fn $optional(&self) -> Option<&$extra> { self.$optional.as_ref() } )?
             /// JSON Schema for the persisted policy document and its validated bounds.
             pub fn schema() -> Value {
                 let mut properties = serde_json::Map::new();
@@ -63,6 +90,10 @@ macro_rules! policy {
                    field["description"] = json!($description);
                    field["title"] = json!(stringify!($field).replace('_', " "));
                    properties.insert(stringify!($field).to_string(), field); )+
+                $( properties.insert(stringify!($optional).to_string(), json!({
+                    "title": stringify!($optional).replace('_', " "), "description": $help,
+                    "oneOf": [<$extra>::schema(), {"const": UNCONFIGURED}]
+                })); )?
                 json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": false,
                     "properties": properties, "required": [$( stringify!($field) ),+]})
             }
@@ -123,6 +154,9 @@ policy! { StorageLoginRateLimitPolicy {
     backoff_max_seconds: u64 => ("Maximum backoff for new lockouts. Must be at least backoff_base_seconds.", number(1, 2147483647)),
 } validate |v: &StorageLoginRateLimitPolicy| { if v.backoff_base_seconds > v.backoff_max_seconds { return Err(StorageValidationError::invalid("backoff_base_seconds must not exceed backoff_max_seconds")); } Ok(()) } }
 
+mod lifecycle_delivery;
+pub use lifecycle_delivery::StorageLifecycleDeliveryLimits;
+
 policy! { StorageEventsPolicy {
     fanout_batch_size: usize => ("Maximum events in the next fanout batch.", number(1, 2147483647)),
     fanout_poll_interval_ms: u64 => ("Idle fanout polling interval in milliseconds.", number(1, 2147483647)),
@@ -136,7 +170,8 @@ policy! { StorageEventsPolicy {
     purge_interval_seconds: u64 => ("Idle interval between event retention batches.", number(1, 2147483647)),
     purge_batch_size: usize => ("Maximum events or deliveries processed by a retention batch.", number(1, 2147483647)),
     file_archive_enabled: bool => ("Archive events before deletion using the deployment archive path. Archive failure prevents deletion.", boolean()),
-} validate |_: &StorageEventsPolicy| Ok::<_, StorageValidationError>(()) }
+} optional lifecycle_delivery: StorageLifecycleDeliveryLimits => "Lifecycle delivery limits. Supply all limits together or send unconfigured to clear them. Setting limits does not enable delivery."
+validate |_: &StorageEventsPolicy| Ok::<_, StorageValidationError>(()) }
 
 policy! { StorageExportsPolicy {
     output_retention_hours: i64 => ("Retention for newly created output. Persisted expiry timestamps are unchanged.", number(1, 2147483647)),
@@ -222,6 +257,13 @@ mod tests {
             StorageRuntimeSettingsValue::from_document(group, &value.to_document()).unwrap(),
             value
         );
+    }
+
+    #[test]
+    fn legacy_event_settings_do_not_acquire_lifecycle_limits() {
+        let document = baseline(StorageRuntimeSettingsGroup::Events);
+        let policy = StorageEventsPolicy::deserialize(&document).unwrap();
+        assert_eq!(serde_json::to_value(policy).unwrap(), document);
     }
 
     #[rstest]
@@ -336,6 +378,8 @@ mod tests {
     #[case(StorageRuntimeSettingsGroup::Network, "trusted_proxies", json!("invalid/33"))]
     #[case(StorageRuntimeSettingsGroup::Network, "client_allowlist", json!(""))]
     #[case(StorageRuntimeSettingsGroup::Exports, "unknown", json!(1))]
+    #[case(StorageRuntimeSettingsGroup::Events, "lifecycle_delivery", json!(null))]
+    #[case(StorageRuntimeSettingsGroup::Events, "lifecycle_delivery", json!("disabled"))]
     fn policies_reject_invalid_combinations_and_definitions(
         #[case] group: StorageRuntimeSettingsGroup,
         #[case] field: &str,

@@ -20,6 +20,7 @@ use hubuum_storage_postgres::{
     with_transaction,
 };
 use rstest::rstest;
+use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -454,10 +455,28 @@ async fn committed_changes_notify_every_connected_replica() {
     fixture.cleanup().await;
 }
 
+#[rstest]
+#[case::observability(StorageRuntimeSettingsGroup::Observability, json!({
+    "log_level":"debug", "metrics_enabled":false, "metrics_path":"/telemetry"
+}))]
+#[case::lifecycle_delivery(StorageRuntimeSettingsGroup::Events, json!({
+    "fanout_batch_size": 1, "fanout_poll_interval_ms": 100, "delivery_batch_size": 1,
+    "delivery_poll_interval_ms": 100, "delivery_max_attempts": 2, "delivery_transport_timeout_ms": 500,
+    "retention_days": 3, "delivery_retention_days": 2, "purge_enabled": false,
+    "purge_interval_seconds": 3600, "purge_batch_size": 10, "file_archive_enabled": false,
+    "lifecycle_delivery": {
+        "row_limit": 100, "payload_byte_limit": 819200,
+        "scope_row_limit": 20, "scope_payload_byte_limit": 163840,
+        "gap_slot_limit": 8, "delivery_visibility_seconds": 3600, "gap_visibility_seconds": 7200
+    }
+}))]
 #[tokio::test]
-async fn operational_policy_survives_a_new_connection() {
+async fn operational_policy_survives_a_new_connection(
+    #[case] group: StorageRuntimeSettingsGroup,
+    #[case] document: Value,
+) {
     let fixture = Fixture::new(None).await;
-    let value = StorageRuntimeSettingsValue::from_document(StorageRuntimeSettingsGroup::Observability, &serde_json::json!({"log_level":"debug", "metrics_enabled":false, "metrics_path":"/telemetry"})).unwrap();
+    let value = StorageRuntimeSettingsValue::from_document(group, &document).unwrap();
     let assignment = StorageRuntimeSettingsAssignment::Managed(value);
     fixture
         .replica()
@@ -470,7 +489,7 @@ async fn operational_policy_survives_a_new_connection() {
             .load_runtime_settings()
             .await
             .unwrap()
-            .record(StorageRuntimeSettingsGroup::Observability)
+            .record(group)
             .assignment(),
         &assignment
     );
@@ -482,7 +501,7 @@ async fn operational_migration_rollback_preserves_audit_history() {
     let fixture = Fixture::new(None).await;
     let value = StorageRuntimeSettingsValue::from_document(
         StorageRuntimeSettingsGroup::QueryLimits,
-        &serde_json::json!({"max_transitive_depth":12}),
+        &json!({"max_transitive_depth":12}),
     )
     .unwrap();
     fixture

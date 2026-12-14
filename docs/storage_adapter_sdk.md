@@ -642,6 +642,22 @@ Public archive tasks/API routes and primary-copy retirement remain disabled.
 Broader families, durable task activation and full #514 performance qualification
 remain open. See [collection archive reads](history_archive_reads.md).
 
+## Lifecycle delivery settings
+
+Preserve the optional `lifecycle_delivery` object with the rest of the
+`events` document in the existing runtime settings transaction. Its revision
+is the group's revision. `StorageEventsPolicy::lifecycle_delivery` returns
+`None` for legacy or cleared settings. Preserve that absence across reloads.
+Upgrade all readers before using the [new field](runtime_settings.md#lifecycle-delivery-limits).
+
+`StorageLifecycleDeliveryLimits::remaining_deliveries` takes the deployment
+and scope counts of all retained rows, including terminal rows. It applies
+both row ceilings and both byte ceilings using whole 8 KiB reservations.
+`remaining_gap_slots` counts subscription slots separately, including retained
+tombstones. The calculations grant no reservation. Future admission must read
+usage and the current policy and persist each decision in one transaction.
+Lifecycle delivery stays disabled.
+
 ## Runtime settings integration in the 0.19 train
 
 Keep all ten SDK dependencies on exactly `0.19.0` together. This is a breaking

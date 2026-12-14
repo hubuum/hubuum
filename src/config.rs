@@ -1,4 +1,6 @@
-use hubuum_storage_core::{StorageBackupBudget, StorageRuntimeSettingsGroup};
+use hubuum_storage_core::{
+    StorageBackupBudget, StorageLifecycleDeliveryLimits, StorageRuntimeSettingsGroup,
+};
 pub mod auth_browser;
 pub mod environment;
 pub mod running;
@@ -200,6 +202,11 @@ pub struct AppConfig {
     #[clap(skip)]
     #[serde(skip)]
     runtime_managed_groups: BTreeSet<StorageRuntimeSettingsGroup>,
+
+    // Only an explicit, persisted events revision can supply these limits.
+    #[clap(skip)]
+    #[serde(skip)]
+    lifecycle_delivery: Option<StorageLifecycleDeliveryLimits>,
 
     #[command(flatten)]
     #[serde(default)]
