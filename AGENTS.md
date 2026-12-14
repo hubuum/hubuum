@@ -2,11 +2,16 @@
 
 ## Verification
 
-- Run the test suite with `source .env && ./run_tests.sh`.
+- Use a disposable PostgreSQL instance as described in `docs/testing.md`.
+  Export the four `HUBUUM_TEST_DB_*` settings in `.env` and run
+  `source .env && ./run_tests.sh`.
 - The test runner runs tests in parallel. If you need to run more than a few targeted tests, run the full suite instead of trying to manually select a large subset.
-- `cargo clippy` should pass for all code before changes are considered complete.
-- Run clippy as `cargo clippy --all-targets -- -D warnings`.
-- `rustfmt` should pass for all Rust code. Keep formatting mechanical and avoid hand-formatting that fights `rustfmt`.
+- Run `cargo fmt --all -- --check` and `cargo clippy --all-targets -- -D warnings`.
+  The default members cover only part of the workspace. For crate, feature or
+  dependency changes also run
+  `cargo clippy --workspace --all-targets --all-features -- -D warnings`,
+  `python3 scripts/check-rust-api-policy.py` and
+  `python3 scripts/generate-project-inventory.py --check`.
 - Regenerate OpenAPI after endpoint or schema changes before considering the change complete.
 - Markdown lint must pass for all `*.md` files. Run it locally with `npx markdownlint-cli2 --config .markdownlint.json "**/*.md" "!target"` before considering documentation changes complete. Every fenced code block must declare a language (use `text` for plain ASCII/diagrams), and tables must use a single, consistent column style (MD060).
 - Python tooling and tests require Python 3.11 or newer and must use only the Python standard library. Ensure `python3` on `PATH` selects a supported interpreter. Do not add third-party Python packages, pip installation steps, or virtual environment requirements.
@@ -35,11 +40,15 @@
   sibling binaries, integration tests, or benchmarks without creating a SemVer
   promise. Keep package classifications consistent with
   `docs/rust_api_boundary.md` and the Rust API policy checker.
-- Keep public domain behavior in `src/models/*` and `src/traits/*`.
-- Put migrated application use-case orchestration in `src/services/*` and
-  backend-neutral persistence capabilities in `src/storage/*`.
-- Keep Diesel/Postgres query construction and backend details in
-  `src/storage/postgres/*` and `crates/hubuum-storage-postgres`.
+- Keep application models and traits in `src/models` and `src/traits`, and
+  use-case orchestration in `src/services`. Put shared validated values in
+  `hubuum-domain` or the crate that owns the invariant.
+- Define portable storage capabilities, requests, results and errors in
+  `hubuum-storage-core`. Root `src/storage` owns composition, dispatch and
+  common observations. Select production adapters in `src/storage/factory.rs`.
+  Keep Diesel, SQL and pool management in `hubuum-storage-postgres`.
+  `hubuum-storage-memory` is a selectable adapter with the same logical
+  obligations. Keep focused test models separate.
 - Model methods should stay thin and delegate persistence-heavy work to storage capabilities.
 - Route high-level callers through services or operation-shaped backend
   capabilities. Application consumers may pass `AppContext`, `StorageHandle`,
@@ -49,9 +58,8 @@
   handle; it must not expose a pool accessor, reconstruct a backend from one,
   or carry permission-backend selection. Permission-aware use cases require the
   stronger `AuthorizationContext`; storage-only code should not depend on it.
-  PostgreSQL adapter helpers accept `PostgresPool` explicitly inside
-  `src/storage/postgres/*`; direct `PostgresPool` context compatibility exists
-  only for focused tests. Application code must not rely on it, and production
+  Direct `PostgresPool` context compatibility exists only for focused
+  tests. Application code must not rely on it, and production
   composition always uses the opaque handle. Likewise, only `AppContext`
   provides production authorization selection; a bare storage handle must not
   silently bypass a configured external policy backend.
@@ -68,6 +76,12 @@
   and non-secret effective settings through the administrator configuration.
 - Put multi-step database writes in `with_transaction`; use `with_connection` for single reads, single writes, and non-atomic database work.
 - Workspace crates should expose small, explicit interfaces with private fields. Prefer typed request/builder APIs over long positional argument lists when callers must provide several settings.
+- Keep authorization, continuation and budget fields available when consuming
+  a request. Prefer named accessors over tuples that omit constraints.
+- For supported Rust API or behavior changes, identify downstream callers and
+  record compatibility and migration decisions under the policy in
+  `docs/storage_adapter_sdk.md`. Check the locked packages and exercise the
+  changed interface from a fresh consumer on the declared minimum Rust version.
 - Keep workspace crate boundaries clean of app-specific errors, global config, Actix, Diesel, and task persistence unless the crate explicitly owns that layer. A dedicated PostgreSQL storage crate may own Diesel, its generated schema, migrations, pool/TLS setup, transaction helpers, and adapter errors; those types must not leak through the backend-neutral storage contract.
 - Avoid leaking third-party implementation types from workspace crate APIs unless they are the intentional integration surface. Use crate-owned structs, builders, traits, and errors at boundaries where practical.
 - Use typestate builders when they prevent meaningful invalid call order or missing required data; otherwise prefer a simpler builder with validating terminal methods.
@@ -113,6 +127,15 @@
 
 ## Tests
 
+- For storage behavior changes, update the relevant contract in
+  `docs/storage_boundary/method-contracts.toml` and register regression
+  scenarios in `docs/storage_boundary/semantic-coverage.toml`. Run the same
+  expectations against every selectable adapter. Put reusable checks in
+  `hubuum-storage-conformance` and application fixtures in
+  `src/tests/storage_contract`. Use data that fails if the adapter ignores
+  the requirement, such as multiple roots for a per-root limit or tied keys
+  across a page boundary. Keep native transaction and locking checks with
+  the adapter.
 - Rust owns domain/API behavior, authorization, persistence invariants, concurrency,
   and production-adapter assertions. Python owns repository-tool regressions and
   packaged-deployment integration checks; it may provision fixtures for Rust tests.

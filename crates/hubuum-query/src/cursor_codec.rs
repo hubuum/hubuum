@@ -2,14 +2,17 @@ use super::{MAX_ENCODED_CURSOR_BYTES, MAX_QUERY_SORT_FIELDS, SortParam};
 use base64::Engine as _;
 use bigdecimal::BigDecimal;
 use serde::{Deserialize, Serialize};
-use std::{fmt, str::FromStr};
+use std::{cmp::Ordering, fmt, str::FromStr};
 
 /// Backend-neutral value stored in an opaque cursor token.
 ///
 /// Storage adapters decide how each variant maps to their native ordering
 /// expressions. The token codec validates framing, sort identity, bounded
 /// size, strings, and decimal syntax without depending on a database.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Equality follows the cursor ordering, including numeric equivalence for
+/// decimal strings and numbers nested in JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum CursorValue {
     Null,
@@ -37,16 +40,22 @@ impl CursorValue {
     }
 }
 
+impl PartialEq for CursorValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for CursorValue {}
+
 impl PartialOrd for CursorValue {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for CursorValue {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-
+    fn cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
             (Self::Null, Self::Null) => Ordering::Equal,
             (Self::Integer(left), Self::Integer(right)) => left.cmp(right),
@@ -91,16 +100,21 @@ struct CursorSort {
 
 /// Encode values using the stable cursor token shared by applications and
 /// storage adapters.
+///
+/// # Errors
+///
+/// Returns an error if values do not match the sort count, a string or
+/// decimal is invalid, serialization fails, or the token exceeds its limit.
 pub fn encode_cursor_values(
     sorts: &[SortParam],
-    values: Vec<CursorValue>,
+    mut values: Vec<CursorValue>,
 ) -> Result<String, CursorCodecError> {
     if values.len() != sorts.len() {
         return Err(CursorCodecError::Encoding(
             "cursor value count does not match current sort order".to_string(),
         ));
     }
-    validate_cursor_values(&values)?;
+    normalize_cursor_values(&mut values)?;
     let token = CursorToken {
         sorts: cursor_sorts(sorts),
         values,
@@ -118,6 +132,11 @@ pub fn encode_cursor_values(
 }
 
 /// Decode and validate a cursor against the exact current sort order.
+///
+/// # Errors
+///
+/// Rejects oversized or malformed tokens, mismatched sort fields or directions,
+/// incorrect value counts, and invalid string or decimal values.
 pub fn decode_cursor_values(
     cursor: &str,
     sorts: &[SortParam],
@@ -199,32 +218,37 @@ fn canonical_decimal_string(source: &str) -> Option<String> {
     if source.len() > MAX_DECIMAL_SOURCE_BYTES {
         return None;
     }
-    let value = BigDecimal::from_str(source).ok()?.normalized();
-    let (integer, scale) = value.as_bigint_and_exponent();
-    let digits = integer.to_string().trim_start_matches('-').len();
-    let exponent = if integer == 0.into() {
-        0
-    } else {
-        digits as i64 - scale - 1
-    };
-    if digits > MAX_DECIMAL_SIGNIFICANT_DIGITS
+    let value = BigDecimal::from_str(source).ok()?;
+    let (integer, scale) = value.as_bigint_and_scale();
+    let digits = integer.to_string();
+    if digits == "0" {
+        return Some(digits);
+    }
+    // Check the exponent before normalization. Removing trailing zeroes
+    // from a coefficient can underflow an extreme, untrusted scale.
+    let digits = digits.trim_start_matches('-');
+    let exponent = i64::try_from(digits.len() - 1).ok()?.checked_sub(scale)?;
+    if digits.trim_end_matches('0').len() > MAX_DECIMAL_SIGNIFICANT_DIGITS
         || !(MIN_DECIMAL_EXPONENT..=MAX_DECIMAL_EXPONENT).contains(&exponent)
     {
         return None;
     }
-    Some(value.to_string())
+    Some(value.normalized().to_string())
 }
 
-fn compare_decimal_strings(left: &str, right: &str) -> std::cmp::Ordering {
+fn compare_decimal_strings(left: &str, right: &str) -> Ordering {
     match (BigDecimal::from_str(left), BigDecimal::from_str(right)) {
         (Ok(left), Ok(right)) => left.cmp(&right),
-        _ => left.cmp(right),
+        // Public enum variants can be constructed before token validation.
+        // Keep malformed strings in one partition to preserve transitivity.
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => left.cmp(right),
     }
 }
 
-fn compare_jsonb(left: &serde_json::Value, right: &serde_json::Value) -> std::cmp::Ordering {
+fn compare_jsonb(left: &serde_json::Value, right: &serde_json::Value) -> Ordering {
     use serde_json::Value;
-    use std::cmp::Ordering;
 
     let rank = |value: &Value| match value {
         Value::Null => 0,
@@ -273,12 +297,7 @@ fn compare_jsonb(left: &serde_json::Value, right: &serde_json::Value) -> std::cm
     }
 }
 
-fn compare_jsonb_sequences(
-    left: &[serde_json::Value],
-    right: &[serde_json::Value],
-) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-
+fn compare_jsonb_sequences(left: &[serde_json::Value], right: &[serde_json::Value]) -> Ordering {
     left.iter()
         .zip(right.iter())
         .find_map(|(left, right)| {

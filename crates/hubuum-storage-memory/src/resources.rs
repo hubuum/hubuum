@@ -40,6 +40,13 @@ impl CollectionStorage for MemoryStorage {
                 parent_id.id()
             )));
         }
+        let owner = command.owner_group_id();
+        if !state.groups.contains_key(&owner.id()) {
+            return Err(StorageError::not_found(format!(
+                "Group {} was not found",
+                owner.id()
+            )));
+        }
         state.ensure_audited_history_capacity(1)?;
         let id = state.collection_ids.allocate()?;
         let now = Utc::now();
@@ -58,10 +65,20 @@ impl CollectionStorage for MemoryStorage {
             Some(parent_id),
         )
         .map_err(|error| StorageError::backend_failure(error.to_string()))?;
+        let grant = StorageAuthorizationGrant::try_new(
+            AuthorizationGrantId::new(state.authorization_grant_ids.allocate()?)
+                .expect("allocated id is positive"),
+            collection.id(),
+            owner,
+            StorageAuthorizationPermission::ALL,
+            now,
+            now,
+        )
+        .map_err(invalid_contract_value)?;
         let document =
             AuditDocument::builder(format!("Created collection '{}'", collection.name()))
                 .after(collection.audit_snapshot())
-                .metadata(serde_json::json!({"owner_group_id": command.owner_group_id().id()}))
+                .metadata(serde_json::json!({"owner_group_id": owner.id()}))
                 .try_build()
                 .map_err(|error| StorageError::backend_failure(error.to_string()))?;
         let receipt = append_memory_event!(
@@ -77,6 +94,8 @@ impl CollectionStorage for MemoryStorage {
             Some(collection.revision()),
         )?;
         state.collections.insert(id, collection.clone());
+        // Creation and the initial grant share the initial authorization revision.
+        state.authorization_grants.insert((id, owner.id()), grant);
         state.append_history(
             MemoryHistoryValue::Collection(collection.clone()),
             StorageHistoryOperation::Create,
@@ -241,6 +260,10 @@ impl CollectionStorage for MemoryStorage {
         state
             .event_deliveries
             .remove_where(|delivery| subscriptions.contains(&delivery.subscription_id().id()));
+        state
+            .authorization_grants
+            .retain(|(collection, _), _| *collection != id.id());
+        state.authorization_revisions.remove(&id.id());
         state.collections.remove(&id.id());
         *committed = state;
         Ok(StorageMutationOutcome::committed((), receipt))

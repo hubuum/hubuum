@@ -1,6 +1,20 @@
 use super::*;
 use hubuum_storage_core::{StorageAuthorizationResource, StorageAuthorizationResourcesQuery};
 
+impl MemoryState {
+    pub(crate) fn next_authorization_revision(
+        &self,
+        id: CollectionId,
+    ) -> Result<ResourceRevision, StorageError> {
+        self.authorization_revisions
+            .get(&id.id())
+            .copied()
+            .unwrap_or(ResourceRevision::INITIAL)
+            .checked_advance()
+            .map_err(|error| StorageError::internal(error.to_string()))
+    }
+}
+
 #[async_trait]
 impl AuthorizationDataStorage for MemoryStorage {
     async fn load_authorization_resources(
@@ -394,13 +408,7 @@ impl AuthorizationDataStorage for MemoryStorage {
             now,
         )
         .map_err(invalid_contract_value)?;
-        let revision = state
-            .authorization_revisions
-            .get(&key.collection_id().id())
-            .copied()
-            .unwrap_or(ResourceRevision::INITIAL)
-            .checked_advance()
-            .map_err(|error| StorageError::internal(error.to_string()))?;
+        let revision = state.next_authorization_revision(key.collection_id())?;
         state
             .authorization_revisions
             .insert(key.collection_id().id(), revision);
@@ -452,13 +460,7 @@ impl AuthorizationDataStorage for MemoryStorage {
             Utc::now(),
         )
         .map_err(invalid_contract_value)?;
-        let revision = state
-            .authorization_revisions
-            .get(&key.collection_id().id())
-            .copied()
-            .unwrap_or(ResourceRevision::INITIAL)
-            .checked_advance()
-            .map_err(|error| StorageError::internal(error.to_string()))?;
+        let revision = state.next_authorization_revision(key.collection_id())?;
         state
             .authorization_revisions
             .insert(key.collection_id().id(), revision);
@@ -484,15 +486,15 @@ impl AuthorizationDataStorage for MemoryStorage {
     ) -> Result<StorageMutationOutcome<()>, StorageError> {
         let key = request.key();
         let mut state = self.state.write().await;
-        let Some(grant) = state
-            .authorization_grants
-            .remove(&(key.collection_id().id(), key.group_id().id()))
-        else {
+        let map_key = (key.collection_id().id(), key.group_id().id());
+        let Some(grant) = state.authorization_grants.get(&map_key) else {
             return Ok(StorageMutationOutcome::unchanged(()));
         };
+        let grant_id = grant.id();
+        let revision = state.next_authorization_revision(key.collection_id())?;
         let receipt = state.append_simple_event(
             EntityType::Permission,
-            grant.id().id(),
+            grant_id.id(),
             None,
             Action::Revoked,
             request.event_context(),
@@ -502,6 +504,10 @@ impl AuthorizationDataStorage for MemoryStorage {
                 key.group_id().id()
             ),
         )?;
+        state.authorization_grants.remove(&map_key);
+        state
+            .authorization_revisions
+            .insert(key.collection_id().id(), revision);
         Ok(StorageMutationOutcome::committed((), receipt))
     }
 }

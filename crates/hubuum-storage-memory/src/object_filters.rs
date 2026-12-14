@@ -1,15 +1,17 @@
-//! Compile direct object predicates once, before examining any stored rows.
+//! Compile typed predicates once for direct fields and JSON documents.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::str::FromStr;
 
+use crate::paging::{PageRecord, Predicate};
 use crate::regex_compiler::{MemoryRegex, MemoryRegexCompiler};
 use bigdecimal::{BigDecimal, Zero};
 use chrono::{DateTime, NaiveDateTime};
 use hubuum_query::{
-    FilterField, JsonFieldPath, Operator, ParsedQueryParam, QueryFilters, QueryScalarType,
-    infer_query_scalar_type, parse_boolean_value, parse_datetime_list, parse_integer_list,
+    DataType, FilterField, JsonFieldPath, Operator, ParsedQueryParam, QueryFilters,
+    QueryScalarType, infer_query_scalar_type, parse_boolean_value, parse_datetime_list,
+    parse_integer_list,
 };
 use hubuum_regex::Compiler;
 use hubuum_storage_core::{StorageError, StorageObject};
@@ -17,10 +19,19 @@ use ipnet::IpNet;
 use regex::Regex;
 use serde_json::Value;
 
-pub(super) struct ObjectFilters(Vec<ObjectFilter>);
+pub(super) struct ObjectFilters(Vec<Predicate<'static, StorageObject>>);
 
-struct ObjectFilter {
-    field: FilterField,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FilterKind {
+    Integer,
+    Revision,
+    Text,
+    Date,
+    Boolean,
+    Json,
+}
+
+pub(super) struct ValueFilter {
     path: Option<JsonFieldPath>,
     operator: Operator,
     negated: bool,
@@ -88,23 +99,40 @@ impl ObjectFilters {
                     && filter.field().related_query().is_none()
                     && *filter.field() != FilterField::Permissions
             })
-            .map(ObjectFilter::new)
+            .map(StorageObject::predicate)
             .collect::<Result<_, _>>()
             .map(Self)
     }
 
     pub(super) fn matches(&self, object: &StorageObject) -> bool {
-        self.0.iter().all(|filter| filter.matches(object))
+        self.0.iter().all(|filter| filter(object))
     }
 }
 
-impl ObjectFilter {
-    fn new(filter: &ParsedQueryParam) -> Result<Self, StorageError> {
+impl ValueFilter {
+    pub(super) fn new(filter: &ParsedQueryParam, kind: FilterKind) -> Result<Self, StorageError> {
         let (mut operator, mut negated) = filter.operator().op_and_neg();
-        if operator == Operator::IsNull && *filter.field() != FilterField::JsonData {
+        let data_type = match kind {
+            FilterKind::Integer | FilterKind::Revision | FilterKind::Date => {
+                Some(DataType::NumericOrDate)
+            }
+            FilterKind::Text => Some(DataType::String),
+            FilterKind::Boolean => Some(DataType::Boolean),
+            FilterKind::Json => None,
+        };
+        if data_type.is_some_and(|ty| !filter.operator().is_applicable_to(ty)) {
+            return Err(StorageError::invalid_input(format!(
+                "Invalid operator for '{}'",
+                filter.field()
+            )));
+        }
+        if kind == FilterKind::Text && filter.value().is_empty() && operator != Operator::Regex {
+            return Err(StorageError::invalid_input("Text filter requires a value"));
+        }
+        if operator == Operator::IsNull && kind != FilterKind::Json {
             negated ^= !parse_boolean_value(filter.value()).map_err(invalid)?;
         }
-        let (path, value) = if *filter.field() == FilterField::JsonData {
+        let (path, value) = if kind == FilterKind::Json {
             let (path, value) = if operator == Operator::IsNull {
                 (filter.value(), "")
             } else {
@@ -121,21 +149,12 @@ impl ObjectFilter {
         if path.is_some() && operator == Operator::Like {
             operator = Operator::Contains;
         }
-        let scalar = match *filter.field() {
-            FilterField::JsonData => infer_query_scalar_type(value, operator.clone()),
-            FilterField::Id
-            | FilterField::ClassId
-            | FilterField::Classes
-            | FilterField::CollectionId
-            | FilterField::Collections
-            | FilterField::Revision => Some(QueryScalarType::Numeric),
-            FilterField::CreatedAt | FilterField::UpdatedAt => Some(QueryScalarType::Date),
-            FilterField::Name | FilterField::Description => Some(QueryScalarType::String),
-            _ => {
-                return Err(StorageError::invalid_input(
-                    "Invalid direct object filter field",
-                ));
-            }
+        let scalar = match kind {
+            FilterKind::Json => infer_query_scalar_type(value, operator.clone()),
+            FilterKind::Integer | FilterKind::Revision => Some(QueryScalarType::Numeric),
+            FilterKind::Date => Some(QueryScalarType::Date),
+            FilterKind::Text => Some(QueryScalarType::String),
+            FilterKind::Boolean => Some(QueryScalarType::Boolean),
         };
         let operand = match operator {
             Operator::IsNull => Operand::Null,
@@ -143,27 +162,12 @@ impl ObjectFilter {
             Operator::ArrayLength => Operand::Numbers(vec![NumericValue::integer(
                 value.parse::<i32>().map_err(invalid)?,
             )]),
-            Operator::In if *filter.field() == FilterField::Revision => Operand::Numbers(
-                hubuum_query::parse_positive_bigint_list_with_limit(
-                    value,
-                    hubuum_query::MAX_INTEGER_FILTER_VALUES,
-                )
-                .map_err(invalid)?
-                .into_iter()
-                .map(NumericValue::integer)
-                .collect(),
-            ),
-            Operator::In if scalar == Some(QueryScalarType::Numeric) => Operand::Numbers(
-                parse_integer_list(value)
-                    .map_err(invalid)?
-                    .into_iter()
-                    .map(NumericValue::integer)
-                    .collect(),
-            ),
-            Operator::In if scalar == Some(QueryScalarType::Date) => {
-                Operand::Dates(parse_datetime_list(value).map_err(invalid)?)
-            }
-            Operator::In | Operator::All => {
+            Operator::In | Operator::All
+                if !matches!(
+                    scalar,
+                    Some(QueryScalarType::Numeric | QueryScalarType::Date)
+                ) || operator == Operator::All =>
+            {
                 Operand::Items(value.split(',').map(str::to_string).collect())
             }
             _ if operator.is_ip_operator() => Operand::Network(
@@ -172,7 +176,7 @@ impl ObjectFilter {
             ),
             _ => match scalar {
                 Some(QueryScalarType::Numeric) => {
-                    let numbers = if *filter.field() == FilterField::Revision {
+                    let numbers = if kind == FilterKind::Revision {
                         hubuum_query::parse_positive_bigint_list_with_limit(
                             value,
                             hubuum_query::MAX_INTEGER_FILTER_VALUES,
@@ -224,8 +228,21 @@ impl ObjectFilter {
                 }
             },
         };
+        if matches!(&operand, Operand::Numbers(values) if values.is_empty())
+            || matches!(&operand, Operand::Dates(values) if values.is_empty())
+        {
+            return Err(StorageError::invalid_input("Filter requires a value"));
+        }
+        if kind == FilterKind::Integer
+            && matches!(operator, Operator::Equals | Operator::In)
+            && matches!(&operand, Operand::Numbers(values) if values.len() > 50)
+        {
+            return Err(StorageError::invalid_input(
+                "Integer equality filter is limited to 50 values",
+            ));
+        }
         if path.is_none()
-            && *filter.field() != FilterField::Revision
+            && kind != FilterKind::Revision
             && operator == Operator::Equals
             && matches!(operand, Operand::Numbers(_) | Operand::Dates(_))
         {
@@ -256,7 +273,7 @@ impl ObjectFilter {
                 _ => 1,
             };
             if (operator == Operator::Between && length != 2)
-                || ((path.is_some() || *filter.field() == FilterField::Revision)
+                || ((path.is_some() || kind == FilterKind::Revision)
                     && operator != Operator::Between
                     && length != 1)
             {
@@ -266,7 +283,6 @@ impl ObjectFilter {
             }
         }
         Ok(Self {
-            field: filter.field().clone(),
             path,
             operator,
             negated,
@@ -274,37 +290,46 @@ impl ObjectFilter {
         })
     }
 
-    fn matches(&self, object: &StorageObject) -> bool {
-        let direct;
-        let value = match &self.path {
-            Some(path) => path
-                .segments()
-                .try_fold(object.data(), |value, segment| match value {
+    pub(super) fn integer(&self, actual: i64) -> bool {
+        matches!(&self.operand, Operand::Numbers(expected)
+            if compare(&NumericValue::integer(actual), expected, &self.operator))
+            != self.negated
+    }
+
+    pub(super) fn date(&self, actual: NaiveDateTime) -> bool {
+        matches!(&self.operand, Operand::Dates(expected)
+            if compare(&actual, expected, &self.operator))
+            != self.negated
+    }
+
+    pub(super) fn boolean(&self, actual: bool) -> bool {
+        matches!(self.operand, Operand::Boolean(expected) if actual == expected) != self.negated
+    }
+
+    pub(super) fn text(&self, actual: &str) -> bool {
+        let matched = match &self.operand {
+            Operand::Text(expected) => actual == expected,
+            Operand::Pattern(pattern) => pattern.is_match(actual),
+            Operand::Regex(pattern) => pattern.is_match(actual),
+            Operand::Items(values) => values.iter().any(|value| value == actual),
+            Operand::Null => false,
+            _ => unreachable!("compiled text predicate"),
+        };
+        matched != self.negated
+    }
+
+    pub(super) fn document(&self, document: Option<&Value>) -> bool {
+        let path = self.path.as_ref().expect("compiled JSON predicate");
+        let value = document.and_then(|document| {
+            path.segments()
+                .try_fold(document, |value, segment| match value {
                     Value::Array(values) => segment
                         .parse::<usize>()
                         .ok()
                         .and_then(|index| values.get(index)),
                     _ => value.get(segment),
-                }),
-            None => {
-                direct = match self.field {
-                    FilterField::Id => Value::from(object.id().id()),
-                    FilterField::ClassId | FilterField::Classes => {
-                        Value::from(object.class_id().id())
-                    }
-                    FilterField::CollectionId | FilterField::Collections => {
-                        Value::from(object.collection_id().id())
-                    }
-                    FilterField::Revision => Value::from(object.revision().get()),
-                    FilterField::Name => Value::from(object.name()),
-                    FilterField::Description => Value::from(object.description()),
-                    FilterField::CreatedAt => Value::from(object.created_at().to_rfc3339()),
-                    FilterField::UpdatedAt => Value::from(object.updated_at().to_rfc3339()),
-                    _ => return false,
-                };
-                Some(&direct)
-            }
-        };
+                })
+        });
         // Typed predicates need only scalar text. Render a container only for
         // text predicates, avoiding copies and serialization for structural tests.
         let text = || value.and_then(scalar_text);
