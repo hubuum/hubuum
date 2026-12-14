@@ -184,7 +184,13 @@ shared_scenarios = ["src/tests/storage_contract/authorization_resources.rs::batc
 source = "crates/hubuum-storage-core/src/catalog.rs"
 methods = ["list_collections", "list_classes", "list_objects"]
 effects = { page_read = ["list_collections", "list_classes", "list_objects"] }
-shared_scenarios = ["src/tests/storage_contract/resource_queries.rs::every_available_storage_backend_supplies_catalog_queries"]
+shared_scenarios = [
+    "src/tests/storage_contract/resource_queries.rs::every_available_storage_backend_supplies_catalog_queries",
+    "src/tests/storage_contract/catalog_paging.rs::every_backend_pages_visible_catalog_rows_in_requested_order",
+    "src/tests/storage_contract/catalog_paging.rs::every_backend_seeks_past_equal_object_sort_keys_by_ascending_id",
+    "src/tests/storage_contract/catalog_paging.rs::every_backend_rejects_invalid_collection_paging",
+    "src/tests/storage_contract/catalog_paging.rs::every_backend_counts_only_authorized_catalog_rows",
+]
 
 [traits.ComputedFieldStorage]
 source = "crates/hubuum-storage-core/src/computed_fields.rs"
@@ -208,7 +214,19 @@ shared_scenarios = ["src/tests/storage_contract/resource_queries.rs::every_avail
 source = "crates/hubuum-storage-core/src/relation_query.rs"
 methods = ["list_class_relations", "list_object_relations", "list_class_relations_touching", "list_object_relations_touching", "list_class_relations_touching_ids", "list_class_relations_between_ids", "list_object_relations_touching_ids", "list_object_relations_between_ids", "list_related_classes", "list_related_objects", "list_related_objects_for_roots", "list_bidirectionally_related_objects_for_roots"]
 effects = { page_read = ["list_class_relations", "list_object_relations", "list_class_relations_touching", "list_object_relations_touching", "list_related_classes", "list_related_objects"], batch_read = ["list_class_relations_touching_ids", "list_class_relations_between_ids", "list_object_relations_touching_ids", "list_object_relations_between_ids", "list_related_objects_for_roots", "list_bidirectionally_related_objects_for_roots"] }
-shared_scenarios = ["src/tests/storage_contract/relation_search.rs::every_available_storage_backend_supplies_relation_queries", "src/tests/storage_contract/relation_search.rs::every_available_storage_backend_limits_relation_id_queries"]
+shared_scenarios = [
+    "src/tests/storage_contract/relation_search.rs::every_available_storage_backend_supplies_relation_queries",
+    "src/tests/storage_contract/relation_search.rs::every_available_storage_backend_limits_relation_id_queries",
+    "src/tests/storage_contract/relation_walk.rs::every_backend_ranks_and_limits_includes_per_root",
+    "src/tests/storage_contract/relation_walk.rs::every_backend_walks_distinct_acyclic_paths",
+    "src/tests/storage_contract/relation_walk.rs::every_backend_applies_visibility_at_each_hop",
+    "src/tests/storage_contract/relation_walk.rs::every_backend_charges_walk_work_before_limiting_results",
+    "src/tests/storage_contract/relation_walk.rs::every_backend_enforces_combined_hydration_limit",
+    "src/tests/storage_contract/relation_walk.rs::every_backend_filters_direction_before_ranking",
+    "src/tests/storage_contract/relation_walk.rs::every_backend_ranks_duplicate_roots_together",
+    "src/tests/storage_contract/relation_walk.rs::every_backend_requires_both_relation_endpoints_to_be_visible",
+    "crates/hubuum-storage-conformance/src/relations.rs::verify_related_object_limits",
+]
 
 [traits.AuditEventStorage]
 source = "crates/hubuum-storage-core/src/event_administration.rs"
@@ -431,12 +449,12 @@ scenarios = ["src/tests/storage_contract/resource_queries.rs::every_available_st
 [enums.StorageRelatedDirection]
 source = "crates/hubuum-storage-core/src/relation_query.rs"
 variants = ["Any", "Outgoing", "Incoming"]
-scenarios = ["src/tests/storage_contract/relation_search.rs::every_available_storage_backend_supplies_relation_queries"]
+scenarios = ["src/tests/storage_contract/relation_search.rs::every_available_storage_backend_supplies_relation_queries", "src/tests/storage_contract/relation_walk.rs::every_backend_filters_direction_before_ranking"]
 
 [enums.StorageRelatedSort]
 source = "crates/hubuum-storage-core/src/relation_query.rs"
 variants = ["Path", "Name", "CreatedAt"]
-scenarios = ["src/tests/storage_contract/relation_search.rs::every_available_storage_backend_supplies_relation_queries"]
+scenarios = ["src/tests/storage_contract/relation_search.rs::every_available_storage_backend_supplies_relation_queries", "src/tests/storage_contract/relation_walk.rs::every_backend_filters_direction_before_ranking", "crates/hubuum-storage-conformance/src/relations.rs::verify_related_object_limits"]
 
 [enums.StorageObjectAggregateAuthorization]
 source = "crates/hubuum-storage-core/src/object_aggregate.rs"

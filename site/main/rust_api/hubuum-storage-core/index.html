@@ -5313,6 +5313,11 @@ methods accept validated <code>hubuum-query</code> values, and errors use storag
 classifications rather than HTTP status or database-driver names. Native table,
 row, connection, query, and ETag representations are adapter or application
 concerns.</p>
+<p>Use the named accessors on <code>StorageRelationIdsQuery</code> and
+<code>StorageBidirectionalRelatedObjectsQuery</code> to retain the complete request.
+Their compatibility tuples omit the result limit and combined capture limit
+respectively. The <a href="../../storage_adapter_sdk/#catalog-and-relation-query-checks">adapter query checks</a>
+describe when to apply each limit.</p>
 <p>Computed-field create and import operations accept validated
 <code>hubuum-computed-fields::Definition</code> values. Adapters flatten a definition only
 at their persistence boundary and reconstruct it fallibly when reading stored

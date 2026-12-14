@@ -5131,6 +5131,11 @@ form through <code>QueryOptions::cursor_values</code> using the normalized execu
 The legacy <code>cursor()</code> accessor returns only client tokens; <code>has_cursor()</code> covers
 both forms. Internal continuation does not relax client token byte limits or
 scalar validation. Capability-specific cursor formats retain their own codecs.</p>
+<p><code>CursorValue</code> equality follows its ordering. Equivalent decimals and numbers
+inside JSON compare equal even when the spellings differ. Cursor encoding,
+decoding and typed continuations all validate and normalize decimal values.
+Callers that previously supplied malformed decimals must handle the error at
+encoding time.</p>
 <h2 id="ownership-and-verification">Ownership and Verification<a class="headerlink" href="#ownership-and-verification" title="Permanent link">&para;</a></h2>
 <p>Hubuum maintainers own the crate. <code>hubuum-storage-core</code>, the root application,
 and parser benchmarks verify its behavior. CI packages it, builds rustdoc with

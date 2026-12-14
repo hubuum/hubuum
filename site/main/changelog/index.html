@@ -7688,6 +7688,16 @@ and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic 
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
+<li>Collection lists now apply explicit permission filters to both results and
+  totals, including when a token restricts the caller's permissions.</li>
+<li>The memory storage adapter now grants collection owners access on creation
+  and applies catalog and relation filters before counting and paging.
+  Related classes and objects honor traversal depth, visibility and cursors.
+  Related-object includes and template hydration respect per-root limits and
+  path selection.</li>
+<li>Rust SDK cursor values now compare equivalent decimal and nested JSON
+  numbers consistently. Encoding rejects invalid or out-of-range decimals.
+  Graph capture reports serialization failures separately from size limits.</li>
 <li>Apply inherited collection permissions consistently to resource checks and
   preserve literal question marks in relation pagination cursors.</li>
 </ul>

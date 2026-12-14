@@ -5127,6 +5127,10 @@ without depending on the root server crate or PostgreSQL implementation.</p>
 <p>The supported entrypoints are the public fixture traits, probe types, recording
 observer and sink helpers, and <code>verify_*</code> functions exported by the crate.
 Application-owned HTTP fixture implementations remain outside this crate.</p>
+<p><code>verify_related_object_limits</code> accepts a <code>RelationQueryStorage</code> implementation
+and fixture values. Give each of two roots the same two neighbors, with the
+later neighbor first in name order. The verifier checks that each root gets
+its own top-ranked target and the results arrive in root ID order.</p>
 <h2 id="compatibility">Compatibility<a class="headerlink" href="#compatibility" title="Permanent link">&para;</a></h2>
 <p>The crate follows the lockstep versioning, exact dependency, MSRV, deprecation,
 and release rules in the
@@ -5137,9 +5141,10 @@ behavioral compatibility change for adapter authors. It must accompany the
 corresponding storage contract change and use the coordinated incompatible SDK
 release when an already conforming adapter needs source or behavior changes.</p>
 <h2 id="errors-runtime-and-cancellation">Errors, Runtime, and Cancellation<a class="headerlink" href="#errors-runtime-and-cancellation" title="Permanent link">&para;</a></h2>
-<p>Fixture setup and verification return crate-owned <code>ConformanceError</code> values;
-invalid adapter results are reported rather than panicking. Panics are reserved
-for defects in the conformance harness itself.</p>
+<p>Fixture setup and the backup and related-object verifiers return
+<code>FixtureError</code>. Verifiers with a classified set of failures return
+<code>ContractViolation</code>. Invalid adapter results are reported as errors. Panics
+are reserved for defects in the conformance harness itself.</p>
 <p>The asynchronous fixture traits require Send-capable futures but do not select
 an executor. Dropping a verifier future requests cancellation. Fixtures own
 cleanup for durable test state and must document backend work that can continue
