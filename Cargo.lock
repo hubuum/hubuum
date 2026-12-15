@@ -2709,7 +2709,7 @@ checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "hubuum"
-version = "0.0.26"
+version = "0.0.27"
 dependencies = [
  "actix-http",
  "actix-rt",

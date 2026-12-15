@@ -43,10 +43,18 @@ and [backup and restore](backup-restore.md) guidance. A client using only normal
 object reads can have different upgrade needs from an administrator automating
 credential management or restores.
 
+For v0.0.27, stop all writers and back up the database and configuration.
+Use the [v0.0.27 embedded migrator](deployment.md#independent-object-collections)
+to restore independent class and object ownership. From v0.0.25, go directly
+to v0.0.27 to preserve existing cross-collection objects. Review the
+[other v0.0.26 requirements](https://github.com/hubuum/hubuum/releases/tag/v0.0.26)
+and use the [v0.0.27 updater](deployment.md#updates) for a single host.
+Returning to v0.0.26 requires restoring the pre-upgrade snapshot.
+
 For v0.0.25 to v0.0.26, plan downtime, stop writers and
 [check class ownership](deployment.md#check-class-ownership-before-upgrading).
 Review [remote PostgreSQL verification](deployment.md#existing-postgres) and
-use the [v0.0.26 updater](deployment.md#updates) on a single host.
+use the [v0.0.26 updater](https://hubuum.github.io/hubuum/v0.0.26/deployment/#updates) on a single host.
 
 - If the database has Project 3 migrations, **keep v0.0.25 offline**.
   Follow the [project recovery instructions](deployment.md#independent-object-collections)

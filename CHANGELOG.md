@@ -1020,16 +1020,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
-- **Breaking change for deployments and storage adapters.** Classes can move
-  without moving their objects. Creating an object in a different collection
-  requires `CreateObject` on the class and the destination. Omitting
-  `collection_id` retains the original default. Transfers still require
-  `UpdateClass` and `DeleteClass` on the source and `CreateClass` on the
-  destination. Deleting a class still deletes all its objects.
-  [Back up, stop writers and run the new embedded migrator](docs/deployment.md#independent-object-collections).
-  Adapters must preserve independent owners during resolution, class moves
-  and backup replay.
-
 - Audit pages and totals from the memory storage adapter now honor revision
   filters and nested structured audit predicates.
 
@@ -1376,6 +1366,38 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Lifecycle audit events require direct access to their collection. Only
   unscoped administrators can read system lifecycle events. Related-collection
   membership grants no access to those events or their totals.
+
+## [0.0.27] - 2026-12-15
+
+### Fixed
+
+- A shared class such as `Host` can once again have objects owned by different
+  organizations. When creating an object by class ID or name, omit
+  `collection_id` to use the class collection or specify another collection
+  with `CreateObject` on both the class and the destination. Object names
+  remain unique within the class.
+- Moving a populated class keeps each object's collection and revision intact.
+  Transfers still require `UpdateClass` and `DeleteClass` on the source and
+  `CreateClass` on the destination. The new class owner can delete the class
+  and all its objects, including those in other collections.
+- Object aggregates respect each object's visibility. Imports and backups
+  preserve independent collections.
+
+### Upgrade
+
+- **Breaking deployment change.** [Stop all writers, take a snapshot and migrate offline](https://hubuum.github.io/hubuum/v0.0.27/deployment/#independent-object-collections).
+  Save the configuration and keys. Run v0.0.27 `hubuum-admin --migrate` and
+  start matching binaries. Returning to v0.0.26 requires restoring the
+  pre-upgrade snapshot and discards later writes.
+- From v0.0.25, use the v0.0.27 administrator directly. Installing v0.0.26
+  first or running standalone Diesel migrations can reject existing objects.
+  Review the [other v0.0.26 upgrade requirements](https://github.com/hubuum/hubuum/releases/tag/v0.0.26),
+  including remote PostgreSQL verification. Use the [v0.0.27 updater](https://hubuum.github.io/hubuum/v0.0.27/deployment/#updates)
+  for single-host deployments.
+- **Breaking storage adapter change.** Validate the class and collection
+  references independently. Preserve object ownership during class moves and
+  backup replay, filter aggregates by object visibility and retain the class
+  deletion cascade. See the [adapter guidance](https://hubuum.github.io/hubuum/v0.0.27/storage_adapter_sdk/#independent-object-collections).
 
 ## [0.0.26] - 2026-12-15
 

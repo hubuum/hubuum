@@ -17,7 +17,7 @@ The website opens the latest released documentation. Select a release version
 or explicitly choose `main` for development documentation, and check
 [client compatibility](docs/integrations/clients.md#choose-compatible-versions).
 
-The latest release is [Hubuum `0.0.26`](https://github.com/hubuum/hubuum/releases/tag/v0.0.26),
+The latest release is [Hubuum `0.0.27`](https://github.com/hubuum/hubuum/releases/tag/v0.0.27),
 dated December 15, 2026. Hubuum is suitable for evaluation and early deployments,
 but its API and configuration may change before `1.0.0`. Pin deployments to an explicit
 version instead of using the moving `main` image tag. See [Releases](#releases) for recent
@@ -39,13 +39,13 @@ Install matching versions of all three together; template rendering and validati
 require the worker executable beside the server and administrator binaries.
 
 ```sh
-docker pull ghcr.io/hubuum/hubuum-server:v0.0.26
+docker pull ghcr.io/hubuum/hubuum-server:v0.0.27
 ```
 
-**Upgrading from v0.0.25 requires downtime.** Stop all writers and
-[check class ownership](docs/deployment.md#check-class-ownership-before-upgrading)
-before migrating. For a single-host installation, use the
-[v0.0.26 updater](docs/deployment.md#updates).
+**Upgrading to v0.0.27 requires downtime.** Stop all writers, back up the
+database and configuration, and use the [v0.0.27 migrator](docs/deployment.md#independent-object-collections).
+If you run v0.0.25 with objects in different collections from their classes,
+upgrade directly to v0.0.27. Keep each object in its own collection.
 
 Run `hubuum-admin --migrate` as a one-shot workload before starting or upgrading the
 server. Container server entrypoints do not apply migrations. The default `single`
@@ -325,6 +325,7 @@ Recent published releases:
 
 | Release | Date | Highlights |
 | --- | --- | --- |
+| [0.0.27](https://github.com/hubuum/hubuum/releases/tag/v0.0.27) | 2026-12-15 | Restores independent object collections. Populated classes can move without transferring their objects. Requires an offline migration. |
 | [0.0.26](https://github.com/hubuum/hubuum/releases/tag/v0.0.26) | 2026-12-15 | Enforces class ownership, verifies remote PostgreSQL connections, limits exports and fixes permission filters and relation paging. Requires an offline migration. |
 | [0.0.25](https://github.com/hubuum/hubuum/releases/tag/v0.0.25) | 2026-12-09 | Adds Keycloak and OAuth sign-in, delegated Keycloak access, and verified provider and authorization changes. Requires an offline migration and upgrades to administrator clients and external storage adapters. |
 | [0.0.24](https://github.com/hubuum/hubuum/releases/tag/v0.0.24) | 2026-12-08 | Encrypts queued import credentials, isolates template rendering, adds startup validation and enables TLS 1.3 on OpenSSL listeners. Tightens task, group and import permissions. |
@@ -342,17 +343,34 @@ Recent published releases:
 | [0.0.12](https://github.com/hubuum/hubuum/releases/tag/v0.0.12) | 2026-09-08 | Adds OpenTelemetry tracing, mounted-file secrets, token hash key rotation, backup verification, optional split database roles, and isolated template and restore execution. Includes breaking deployment and resource-limit changes. |
 | [0.0.11](https://github.com/hubuum/hubuum/releases/tag/v0.0.11) | 2026-08-30 | Adds the experimental memory storage backend and a coordinated public storage adapter SDK, with bounded authorization queries. |
 
+### Upgrading to 0.0.27
+
+- Stop all writers, including workers and restore executors. Take a database
+  snapshot and save the configuration and keys. Follow the
+  [offline upgrade](docs/deployment.md#independent-object-collections) with
+  v0.0.27 `hubuum-admin --migrate` and start matching binaries. On a single
+  host, use the [v0.0.27 updater](docs/deployment.md#updates).
+- If you are starting from v0.0.25, use the v0.0.27 administrator
+  directly without installing v0.0.26. Review the
+  [other v0.0.26 changes](https://github.com/hubuum/hubuum/releases/tag/v0.0.26),
+  including remote PostgreSQL certificate verification.
+- To create an object outside its class collection, grant `CreateObject` on
+  the class and the destination. Moving the class does not transfer objects.
+  Deleting the class still deletes all its objects across collections.
+- To return to v0.0.26, restore the pre-upgrade snapshot and configuration.
+  This loses writes made after the snapshot.
+
 ### Upgrading from 0.0.25 to 0.0.26
 
 - Schedule downtime and save the deployment files, keys and image references.
   Stop all writers, including restore executors. Run the
   [ownership check](docs/deployment.md#check-class-ownership-before-upgrading)
-  and reconcile any mismatches. Only empty classes can move between collections.
+  and reconcile any mismatches. In v0.0.26 only empty classes can move.
 - Configure trusted certificates and matching hostnames for remote PostgreSQL
   connections, including migrations and restores. Use direct HTTPS for
   Treetop outside loopback.
 - Pin single-host installs to an explicit server tag or image digest. For
-  the first upgrade, [run the updater from v0.0.26](docs/deployment.md#updates)
+  the first upgrade, [run the updater from v0.0.26](https://hubuum.github.io/hubuum/v0.0.26/deployment/#updates)
   to refresh the configuration. For other deployments, migrate once and
   start matching API and worker binaries.
 - Review the [release notes](https://github.com/hubuum/hubuum/releases/tag/v0.0.26)

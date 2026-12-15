@@ -180,6 +180,29 @@
       "fingerprints": [
         "ec7b19ce0749"
       ]
+    },
+    {
+      "id": "v0.0.27-artifact-output-format-ceiling",
+      "baseline": "v0.0.27",
+      "expires": "2027-01-31",
+      "reason": "Verified artifacts have a finite 64 GiB format envelope, so export and backup output configuration now rejects values above that ceiling.",
+      "migration": "Before restarting upgraded API and worker processes, reduce HUBUUM_EXPORT_MAX_OUTPUT_BYTES and HUBUUM_BACKUP_MAX_OUTPUT_BYTES to at most 68719476736. Partition larger workloads and tune shared capacity consistently. The format ceiling does not guarantee capacity for a job of that size.",
+      "changelog_entry": "**Breaking configuration limit:** export and backup output settings now have a",
+      "fingerprints": [
+        "c1364737437b",
+        "dec1c657f964"
+      ]
+    },
+    {
+      "id": "v0.0.27-backup-format-12-reader-range",
+      "baseline": "v0.0.27",
+      "expires": "2027-01-31",
+      "reason": "The published backup reader range extends from formats 6–10 in v0.0.27 to formats 6–12 on the project branch.",
+      "migration": "Upgrade restore binaries before reading format 12 backups. Formats 6 through 11 remain readable.",
+      "changelog_entry": "**Breaking backup compatibility:** new backups use format 12, including portable",
+      "fingerprints": [
+        "ec7b19ce0749"
+      ]
     }
   ]
 }
