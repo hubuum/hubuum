@@ -44,6 +44,12 @@ impl<'a> ReviewedErasure<'a> {
     }
 
     async fn apply(&self, retire_copy: Option<Uuid>) -> Result<Value, ApiError> {
+        // The previous offline call has returned, but a concurrent fork can
+        // briefly retain its lock. Retry with the same reviewed intent.
+        after_repository_release(|| self.apply_once(retire_copy)).await
+    }
+
+    async fn apply_once(&self, retire_copy: Option<Uuid>) -> Result<Value, ApiError> {
         let outcome = withdraw_archive_catalogs(
             self.operator,
             &self.repository.directory,
