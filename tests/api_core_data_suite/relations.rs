@@ -25,7 +25,7 @@ mod tests {
     };
     use crate::tests::{
         ClassFixture, TestContext, cleanup_test_classes as cleanup, create_class_fixture,
-        create_test_classes, create_test_group, ensure_normal_user, test_context,
+        create_test_classes, create_test_group, test_context,
     };
     // use crate::{assert_contains_all, assert_contains_same_ids};
 
@@ -1122,12 +1122,11 @@ mod tests {
     #[actix_web::test]
     async fn test_get_class_relation_with_permissions(#[future(awt)] test_context: TestContext) {
         let context = test_context;
-        let user = ensure_normal_user(&context.pool).await;
-        let token = user.create_token(&context.pool).await.unwrap().get_token();
+        let token = &context.normal_token;
         let group = create_test_group(&context.pool).await;
 
         group
-            .add_member_without_events(&context.pool, &user)
+            .add_member_without_events(&context.pool, &context.normal_user)
             .await
             .unwrap();
 
@@ -1142,13 +1141,13 @@ mod tests {
         let relation = &relations[0];
 
         // No permissions so far.
-        let resp = get_request(&context.pool, &token, CLASS_RELATIONS_ENDPOINT).await;
+        let resp = get_request(&context.pool, token, CLASS_RELATIONS_ENDPOINT).await;
         let resp = assert_response_status(resp, StatusCode::OK).await;
 
         let relations_fetched_all: Vec<HubuumClassRelation> = test::read_body_json(resp).await;
         assert!(relations_fetched_all.is_empty());
 
-        let resp = get_request(&context.pool, &token, &relation_endpoint(relation.id)).await;
+        let resp = get_request(&context.pool, token, &relation_endpoint(relation.id)).await;
         let _ = assert_response_status(resp, StatusCode::FORBIDDEN).await;
 
         // Grant permissions to the group (and indirectly to the user).
@@ -1161,7 +1160,7 @@ mod tests {
             .await
             .unwrap();
 
-        let resp = get_request(&context.pool, &token, CLASS_RELATIONS_ENDPOINT).await;
+        let resp = get_request(&context.pool, token, CLASS_RELATIONS_ENDPOINT).await;
         let resp = assert_response_status(resp, StatusCode::OK).await;
 
         let relations_fetched_all: Vec<HubuumClassRelation> = test::read_body_json(resp).await;
@@ -1169,13 +1168,14 @@ mod tests {
         assert_contains_all!(&relations, &relations_fetched_all);
         assert_contains_same_ids!(&relations, &relations_fetched_all);
 
-        let resp = get_request(&context.pool, &token, &relation_endpoint(relation.id)).await;
+        let resp = get_request(&context.pool, token, &relation_endpoint(relation.id)).await;
         let resp = assert_response_status(resp, StatusCode::OK).await;
 
         let relation_response: HubuumClassRelation = test::read_body_json(resp).await;
         assert_eq!(relation_response.id, relation.id);
 
         cleanup(&classes).await;
+        group.delete_without_events(&context.pool).await.unwrap();
     }
 
     #[rstest]
@@ -2619,11 +2619,9 @@ mod tests {
         #[case] expected: StatusCode,
     ) {
         let context = test_context;
-        let user = ensure_normal_user(&context.pool).await;
-        let token = user.create_token(&context.pool).await.unwrap().get_token();
         let group = create_test_group(&context.pool).await;
         group
-            .add_member_without_events(&context.pool, &user)
+            .add_member_without_events(&context.pool, &context.normal_user)
             .await
             .unwrap();
         let classes = create_test_classes(&context, &context.scoped_name("label_permission")).await;
@@ -2639,7 +2637,7 @@ mod tests {
             .unwrap();
         let response = crate::tests::api_operations::patch_request(
             &context.pool,
-            &token,
+            &context.normal_token,
             &relation_endpoint(relation.id),
             serde_json::json!({"forward_label": "contains"}),
         )
