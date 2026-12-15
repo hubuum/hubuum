@@ -643,7 +643,18 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="[Unreleased]">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#0026-2026-12-15" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        [0.0.26] - 2026-12-15
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="[0.0.26] - 2026-12-15">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -6266,7 +6277,18 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="[Unreleased]">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#0026-2026-12-15" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        [0.0.26] - 2026-12-15
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="[0.0.26] - 2026-12-15">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -7635,20 +7657,24 @@
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <h2 id="unreleased">[Unreleased]<a class="headerlink" href="#unreleased" title="Permanent link">&para;</a></h2>
+<h2 id="0026-2026-12-15">[0.0.26] - 2026-12-15<a class="headerlink" href="#0026-2026-12-15" title="Permanent link">&para;</a></h2>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Breaking change for class moves.</strong> Only empty classes can change
-  collections. Grant <code>DeleteClass</code> and <code>UpdateClass</code> together on the source and
-  <code>CreateClass</code> on the destination. <strong>This migration requires downtime.</strong>
+  collections. Moving a nonempty class returns HTTP 409. Grant
+  <code>DeleteClass</code> and <code>UpdateClass</code> together on the source and <code>CreateClass</code>
+  on the destination. <strong>This migration requires downtime.</strong>
   Stop all writers and
-  <a href="../deployment/#check-class-ownership-before-upgrading">check existing ownership</a>.
+  <a href="https://hubuum.github.io/hubuum/v0.0.26/deployment/#check-class-ownership-before-upgrading">check existing ownership</a>.
   Resolve mismatches before retrying the upgrade. For a return to v0.0.25,
-  use the new release’s <code>hubuum-admin --revert-class-ownership</code> while writers
-  are stopped. This reverses only the ownership migration in place and
-  preserves subsequent writes without a database snapshot or restore.</li>
+  run <a href="https://hubuum.github.io/hubuum/v0.0.26/deployment/#revert-class-ownership-for-v0025"><code>hubuum-admin --revert-class-ownership</code></a>
+  from v0.0.26 while writers are stopped. This reverses only the ownership
+  migration in place and preserves subsequent writes without a database
+  snapshot or restore.</li>
 <li><strong>Breaking database connection change.</strong> Remote runtime, restore and
   migration connections require verified TLS, including when <code>sslmode</code> is
-  omitted or set to <code>prefer</code>. Configure a trusted CA and matching hostname.
+  omitted or set to <code>prefer</code> or <code>require</code>. Configure a trusted CA and matching
+  hostname for <a href="https://hubuum.github.io/hubuum/v0.0.26/deployment/#existing-postgres">remote PostgreSQL</a>.
   Use <code>sslmode=disable</code> only on intentionally unencrypted networks. Refresh
   managed single-host configuration before starting new containers.</li>
 <li><strong>Breaking export changes.</strong> Reduce oversized export pages or includes to
@@ -7679,10 +7705,10 @@ and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic 
   occurrence. Network-specific throttles retain exponential backoff.</li>
 <li><strong>Breaking installation change.</strong> Select a server tag or image explicitly
   for new single-host installs. Replace <code>latest</code> or untagged server images
-  with a version tag or digest. For the
-  first upgrade, run the target release's updater. Subsequent updates use
-  the saved or requested server tag for the installer and check helper
-  digests before rollout. See <a href="../deployment/#updates">Updates</a>.</li>
+  with a version tag or digest. For the first upgrade, download and run
+  <code>scripts/update-single-host.sh</code> from the v0.0.26 server tag. Subsequent
+  updates use the saved or requested server tag for the installer and check
+  helper digests before rollout. See <a href="https://hubuum.github.io/hubuum/v0.0.26/deployment/#updates">Updates</a>.</li>
 <li><strong>Breaking filter limit.</strong> Split oversized JSON list filters into requests
   of at most 1,024 entries each.</li>
 </ul>
@@ -7697,7 +7723,8 @@ and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic 
   path selection.</li>
 <li>Rust SDK cursor values now compare equivalent decimal and nested JSON
   numbers consistently. Encoding rejects invalid or out-of-range decimals.
-  Graph capture reports serialization failures separately from size limits.</li>
+  Graph capture reports serialization failures separately from size limits.
+  See the <a href="https://hubuum.github.io/hubuum/v0.0.26/storage_adapter_sdk/#catalog-and-relation-query-checks">adapter checks</a>.</li>
 <li>Apply inherited collection permissions consistently to resource checks and
   preserve literal question marks in relation pagination cursors.</li>
 </ul>
