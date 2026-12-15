@@ -5208,8 +5208,10 @@ ten-object baseline):</p>
 <a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="err">  }</span>
 <a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="err">}</span>
 </code></pre></div>
-<p>For compatibility, clients may still include <code>hubuum_class_id</code> or
-<code>collection_id</code>. When supplied, each value must match the path class.</p>
+<p>If supplied, <code>hubuum_class_id</code> must match the path class. The optional
+<code>collection_id</code> selects the object's collection and defaults to the class
+collection. Creating an object elsewhere requires <code>CreateObject</code> on both
+the class and the destination collection.</p>
 <h2 id="rename-safety">Rename Safety<a class="headerlink" href="#rename-safety" title="Permanent link">&para;</a></h2>
 <p>Name-addressed writes first resolve the current natural key for authorization.
 The write transaction then locks the resolved row and requires both its ID and

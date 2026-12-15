@@ -2003,6 +2003,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#independent-object-collections" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Independent object collections
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#check-class-ownership-before-upgrading" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5406,6 +5417,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#independent-object-collections" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Independent object collections
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#check-class-ownership-before-upgrading" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5694,9 +5716,10 @@ also pauses while the primary is replaced. Database migrations must remain
 compatible with the old application version for the duration of the rolling
 update; a migration that blocks application queries can still cause request
 latency even though an HTTP replica remains online.</p>
-<p>Whether an upgrade can roll depends on its pending migrations. The upgrade from
-v0.0.25 to v0.0.26 requires downtime. Follow <a href="#updates">Updates</a> before
-applying the class ownership migration.</p>
+<p>Whether an upgrade can roll depends on its pending migrations. Both the
+v0.0.26 ownership change and the subsequent restoration of
+<a href="#independent-object-collections">independent object collections</a> require
+downtime.</p>
 <p>The standby owns its own database pool and application memory. Capacity-plan
 external PostgreSQL servers for both API pools, the primary's task-lease
 connection, migration/administration work, and operational headroom. See
@@ -5981,7 +6004,25 @@ installation, omit <code>--frontend-tag</code>.</p>
 script ref even when you change the server tag. For subsequent upgrades run
 the installed updater with the target tags. Running it without arguments
 refreshes the saved versions.</p>
+<h3 id="independent-object-collections">Independent object collections<a class="headerlink" href="#independent-object-collections" title="Permanent link">&para;</a></h3>
+<p>For builds containing <code>2026-12-15-000001_independent_object_collections</code>,
+back up the database and configuration and stop all writers, including
+workers. Run the <strong>target build's</strong> <code>hubuum-admin --migrate</code> and restart only
+matching binaries. Upgrading from v0.0.26 removes the constraint that forced
+objects into the class collection. Both original deletion cascades remain.</p>
+<p>A direct upgrade from v0.0.25 or earlier preserves existing objects even
+when their owners differ from the class owner. The embedded runner installs
+and removes the temporary v0.0.26 constraint in one transaction, omitting
+validation of that superseded rule. A standalone Diesel migration run or
+an intermediate v0.0.26 installation would still validate it. Leave the
+objects in their original collections.</p>
+<p>To return to v0.0.26, stop writers and restore the pre-upgrade database and
+matching configuration. This discards subsequent writes. The older
+<code>--revert-class-ownership</code> command is only for the v0.0.26 to v0.0.25
+transition and rejects the newer migration history.</p>
 <h3 id="check-class-ownership-before-upgrading">Check class ownership before upgrading<a class="headerlink" href="#check-class-ownership-before-upgrading" title="Permanent link">&para;</a></h3>
+<p>This check applies only when <strong>targeting v0.0.26</strong>. For newer builds follow
+<a href="#independent-object-collections">independent object collections</a> instead.</p>
 <p>The <code>2026-12-12-000001_class_ownership</code> migration is <strong>offline</strong>. Plan for
 downtime. The updater checks the target server’s migration mode and stops
 the managed API replicas, workers and restore executor before migrating.
