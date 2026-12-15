@@ -5672,18 +5672,18 @@ login throttling, see <a href="../distributed_deployment/">Distributed Deploymen
 <p>Podman support is intended for rootful installs only.</p>
 <h2 id="all-in-one">All-In-One<a class="headerlink" href="#all-in-one" title="Permanent link">&para;</a></h2>
 <p>Download the installer from the server release you are deploying. These
-examples pin the server and management scripts to <strong>v0.0.26</strong>. Set
+examples pin the server and management scripts to <strong>v0.0.27</strong>. Set
 <code>FRONTEND_TAG</code> to a published tag from the
 <a href="https://hubuum.github.io/hubuum-frontend/compatibility/">frontend compatibility matrix</a>
 before running an all-in-one example.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>curl<span class="w"> </span>--fail<span class="w"> </span>--location<span class="w"> </span>--output<span class="w"> </span>install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.26/scripts/install-single-host.sh
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">  </span>--script-ref<span class="w"> </span>v0.0.26<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.26<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">  </span>--script-ref<span class="w"> </span>v0.0.27<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.27<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">  </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span>
 </code></pre></div>
 <p>Use the same downloaded installer for the variations below. For an existing
@@ -5717,7 +5717,7 @@ compatible with the old application version for the duration of the rolling
 update; a migration that blocks application queries can still cause request
 latency even though an HTTP replica remains online.</p>
 <p>Whether an upgrade can roll depends on its pending migrations. Both the
-v0.0.26 ownership change and the subsequent restoration of
+v0.0.26 ownership change and the v0.0.27 restoration of
 <a href="#independent-object-collections">independent object collections</a> require
 downtime.</p>
 <p>The standby owns its own database pool and application memory. Capacity-plan
@@ -5781,7 +5781,7 @@ independently. <code>--backend-tag</code> is an alias for <code>--server-tag</co
 <a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.26<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.27<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="w">  </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span>
 </code></pre></div>
 <p>Per-application tags override <code>--tag</code> regardless of argument order. Explicit
@@ -5813,7 +5813,7 @@ still publicly available on the API hostname.</p>
 <h2 id="shared-host-routing">Shared Host Routing<a class="headerlink" href="#shared-host-routing" title="Permanent link">&para;</a></h2>
 <p>You can use the same DNS name and public <code>80</code>/<code>443</code> ports for both frontend and API by setting <code>--web</code> and <code>--api</code> to the same hostname. In that case, choose an explicit routing mode:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.26<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.27<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">  </span>--api<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">  </span>--shared-host-routing<span class="w"> </span>direct<span class="w"> </span><span class="se">\</span>
@@ -5828,18 +5828,18 @@ still publicly available on the API hostname.</p>
 <p>The frontend makes shared-host deployments easier by keeping internal/BFF routes under <code>/_hubuum-bff/...</code>, which does not collide with direct backend routes like <code>/api/v1/...</code>.</p>
 <h2 id="curl-install">Curl Install<a class="headerlink" href="#curl-install" title="Permanent link">&para;</a></h2>
 <p>The installer is self-contained enough to run directly from the repository:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.26/scripts/install-single-host.sh<span class="w"> </span><span class="se">\</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">      </span>--script-ref<span class="w"> </span>v0.0.26<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.26<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">      </span>--script-ref<span class="w"> </span>v0.0.27<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.27<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="w">      </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">      </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="w">      </span>--email<span class="w"> </span>admin@example.com
 </code></pre></div>
 <p>Use a branch, tag, commit SHA, or PR ref by changing the raw GitHub URL. Pass the same ref with <code>--script-ref</code> so the installed management helpers come from the same source:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nv">REF</span><span class="o">=</span>v0.0.26
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="nv">REF</span><span class="o">=</span>v0.0.27
 <a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span><span class="s2">"https://raw.githubusercontent.com/hubuum/hubuum/</span><span class="si">${</span><span class="nv">REF</span><span class="si">}</span><span class="s2">/scripts/install-single-host.sh"</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">      </span>--script-ref<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">REF</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>--server-tag<span class="w"> </span>v0.0.26<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="w">      </span>--script-ref<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">REF</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>--server-tag<span class="w"> </span>v0.0.27<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="w">      </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a><span class="w">      </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a><span class="w">      </span>--email<span class="w"> </span>admin@example.com
@@ -5862,13 +5862,13 @@ still publicly available on the API hostname.</p>
 </ul>
 <h2 id="backend-only">Backend Only<a class="headerlink" href="#backend-only" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>sudo<span class="w"> </span>./scripts/install-backend.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.26<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.27<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com
 </code></pre></div>
 <p>Equivalent explicit form:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.26<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.27<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span>--mode<span class="w"> </span>backend<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com
@@ -5877,7 +5877,7 @@ still publicly available on the API hostname.</p>
 <p>Pass <code>--database-url</code> to skip the managed Postgres container. These examples
 use <code>sslmode=verify-full</code>, supported from v0.0.26. Set <code>FRONTEND_TAG</code> to
 a compatible frontend release and use the matching server installer.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nv">SERVER_TAG</span><span class="o">=</span>v0.0.26
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nv">SERVER_TAG</span><span class="o">=</span>v0.0.27
 <a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>curl<span class="w"> </span>--fail<span class="w"> </span>--location<span class="w"> </span>--output<span class="w"> </span>install-single-host.sh<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">  </span><span class="s2">"https://raw.githubusercontent.com/hubuum/hubuum/</span><span class="nv">$SERVER_TAG</span><span class="s2">/scripts/install-single-host.sh"</span>
 </code></pre></div>
@@ -5924,7 +5924,7 @@ Runtime bundles must be regular files no larger than 4 MiB.</p>
 For runtime-managed LDAP, OIDC, OAuth and hosted browser routing, follow
 <a href="../authentication/#configure-the-deployment">Authentication setup</a>.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.26<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="w">  </span>--server-tag<span class="w"> </span>v0.0.27<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="w">  </span>--web<span class="w"> </span>hubuum.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="w">  </span>--api<span class="w"> </span>hubuum-api.example.com<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="w">  </span>--email<span class="w"> </span>admin@example.com<span class="w"> </span><span class="se">\</span>
@@ -5987,14 +5987,15 @@ download or checksum stops the update before it pulls images or runs migrations.
 For independent verification of the installer itself, pass
 <code>--installer-sha256 HEX</code> with a digest obtained through a trusted channel.
 A tag alone does not guarantee immutable contents.</p>
-<p><strong>First upgrade from an older updater.</strong> Schedule downtime, stop writers and
-check class ownership below. Retain the previous release’s deployment files,
-image references, keys and configuration securely. Download and inspect the
+<p><strong>First upgrade from an older updater.</strong> Stop all writers and back up the
+database before <a href="#independent-object-collections">upgrading to v0.0.27</a>.
+Keep the previous deployment files, image references, keys and configuration
+in a secure location. Download and inspect the
 updater from the exact target server tag. This updater runs the matching
 installer in refresh mode and preserves operator settings. Set <code>FRONTEND_TAG</code>
 to a compatible published tag. For a backend-only
 installation, omit <code>--frontend-tag</code>.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="nv">SERVER_TAG</span><span class="o">=</span>v0.0.26
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="nv">SERVER_TAG</span><span class="o">=</span>v0.0.27
 <a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>curl<span class="w"> </span>--fail<span class="w"> </span>--location<span class="w"> </span>--output<span class="w"> </span>update-single-host.sh<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="w">  </span><span class="s2">"https://raw.githubusercontent.com/hubuum/hubuum/</span><span class="nv">$SERVER_TAG</span><span class="s2">/scripts/update-single-host.sh"</span>
 <a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a>sudo<span class="w"> </span>bash<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum<span class="w"> </span><span class="se">\</span>
@@ -6005,11 +6006,11 @@ script ref even when you change the server tag. For subsequent upgrades run
 the installed updater with the target tags. Running it without arguments
 refreshes the saved versions.</p>
 <h3 id="independent-object-collections">Independent object collections<a class="headerlink" href="#independent-object-collections" title="Permanent link">&para;</a></h3>
-<p>For builds containing <code>2026-12-15-000001_independent_object_collections</code>,
-back up the database and configuration and stop all writers, including
-workers. Run the <strong>target build's</strong> <code>hubuum-admin --migrate</code> and restart only
-matching binaries. Upgrading from v0.0.26 removes the constraint that forced
-objects into the class collection. Both original deletion cascades remain.</p>
+<p>For v0.0.27, stop all writers, including workers and restore executors.
+Back up the database and configuration. Run <code>hubuum-admin --migrate</code> from
+v0.0.27 and restart only matching binaries. Upgrading from v0.0.26 removes
+the constraint that forced objects into the class collection. Both original
+deletion cascades remain.</p>
 <p>A direct upgrade from v0.0.25 or earlier preserves existing objects even
 when their owners differ from the class owner. The embedded runner installs
 and removes the temporary v0.0.26 constraint in one transaction, omitting
@@ -6084,10 +6085,10 @@ migrations. It does not reverse earlier offline changes.</p>
 <p>Use the same tag options to override and save the image choices for this and
 future updates:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="c1"># Select the compatible server and frontend releases explicitly.</span>
-<a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.26<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span>
+<a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.27<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span>
 <a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a>
 <a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a><span class="c1"># Pin only the server; keep the saved frontend choice.</span>
-<a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.26
+<a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.27
 <a id="__codelineno-20-6" name="__codelineno-20-6" href="#__codelineno-20-6"></a>
 <a id="__codelineno-20-7" name="__codelineno-20-7" href="#__codelineno-20-7"></a><span class="c1"># Follow server development builds while keeping the frontend on stable releases.</span>
 <a id="__codelineno-20-8" name="__codelineno-20-8" href="#__codelineno-20-8"></a>sudo<span class="w"> </span>./update-single-host.sh<span class="w"> </span>--tag<span class="w"> </span>main<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span>
@@ -6197,8 +6198,8 @@ management helpers and generate the current Compose and Caddy configuration,
 including standby services for installations that predate rolling updates.</p>
 <p>If the installed updater predates these options or automatic configuration
 refresh, use the pinned installer to refresh the scripts and saved configuration:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.26/scripts/install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum<span class="w"> </span>--script-ref<span class="w"> </span>v0.0.26
+<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum<span class="w"> </span>--script-ref<span class="w"> </span>v0.0.27
 </code></pre></div>
 <p>Add per-application tag options to change saved image choices after reviewing
 the upgrade requirements. The refreshed updater reads management scripts from
@@ -6211,11 +6212,11 @@ scoped to each release's migration mode and documented recovery procedure.</p>
 <h3 id="re-running-the-installer-to-update">Re-running The Installer To Update<a class="headerlink" href="#re-running-the-installer-to-update" title="Permanent link">&para;</a></h3>
 <p>The installer is idempotent and doubles as an in-place updater. Re-running it against an existing install directory reuses the configuration recorded in <code>.env</code> (mode, hostnames, email, images, refs, ports, network subnet, container engine, and systemd service name) and preserves generated secrets and the managed database, so you only need to pass the arguments you want to change:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="c1"># Pull the latest configured images and apply any changed configuration in place.</span>
-<a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.26/scripts/install-single-host.sh<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum<span class="w"> </span>--script-ref<span class="w"> </span>v0.0.26
+<a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>bash<span class="w"> </span>-s<span class="w"> </span>--<span class="w"> </span>--dir<span class="w"> </span>/opt/hubuum<span class="w"> </span>--script-ref<span class="w"> </span>v0.0.27
 <a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a>
 <a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a><span class="c1"># Change a single setting (for example, pin a new backend image) and reuse the rest.</span>
-<a id="__codelineno-22-6" name="__codelineno-22-6" href="#__codelineno-22-6"></a>sudo<span class="w"> </span>./install-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.26<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span>
+<a id="__codelineno-22-6" name="__codelineno-22-6" href="#__codelineno-22-6"></a>sudo<span class="w"> </span>./install-single-host.sh<span class="w"> </span>--server-tag<span class="w"> </span>v0.0.27<span class="w"> </span>--frontend-tag<span class="w"> </span><span class="s2">"</span><span class="nv">$FRONTEND_TAG</span><span class="s2">"</span>
 </code></pre></div>
 <p>Any value passed explicitly on the command line overrides the stored one;
 everything else is taken from the existing <code>.env</code>. Migration preflight selects

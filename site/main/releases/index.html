@@ -5040,10 +5040,17 @@ the target release. Follow <a href="../distributed_deployment/">deployment seque
 and <a href="../backup-restore/">backup and restore</a> guidance. A client using only normal
 object reads can have different upgrade needs from an administrator automating
 credential management or restores.</p>
+<p>For v0.0.27, stop all writers and back up the database and configuration.
+Use the <a href="../deployment/#independent-object-collections">v0.0.27 embedded migrator</a>
+to restore independent class and object ownership. From v0.0.25, go directly
+to v0.0.27 to preserve existing cross-collection objects. Review the
+<a href="https://github.com/hubuum/hubuum/releases/tag/v0.0.26">other v0.0.26 requirements</a>
+and use the <a href="../deployment/#updates">v0.0.27 updater</a> for a single host.
+Returning to v0.0.26 requires restoring the pre-upgrade snapshot.</p>
 <p>For v0.0.25 to v0.0.26, plan downtime, stop writers and
 <a href="../deployment/#check-class-ownership-before-upgrading">check class ownership</a>.
 Review <a href="../deployment/#existing-postgres">remote PostgreSQL verification</a> and
-use the <a href="../deployment/#updates">v0.0.26 updater</a> on a single host. To return
+use the <a href="https://hubuum.github.io/hubuum/v0.0.26/deployment/#updates">v0.0.26 updater</a> on a single host. To return
 to v0.0.25, <a href="../deployment/#revert-class-ownership-for-v0025">reverse the ownership migration</a>
 with the v0.0.26 administrator before restarting the previous release.</p>
 <p>When upgrading from v0.0.24 to v0.0.25, schedule downtime for the authentication

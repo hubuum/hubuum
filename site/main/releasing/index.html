@@ -5329,6 +5329,12 @@ this mode and the recovery procedure actually tested.</p>
 while migrating, and exercises cross-version reads and writes. It then restarts
 both the old API and worker against the migrated database, verifies event
 fanout and a completed export task, and resumes the candidate.</p>
+<p>For v0.0.26 to v0.0.27, CI stops the old API and worker, snapshots PostgreSQL
+and migrates to <a href="../deployment/#independent-object-collections">independent object collections</a>.
+It restores the snapshot and checks that the previous release can read
+the original data and process work. Returning to v0.0.26 discards later
+writes. The direct path from v0.0.25 to v0.0.27 falls outside the adjacent
+release certification.</p>
 <p>For the offline upgrade from v0.0.25 to v0.0.26, CI stops the old API and
 worker, applies the class ownership migration and writes data with v0.0.26.
 It then <a href="../deployment/#revert-class-ownership-for-v0025">reverses that migration in place</a>
