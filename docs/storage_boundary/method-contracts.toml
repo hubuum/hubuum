@@ -132,7 +132,7 @@ shape = "page"
 filters = ["id", "name", "description", "collections/collection_id", "classes/class_id", "json_data", "related", "computed", "created_at", "updated_at", "revision", "permissions", "structured"]
 sorts = ["id", "name", "description", "collections/collection_id", "classes/class_id", "created_at", "updated_at", "revision", "computed"]
 cursor = "opaque keyset over normalized requested sorts plus id"
-visibility = "StorageVisibility collection/resource scope and required permissions are applied first"
+visibility = "Apply StorageVisibility and required permissions to the object's own collection and resource ID. Selecting a class or moving it never transfers its objects or grants access to them."
 count = "optional exact count after visibility and filters"
 snapshot = "count, page, and computed projections share one read snapshot"
 bounds = "validated QueryOptions limit and cursor-byte bounds; computed execution fetches one look-ahead row"
@@ -153,10 +153,10 @@ unsupported_error = "InvalidInput"
 
 [query_profiles.object_aggregate]
 shape = "page"
-filters = ["target collection/class", "id", "name", "description", "collections/collection_id", "classes/class_id", "json_data", "related", "computed", "created_at", "updated_at", "revision", "structured", "group_by name/description/collection_id/created_at/updated_at/json_data/computed", "aggregate count/sum/min/max/avg"]
+filters = ["target class", "id", "name", "description", "collections/collection_id", "classes/class_id", "json_data", "related", "computed", "created_at", "updated_at", "revision", "structured", "group_by name/description/collection_id/created_at/updated_at/json_data/computed", "aggregate count/sum/min/max/avg"]
 sorts = ["dimensions_asc", "dimensions_desc", "object_count_asc", "object_count_desc"]
 cursor = "opaque aggregate keyset bounded by cursor_max_encoded_bytes"
-visibility = "StorageVisibility and required permissions are applied before aggregation"
+visibility = "Restrict candidates to the target class and apply StorageVisibility and required permissions to each object in its own collection before aggregation"
 count = "optional exact number of aggregate groups"
 snapshot = "count and aggregate page share one read snapshot"
 bounds = "explicit page limit; at most 3 dimensions and 4 measures"

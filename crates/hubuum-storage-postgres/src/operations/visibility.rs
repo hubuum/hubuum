@@ -3,7 +3,6 @@
 use diesel::JoinOnDsl;
 use diesel::prelude::{ExpressionMethods, QueryDsl};
 use diesel_async::RunQueryDsl;
-use hubuum_domain::CollectionId;
 use hubuum_query::{FilterField, QueryOptions};
 use hubuum_storage_core::{StorageAuthorizationPermission, StorageVisibility};
 
@@ -17,10 +16,9 @@ pub(crate) struct CollectionVisibility {
 }
 
 impl CollectionVisibility {
-    pub(crate) fn for_collection(id: CollectionId) -> Self {
-        Self {
-            ids: Some(vec![id.id()]),
-        }
+    /// The caller must authorize each candidate with the external policy backend.
+    pub(crate) fn delegated_candidates() -> Self {
+        Self { ids: None }
     }
 
     pub(crate) async fn resolve(

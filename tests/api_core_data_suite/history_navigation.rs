@@ -570,8 +570,7 @@ async fn history_navigation_hides_inaccessible_historical_collections(
         .await
         .unwrap();
     let previous = fixture.timeline(object, "").await;
-    // Public updates cannot move a populated class. Record a historical
-    // transition atomically while keeping current ownership consistent.
+    // Record both ownership changes at one historical instant.
     relocate_object_history_fixture(
         &fixture.context.pool,
         ClassId::new(fixture.class.id).unwrap(),

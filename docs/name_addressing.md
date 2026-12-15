@@ -66,8 +66,10 @@ Content-Type: application/json
 }
 ```
 
-For compatibility, clients may still include `hubuum_class_id` or
-`collection_id`. When supplied, each value must match the path class.
+If supplied, `hubuum_class_id` must match the path class. The optional
+`collection_id` selects the object's collection and defaults to the class
+collection. Creating an object elsewhere requires `CreateObject` on both
+the class and the destination collection.
 
 ## Rename Safety
 

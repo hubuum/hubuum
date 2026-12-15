@@ -520,6 +520,124 @@ mod tests {
     }
 
     #[rstest]
+    #[case::class_grant_only(true, false, StatusCode::FORBIDDEN)]
+    #[case::destination_grant_only(false, true, StatusCode::FORBIDDEN)]
+    #[case::both(true, true, StatusCode::CREATED)]
+    #[actix_web::test]
+    async fn shared_class_creation_requires_both_grants(
+        #[future(awt)] test_context: TestContext,
+        #[case] class_grant: bool,
+        #[case] destination_grant: bool,
+        #[case] expected: StatusCode,
+    ) {
+        use crate::models::{GroupID, Permissions, PermissionsList};
+        use crate::traits::PermissionController;
+        let context = test_context;
+        let shared = context
+            .object_fixture(
+                "shared class",
+                NewHubuumClass {
+                    name: context.scoped_name("Host"),
+                    collection_id: 0,
+                    description: String::new(),
+                    json_schema: None,
+                    validate_schema: Some(false),
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+        let org = context.collection_fixture("object owner").await;
+        let group = crate::tests::create_test_group(&context.pool).await;
+        group
+            .add_member_without_events(&context.pool, &context.normal_user)
+            .await
+            .unwrap();
+        for (owner, granted) in [(&shared.collection, class_grant), (&org, destination_grant)] {
+            if granted {
+                owner
+                    .collection
+                    .grant_without_events(
+                        &context.pool,
+                        GroupID::new(group.id).unwrap(),
+                        PermissionsList::new([Permissions::CreateObject]),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        let resp = post_request(
+            &context.pool, &context.normal_token, &format!("{OBJECT_ENDPOINT}/{}/", shared.class.id),
+            &serde_json::json!({"name":"server-a","data":{},"description":"","collection_id":org.collection_id()}),
+        ).await;
+        let resp = assert_response_status(resp, expected).await;
+        if expected == StatusCode::CREATED {
+            let created: HubuumObject = test::read_body_json(resp).await;
+            assert_eq!(created.collection_id, org.collection_id());
+        }
+        shared.cleanup().await.unwrap();
+        org.cleanup().await.unwrap();
+        group.delete_without_events(&context.pool).await.unwrap();
+    }
+
+    #[rstest]
+    #[case::list(false)]
+    #[case::aggregate(true)]
+    #[actix_web::test]
+    async fn shared_class_lists_only_the_callers_objects(
+        #[future(awt)] test_context: TestContext,
+        #[case] aggregate: bool,
+    ) {
+        let context = test_context;
+        let shared = context
+            .object_fixture(
+                "shared host",
+                NewHubuumClass {
+                    name: context.scoped_name("Host"),
+                    collection_id: 0,
+                    description: String::new(),
+                    json_schema: None,
+                    validate_schema: Some(false),
+                },
+                vec![],
+            )
+            .await
+            .unwrap();
+        let orgs = context.scope.collection_fixtures("host owners", 2).await;
+        orgs[0]
+            .owner_group
+            .add_member_without_events(&context.pool, &context.normal_user)
+            .await
+            .unwrap();
+        let url = format!("{OBJECT_ENDPOINT}/{}/", shared.class.id);
+        for (idx, org) in orgs.iter().enumerate() {
+            let resp = post_request(&context.pool, &context.admin_token, &url,
+                &serde_json::json!({"name":format!("server-{idx}"),"collection_id":org.collection_id(),"data":{},"description":""})
+            ).await;
+            assert_response_status(resp, StatusCode::CREATED).await;
+        }
+        let path = if aggregate {
+            format!("{url}object-aggregates?group_by=name")
+        } else {
+            url
+        };
+        let resp = get_request(&context.pool, &context.normal_token, &path).await;
+        let rows: Vec<serde_json::Value> =
+            test::read_body_json(assert_response_status(resp, StatusCode::OK).await).await;
+        assert_eq!(rows.len(), 1);
+        if aggregate {
+            assert_eq!(rows[0]["object_count"], 1);
+            assert_eq!(rows[0]["dimensions"][0]["value"], "server-0");
+        } else {
+            assert_eq!(rows[0]["collection_id"], orgs[0].collection_id());
+        }
+        shared.cleanup().await.unwrap();
+        crate::tests::CollectionFixture::cleanup_all(&orgs)
+            .await
+            .unwrap();
+    }
+
+    #[rstest]
     #[actix_web::test]
     async fn create_object_in_class_rejects_body_class_mismatch(
         #[future(awt)] test_context: TestContext,

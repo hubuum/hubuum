@@ -81,7 +81,8 @@ mod tests {
     use crate::events::{Action, EventContext};
     use crate::models::{
         ClassSelector, Collection, CollectionID, GroupID, HubuumClass, HubuumClassID,
-        NewCollectionWithAssignee, NewGroup, NewHubuumClass, NewHubuumObject, UpdateHubuumClass,
+        NewCollectionWithAssignee, NewGroup, NewHubuumClass, NewHubuumObject, ObjectSelector,
+        UpdateHubuumClass,
     };
     use crate::services::{CollectionService, ObjectService, Services};
     use crate::storage::MemoryStorageModel;
@@ -334,7 +335,7 @@ mod tests {
     #[case::postgres(ContractImplementation::PostgresAdapter)]
     #[case::memory(ContractImplementation::MemoryModel)]
     #[actix_web::test]
-    async fn class_contract_rejects_moving_a_populated_class(
+    async fn class_contract_move_preserves_the_object_owner(
         #[case] backend: ContractImplementation,
     ) {
         let harness = ContractHarness::new(backend, "populated_move").await;
@@ -346,7 +347,7 @@ mod tests {
             .await
             .expect("resolve class");
         let context = EventContext::system();
-        harness
+        let original = harness
             .objects
             .create(
                 &target,
@@ -361,7 +362,7 @@ mod tests {
             )
             .await
             .expect("populate class");
-        let result = harness
+        let moved = harness
             .service
             .update(
                 &target,
@@ -374,8 +375,18 @@ mod tests {
                 },
                 &context,
             )
-            .await;
-        assert!(matches!(result, Err(ApiError::Conflict(_))));
+            .await
+            .expect("populated class should move");
+        let resolved = harness
+            .objects
+            .resolve(ObjectSelector::by_name(
+                moved.name.clone(),
+                original.name.clone(),
+            ))
+            .await
+            .expect("the original object should remain addressable");
+        assert_eq!(resolved.object(), &original);
+        harness.delete(&moved).await;
         harness
             .collections
             .delete(
@@ -384,7 +395,6 @@ mod tests {
             )
             .await
             .expect("delete empty destination");
-        harness.delete(&class).await;
         harness.finish().await;
     }
 

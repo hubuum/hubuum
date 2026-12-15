@@ -518,7 +518,7 @@ pub mod tests {
     #[case::missing_target_create(SourceGrant::Combined, false, StatusCode::FORBIDDEN)]
     #[case::authorized(SourceGrant::Combined, true, StatusCode::OK)]
     #[actix_web::test]
-    async fn moving_empty_class_requires_source_and_target_permissions(
+    async fn moving_populated_class_requires_source_and_target_permissions(
         #[future(awt)] test_context: TestContext,
         #[case] source_grant: SourceGrant,
         #[case] create_target: bool,
@@ -584,6 +584,17 @@ pub mod tests {
         .await
         .unwrap();
 
+        let host = crate::models::NewHubuumObject {
+            name: context.scoped_name("host"),
+            collection_id: source.collection.id,
+            hubuum_class_id: created_class.id,
+            data: serde_json::json!({}),
+            description: String::new(),
+        }
+        .save_without_events(&context.pool)
+        .await
+        .unwrap();
+
         let update_class = UpdateHubuumClass {
             name: None,
             collection_id: Some(target.collection.id),
@@ -609,6 +620,15 @@ pub mod tests {
         if expected == StatusCode::OK {
             let updated: HubuumClassExpanded = test::read_body_json(resp).await;
             assert_eq!(updated.collection.id, target.collection.id);
+            let resp = get_request(
+                &context.pool,
+                &context.admin_token,
+                &format!("{url}/{}", host.id),
+            )
+            .await;
+            let host: crate::models::HubuumObject =
+                test::read_body_json(assert_response_status(resp, StatusCode::OK).await).await;
+            assert_eq!(host.collection_id, source.collection.id);
         }
 
         source.cleanup().await.unwrap();

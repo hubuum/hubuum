@@ -7,6 +7,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- **Breaking change for deployments and storage adapters.** Classes can move
+  without moving their objects. Creating an object in a different collection
+  requires `CreateObject` on the class and the destination. Omitting
+  `collection_id` retains the original default. Transfers still require
+  `UpdateClass` and `DeleteClass` on the source and `CreateClass` on the
+  destination. Deleting a class still deletes all its objects.
+  [Back up, stop writers and run the new embedded migrator](docs/deployment.md#independent-object-collections).
+  Adapters must preserve independent owners during resolution, class moves
+  and backup replay.
+
 ## [0.0.26] - 2026-12-15
 
 ### Security

@@ -5,13 +5,24 @@ provides two empty groups: atlas-readers inherits read access to the whole
 inventory; atlas-operators can maintain objects only in the operations child
 collection. Assign evaluation principals to the groups to exercise these rules.
 
-Hubuum divides user-created structures into classes and their objects. Objects are instances of classes. Each class and object belongs to one collection,
-and objects must belong to their class's collection. Only empty classes can
-move. A move requires `UpdateClass` and `DeleteClass` on the source and
+A class and each of its objects have independent owners. For example, one
+shared collection can define a `Host` class while two organizations keep
+their hosts in separate collections. Each organization can read and update
+its own objects without gaining access to the other organization's hosts.
+Object names remain unique across the class.
+
+When creating an object, omit `collection_id` to use the class collection.
+To choose another collection, supply its ID. The caller needs `CreateObject`
+on the class and on the destination collection. Subsequent object reads,
+updates and deletes use the object's collection. A class-scoped object
+patch cannot reassign the object's class or collection.
+
+Moving a class requires `UpdateClass` and `DeleteClass` on the source and
 `CreateClass` on the destination. Under local authorization, one grant must
-include both source permissions. Moving a populated class returns HTTP 409.
-See the [upgrade check](deployment.md#check-class-ownership-before-upgrading)
-for databases created by earlier releases.
+include both source permissions. The move leaves all objects in place.
+**Deleting a class deletes every instance across all collections.** Sharing
+a class means trusting its owners, including anyone who gains deletion
+authority through a class transfer.
 
 Permissions within Hubuum are based on the following principles:
 

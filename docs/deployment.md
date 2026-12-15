@@ -87,9 +87,10 @@ compatible with the old application version for the duration of the rolling
 update; a migration that blocks application queries can still cause request
 latency even though an HTTP replica remains online.
 
-Whether an upgrade can roll depends on its pending migrations. The upgrade from
-v0.0.25 to v0.0.26 requires downtime. Follow [Updates](#updates) before
-applying the class ownership migration.
+Whether an upgrade can roll depends on its pending migrations. Both the
+v0.0.26 ownership change and the subsequent restoration of
+[independent object collections](#independent-object-collections) require
+downtime.
 
 The standby owns its own database pool and application memory. Capacity-plan
 external PostgreSQL servers for both API pools, the primary's task-lease
@@ -459,7 +460,30 @@ script ref even when you change the server tag. For subsequent upgrades run
 the installed updater with the target tags. Running it without arguments
 refreshes the saved versions.
 
+### Independent object collections
+
+For builds containing `2026-12-15-000001_independent_object_collections`,
+back up the database and configuration and stop all writers, including
+workers. Run the **target build's** `hubuum-admin --migrate` and restart only
+matching binaries. Upgrading from v0.0.26 removes the constraint that forced
+objects into the class collection. Both original deletion cascades remain.
+
+A direct upgrade from v0.0.25 or earlier preserves existing objects even
+when their owners differ from the class owner. The embedded runner installs
+and removes the temporary v0.0.26 constraint in one transaction, omitting
+validation of that superseded rule. A standalone Diesel migration run or
+an intermediate v0.0.26 installation would still validate it. Leave the
+objects in their original collections.
+
+To return to v0.0.26, stop writers and restore the pre-upgrade database and
+matching configuration. This discards subsequent writes. The older
+`--revert-class-ownership` command is only for the v0.0.26 to v0.0.25
+transition and rejects the newer migration history.
+
 ### Check class ownership before upgrading
+
+This check applies only when **targeting v0.0.26**. For newer builds follow
+[independent object collections](#independent-object-collections) instead.
 
 The `2026-12-12-000001_class_ownership` migration is **offline**. Plan for
 downtime. The updater checks the target server’s migration mode and stops

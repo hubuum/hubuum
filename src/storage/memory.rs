@@ -765,9 +765,9 @@ impl CollectionStorage for MemoryStorageModel {
         state
             .classes
             .retain(|_, class| class.collection_id != id.id());
-        state
-            .objects
-            .retain(|_, object| object.collection_id != id.id());
+        state.objects.retain(|_, object| {
+            object.collection_id != id.id() && !deleted_class_ids.contains(&object.hubuum_class_id)
+        });
         state.class_relations.retain(|_, relation| {
             !deleted_class_ids.contains(&relation.from_hubuum_class_id.id())
                 && !deleted_class_ids.contains(&relation.to_hubuum_class_id.id())
@@ -993,18 +993,6 @@ impl ClassStorage for MemoryStorageModel {
         };
         let mut state = self.state.write().await;
         let current = state.class_target(&target)?.clone();
-        if changes
-            .collection_id
-            .is_some_and(|id| id != current.collection_id)
-            && state
-                .objects
-                .values()
-                .any(|object| object.hubuum_class_id == current.id)
-        {
-            return Err(StorageError::conflict(
-                "Cannot move a class containing objects",
-            ));
-        }
         changes
             .validate_schema_update(&current)
             .map_err(map_memory_error)?;
@@ -1558,6 +1546,7 @@ impl ObjectStorage for MemoryStorageModel {
         };
         let mut state = self.state.write().await;
         let current_class = state.class_target(&class)?.clone();
+        state.collection(CollectionID::new(command.collection_id).map_err(map_memory_error)?)?;
         command
             .validate_for_class(&current_class)
             .map_err(map_memory_error)?;
@@ -1613,6 +1602,9 @@ impl ObjectStorage for MemoryStorageModel {
         let (class, current) = state.object_target(&target)?;
         let class = class.clone();
         let current = current.clone();
+        if let Some(id) = changes.collection_id {
+            state.collection(CollectionID::new(id).map_err(map_memory_error)?)?;
+        }
         changes
             .validate_for_class(&current, &class)
             .map_err(map_memory_error)?;

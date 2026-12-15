@@ -21,10 +21,34 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use hubuum_domain::ResourceRevision;
 use hubuum_storage_core::{
-    AuditDocument, StorageError, StorageErrorKind, StorageEventRetentionBatchId,
-    StorageEventRetentionSummary, StorageMutationOutcome, StorageObservation, StorageObserver,
-    StorageRecordedEvent,
+    AuditDocument, ObjectStorage, StorageClass, StorageError, StorageErrorKind,
+    StorageEventRetentionBatchId, StorageEventRetentionSummary, StorageMutationOutcome,
+    StorageObject, StorageObservation, StorageObserver, StorageRecordedEvent,
 };
+
+/// Verify that transferring a populated class leaves the object's owner,
+/// revision and data intact, and that resolution returns the current class.
+///
+/// # Errors
+///
+/// Returns an error if the fixture does not exercise independent ownership,
+/// the read fails, or either record differs from the expected state.
+pub async fn verify_independent_object_owner(
+    storage: &dyn ObjectStorage,
+    moved_class: &StorageClass,
+    original: &StorageObject,
+) -> Result<(), FixtureError> {
+    if original.collection_id() == moved_class.collection_id()
+        || original.class_id() != moved_class.id()
+    {
+        return Err("expected an object of the moved class owned by another collection".into());
+    }
+    let resolved = storage.get_object(original.id()).await?;
+    if resolved.object() != original || resolved.class() != moved_class {
+        return Err("moving a class changed its object or left a stale class binding".into());
+    }
+    Ok(())
+}
 
 /// Thread-safe application observer used by backend contract fixtures.
 #[derive(Debug, Default)]

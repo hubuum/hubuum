@@ -1,6 +1,8 @@
 use super::*;
 use crate::object_filters::ObjectFilters;
+use crate::visibility::{VisibleResources, required_permissions};
 use crate::{graph_page, graph_walk};
+use hubuum_storage_core::StorageAuthorizationPermission as Permission;
 
 #[async_trait]
 impl ComputedFieldStorage for MemoryStorage {
@@ -536,14 +538,24 @@ impl ComputedObjectStorage for MemoryStorage {
             .map(|(computed, filter)| Ok((computed, StringFilter::new(filter)?)))
             .collect::<Result<Vec<_>, StorageError>>()?;
         let state = self.state.read().await;
+        let local = match &visibility {
+            StorageComputedObjectVisibility::Storage(scope) => {
+                let required = required_permissions(
+                    requested.filters(),
+                    &[Permission::ReadCollection, Permission::ReadObject],
+                )?;
+                Some(VisibleResources::new(&state, scope, &required))
+            }
+            StorageComputedObjectVisibility::AuthorizedObjectIds { .. } => None,
+        };
         let mut rows = state
             .objects
             .values()
             .filter(|object| object.class_id() == class_id)
             .filter(|object| match &visibility {
-                StorageComputedObjectVisibility::Storage(visibility) => visibility
-                    .resources()
-                    .is_none_or(|scope| scope.object_ids().contains(&object.id())),
+                StorageComputedObjectVisibility::Storage(_) => {
+                    local.as_ref().is_some_and(|scope| scope.object(object))
+                }
                 StorageComputedObjectVisibility::AuthorizedObjectIds { object_ids, .. } => {
                     object_ids.contains(&object.id())
                 }
@@ -627,10 +639,22 @@ impl ObjectAggregateStorage for MemoryStorage {
                 .collections
                 .get(&query.target().collection_id().id())
                 .ok_or_else(|| StorageError::not_found("Aggregate collection was not found"))?;
+            let visible = match authorization {
+                StorageObjectAggregateAuthorization::Storage => {
+                    VisibleResources::new(&state, query.visibility(), query.required_permissions())
+                }
+                StorageObjectAggregateAuthorization::Delegated(_) => {
+                    VisibleResources::delegated_candidates(
+                        query.visibility(),
+                        query.required_permissions(),
+                    )
+                }
+            };
             let objects = state
                 .objects
                 .values()
                 .filter(|object| object.class_id() == query.target().class_id())
+                .filter(|object| visible.object(object))
                 .filter(|object| filters.matches(object))
                 .cloned()
                 .collect::<Vec<_>>();
@@ -1166,16 +1190,15 @@ impl UnifiedSearchStorage for MemoryStorage {
     ) -> Result<StorageCandidatePage<StorageUnifiedSearchCandidate<StorageObject>>, StorageError>
     {
         let state = self.state.read().await;
+        let visible = VisibleResources::new(
+            &state,
+            query.visibility(),
+            &[Permission::ReadCollection, Permission::ReadObject],
+        );
         let mut ranked = state
             .objects
             .values()
-            .filter(|object| {
-                query.visibility().resources().is_none_or(|scope| {
-                    scope.object_ids().contains(&object.id())
-                        || scope.class_ids().contains(&object.class_id())
-                        || scope.collection_ids().contains(&object.collection_id())
-                })
-            })
+            .filter(|object| visible.object(object))
             .filter_map(|object| {
                 let extended = query
                     .searches_extended_document()

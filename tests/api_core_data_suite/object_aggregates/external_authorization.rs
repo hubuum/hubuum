@@ -91,6 +91,67 @@ async fn non_pushdown_authorization_filters_objects_before_aggregation(
 }
 
 #[rstest::rstest]
+#[case::missing_owner_read(false, 0)]
+#[case::visible_owner(true, 1)]
+#[tokio::test]
+async fn delegated_aggregate_checks_the_object_collection(
+    #[future(awt)] test_context: TestContext,
+    #[case] read_owner: bool,
+    #[case] expected: i64,
+) {
+    use crate::traits::CanSave;
+
+    let shared = fixture(&test_context, "external shared class").await;
+    let org = test_context.collection_fixture("external host owner").await;
+    let host = NewHubuumObject {
+        name: test_context.scoped_name("foreign-host"),
+        collection_id: org.collection_id(),
+        hubuum_class_id: shared.class.id,
+        data: serde_json::json!({}),
+        description: "assigned".into(),
+    }
+    .save_without_events(&test_context.pool)
+    .await
+    .unwrap();
+    let group = create_test_group(&test_context.pool).await;
+    group
+        .add_member_without_events(&test_context.pool, &test_context.normal_user)
+        .await
+        .unwrap();
+    let backend = Arc::new(MockTreetopBackend::new());
+    allow_read_collection(&backend, group.id, shared.class.collection_id);
+    if read_owner {
+        allow_read_collection(&backend, group.id, org.collection_id());
+    }
+    backend.add_rule(MockAllowRule {
+        group_id: group.id,
+        action: Permissions::ReadObject,
+        resource_kind: ResourceKind::Object,
+        resource_id: Some(host.id),
+        attrs: ResourceFields::default(),
+    });
+    let response = get_with_permission_backend(
+        &test_context,
+        &test_context.normal_token,
+        backend,
+        &format!(
+            "/api/v1/classes/{}/object-aggregates?group_by=description",
+            shared.class.id
+        ),
+    )
+    .await;
+    let rows: Vec<serde_json::Value> =
+        test::read_body_json(assert_response_status(response, StatusCode::OK).await).await;
+    assert_eq!(summed_count(&rows), expected);
+    shared.cleanup().await.unwrap();
+    org.cleanup().await.unwrap();
+    group
+        .delete_without_events(&test_context.pool)
+        .await
+        .unwrap();
+}
+
+#[rstest::rstest]
 #[tokio::test]
 async fn non_pushdown_authorization_excludes_hidden_measure_inputs(
     #[future(awt)] test_context: TestContext,

@@ -250,16 +250,10 @@ fn validate_backup_state_references(document: &impl BackupView) -> Result<(), Re
         validate_required_reference("collection_permission_grants", &row, "group_id", &groups)?;
     }
 
-    let class_collections = required_state_section(document, StorageBackupStateSection::Classes)?
-        .iter()
-        .map(|row| {
-            let row = row?;
-            let id = required_positive_id("classes", &row, "id")?;
-            let collection_id =
-                validate_required_reference("classes", &row, "collection_id", &collections)?;
-            Ok((id, collection_id))
-        })
-        .collect::<Result<HashMap<_, _>, ReadError>>()?;
+    for row in required_state_section(document, StorageBackupStateSection::Classes)? {
+        let row = row?;
+        validate_required_reference("classes", &row, "collection_id", &collections)?;
+    }
     for row in required_state_section(
         document,
         StorageBackupStateSection::ComputedFieldDefinitions,
@@ -310,13 +304,7 @@ fn validate_backup_state_references(document: &impl BackupView) -> Result<(), Re
             let row = row?;
             let id = required_positive_id("objects", &row, "id")?;
             let class_id = validate_required_reference("objects", &row, "class_id", &classes)?;
-            let collection_id =
-                validate_required_reference("objects", &row, "collection_id", &collections)?;
-            if class_collections.get(&class_id) != Some(&collection_id) {
-                return Err(ReadError::invalid(
-                    "Full backup object collection does not match its class collection".to_string(),
-                ));
-            }
+            validate_required_reference("objects", &row, "collection_id", &collections)?;
             Ok((id, class_id))
         })
         .collect::<Result<HashMap<_, _>, ReadError>>()?;
@@ -643,6 +631,39 @@ mod tests {
     use rstest::rstest;
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    #[rstest]
+    #[case::different_owner(20, 1, true)]
+    #[case::missing_owner(30, 1, false)]
+    #[case::missing_class(20, 2, false)]
+    fn backup_checks_object_references_independently(
+        #[case] owner: i32,
+        #[case] class: i32,
+        #[case] valid: bool,
+    ) {
+        use StorageBackupStateSection::{Classes, Collections, Objects};
+        let row = |value| StorageBackupRow::try_from_value(value).unwrap();
+        let mut state_sections: BTreeMap<_, _> = StorageBackupStateSection::ALL
+            .iter()
+            .copied()
+            .map(|section| (section, Vec::new()))
+            .collect();
+        state_sections.insert(
+            Collections,
+            vec![row(json!({"id":10})), row(json!({"id":20}))],
+        );
+        state_sections.insert(Classes, vec![row(json!({"id":1,"collection_id":10}))]);
+        state_sections.insert(
+            Objects,
+            vec![row(json!({"id":7,"class_id":class,"collection_id":owner}))],
+        );
+        let snapshot = StorageBackupSnapshot {
+            schema_limits: JsonSchemaLimits::default(),
+            state_sections,
+            history_sections: None,
+        };
+        assert_eq!(validate_backup_state_references(&snapshot).is_ok(), valid);
+    }
 
     fn computed_definition(class_id: i32, owner_id: Option<i32>, key: String) -> serde_json::Value {
         json!({

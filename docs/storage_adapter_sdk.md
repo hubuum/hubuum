@@ -83,6 +83,22 @@ crate. Its result supplements the policy above: a change that is behaviorally
 breaking still requires the coordinated incompatible release even if a source
 API checker cannot detect it.
 
+## Independent object collections
+
+The unreleased ownership correction changes adapter behavior. The Rust
+signatures for `StorageResolvedObject::try_new` and the lifecycle traits
+stay the same. Adapters that enforce collection equality must migrate before
+adoption. Coordinate this change with the next incompatible SDK minor release.
+
+Validate the object selector and class ID, and independently check that
+both collections exist. Preserve the object collection when moving its
+class and during import updates, backup validation and restore. Filter
+object visibility using its own collection. Class deletion cascades to
+every instance. Deleting an object collection removes its objects even
+when the defining class survives elsewhere. PostgreSQL and memory exercise
+these rules in the shared lifecycle suite. Use
+`verify_independent_object_owner` to check the post-transfer state.
+
 ## MSRV and Features
 
 The minimum supported Rust version is Rust 1.88 for the entire release train.
