@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 mod backup_restore;
 mod logical_identity;
+mod relations;
 mod task_retention;
 mod task_waiting;
 pub use backup_restore::{
@@ -16,6 +17,7 @@ pub use backup_restore::{
     verify_failed_restore_preserves_snapshot,
 };
 pub use logical_identity::verify_collection_version_identity;
+pub use relations::verify_related_object_limits;
 use std::error::Error;
 use std::fmt;
 use std::sync::Mutex;

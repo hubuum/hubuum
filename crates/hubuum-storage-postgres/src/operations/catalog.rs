@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::future::Future;
 
 use diesel::prelude::{BoolExpressionMethods, ExpressionMethods, QueryDsl};
-use diesel::{JoinOnDsl, Queryable, Selectable, SelectableHelper};
+use diesel::{Queryable, Selectable, SelectableHelper};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::CollectionId;
-use hubuum_query::{FilterField, ParsedQueryParam, QueryOptions};
+use hubuum_query::{FilterField, QueryOptions};
 use hubuum_storage_core::{
     StorageAuthorizationPermission, StorageCatalogListQuery, StorageClassSchemaPolicy,
     StorageClassWithCollection, StorageCollection, StorageObject, StoragePage,
@@ -62,21 +62,18 @@ pub async fn list_collections(
     query: StorageCatalogListQuery,
 ) -> Result<StoragePage<StorageCollection>, PostgresStorageError> {
     let include_total = query.options().include_total();
-    if !query
-        .visibility()
-        .allows_permissions(&[StorageAuthorizationPermission::ReadCollection])
-    {
+    let (options, visibility) = query.into_parts();
+    let permissions =
+        required_permissions(&options, [StorageAuthorizationPermission::ReadCollection])?;
+    if !visibility.allows_permissions(&permissions) {
         return crate::persisted_page(Vec::new(), include_total.then_some(0));
     }
 
-    let (options, visibility) = query.into_parts();
-    validate_permission_filters(options.filters())?;
-    let principal_id = visibility.principal_id().id();
-    let is_admin = visibility.is_admin();
-    let resource_scope = visibility.resources().cloned();
-
     runtime
         .with_read_only_snapshot(async move |connection| {
+            let collection_ids =
+                CollectionVisibility::resolve(connection, &visibility, &permissions).await?;
+            let build_query = || collection_query(&collection_ids, visibility.resources());
             let structured_predicate = match options.structured_filter() {
                 Some(expression) => Some(
                     structured_filter_predicate(
@@ -89,9 +86,8 @@ pub async fn list_collections(
                 ),
                 None => None,
             };
-            let row_query = collection_query(principal_id, is_admin, resource_scope.as_ref());
             let mut row_query =
-                apply_collection_filters(row_query, &options, structured_predicate.clone())?;
+                apply_collection_filters(build_query(), &options, structured_predicate.clone())?;
             let fields = collection_cursor_fields(&options)?;
             crate::apply_query_options_with_fields!(
                 row_query,
@@ -115,9 +111,8 @@ pub async fn list_collections(
                 .map(CollectionCatalogRow::into_storage)
                 .collect::<Result<Vec<_>, _>>()?;
             let total = catalog_page_total(&options, rows.len(), async {
-                let count_query = collection_query(principal_id, is_admin, resource_scope.as_ref());
                 let count_query =
-                    apply_collection_filters(count_query, &options, structured_predicate)?;
+                    apply_collection_filters(build_query(), &options, structured_predicate)?;
                 Ok(count_query.count().get_result::<i64>(connection).await?)
             })
             .await?;
@@ -551,7 +546,7 @@ fn apply_class_filters<'query>(
             FilterField::Id => {
                 crate::postgres_integer_filter!(query, parameter, hubuumclass::id)
             }
-            FilterField::Collections => {
+            FilterField::Collections | FilterField::CollectionId => {
                 crate::postgres_integer_filter!(query, parameter, hubuumclass::collection_id)
             }
             FilterField::CreatedAt => {
@@ -695,30 +690,14 @@ fn class_to_storage(
 }
 
 fn collection_query<'query>(
-    principal_id: i32,
-    is_admin: bool,
+    collection_ids: &'query CollectionVisibility,
     resource_scope: Option<&'query StorageResourceScope>,
 ) -> crate::schema::collections::BoxedQuery<'query, diesel::pg::Pg> {
-    use crate::schema::collection_closure;
     use crate::schema::collections;
-    use crate::schema::group_memberships;
-    use crate::schema::permissions;
 
     let mut query = collections::table.into_boxed();
-    if !is_admin {
-        let principal_groups = group_memberships::table
-            .filter(group_memberships::principal_id.eq(principal_id))
-            .select(group_memberships::group_id);
-        let visible_collections = permissions::table
-            .filter(permissions::group_id.eq_any(principal_groups))
-            .filter(permissions::has_read_collection.eq(true))
-            .inner_join(
-                collection_closure::table
-                    .on(permissions::collection_id.eq(collection_closure::ancestor_collection_id)),
-            )
-            .select(collection_closure::descendant_collection_id)
-            .distinct();
-        query = query.filter(collections::id.eq_any(visible_collections));
+    if let Some(ids) = collection_ids.restriction() {
+        query = query.filter(collections::id.eq_any(ids));
     }
     if let Some(scope) = resource_scope {
         query = query.filter(
@@ -775,19 +754,6 @@ fn apply_collection_filters<'query>(
     Ok(query)
 }
 
-fn validate_permission_filters(
-    filters: &[ParsedQueryParam],
-) -> Result<Vec<StorageAuthorizationPermission>, PostgresStorageError> {
-    filters
-        .iter()
-        .filter(|parameter| *parameter.field() == FilterField::Permissions)
-        .map(|parameter| {
-            StorageAuthorizationPermission::from_name(parameter.value())
-                .map_err(|error| PostgresStorageError::invalid_input(error.to_string()))
-        })
-        .collect()
-}
-
 fn collection_cursor_fields(
     options: &QueryOptions,
 ) -> Result<Vec<CursorSqlField>, PostgresStorageError> {
@@ -838,19 +804,20 @@ fn collection_cursor_fields(
 
 #[cfg(test)]
 mod tests {
-    use hubuum_query::{FilterField, ParsedQueryParam, SearchOperator};
+    use hubuum_query::{FilterField, ParsedQueryParam, QueryOptions, SearchOperator};
 
-    use super::validate_permission_filters;
+    use super::required_permissions;
 
     #[test]
     fn permission_filters_are_validated_inside_the_adapter() {
-        let error = validate_permission_filters(&[ParsedQueryParam::from_parts(
+        let filter = ParsedQueryParam::from_parts(
             FilterField::Permissions,
             SearchOperator::Equals { is_negated: false },
             "DefinitelyNotAPermission".to_string(),
         )
-        .unwrap()])
-        .unwrap_err();
+        .unwrap();
+        let options = QueryOptions::new(vec![filter], vec![], None, None, false).unwrap();
+        let error = required_permissions(&options, []).unwrap_err();
 
         assert!(error.to_string().contains("Invalid permission"));
     }

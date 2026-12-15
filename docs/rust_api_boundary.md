@@ -100,6 +100,7 @@ manifest.
 | `hubuum-secrets` | Workspace-internal |
 | `hubuum-storage-core` | Experimental public |
 | `hubuum-storage-conformance` | Experimental public |
+| `hubuum-storage-memory` | Workspace-internal |
 | `hubuum-storage-postgres` | Workspace-internal |
 | `hubuum-task-core` | Experimental public |
 | `hubuum-templates` | Workspace-internal |
@@ -121,8 +122,10 @@ require `publish = true` or a registry allowlist containing `crates-io`, plus a
 package-specific policy document that is also packaged as the crate readme.
 Public crates cannot depend on internal workspace packages. Packages in a named
 release train must share one version and use exact requirements for every
-in-train path dependency. The checker uses Cargo's resolved workspace
-membership, including automatically admitted in-tree path dependencies. CI and
+in-train path dependency. The checker uses Cargo's workspace membership and
+effective dependency records. This covers automatically admitted members,
+renamed and inherited dependencies, target-specific dependencies, build
+dependencies and dev-dependencies. CI and
 tagged release validation run the policy and its regression fixtures. The CI
 change classifier also discovers declared policy document paths so their
 deletion or movement cannot bypass validation as a documentation-only change.

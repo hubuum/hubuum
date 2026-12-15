@@ -583,10 +583,22 @@ impl StorageGraphCapture {
     }
 
     /// Charge compact JSON without allocating a serialized copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an invalid-input error on budget exhaustion and an internal
+    /// error on serialization failure. Discard the capture on either error,
+    /// since bytes written before the failure remain charged.
     pub fn charge_value<T: Serialize>(&mut self, value: &T) -> Result<(), StorageError> {
         let limit = self.bytes.limit();
-        serde_json::to_writer(self.bytes.writer(std::io::sink(), limit), value)
-            .map_err(|_| Self::exceeded())
+        let mut writer = self.bytes.writer(std::io::sink(), limit);
+        serde_json::to_writer(&mut writer, value).map_err(|_| {
+            if writer.budget().exceeded() {
+                Self::exceeded()
+            } else {
+                StorageError::internal("Unable to serialize graph capture value")
+            }
+        })
     }
 
     fn charge_object(&mut self, object: &StorageGraphObject) -> Result<(), StorageError> {
@@ -785,7 +797,19 @@ impl StorageRelationIdsQuery {
         self.max_results
     }
 
-    /// Read `max_results()` before consuming the query to enforce its row bound.
+    /// Sorted, distinct endpoints to match against visible relations.
+    #[must_use]
+    pub fn ids(&self) -> &[ResourceId] {
+        &self.ids
+    }
+
+    #[must_use]
+    pub const fn visibility(&self) -> &StorageVisibility {
+        &self.visibility
+    }
+
+    /// Compatibility tuple. This omits `max_results`. Adapters should read
+    /// `ids()`, `visibility()`, and `max_results()` from the intact request.
     #[must_use]
     pub fn into_parts(self) -> (Vec<ResourceId>, StorageVisibility) {
         (self.ids, self.visibility)
@@ -1087,10 +1111,39 @@ impl StorageBidirectionalRelatedObjectsQuery {
         self
     }
 
-    pub fn capture_limit(&self) -> Option<usize> {
+    #[must_use]
+    pub fn root_object_ids(&self) -> &[ObjectId] {
+        &self.root_object_ids
+    }
+
+    #[must_use]
+    pub const fn traversal_budget(&self) -> TraversalBudget {
+        self.traversal
+    }
+
+    #[must_use]
+    pub const fn per_root_cap(&self) -> i32 {
+        self.per_root_cap
+    }
+
+    #[must_use]
+    pub const fn preserve_alternative_paths(&self) -> bool {
+        self.preserve_alternative_paths
+    }
+
+    #[must_use]
+    pub const fn visibility(&self) -> &StorageVisibility {
+        &self.visibility
+    }
+
+    /// Combined row cap across roots, applied after per-root ranking.
+    #[must_use]
+    pub const fn capture_limit(&self) -> Option<usize> {
         self.capture_limit
     }
 
+    /// Compatibility tuple. This omits `capture_limit`. Adapters should use
+    /// the named accessors so the combined limit stays available.
     #[must_use]
     pub fn into_parts(self) -> (Vec<ObjectId>, TraversalBudget, i32, bool, StorageVisibility) {
         (
@@ -1204,6 +1257,25 @@ pub trait RelationQueryStorage: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_capture_distinguishes_serialization_failure_from_size_overflow() {
+        let invalid = std::collections::BTreeMap::from([((1, 2), 3)]);
+        let error = StorageGraphCapture::default()
+            .charge_value(&invalid)
+            .unwrap_err();
+        assert_eq!(error.kind(), crate::StorageErrorKind::Internal);
+    }
+
+    #[test]
+    fn graph_capture_counts_bytes_across_values() {
+        let mut capture = StorageGraphCapture {
+            bytes: ByteLimit::new(4).start(),
+        };
+        capture.charge_value(&"ab").unwrap();
+        let error = capture.charge_value(&0).unwrap_err();
+        assert_eq!(error.kind(), crate::StorageErrorKind::InvalidInput);
+    }
 
     fn metadata() -> StorageRecordMetadata {
         let now = Utc::now();

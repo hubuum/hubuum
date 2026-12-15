@@ -9,6 +9,7 @@ mod api_request_admission;
 mod authentication;
 mod authorization_resources;
 mod catalog_filters;
+mod catalog_paging;
 mod credential_approvals;
 mod event_delivery;
 mod history_access;
@@ -345,6 +346,25 @@ async fn delete_backend_user(backend: &StorageHandle, user: BackendUserFixture) 
         .delete_user(StorageUserDelete::new(user.id, EventContext::system()))
         .await
         .expect("backend-local compatibility user should be removed")
+        .into_value();
+}
+
+async fn create_backend_group(backend: &StorageHandle) -> crate::storage::StorageIdentityGroup {
+    backend
+        .create_group(
+            StorageGroupCreate::new(None, prefix("owner"), None),
+            &EventContext::system(),
+        )
+        .await
+        .unwrap()
+        .into_value()
+}
+
+async fn delete_backend_group(backend: &StorageHandle, id: GroupId) {
+    backend
+        .delete_group(id, &EventContext::system())
+        .await
+        .unwrap()
         .into_value();
 }
 
@@ -1895,7 +1915,9 @@ mod identity_operations;
 mod imports;
 mod operations;
 mod postgres_faults;
+mod relation_paging;
 mod relation_search;
+mod relation_walk;
 mod resource_lifecycle;
 mod resource_queries;
 mod task_queue;

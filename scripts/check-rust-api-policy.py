@@ -98,7 +98,8 @@ def cargo_workspace_metadata(root: Path) -> dict[str, object]:
     return metadata
 
 
-def workspace_manifests(root: Path) -> list[Path]:
+def workspace_dependencies(root: Path) -> dict[Path, list[dict[str, object]]]:
+    """Index Cargo's effective dependencies by manifest, keeping the root first."""
     root_manifest = (root / "Cargo.toml").resolve()
     metadata = cargo_workspace_metadata(root)
     workspace_members = metadata.get("workspace_members")
@@ -111,6 +112,7 @@ def workspace_manifests(root: Path) -> list[Path]:
         fail("cargo metadata returned invalid packages")
 
     manifests_by_id: dict[str, Path] = {}
+    dependencies: dict[Path, list[dict[str, object]]] = {}
     for package in packages:
         if not isinstance(package, dict):
             fail("cargo metadata returned an invalid package")
@@ -122,6 +124,10 @@ def workspace_manifests(root: Path) -> list[Path]:
         if not manifest.is_relative_to(root):
             fail(f"workspace manifest must remain inside the repository: {manifest}")
         manifests_by_id[package_id] = manifest
+        records = package.get("dependencies")
+        if not isinstance(records, list) or not all(isinstance(d, dict) for d in records):
+            fail(f"cargo metadata returned invalid dependencies for {manifest}")
+        dependencies[manifest] = records
 
     manifests: list[Path] = []
     for member in workspace_members:
@@ -138,7 +144,7 @@ def workspace_manifests(root: Path) -> list[Path]:
         (manifest for manifest in manifests if manifest != root_manifest),
         key=lambda manifest: str(manifest.relative_to(root)),
     )
-    return [root_manifest, *remaining]
+    return {path: dependencies[path] for path in [root_manifest, *remaining]}
 
 
 def cargo_publish_policy(name: str, publish_value: object) -> CargoPublishPolicy:
@@ -208,7 +214,7 @@ def public_policy_document(root: Path, name: str, declared: object) -> str:
 
 def declared_policy_documents(root: Path) -> list[str]:
     documents: set[str] = set()
-    for manifest in workspace_manifests(root):
+    for manifest in workspace_dependencies(root):
         name, _, hubuum = package_manifest(root, manifest)
         if hubuum is None or "policy-document" not in hubuum:
             continue
@@ -285,25 +291,11 @@ def package_policy(root: Path, manifest: Path) -> PackagePolicy:
     )
 
 
-def dependency_tables(data: dict[str, object]) -> list[dict[str, object]]:
-    tables: list[dict[str, object]] = []
-    for key in ("dependencies", "dev-dependencies", "build-dependencies"):
-        table = data.get(key)
-        if isinstance(table, dict):
-            tables.append(table)
-    targets = data.get("target")
-    if isinstance(targets, dict):
-        for target in targets.values():
-            if not isinstance(target, dict):
-                continue
-            for key in ("dependencies", "dev-dependencies", "build-dependencies"):
-                table = target.get(key)
-                if isinstance(table, dict):
-                    tables.append(table)
-    return tables
-
-
-def validate_public_dependency_graph(root: Path, result: list[PackagePolicy]) -> None:
+def validate_public_dependency_graph(
+    root: Path,
+    result: list[PackagePolicy],
+    dependencies: dict[Path, list[dict[str, object]]],
+) -> None:
     by_manifest = {
         (root / policy.manifest).resolve(): policy
         for policy in result
@@ -312,49 +304,50 @@ def validate_public_dependency_graph(root: Path, result: list[PackagePolicy]) ->
         if policy.rust_api not in PUBLIC_STATUSES:
             continue
         manifest = (root / policy.manifest).resolve()
-        data = read_manifest(manifest)
-        for table in dependency_tables(data):
-            for dependency_name, dependency in table.items():
-                if not isinstance(dependency, dict) or "path" not in dependency:
-                    continue
-                path = dependency.get("path")
-                if not isinstance(path, str) or not path:
+        # Cargo expands inherited, renamed, target-specific, dev and build
+        # dependencies here. Paths are absolute, including workspace paths.
+        for dependency in dependencies[manifest]:
+            path = dependency.get("path")
+            if path is None:
+                continue
+            dependency_name = dependency.get("rename") or dependency.get("name")
+            if not isinstance(path, str) or not path:
+                fail(
+                    f"public package {policy.name} has an invalid path dependency "
+                    f"for {dependency_name}"
+                )
+            dependency_manifest = (Path(path) / "Cargo.toml").resolve()
+            dependency_policy = by_manifest.get(dependency_manifest)
+            if dependency_policy is None:
+                fail(
+                    f"public package {policy.name} path dependency {dependency_name} "
+                    "must resolve to a workspace package"
+                )
+            if dependency_policy.rust_api not in PUBLIC_STATUSES:
+                fail(
+                    f"public package {policy.name} must not depend on internal "
+                    f"workspace package {dependency_policy.name}"
+                )
+            requirement = dependency.get("req")
+            if not isinstance(requirement, str) or requirement in ("", "*"):
+                fail(
+                    f"public package {policy.name} path dependency "
+                    f"{dependency_policy.name} must declare a registry version"
+                )
+            if policy.release_train is not None:
+                if dependency_policy.release_train != policy.release_train:
                     fail(
-                        f"public package {policy.name} has an invalid path dependency "
-                        f"for {dependency_name}"
+                        f"release train {policy.release_train} package {policy.name} "
+                        f"must not depend on workspace package {dependency_policy.name} "
+                        "from another release train"
                     )
-                dependency_manifest = (manifest.parent / path / "Cargo.toml").resolve()
-                dependency_policy = by_manifest.get(dependency_manifest)
-                if dependency_policy is None:
+                expected = f"={dependency_policy.version}"
+                if requirement != expected:
                     fail(
-                        f"public package {policy.name} path dependency {dependency_name} "
-                        "must resolve to a workspace package"
+                        f"release train {policy.release_train} dependency "
+                        f"{policy.name} -> {dependency_policy.name} must use exact "
+                        f"requirement {expected}"
                     )
-                if dependency_policy.rust_api not in PUBLIC_STATUSES:
-                    fail(
-                        f"public package {policy.name} must not depend on internal "
-                        f"workspace package {dependency_policy.name}"
-                    )
-                requirement = dependency.get("version")
-                if not isinstance(requirement, str) or not requirement:
-                    fail(
-                        f"public package {policy.name} path dependency "
-                        f"{dependency_policy.name} must declare a registry version"
-                    )
-                if policy.release_train is not None:
-                    if dependency_policy.release_train != policy.release_train:
-                        fail(
-                            f"release train {policy.release_train} package {policy.name} "
-                            f"must not depend on workspace package {dependency_policy.name} "
-                            "from another release train"
-                        )
-                    expected = f"={dependency_policy.version}"
-                    if requirement != expected:
-                        fail(
-                            f"release train {policy.release_train} dependency "
-                            f"{policy.name} -> {dependency_policy.name} must use exact "
-                            f"requirement {expected}"
-                        )
 
     trains: dict[str, list[PackagePolicy]] = {}
     for policy in result:
@@ -371,14 +364,15 @@ def validate_public_dependency_graph(root: Path, result: list[PackagePolicy]) ->
 
 
 def policies(root: Path) -> list[PackagePolicy]:
-    result = [package_policy(root, manifest) for manifest in workspace_manifests(root)]
+    dependencies = workspace_dependencies(root)
+    result = [package_policy(root, manifest) for manifest in dependencies]
     if result[0].rust_api != "internal-application":
         fail("the root hubuum package must remain classified as internal-application")
     names = [policy.name for policy in result]
     if len(names) != len(set(names)):
         fail("workspace package names must be unique")
     result = sorted(result, key=lambda policy: policy.name)
-    validate_public_dependency_graph(root, result)
+    validate_public_dependency_graph(root, result, dependencies)
     return result
 
 

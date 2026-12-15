@@ -820,14 +820,17 @@ Raising the MSRV requires an incompatible coordinated release and migration
 notice during `0.x`; after `1.0.0`, it follows the project's documented major
 release policy unless a future policy explicitly establishes an MSRV window.
 
-The optional schema features are additive:
+The SDK has four additive optional features.
 
-- `hubuum-domain/openapi` adds Utoipa schema implementations;
-- `hubuum-storage-core/openapi` adds schemas for task policy and accounting values; and
+- `hubuum-schema-diagnostics/openapi` adds Utoipa schemas for diagnostics.
+- `hubuum-domain/openapi` adds Utoipa schema implementations and enables
+  `hubuum-schema-diagnostics/openapi`.
+- `hubuum-storage-core/openapi` adds task policy and accounting schemas and enables
+  `hubuum-domain/openapi`.
 - `hubuum-events-core/schema` adds Utoipa schema implementations and enables
   `hubuum-domain/openapi`.
 
-Default behavior must not change when optional features are disabled. Removing or
+Default behavior must not change when any feature is disabled. Removing or
 renaming a feature, making it mandatory, or changing a feature so it removes
 an API is incompatible. New additive features are compatible when existing
 feature combinations keep their behavior.
@@ -952,6 +955,28 @@ SDK dependency to that version, and then:
 
 An adapter version supports exactly the SDK version it declares. Applications
 select adapters statically and do not negotiate compatibility at runtime.
+
+### Catalog and relation query checks
+
+The named accessors and the `verify_related_object_limits` conformance
+check are additive. Existing trait signatures and cursor framing are unchanged.
+Adapters should check the following behavior when upgrading.
+
+- Resolve `QueryOptions::cursor_values` against the effective order, including
+  the ascending ID tie-breaker when ID was omitted. Count the visible,
+  filtered set before seeking. Both public tokens and typed continuations
+  must advance past the same row.
+- Read `ids()`, `visibility()` and `max_results()` directly from
+  `StorageRelationIdsQuery`. Apply the limit before materializing results.
+- Use the named accessors on `StorageBidirectionalRelatedObjectsQuery`.
+  Its compatibility tuple omits `capture_limit()`, just as the relation
+  ID tuple omits `max_results()`. Enforce the traversal budget before
+  deduplication, rank per root, then enforce the combined hydration limit.
+  Reject overflow with `InvalidInput` so callers never receive a partial graph.
+- Charge the 16 MiB `StorageGraphCapture` before retaining each row, including
+  repeated objects. Charge both endpoints for includes and the descendant
+  for hydration. Discard the capture on failure. Serialization failures
+  report `Internal` and budget exhaustion reports `InvalidInput`.
 
 ## Data, Errors, Runtime, and Security
 

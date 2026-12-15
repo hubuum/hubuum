@@ -157,6 +157,12 @@ classifications rather than HTTP status or database-driver names. Native table,
 row, connection, query, and ETag representations are adapter or application
 concerns.
 
+Use the named accessors on `StorageRelationIdsQuery` and
+`StorageBidirectionalRelatedObjectsQuery` to retain the complete request.
+Their compatibility tuples omit the result limit and combined capture limit
+respectively. The [adapter query checks](../storage_adapter_sdk.md#catalog-and-relation-query-checks)
+describe when to apply each limit.
+
 Computed-field create and import operations accept validated
 `hubuum-computed-fields::Definition` values. Adapters flatten a definition only
 at their persistence boundary and reconstruct it fallibly when reading stored

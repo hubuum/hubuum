@@ -3,9 +3,8 @@ use hubuum_query::{
     FilterField, ParsedQueryParam, QueryOptions, StructuredQueryExpression, StructuredQueryField,
 };
 use hubuum_storage_core::{StorageAuditEvent, StorageError};
-use serde_json::Value;
 
-use crate::object_filters::ValueFilter;
+use crate::object_filters::{FilterKind, ValueFilter};
 
 pub(super) struct AuditFilters(Vec<Predicate>);
 
@@ -35,7 +34,12 @@ impl AuditFilters {
                     )));
                 }
             };
-            filters.push(Predicate::field(field, FilterField::Revision, parameter)?);
+            filters.push(Predicate::field(
+                field,
+                FilterField::Revision,
+                FilterKind::Revision,
+                parameter,
+            )?);
         }
         if let Some(expression) = options.structured_filter() {
             filters.push(Predicate::structured(expression)?);
@@ -52,13 +56,17 @@ impl Predicate {
     fn field(
         field: Field,
         filter: FilterField,
+        kind: FilterKind,
         parameter: &ParsedQueryParam,
     ) -> Result<Self, StorageError> {
         let operand = parameter
             .clone()
             .with_field(filter)
             .map_err(|error| StorageError::invalid_input(error.to_string()))?;
-        Ok(Self::Field(field, Box::new(ValueFilter::new(&operand)?)))
+        Ok(Self::Field(
+            field,
+            Box::new(ValueFilter::new(&operand, kind)?),
+        ))
     }
 
     fn structured(expression: &StructuredQueryExpression) -> Result<Self, StorageError> {
@@ -77,26 +85,26 @@ impl Predicate {
                 .map(Self::Any),
             Expr::Not(child) => Ok(Self::Not(Box::new(Self::structured(child)?))),
             Expr::Field { field, parameter } => {
-                let kind = match field {
+                let (filter, kind) = match field {
                     // Event sequences use the same positive i64 comparisons as revisions.
-                    Key::Id => FilterField::Revision,
+                    Key::Id => (FilterField::Revision, FilterKind::Revision),
                     Key::EntityId | Key::ActorUserId | Key::InitiatorUserId | Key::CollectionId => {
-                        FilterField::Id
+                        (FilterField::Id, FilterKind::Integer)
                     }
-                    Key::OccurredAt => FilterField::CreatedAt,
+                    Key::OccurredAt => (FilterField::CreatedAt, FilterKind::Date),
                     Key::EntityName
                     | Key::Summary
                     | Key::Action
                     | Key::ActorKind
-                    | Key::EntityType => FilterField::Name,
-                    Key::Metadata => FilterField::JsonData,
+                    | Key::EntityType => (FilterField::Name, FilterKind::Text),
+                    Key::Metadata => (FilterField::JsonData, FilterKind::Json),
                     _ => {
                         return Err(StorageError::invalid_input(
                             "Unsupported structured audit field",
                         ));
                     }
                 };
-                Self::field(Field::Structured(*field), kind, parameter)
+                Self::field(Field::Structured(*field), filter, kind, parameter)
             }
             Expr::Related(_) => Err(StorageError::invalid_input(
                 "Related predicates are only valid for object searches",
@@ -118,29 +126,35 @@ impl Field {
     fn matches(&self, row: &StorageAuditEvent, condition: &ValueFilter) -> bool {
         use StructuredQueryField as Key;
         let (event, before, after) = row.as_parts();
-        let direct = match self {
-            Self::BeforeRevision => before.map(|r| Value::from(r.get())),
-            Self::AfterRevision => after.map(|r| Value::from(r.get())),
+        let integer = |value: Option<i64>| {
+            value.map_or_else(|| condition.missing(), |n| condition.integer(n))
+        };
+        match self {
+            Self::BeforeRevision => integer(before.map(|r| r.get())),
+            Self::AfterRevision => integer(after.map(|r| r.get())),
             Self::Structured(key) => match key {
-                Key::Id => Some(Value::from(event.id().get())),
-                Key::EntityId => event.entity_id().map(|id| Value::from(id.get())),
-                Key::CollectionId => event.collection_id().map(|id| Value::from(id.id())),
-                Key::ActorUserId => event.actor_user_id().map(|id| Value::from(id.id())),
-                Key::InitiatorUserId => event
-                    .provenance()
-                    .initiator
-                    .as_ref()
-                    .map(|principal| Value::from(principal.principal_id.id())),
-                Key::OccurredAt => Some(Value::from(event.occurred_at().to_rfc3339())),
-                Key::EntityName => event.entity_name().map(Value::from),
-                Key::EntityType => Some(Value::from(event.entity_type().as_str())),
-                Key::Action => Some(Value::from(event.action().as_str())),
-                Key::ActorKind => Some(Value::from(event.actor_kind().as_str())),
-                Key::Summary => Some(Value::from(event.summary())),
-                Key::Metadata => return condition.matches_value(Some(event.metadata())),
+                Key::Id => condition.integer(event.id().get()),
+                Key::EntityId => integer(event.entity_id().map(|id| id.get().into())),
+                Key::CollectionId => integer(event.collection_id().map(|id| id.id().into())),
+                Key::ActorUserId => integer(event.actor_user_id().map(|id| id.id().into())),
+                Key::InitiatorUserId => integer(
+                    event
+                        .provenance()
+                        .initiator
+                        .as_ref()
+                        .map(|principal| principal.principal_id.id().into()),
+                ),
+                Key::OccurredAt => condition.date(event.occurred_at().naive_utc()),
+                Key::EntityName => event
+                    .entity_name()
+                    .map_or_else(|| condition.missing(), |name| condition.text(name)),
+                Key::EntityType => condition.text(event.entity_type().as_str()),
+                Key::Action => condition.text(event.action().as_str()),
+                Key::ActorKind => condition.text(event.actor_kind().as_str()),
+                Key::Summary => condition.text(event.summary()),
+                Key::Metadata => condition.document(Some(event.metadata())),
                 _ => unreachable!("structured audit fields are validated at construction"),
             },
-        };
-        condition.matches_value(direct.as_ref())
+        }
     }
 }

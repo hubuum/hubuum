@@ -1,6 +1,6 @@
 use super::*;
 use crate::backup::bounded_encoded_bytes;
-use crate::object_filters::ValueFilter;
+use crate::object_filters::{FilterKind, ValueFilter};
 use hubuum_storage_core::{ApiRequestExactTotal, ApiRequestRejection, StorageHistoryPageBudget};
 
 fn project_resource_history<'a, R>(
@@ -19,16 +19,13 @@ fn project_resource_history<'a, R>(
                     parameter.field()
                 )));
             }
-            ValueFilter::new(parameter)
+            ValueFilter::new(parameter, FilterKind::Revision)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let matches = entries.filter(|entry| {
-        filters.is_empty() || {
-            let revision = serde_json::Value::from(entry.value.revision().get());
-            filters
-                .iter()
-                .all(|filter| filter.matches_value(Some(&revision)))
-        }
+        filters
+            .iter()
+            .all(|filter| filter.integer(entry.value.revision().get()))
     });
     project_page(matches, options, |entry| {
         charge_history_entry(budget.as_ref(), entry)?;

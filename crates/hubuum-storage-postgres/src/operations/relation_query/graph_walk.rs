@@ -108,10 +108,9 @@ pub async fn list_bidirectionally_related_objects_for_roots(
     runtime: &PostgresRuntime,
     query: StorageBidirectionalRelatedObjectsQuery,
 ) -> Result<Vec<StorageRelatedObjectForRootRow>, PostgresStorageError> {
-    let capture_limit = query.capture_limit();
-    let (root_ids, traversal, per_root_cap, preserve_alternative_paths, visibility) =
-        query.into_parts();
-    if root_ids.is_empty() {
+    let traversal = query.traversal_budget();
+    let per_root_cap = query.per_root_cap();
+    if query.root_object_ids().is_empty() {
         return Ok(Vec::new());
     }
     let max_depth = traversal.max_depth();
@@ -120,34 +119,35 @@ pub async fn list_bidirectionally_related_objects_for_roots(
         StorageAuthorizationPermission::ReadObject,
         StorageAuthorizationPermission::ReadObjectRelation,
     ];
-    if !visibility.allows_permissions(&permissions) {
+    if !query.visibility().allows_permissions(&permissions) {
         return Ok(Vec::new());
     }
-    let root_ids = root_ids
-        .into_iter()
+    let root_ids = query
+        .root_object_ids()
+        .iter()
         .map(|root_id| root_id.id())
         .collect::<Vec<_>>();
 
     runtime
         .with_read_connection(async move |connection| {
             let collection_ids =
-                authorized_collection_ids(connection, &visibility, &permissions).await?;
+                authorized_collection_ids(connection, query.visibility(), &permissions).await?;
             if collection_ids.is_empty() {
                 return Ok(Vec::new());
             }
             let spec = build_root_graph_walk_query(RootGraphWalkSpec {
                 root_ids: &root_ids,
                 collection_ids: &collection_ids,
-                visibility: &visibility,
+                visibility: query.visibility(),
                 traversal,
                 per_root_limit: per_root_cap,
                 edges: GraphWalkEdges::Bidirectional,
                 ranking: GraphWalkRanking::ByDescendant,
                 projection: GraphWalkProjection::DescendantOnly,
-                preserve_alternative_paths,
+                preserve_alternative_paths: query.preserve_alternative_paths(),
             });
             let mut spec = spec;
-            if let Some(limit) = capture_limit {
+            if let Some(limit) = query.capture_limit() {
                 spec.sql
                     .push_str(&format!(" LIMIT {}", limit.saturating_add(1)));
             }
@@ -175,7 +175,10 @@ pub async fn list_bidirectionally_related_objects_for_roots(
                     )
                 })?;
                 let row = row.into_storage()?;
-                if capture_limit.is_some_and(|limit| rows.len() >= limit) {
+                if query
+                    .capture_limit()
+                    .is_some_and(|limit| rows.len() >= limit)
+                {
                     return Err(PostgresStorageError::from(StorageError::invalid_input(
                         "Hydrated template object limit exceeded",
                     )));

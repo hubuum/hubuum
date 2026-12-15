@@ -104,28 +104,19 @@ fn string_filter_matches(actual: &str, operator: &SearchOperator, expected: &str
 pub(super) struct ResourceFilters<'a>(Vec<(&'a FilterField, StringFilter<'a>)>);
 
 impl<'a> ResourceFilters<'a> {
-    pub(super) fn new(options: &'a QueryOptions) -> Result<Self, StorageError> {
-        Self::with_name_alias(options, FilterField::Name)
-    }
-
     pub(super) fn for_groups(options: &'a QueryOptions) -> Result<Self, StorageError> {
-        Self::with_name_alias(options, FilterField::Groupname)
-    }
-
-    fn with_name_alias(
-        options: &'a QueryOptions,
-        name_alias: FilterField,
-    ) -> Result<Self, StorageError> {
         options
             .filters()
             .iter()
             .filter(|filter| {
                 matches!(
                     *filter.field(),
-                    FilterField::Id | FilterField::Name | FilterField::Description
-                ) || *filter.field() == name_alias
-                    || (name_alias == FilterField::Groupname
-                        && *filter.field() == FilterField::IdentityScope)
+                    FilterField::Id
+                        | FilterField::Name
+                        | FilterField::Description
+                        | FilterField::Groupname
+                        | FilterField::IdentityScope
+                )
             })
             .map(|filter| Ok((filter.field(), StringFilter::new(filter)?)))
             .collect::<Result<_, _>>()

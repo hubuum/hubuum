@@ -3,14 +3,12 @@ use super::*;
 #[actix_web::test]
 async fn every_available_storage_backend_supplies_collection_lifecycle() {
     let _permit = postgres_permit().await;
-    let pool = pool();
-    let group = crate::tests::create_test_group(pool.get_ref()).await;
-
     for backend in available_backends() {
+        let owner = create_backend_group(&backend).await;
         let command = StorageCollectionCreate::new(
             prefix("collection_lifecycle"),
             "collection lifecycle",
-            group_id(group.id),
+            owner.id(),
             None,
         );
         let collections = backend.collection_store();
@@ -62,12 +60,8 @@ async fn every_available_storage_backend_supplies_collection_lifecycle() {
             .await
             .expect("certified backend should delete collections")
             .into_value();
+        delete_backend_group(&backend, owner.id()).await;
     }
-
-    group
-        .delete_without_events(pool.get_ref())
-        .await
-        .expect("collection record compatibility group should be removed");
 }
 
 #[actix_web::test]
@@ -112,17 +106,15 @@ async fn memory_storage_rejects_schema_validation_without_a_schema_as_bad_reques
 #[actix_web::test]
 async fn every_available_storage_backend_supplies_class_lifecycle() {
     let _permit = postgres_permit().await;
-    let pool = pool();
-    let group = crate::tests::create_test_group(pool.get_ref()).await;
-
     for backend in available_backends() {
+        let owner = create_backend_group(&backend).await;
         let collections = backend.collection_store();
         let collection = collections
             .create_collection(
                 StorageCollectionCreate::new(
                     prefix("class_lifecycle_collection"),
                     "class lifecycle collection",
-                    group_id(group.id),
+                    owner.id(),
                     None,
                 ),
                 &EventContext::system(),
@@ -210,28 +202,22 @@ async fn every_available_storage_backend_supplies_class_lifecycle() {
             .await
             .expect("class lifecycle collection should be removable")
             .into_value();
+        delete_backend_group(&backend, owner.id()).await;
     }
-
-    group
-        .delete_without_events(pool.get_ref())
-        .await
-        .expect("class lifecycle group should be removed");
 }
 
 #[actix_web::test]
 async fn every_available_storage_backend_supplies_object_lifecycle() {
     let _permit = postgres_permit().await;
-    let pool = pool();
-    let group = crate::tests::create_test_group(pool.get_ref()).await;
-
     for backend in available_backends() {
+        let owner = create_backend_group(&backend).await;
         let collections = backend.collection_store();
         let collection = collections
             .create_collection(
                 StorageCollectionCreate::new(
                     prefix("object_lifecycle_collection"),
                     "object lifecycle collection",
-                    group_id(group.id),
+                    owner.id(),
                     None,
                 ),
                 &EventContext::system(),
@@ -357,28 +343,22 @@ async fn every_available_storage_backend_supplies_object_lifecycle() {
             .await
             .expect("object lifecycle collection should be removable")
             .into_value();
+        delete_backend_group(&backend, owner.id()).await;
     }
-
-    group
-        .delete_without_events(pool.get_ref())
-        .await
-        .expect("object lifecycle group should be removed");
 }
 
 #[actix_web::test]
 async fn every_available_storage_backend_supplies_relation_lifecycle() {
     let _permit = postgres_permit().await;
-    let pool = pool();
-    let group = crate::tests::create_test_group(pool.get_ref()).await;
-
     for backend in available_backends() {
+        let owner = create_backend_group(&backend).await;
         let collections = backend.collection_store();
         let collection = collections
             .create_collection(
                 StorageCollectionCreate::new(
                     prefix("relation_lifecycle_collection"),
                     "relation lifecycle collection",
-                    group_id(group.id),
+                    owner.id(),
                     None,
                 ),
                 &EventContext::system(),
@@ -559,10 +539,6 @@ async fn every_available_storage_backend_supplies_relation_lifecycle() {
             .await
             .expect("relation lifecycle collection should be removable")
             .into_value();
+        delete_backend_group(&backend, owner.id()).await;
     }
-
-    group
-        .delete_without_events(pool.get_ref())
-        .await
-        .expect("relation lifecycle group should be removed");
 }

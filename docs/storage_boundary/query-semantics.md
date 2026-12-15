@@ -49,9 +49,13 @@ For every pageable operation:
    read snapshot when both are requested.
 4. Sort order is deterministic. The adapter appends a stable unique
    identifier as a tie-breaker when the requested fields are not unique.
+   Collection, class and object catalogs append ascending ID if ID is absent.
 5. A cursor continues the exact sort projection that produced it. Callers must
    not reuse it with different sorts, visibility, or resource scope, and an
    adapter must not expose or require a native cursor representation.
+   Resolve public tokens and typed continuations with
+   `QueryOptions::cursor_values` using the effective order. Count matches
+   before seeking, exclude the cursor row itself, then apply the page limit.
 6. Malformed cursors, unknown filters, unknown sorts, and operators that are
    invalid for a recognized field return `InvalidInput`. Every documented
    query behavior is mandatory for a complete backend.
