@@ -360,8 +360,8 @@ Recent published releases:
 - On a database upgraded only to the published v0.0.26 release, follow the
   [v0.0.26 rollback procedure](https://hubuum.github.io/hubuum/v0.0.26/deployment/#revert-class-ownership-for-v0025)
   to return to v0.0.25 without losing writes made since the upgrade.
-- **Keep v0.0.25 offline on a Project 3 database.** [Reverting class ownership](docs/deployment.md#revert-only-the-class-ownership-migration)
-  leaves the lifecycle migrations in place.
+- **Keep v0.0.25 offline on a Project 3 database.** For [independent object collections](docs/deployment.md#independent-object-collections),
+  use the target build's embedded migrator and retain a matching backup for recovery.
 
 ### Upgrading from 0.0.24 to 0.0.25
 

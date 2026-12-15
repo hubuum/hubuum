@@ -1,6 +1,8 @@
 use super::*;
 use crate::object_filters::ObjectFilters;
+use crate::visibility::{VisibleResources, required_permissions};
 use crate::{graph_page, graph_walk};
+use hubuum_storage_core::StorageAuthorizationPermission as Permission;
 use hubuum_storage_core::{ApiRequestRejection, StorageObjectAggregateSourceBudget};
 
 #[async_trait]
@@ -542,14 +544,24 @@ impl ComputedObjectStorage for MemoryStorage {
             .map(|(computed, filter)| Ok((computed, StringFilter::new(filter)?)))
             .collect::<Result<Vec<_>, StorageError>>()?;
         let state = self.state.read().await?;
+        let local = match &visibility {
+            StorageComputedObjectVisibility::Storage(scope) => {
+                let required = required_permissions(
+                    requested.filters(),
+                    &[Permission::ReadCollection, Permission::ReadObject],
+                )?;
+                Some(VisibleResources::new(&state, scope, &required))
+            }
+            StorageComputedObjectVisibility::AuthorizedObjectIds { .. } => None,
+        };
         let mut rows = state
             .objects
             .values()
             .filter(|object| object.class_id() == class_id)
             .filter(|object| match &visibility {
-                StorageComputedObjectVisibility::Storage(visibility) => visibility
-                    .resources()
-                    .is_none_or(|scope| scope.object_ids().contains(&object.id())),
+                StorageComputedObjectVisibility::Storage(_) => {
+                    local.as_ref().is_some_and(|scope| scope.object(object))
+                }
                 StorageComputedObjectVisibility::AuthorizedObjectIds { object_ids, .. } => {
                     object_ids.contains(&object.id())
                 }
@@ -673,26 +685,18 @@ impl ObjectAggregateStorage for MemoryStorage {
                     "Aggregate collection was not found",
                 ));
             }
-            if matches!(authorization, StorageObjectAggregateAuthorization::Storage)
-                && !visibility.is_admin()
-                && !principal_has_collection_permissions(
-                    &state,
-                    visibility.principal_id(),
-                    target.collection_id(),
-                    query.required_permissions(),
-                )
-            {
-                return empty();
-            }
-            let sources = state.objects.values().filter(|object| {
-                object.class_id() == target.class_id()
-                    && object.collection_id() == target.collection_id()
-                    && visibility.resources().is_none_or(|scope| {
-                        scope.collection_ids().contains(&object.collection_id())
-                            || scope.class_ids().contains(&object.class_id())
-                            || scope.object_ids().binary_search(&object.id()).is_ok()
-                    })
-            });
+            let visible = match authorization {
+                StorageObjectAggregateAuthorization::Storage => {
+                    VisibleResources::new(&state, visibility, query.required_permissions())
+                }
+                StorageObjectAggregateAuthorization::Delegated(_) => {
+                    VisibleResources::delegated_candidates(visibility, query.required_permissions())
+                }
+            };
+            let sources = state
+                .objects
+                .values()
+                .filter(|object| object.class_id() == target.class_id() && visible.object(object));
             if sources
                 .clone()
                 .nth(StorageObjectAggregateQuery::MAX_SOURCE_CANDIDATES)
@@ -1221,16 +1225,15 @@ impl UnifiedSearchStorage for MemoryStorage {
     ) -> Result<StorageCandidatePage<StorageUnifiedSearchCandidate<StorageObject>>, StorageError>
     {
         let state = self.state.read().await?;
+        let visible = VisibleResources::new(
+            &state,
+            query.visibility(),
+            &[Permission::ReadCollection, Permission::ReadObject],
+        );
         let mut ranked = state
             .objects
             .values()
-            .filter(|object| {
-                query.visibility().resources().is_none_or(|scope| {
-                    scope.object_ids().contains(&object.id())
-                        || scope.class_ids().contains(&object.class_id())
-                        || scope.collection_ids().contains(&object.collection_id())
-                })
-            })
+            .filter(|object| visible.object(object))
             .filter_map(|object| {
                 let extended = query
                     .searches_extended_document()

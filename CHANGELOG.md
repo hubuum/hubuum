@@ -1020,6 +1020,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- **Breaking change for deployments and storage adapters.** Classes can move
+  without moving their objects. Creating an object in a different collection
+  requires `CreateObject` on the class and the destination. Omitting
+  `collection_id` retains the original default. Transfers still require
+  `UpdateClass` and `DeleteClass` on the source and `CreateClass` on the
+  destination. Deleting a class still deletes all its objects.
+  [Back up, stop writers and run the new embedded migrator](docs/deployment.md#independent-object-collections).
+  Adapters must preserve independent owners during resolution, class moves
+  and backup replay.
+
 - Audit pages and totals from the memory storage adapter now honor revision
   filters and nested structured audit predicates.
 
@@ -1360,8 +1370,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - **Project 3 rollback requires a matching database.** Back up PostgreSQL
   and the independent recovery repository together before upgrading.
-  [Reverting class ownership](docs/deployment.md#revert-only-the-class-ownership-migration)
-  leaves the lifecycle migrations in place. Do not restart v0.0.25 on a
+  After [independent object collections](docs/deployment.md#independent-object-collections)
+  are installed, the old ownership revert command refuses to run. Do not restart v0.0.25 on a
   Project 3 database.
 - Lifecycle audit events require direct access to their collection. Only
   unscoped administrators can read system lifecycle events. Related-collection

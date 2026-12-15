@@ -5603,7 +5603,7 @@
             }
           },
           "409": {
-            "description": "Cannot move a class containing objects",
+            "description": "Conflicting class name or schema change",
             "content": {
               "application/json": {
                 "schema": {
@@ -7723,7 +7723,7 @@
             }
           },
           "409": {
-            "description": "Cannot move a class containing objects",
+            "description": "Conflicting class name or schema change",
             "content": {
               "application/json": {
                 "schema": {
@@ -7978,6 +7978,16 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "CreateObject denied on class or destination collection",
             "content": {
               "application/json": {
                 "schema": {
@@ -44366,7 +44376,8 @@
               "integer",
               "null"
             ],
-            "format": "int32"
+            "format": "int32",
+            "description": "Object owner. Defaults to the class collection. Creating in another\ncollection requires CreateObject on both the class and the destination."
           },
           "data": {},
           "description": {

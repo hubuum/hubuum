@@ -187,13 +187,13 @@ native_scenarios = ["src/tests/storage_contract/postgres_faults.rs::postgres_rol
 source = "crates/hubuum-storage-core/src/resource_lifecycle.rs"
 methods = ["resolve_class", "create_class", "update_class", "delete_class", "resolve_class_names"]
 effects = { point_read = ["resolve_class"], batch_read = ["resolve_class_names"], audited_mutation = ["create_class", "update_class", "delete_class"] }
-shared_scenarios = ["src/services/classes.rs::class_contract_resolves_explicit_addresses", "src/services/classes.rs::class_contract_delete_removes_the_resolved_class", "src/tests/storage_contract/resource_lifecycle.rs::every_available_storage_backend_supplies_class_lifecycle"]
+shared_scenarios = ["src/services/classes.rs::class_contract_resolves_explicit_addresses", "src/services/classes.rs::class_contract_delete_removes_the_resolved_class", "src/tests/storage_contract/resource_lifecycle.rs::every_available_storage_backend_supplies_class_lifecycle", "src/tests/storage_contract/resource_lifecycle.rs::moving_a_class_preserves_independent_object_ownership"]
 
 [traits.ObjectStorage]
 source = "crates/hubuum-storage-core/src/resource_lifecycle.rs"
 methods = ["get_object", "resolve_object", "create_object", "update_object", "patch_object_data", "delete_object", "validate_object", "validate_object_create", "validate_object_update"]
 effects = { point_read = ["get_object", "resolve_object"], validation = ["validate_object", "validate_object_create", "validate_object_update"], audited_mutation = ["create_object", "update_object", "patch_object_data", "delete_object"] }
-shared_scenarios = ["src/services/objects.rs::object_contract_resolves_explicit_addresses", "src/services/objects.rs::object_contract_delete_removes_the_resolved_object", "src/tests/storage_contract/resource_lifecycle.rs::every_available_storage_backend_supplies_object_lifecycle"]
+shared_scenarios = ["src/services/objects.rs::object_contract_resolves_explicit_addresses", "src/services/objects.rs::object_contract_delete_removes_the_resolved_object", "src/tests/storage_contract/resource_lifecycle.rs::every_available_storage_backend_supplies_object_lifecycle", "src/tests/storage_contract/resource_lifecycle.rs::moving_a_class_preserves_independent_object_ownership"]
 
 [traits.ClassRelationStorage]
 source = "crates/hubuum-storage-core/src/relation_lifecycle.rs"

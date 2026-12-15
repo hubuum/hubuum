@@ -915,9 +915,10 @@ async fn object_aggregate_query_count_is_constant_with_page_size() {
         "one admin lookup and one aggregate transaction are expected: {:#?}",
         large_queries.query_counts()
     );
+    // Admin visibility needs no enumeration of collection IDs.
     // The first page counts the groups produced by its own bounded query.
-    assert_eq!(large_queries.total_queries(), 7);
-    assert_eq!(large_queries.domain_queries(), 4);
+    assert_eq!(large_queries.total_queries(), 6);
+    assert_eq!(large_queries.domain_queries(), 3);
     assert_eq!(large_queries.control_queries(), 3);
     assert_eq!(large_queries.queries_matching("COUNT(*) OVER ()"), 1);
     assert_eq!(

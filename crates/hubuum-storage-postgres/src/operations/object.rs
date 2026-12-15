@@ -1,6 +1,7 @@
 //! PostgreSQL implementation of the object lifecycle contract.
 
 use chrono::NaiveDateTime;
+use diesel::dsl::exists;
 use diesel::prelude::{ExpressionMethods, OptionalExtension, QueryDsl};
 use diesel::{AsChangeset, JoinOnDsl, Queryable, Selectable, SelectableHelper};
 use diesel_async::RunQueryDsl;
@@ -275,13 +276,7 @@ pub(crate) async fn patch_object_data_on(
     let patched_data = patch
         .apply(&before.data)
         .map_err(postgres_error_from_storage)?;
-    validate_object_state(
-        schema_limits,
-        before.hubuum_class_id,
-        before.collection_id,
-        &patched_data,
-        &class,
-    )?;
+    validate_object_state(schema_limits, before.hubuum_class_id, &patched_data, &class)?;
     if patched_data == before.data {
         let evaluation = materialize_object(
             connection,
@@ -379,14 +374,13 @@ pub(crate) async fn validate_object_on(
 ) -> Result<(), PostgresStorageError> {
     validate_positive_id(object.class_id().id(), "class id")?;
     validate_positive_id(object.collection_id().id(), "collection id")?;
-    let class = load_class(connection, object.class_id().id()).await?;
-    validate_object_state(
-        schema_limits,
+    let class = load_object_class(
+        connection,
         object.class_id().id(),
         object.collection_id().id(),
-        object.data(),
-        &class,
     )
+    .await?;
+    validate_object_state(schema_limits, object.class_id().id(), object.data(), &class)
 }
 
 pub async fn validate_object_create_command(
@@ -406,7 +400,12 @@ pub(crate) async fn validate_object_create_command_on(
     connection: &mut PostgresConnection,
     command: StorageObjectCreate,
 ) -> Result<(), PostgresStorageError> {
-    let class = load_class(connection, command.class_id().id()).await?;
+    let class = load_object_class(
+        connection,
+        command.class_id().id(),
+        command.collection_id().id(),
+    )
+    .await?;
     validate_object_create(schema_limits, &command, &class)
 }
 
@@ -436,7 +435,11 @@ pub(crate) async fn validate_object_update_command_on(
         .class_id()
         .map(ClassId::id)
         .unwrap_or(object.hubuum_class_id);
-    let class = load_class(connection, class_id).await?;
+    let collection_id = changes
+        .collection_id()
+        .map(CollectionId::id)
+        .unwrap_or(object.collection_id);
+    let class = load_object_class(connection, class_id, collection_id).await?;
     validate_object_update(schema_limits, &changes, &object, &class)
 }
 
@@ -489,12 +492,17 @@ async fn load_object_by_selector(
     }
 }
 
-async fn load_class(
+async fn load_object_class(
     connection: &mut PostgresConnection,
     class_id: i32,
+    collection_id: i32,
 ) -> Result<ClassRow, PostgresStorageError> {
-    crate::schema::hubuumclass::table
-        .filter(crate::schema::hubuumclass::id.eq(class_id))
+    use crate::schema::{collections, hubuumclass};
+    hubuumclass::table
+        .filter(hubuumclass::id.eq(class_id))
+        .filter(exists(
+            collections::table.filter(collections::id.eq(collection_id)),
+        ))
         .select(ClassRow::as_select())
         .first(connection)
         .await
@@ -660,7 +668,6 @@ fn validate_object_create(
     validate_object_state(
         schema_limits,
         command.class_id().id(),
-        command.collection_id().id(),
         command.data(),
         class,
     )
@@ -678,10 +685,6 @@ fn validate_object_update(
             .class_id()
             .map(ClassId::id)
             .unwrap_or(current.hubuum_class_id),
-        changes
-            .collection_id()
-            .map(hubuum_domain::CollectionId::id)
-            .unwrap_or(current.collection_id),
         changes.data().unwrap_or(&current.data),
         class,
     )
@@ -690,7 +693,6 @@ fn validate_object_update(
 fn validate_object_state(
     schema_limits: JsonSchemaLimits,
     class_id: i32,
-    collection_id: i32,
     data: &serde_json::Value,
     class: &ClassRow,
 ) -> Result<(), PostgresStorageError> {
@@ -698,12 +700,6 @@ fn validate_object_state(
         return Err(PostgresStorageError::invalid_input(format!(
             "Object hubuum_class_id {class_id} does not match class {}",
             class.id
-        )));
-    }
-    if collection_id != class.collection_id {
-        return Err(PostgresStorageError::invalid_input(format!(
-            "Object collection_id {collection_id} does not match class collection_id {}",
-            class.collection_id
         )));
     }
     if class.validate_schema

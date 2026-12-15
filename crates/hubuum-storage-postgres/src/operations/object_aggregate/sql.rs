@@ -4,13 +4,13 @@ use diesel::sql_types::{BigInt, Bool, Jsonb};
 use diesel_async::RunQueryDsl;
 use futures_util::TryStreamExt;
 
-use super::ObjectAggregateExecution;
 use super::accumulator::{
     AggregateRows, ObjectAggregateDatabaseRow, PartialObjectAggregateRow, finish_aggregate_page,
 };
 use super::candidate::ObjectAggregateCandidate;
 use super::computed::{ComputedAggregateDefinitions, computed_aggregate_payload};
 use super::filters::apply_object_aggregate_source_filters;
+use super::{CollectionVisibility, ObjectAggregateExecution};
 use hubuum_query::QueryOptions;
 use hubuum_storage_core::{StorageObjectAggregateSort, StorageObjectAggregateSpec};
 
@@ -25,7 +25,7 @@ use crate::operations::computed_objects::query::{
 use crate::{PostgresConnection, PostgresStorageError};
 
 macro_rules! visible_filtered_object_query {
-    ($target:expr, $resource_scope:expr, $query_options:expr, $computed_filter_snapshot:expr) => {{
+    ($class_id:expr, $collections:expr, $resource_scope:expr, $query_options:expr, $computed_filter_snapshot:expr) => {{
         use crate::schema::hubuumobject::dsl::{
             collection_id as object_collection_id, created_at as object_created_at,
             description as object_description, hubuum_class_id, hubuumobject, id as object_id,
@@ -33,9 +33,11 @@ macro_rules! visible_filtered_object_query {
         };
 
         let mut query = hubuumobject
-            .filter(object_collection_id.eq($target.collection_id))
-            .filter(hubuum_class_id.eq($target.class_id))
+            .filter(hubuum_class_id.eq($class_id))
             .into_boxed();
+        if let Some(ids) = $collections.restriction() {
+            query = query.filter(object_collection_id.eq_any(ids));
+        }
         if let Some(scope) = $resource_scope {
             query = query.filter(
                 object_collection_id
@@ -68,7 +70,7 @@ macro_rules! visible_filtered_object_query {
 }
 
 macro_rules! visible_filtered_aggregate_query {
-    ($target:expr, $resource_scope:expr, $query_options:expr, $sort_key_sql:expr, $measures_sql:expr, $group_count_sql:expr, $computed_filter_snapshot:expr) => {{
+    ($class_id:expr, $collections:expr, $resource_scope:expr, $query_options:expr, $sort_key_sql:expr, $measures_sql:expr, $group_count_sql:expr, $computed_filter_snapshot:expr) => {{
         use crate::schema::hubuumobject::dsl::{
             collection_id as object_collection_id, created_at as object_created_at,
             description as object_description, hubuum_class_id, hubuumobject, id as object_id,
@@ -84,8 +86,10 @@ macro_rules! visible_filtered_aggregate_query {
                 sql::<BigInt>($group_count_sql),
             ))
             .into_boxed()
-            .filter(object_collection_id.eq($target.collection_id))
-            .filter(hubuum_class_id.eq($target.class_id));
+            .filter(hubuum_class_id.eq($class_id));
+        if let Some(ids) = $collections.restriction() {
+            query = query.filter(object_collection_id.eq_any(ids));
+        }
         if let Some(scope) = $resource_scope {
             query = query.filter(
                 object_collection_id
@@ -120,6 +124,7 @@ macro_rules! visible_filtered_aggregate_query {
 pub(super) async fn aggregate_visible_filtered_objects_with_sql(
     connection: &mut PostgresConnection,
     execution: ObjectAggregateExecution<'_>,
+    authorized: &CollectionVisibility,
 ) -> Result<hubuum_storage_core::StorageObjectAggregatePage, PostgresStorageError> {
     let ObjectAggregateExecution {
         target,
@@ -141,7 +146,8 @@ pub(super) async fn aggregate_visible_filtered_objects_with_sql(
         "0::bigint"
     };
     let mut query = visible_filtered_aggregate_query!(
-        target,
+        target.class_id,
+        authorized,
         visibility.resources(),
         query_options,
         &sort_key_sql,
@@ -206,7 +212,8 @@ pub(super) async fn aggregate_visible_filtered_objects_with_sql(
         )
     } else if query_options.include_total() {
         let sources = visible_filtered_object_query!(
-            target,
+            target.class_id,
+            authorized,
             visibility.resources(),
             query_options,
             computed_filter_snapshot

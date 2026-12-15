@@ -102,12 +102,6 @@ impl NewHubuumObject {
                 self.hubuum_class_id, class.id
             )));
         }
-        if self.collection_id != class.collection_id {
-            return Err(ApiError::BadRequest(format!(
-                "Object collection_id {} does not match class collection_id {}",
-                self.collection_id, class.collection_id
-            )));
-        }
         if class.validate_schema
             && let Some(schema) = class.json_schema.as_ref()
         {
@@ -153,12 +147,6 @@ impl UpdateHubuumObject {
             return Err(ApiError::BadRequest(format!(
                 "Object hubuum_class_id {} does not match class {}",
                 merged.hubuum_class_id, class.id
-            )));
-        }
-        if merged.collection_id != class.collection_id {
-            return Err(ApiError::BadRequest(format!(
-                "Object collection_id {} does not match class collection_id {}",
-                merged.collection_id, class.collection_id
             )));
         }
         if class.validate_schema
@@ -210,6 +198,8 @@ impl<'de> Deserialize<'de> for ComputedInputPresence {
 #[derive(Deserialize, ToSchema)]
 pub struct NewHubuumObjectRequest {
     pub name: String,
+    /// Object owner. Defaults to the class collection. Creating in another
+    /// collection requires CreateObject on both the class and the destination.
     pub collection_id: Option<i32>,
     pub hubuum_class_id: Option<i32>,
     pub data: serde_json::Value,
@@ -235,17 +225,9 @@ impl NewHubuumObjectRequest {
                 class.id
             )));
         }
-        if let Some(collection_id) = self.collection_id
-            && collection_id != class.collection_id
-        {
-            return Err(ApiError::BadRequest(format!(
-                "Object collection_id {collection_id} does not match class collection_id {}",
-                class.collection_id
-            )));
-        }
         Ok(NewHubuumObject {
             name: self.name,
-            collection_id: class.collection_id,
+            collection_id: self.collection_id.unwrap_or(class.collection_id),
             hubuum_class_id: class.id,
             data: self.data,
             description: self.description,
@@ -529,6 +511,7 @@ pub mod tests {
     #[rstest::rstest]
     #[case::omitted(None, None)]
     #[case::matching(Some(23), Some(17))]
+    #[case::independent_owner(Some(99), Some(17))]
     fn contextual_object_request_infers_path_ids(
         #[case] collection_id: Option<i32>,
         #[case] hubuum_class_id: Option<i32>,
@@ -546,12 +529,11 @@ pub mod tests {
             .into_domain_for_class(&request_path_class())
             .unwrap();
 
-        assert_eq!(object.collection_id, 23);
+        assert_eq!(object.collection_id, collection_id.unwrap_or(23));
         assert_eq!(object.hubuum_class_id, 17);
     }
 
     #[rstest::rstest]
-    #[case::collection(Some(99), Some(17))]
     #[case::class(Some(23), Some(99))]
     fn contextual_object_request_rejects_conflicting_path_ids(
         #[case] collection_id: Option<i32>,

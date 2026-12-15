@@ -239,10 +239,10 @@ preflight must block deployment. Follow the recovery plan for the specific
 release pair.
 
 Back up PostgreSQL and the independent recovery repository together before
-applying project migrations. With writers stopped, a one-shot Job using
-the new image and migrator credentials can
-[reverse the ownership migration](deployment.md#revert-only-the-class-ownership-migration).
-All lifecycle migrations remain in place. Keep v0.0.25 binaries offline.
+applying project migrations. With writers stopped, run the target build's
+embedded migrator in a one-shot Job for [independent object collections](deployment.md#independent-object-collections).
+The old ownership revert command rejects this migration history. For
+recovery, restore a matching backup and keep v0.0.25 binaries offline.
 Earlier offline upgrades such as 0.0.16 to 0.0.17 still require a
 pre-upgrade database snapshot and restore for recovery.
 

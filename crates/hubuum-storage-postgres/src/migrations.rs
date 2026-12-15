@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
 
 use diesel::RunQueryDsl;
-use diesel::connection::SimpleConnection;
+use diesel::connection::{BoxableConnection, SimpleConnection};
 use diesel::deserialize::QueryableByName;
-use diesel::migration::{MigrationSource, MigrationVersion};
+use diesel::migration::{
+    self, Migration, MigrationMetadata, MigrationName, MigrationSource, MigrationVersion,
+};
 use diesel::pg::Pg;
 use diesel::sql_types::{BigInt, Integer, Text};
 use diesel::{Connection, PgConnection};
@@ -22,6 +24,7 @@ fn connect(url: &str) -> Result<PgConnection, PostgresStorageError> {
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
 const CLASS_OWNERSHIP_VERSION: &str = "20261212000001";
+const INDEPENDENT_COLLECTIONS_VERSION: &str = "20261215000001";
 
 // Keep this set aligned with the hash-pinned offline migration reviews.
 const OFFLINE_MIGRATIONS: &[&str] = &[
@@ -47,6 +50,7 @@ const OFFLINE_MIGRATIONS: &[&str] = &[
     "20261206000002",
     "20261206000003",
     CLASS_OWNERSHIP_VERSION,
+    INDEPENDENT_COLLECTIONS_VERSION,
 ];
 
 /// Whether pending migrations permit the previous API to remain online.
@@ -166,6 +170,7 @@ pub fn revert_class_ownership(
             let known = migrations
                 .iter()
                 .map(|m| m.name().version().to_string())
+                .filter(|version| version.as_str() <= CLASS_OWNERSHIP_VERSION)
                 .collect();
             let applied = applied_versions(connection)?.into_iter().collect();
             require_ownership_schema(&known, &applied)?;
@@ -366,6 +371,62 @@ pub fn reset_disposable_restore_database(connection_url: &str) -> Result<(), Sto
         })
 }
 
+// A direct upgrade from before v0.0.26 can already contain independent objects.
+// When the two migrations are pending together, create the temporary FK as
+// NOT VALID and drop it in the same transaction. Diesel records both versions.
+struct TransientOwnership<'a>(&'a dyn Migration<Pg>);
+
+fn transient_ownership_ddl() -> migration::Result<&'static str> {
+    include_str!("../migrations/2026-12-12-000001_class_ownership/up.sql")
+        .trim_end()
+        .strip_suffix(
+            "ALTER TABLE public.hubuumobject VALIDATE CONSTRAINT hubuumobject_class_collection_fk;",
+        )
+        .ok_or_else(|| "Unexpected class ownership migration".into())
+}
+
+impl Migration<Pg> for TransientOwnership<'_> {
+    fn run(&self, connection: &mut dyn BoxableConnection<Pg>) -> migration::Result<()> {
+        connection.batch_execute(transient_ownership_ddl()?)?;
+        Ok(())
+    }
+
+    fn revert(&self, connection: &mut dyn BoxableConnection<Pg>) -> migration::Result<()> {
+        self.0.revert(connection)
+    }
+
+    fn metadata(&self) -> &dyn MigrationMetadata {
+        self.0.metadata()
+    }
+
+    fn name(&self) -> &dyn MigrationName {
+        self.0.name()
+    }
+}
+
+fn apply_pending_migrations(connection: &mut PgConnection) -> migration::Result<usize> {
+    let pending = connection.pending_migrations(MIGRATIONS)?;
+    let mut migrations = pending.iter().peekable();
+    while let Some(current) = migrations.next() {
+        if current.name().version() == MigrationVersion::from(CLASS_OWNERSHIP_VERSION)
+            && let Some(next) = migrations.next_if(|next| {
+                next.name().version() == MigrationVersion::from(INDEPENDENT_COLLECTIONS_VERSION)
+            })
+        {
+            connection.transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(
+                |connection| {
+                    connection.run_migration(&TransientOwnership(current.as_ref()))?;
+                    connection.run_migration(next.as_ref())?;
+                    Ok(())
+                },
+            )?;
+        } else {
+            connection.run_migration(current.as_ref())?;
+        }
+    }
+    Ok(pending.len())
+}
+
 fn run_embedded_migrations_with_roles(
     connection_url: &str,
     roles: Option<&DatabaseRoleNames>,
@@ -382,14 +443,11 @@ fn run_embedded_migrations_with_roles(
                 )))
             })?;
     }
-    let applied_count = connection
-        .run_pending_migrations(MIGRATIONS)
-        .map_err(|error| {
-            StorageError::from(PostgresStorageError::database(format!(
-                "failed to run storage migrations: {error}"
-            )))
-        })?
-        .len();
+    let applied_count = apply_pending_migrations(&mut connection).map_err(|error| {
+        StorageError::from(PostgresStorageError::database(format!(
+            "failed to run storage migrations: {error}"
+        )))
+    })?;
     if let Some(roles) = roles {
         connection
             .batch_execute(&database_role_reconciliation_sql(roles))
@@ -406,8 +464,9 @@ fn run_embedded_migrations_with_roles(
 #[cfg(test)]
 mod tests {
     use super::{
-        CLASS_OWNERSHIP_VERSION, MigrationMode, OFFLINE_MIGRATIONS, embedded_migration_versions,
-        migration_mode_for_versions, require_ownership_schema,
+        CLASS_OWNERSHIP_VERSION, INDEPENDENT_COLLECTIONS_VERSION, MigrationMode,
+        OFFLINE_MIGRATIONS, embedded_migration_versions, migration_mode_for_versions,
+        require_ownership_schema,
     };
     use rstest::rstest;
 
@@ -445,6 +504,7 @@ mod tests {
     #[case::result_expiry("20261205000001")]
     #[case::external_authentication("20261206000001")]
     #[case::class_ownership(CLASS_OWNERSHIP_VERSION)]
+    #[case::independent_collections(INDEPENDENT_COLLECTIONS_VERSION)]
     #[case::receipt_erasure("20261206000002")]
     #[case::audit_and_retrieval_accounting("20261206000003")]
     fn pending_lifecycle_migration_requires_an_offline_upgrade(#[case] pending: &str) {
@@ -506,6 +566,52 @@ mod tests {
             .map(|version| (*version).to_owned())
             .collect();
         assert!(require_ownership_schema(&known, &applied).is_err());
+    }
+
+    #[cfg(feature = "integration-test-support")]
+    #[rstest]
+    #[case::direct_upgrade(true)]
+    #[case::from_v26(false)]
+    #[tokio::test]
+    async fn independent_ownership_upgrade_preserves_objects(#[case] direct: bool) {
+        use crate::test_support::{
+            database_role_tests_enabled, integration_test_migration_pool, integration_test_pool,
+        };
+        use crate::{PostgresStorageError, with_transaction};
+        use diesel_async::SimpleAsyncConnection;
+
+        let pool = if database_role_tests_enabled() {
+            integration_test_migration_pool(1)
+        } else {
+            integration_test_pool(1)
+        };
+        with_transaction(&pool, async |connection| -> Result<(), PostgresStorageError> {
+            let owner = if direct { 20 } else { 10 };
+            connection.batch_execute(&format!(
+                "CREATE TEMP TABLE hubuumclass (id int PRIMARY KEY, collection_id int NOT NULL) ON COMMIT DROP;
+                 CREATE TEMP TABLE hubuumobject (hubuum_class_id int REFERENCES hubuumclass(id) ON DELETE CASCADE, collection_id int NOT NULL) ON COMMIT DROP;
+                 INSERT INTO hubuumclass VALUES (1,10);
+                 INSERT INTO hubuumobject VALUES (1,{owner});"
+            )).await?;
+            let ownership = if direct {
+                super::transient_ownership_ddl().unwrap()
+            } else {
+                include_str!("../migrations/2026-12-12-000001_class_ownership/up.sql")
+            };
+            let independent = include_str!("../migrations/2026-12-15-000001_independent_object_collections/up.sql");
+            for sql in [ownership, independent] {
+                connection.batch_execute(&sql.replace("public.", "pg_temp.")).await?;
+            }
+            connection.batch_execute(&format!(
+                "UPDATE pg_temp.hubuumclass SET collection_id = 30;
+                 DO $$ BEGIN
+                    IF (SELECT collection_id FROM pg_temp.hubuumobject) IS DISTINCT FROM {owner} THEN
+                        RAISE EXCEPTION 'object owner changed';
+                    END IF;
+                 END $$;"
+            )).await?;
+            Ok(())
+        }).await.unwrap();
     }
 
     #[test]

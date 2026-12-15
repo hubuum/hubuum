@@ -118,15 +118,13 @@ pub(super) async fn relocate_endpoint(
             .expect("move history fixture in one transaction");
         }
         BackendTestEnvironment::Memory { .. } => {
-            // Keep the object in a valid class throughout the simulated move.
             let backend = environment.storage();
-            reclassify_object(environment, id, target).await;
             move_class(&backend, class_id, target.collection.id()).await;
             update(
                 &backend,
                 id,
                 StorageObjectUpdate::builder()
-                    .class_id(Some(class_id))
+                    .collection_id(Some(target.collection.id()))
                     .build(),
             )
             .await;

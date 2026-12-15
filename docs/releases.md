@@ -49,7 +49,7 @@ Review [remote PostgreSQL verification](deployment.md#existing-postgres) and
 use the [v0.0.26 updater](deployment.md#updates) on a single host.
 
 - If the database has Project 3 migrations, **keep v0.0.25 offline**.
-  Follow the [project recovery instructions](deployment.md#revert-only-the-class-ownership-migration)
+  Follow the [project recovery instructions](deployment.md#independent-object-collections)
   to select a build that matches the schema.
 - To return from the published v0.0.26 release to v0.0.25, stop all writers
   and [reverse the ownership migration](https://hubuum.github.io/hubuum/v0.0.26/deployment/#revert-class-ownership-for-v0025)

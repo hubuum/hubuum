@@ -87,9 +87,10 @@ compatible with the old application version for the duration of the rolling
 update; a migration that blocks application queries can still cause request
 latency even though an HTTP replica remains online.
 
-Whether an upgrade can roll depends on its pending migrations. The upgrade from
-v0.0.25 to v0.0.26 requires downtime. Follow [Updates](#updates) before
-applying the class ownership migration.
+Whether an upgrade can roll depends on its pending migrations. Both the
+v0.0.26 ownership change and the subsequent restoration of
+[independent object collections](#independent-object-collections) require
+downtime.
 
 The standby owns its own database pool and application memory. Capacity-plan
 external PostgreSQL servers for both API pools, the primary's task-lease
@@ -459,16 +460,40 @@ script ref even when you change the server tag. For subsequent upgrades run
 the installed updater with the target tags. Running it without arguments
 refreshes the saved versions.
 
+### Independent object collections
+
+For builds containing `2026-12-15-000001_independent_object_collections`,
+stop all writers, including workers. Back up PostgreSQL, the configuration
+and the independent recovery repository together. For an existing Project 3
+database, also check the [archive expiry version](history_archive_reads.md#upgrading-a-december-6-project-database).
+Run the **target build's** `hubuum-admin --migrate` and restart only
+matching binaries. Upgrading from v0.0.26 removes the constraint that forced
+objects into the class collection. Both original deletion cascades remain.
+
+A direct upgrade from v0.0.25 or earlier preserves existing objects even
+when their owners differ from the class owner. The embedded runner installs
+and removes the temporary v0.0.26 constraint in one transaction, omitting
+validation of that superseded rule. A standalone Diesel migration run or
+an intermediate v0.0.26 installation would still validate it. Leave the
+objects in their original collections.
+
+To return to a published v0.0.26 installation, stop writers and restore
+its pre-upgrade database and matching configuration. This discards
+subsequent writes. For a project installation, follow the
+[restore procedure](backup-restore.md) with matching binaries and preserve
+the independent deletion authority. The older `--revert-class-ownership`
+command rejects the newer migration history.
+
 ### Check class ownership before upgrading
+
+This check applies only when **targeting v0.0.26**. For newer builds follow
+[independent object collections](#independent-object-collections) instead.
 
 The `2026-12-12-000001_class_ownership` migration is **offline**. Plan for
 downtime. The updater checks the target server’s migration mode and stops
 the managed API replicas, workers and restore executor before migrating.
 Stop any additional writers and migration jobs yourself. This change adds a
-unique index and a foreign key. It leaves stored rows in place. Before
-applying the project migrations, back up PostgreSQL and the independent
-recovery repository together. For an existing Project 3 database, also
-check the [archive expiry version](history_archive_reads.md#upgrading-a-december-6-project-database).
+unique index and a foreign key. It leaves stored rows in place.
 
 Before migration, run this read-only query as a database owner. The expected
 result is zero rows.
@@ -489,9 +514,11 @@ objects automatically. Allow time for an index build and constraint validation.
 
 ### Revert only the class ownership migration
 
-Use this procedure only with matching project binaries after the class
-ownership migration committed. **Do not start v0.0.25 on a Project 3
-database.** The lifecycle migrations remain in place after this command.
+This procedure applies only to earlier project databases whose migration
+history ends at `20261212000001`. After [independent object collections](#independent-object-collections)
+are installed, use the matching backup and restore procedure above.
+**Do not start v0.0.25 on a Project 3 database.** The lifecycle migrations
+remain in place after this command.
 A failed ownership check rolls back the whole migration. If the migration
 never committed, skip the revert and verify the schema before retrying.
 

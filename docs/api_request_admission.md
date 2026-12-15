@@ -63,11 +63,15 @@ connection needed to cancel that owner's productive work.
 
 ## Aggregate source candidates
 
-An object aggregate accepts up to 10,000 objects in the requested class and
-token resource scope. Both the class ID and class name routes apply the limit.
-The server checks target authorization first. It counts the scoped population
-before evaluating item filters, grouping, exact totals, or delegated object
-decisions. A restrictive name filter or a small page can still require reading
+Both class ID and class name routes accept up to 10,000 source objects per
+aggregate. The limit spans all collections that own objects of the requested
+class. The server applies the token's resource scope and local permissions
+on each owning collection before counting. With a delegated policy, the
+server authorizes the target first and counts scoped candidates before
+individual object decisions.
+
+The limit applies before item filters, grouping or exact totals.
+A restrictive name filter or a small page can still require reading
 every source. A request over the ceiling returns HTTP 413 with
 `api_capacity_candidates`. A query at the ceiling can return a complete empty
 page when its filter matches nothing.

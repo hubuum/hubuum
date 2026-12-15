@@ -168,8 +168,8 @@ worker, applies the class ownership migration and writes data with v0.0.26.
 It then [reverses that migration in place](https://hubuum.github.io/hubuum/v0.0.26/deployment/#revert-class-ownership-for-v0025)
 and verifies that v0.0.25 can read the new data. This transition requires
 downtime and preserves post-upgrade writes. The check covers that release
-pair only. On a Project 3 database, [reverting class ownership](deployment.md#revert-only-the-class-ownership-migration)
-leaves the lifecycle migrations in place. Keep v0.0.25 offline.
+pair only. On a Project 3 database with [independent object collections](deployment.md#independent-object-collections),
+the command refuses to run. Keep v0.0.25 offline.
 
 For other offline transitions, CI stops the old API and worker before taking a
 PostgreSQL snapshot and applying migrations. It restores that snapshot before

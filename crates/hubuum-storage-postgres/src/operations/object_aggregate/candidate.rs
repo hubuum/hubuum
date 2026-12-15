@@ -10,7 +10,6 @@ use serde::Serialize;
 
 use super::bounded_json::ObjectAggregateJsonBound;
 use super::{ObjectAggregateExecution, ObjectAggregateRouteTarget};
-use hubuum_domain::CollectionId;
 use hubuum_query::{CursorValue, FilterField, QueryOptions, SortParam, encode_cursor_values};
 use hubuum_storage_core::{
     ApiRequestRejection, StorageError, StorageObjectAggregateQuery,
@@ -45,7 +44,8 @@ pub(super) struct ObjectAggregateCandidateBatch {
 
 pub(super) struct ObjectAggregateCandidateQuery<'a> {
     query_options: &'a QueryOptions,
-    target: &'a ObjectAggregateRouteTarget,
+    class_id: i32,
+    collections: &'a CollectionVisibility,
     resource_scope: Option<&'a StorageResourceScope>,
     include_object_data: bool,
     computed_filter_snapshot: Option<&'a ComputedQuerySnapshot>,
@@ -54,12 +54,14 @@ pub(super) struct ObjectAggregateCandidateQuery<'a> {
 impl<'a> ObjectAggregateCandidateQuery<'a> {
     pub(super) fn new(
         query_options: &'a QueryOptions,
-        target: &'a ObjectAggregateRouteTarget,
+        class_id: i32,
+        collections: &'a CollectionVisibility,
         spec: &StorageObjectAggregateSpec,
     ) -> Self {
         Self {
             query_options,
-            target,
+            class_id,
+            collections,
             resource_scope: None,
             include_object_data: spec.requires_object_data(),
             computed_filter_snapshot: None,
@@ -136,13 +138,12 @@ diesel::define_sql_function! {
 pub(super) async fn admit_aggregate_sources(
     connection: &mut PostgresConnection,
     target: &ObjectAggregateRouteTarget,
+    collections: &CollectionVisibility,
     scope: Option<&StorageResourceScope>,
     grouped_passes: Option<NonZeroUsize>,
 ) -> Result<(), PostgresStorageError> {
     use crate::schema::hubuumobject::{hubuum_class_id, id};
-    let collections =
-        CollectionVisibility::for_collection(CollectionId::new(target.collection_id)?);
-    let sources = object_query(&collections, scope)
+    let sources = object_query(collections, scope)
         .filter(hubuum_class_id.eq(target.class_id))
         .select(id);
     if let Some(passes) = grouped_passes {
@@ -178,28 +179,27 @@ pub(super) async fn admit_aggregate_sources(
 pub(super) async fn local_computed_filter_has_visible_candidates(
     connection: &mut PostgresConnection,
     execution: &ObjectAggregateExecution<'_>,
+    collections: &CollectionVisibility,
 ) -> Result<bool, PostgresStorageError> {
-    use crate::schema::hubuumobject::{collection_id, hubuum_class_id, id};
+    use crate::schema::hubuumobject::{hubuum_class_id, id};
 
-    let collections =
-        CollectionVisibility::for_collection(CollectionId::new(execution.target.collection_id)?);
     // Computed predicates are resolved only after a visible source exists.
     let candidate = apply_object_filters(
-        object_query(&collections, execution.visibility.resources())
+        object_query(collections, execution.visibility.resources())
             .filter(hubuum_class_id.eq(execution.target.class_id)),
         &execution.paging.query_options,
         None,
         None,
     )?
-    .select((hubuum_class_id, collection_id))
+    .select(hubuum_class_id)
     .order(id.asc())
-    .first::<(i32, i32)>(connection)
+    .first::<i32>(connection)
     .await
     .optional()?;
-    let Some((class, collection)) = candidate else {
+    let Some(class) = candidate else {
         return Ok(false);
     };
-    execution.target.check_candidate(class, collection)?;
+    execution.target.check_candidate(class)?;
     Ok(true)
 }
 
@@ -216,15 +216,14 @@ pub(super) async fn load_aggregate_candidate_batch(
 
     let ObjectAggregateCandidateQuery {
         query_options,
-        target,
+        class_id,
+        collections,
         resource_scope,
         include_object_data,
         computed_filter_snapshot,
     } = candidate_query;
-    let collection_ids =
-        CollectionVisibility::for_collection(CollectionId::new(target.collection_id)?);
     let mut query = apply_object_filters(
-        object_query(&collection_ids, resource_scope).filter(hubuum_class_id.eq(target.class_id)),
+        object_query(collections, resource_scope).filter(hubuum_class_id.eq(class_id)),
         query_options,
         None,
         None,
@@ -330,7 +329,7 @@ mod tests {
             diesel::sql_query("INSERT INTO pg_temp.hubuumobject (id, name, description, collection_id, hubuum_class_id, data)
                 VALUES (1, 'first', '', 1, 1, '{}'), (2, 'second', '', 1, 1, '{}')")
                 .execute(connection).await?;
-            let target = ObjectAggregateRouteTarget { class_id: 1, class_name: "test".into(), collection_id: 1 };
+            let visible = CollectionVisibility::delegated_candidates();
             let spec = StorageObjectAggregateSpec::try_new(
                 ["name".parse().unwrap()], [], StorageObjectAggregateSort::DimensionsAscending,
             ).unwrap();
@@ -338,7 +337,7 @@ mod tests {
             let mut budget = StorageObjectAggregateSourceBudget::default();
             let database_options = candidate_execution_options(&options)?;
             let first = load_aggregate_candidate_batch(connection,
-                ObjectAggregateCandidateQuery::new(&database_options, &target, &spec), &mut budget).await?;
+                ObjectAggregateCandidateQuery::new(&database_options, 1, &visible, &spec), &mut budget).await?;
             assert_eq!(first.items.len(), 2);
             let batch_bytes = first.items.iter()
                 .map(|row| ObjectAggregateJsonBound::CandidateBatch.measure(row))
@@ -349,7 +348,7 @@ mod tests {
             options.set_validated_cursor(Some(cursor.try_into().unwrap()));
             let database_options = candidate_execution_options(&options)?;
             let error = load_aggregate_candidate_batch(connection,
-                ObjectAggregateCandidateQuery::new(&database_options, &target, &spec), &mut budget).await
+                ObjectAggregateCandidateQuery::new(&database_options, 1, &visible, &spec), &mut budget).await
                 .err().expect("the repeated lookahead must exceed the remaining capacity");
             assert_eq!(StorageError::from(error).api_request_rejection(), Some(ApiRequestRejection::SourceBytes));
             Ok(())

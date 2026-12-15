@@ -206,6 +206,79 @@ async fn every_available_storage_backend_supplies_class_lifecycle() {
     }
 }
 
+#[rstest::rstest]
+#[case::delete_object_collection(true)]
+#[case::delete_shared_class(false)]
+#[actix_web::test]
+async fn moving_a_class_preserves_independent_object_ownership(#[case] delete_owner_first: bool) {
+    use hubuum_storage_conformance::verify_independent_object_owner;
+
+    let _permit = postgres_permit().await;
+    for backend in available_backends() {
+        let first = create_backend_object_fixture(
+            &backend,
+            &prefix("shared_host"),
+            vec![serde_json::json!({})],
+        )
+        .await;
+        let second = create_backend_object_fixture(&backend, &prefix("other_org"), vec![]).await;
+        let destination =
+            create_backend_object_fixture(&backend, &prefix("new_owner"), vec![]).await;
+        let classes = backend.class_store();
+        let objects = backend.object_store();
+        let shared = classes
+            .resolve_class(StorageClassSelector::Id(first.class.id()))
+            .await
+            .unwrap();
+        let command = StorageObjectCreate::new(
+            prefix("second_host"),
+            second.collection.id(),
+            first.class.id(),
+            serde_json::json!({}),
+            "",
+        );
+        objects
+            .validate_object_create(command.clone())
+            .await
+            .unwrap();
+        let other = objects
+            .create_object(&shared, command, &EventContext::system())
+            .await
+            .unwrap()
+            .into_value();
+        assert_eq!(other.collection_id(), second.collection.id());
+        let moved = classes
+            .update_class(
+                &shared,
+                StorageClassUpdate::builder()
+                    .collection_id(Some(destination.collection.id()))
+                    .build(),
+                &EventContext::system(),
+            )
+            .await
+            .unwrap()
+            .into_value();
+        assert_eq!(moved.collection_id(), destination.collection.id());
+        for object in [&first.objects[0], &other] {
+            verify_independent_object_owner(objects.as_ref(), &moved, object)
+                .await
+                .unwrap();
+        }
+        let (removed, remaining) = if delete_owner_first {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        delete_backend_object_fixture(&backend, removed).await;
+        assert_eq!(
+            objects.get_object(other.id()).await.err().unwrap().kind(),
+            StorageErrorKind::NotFound
+        );
+        delete_backend_object_fixture(&backend, remaining).await;
+        delete_backend_object_fixture(&backend, destination).await;
+    }
+}
+
 #[actix_web::test]
 async fn every_available_storage_backend_supplies_object_lifecycle() {
     let _permit = postgres_permit().await;
@@ -225,12 +298,13 @@ async fn every_available_storage_backend_supplies_object_lifecycle() {
             .await
             .expect("certified backend should create the object collection")
             .into_value();
+        let shared = create_backend_object_fixture(&backend, &prefix("schema_owner"), vec![]).await;
         let classes = backend.class_store();
         let class = classes
             .create_class(
                 StorageClassCreate::builder(
                     prefix("object_lifecycle_class"),
-                    collection.id(),
+                    shared.collection.id(),
                     "object lifecycle class",
                 )
                 .schema_policy(StorageClassSchemaPolicy::Enforced(serde_json::json!({
@@ -343,6 +417,7 @@ async fn every_available_storage_backend_supplies_object_lifecycle() {
             .await
             .expect("object lifecycle collection should be removable")
             .into_value();
+        delete_backend_object_fixture(&backend, shared).await;
         delete_backend_group(&backend, owner.id()).await;
     }
 }

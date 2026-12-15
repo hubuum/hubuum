@@ -1137,7 +1137,7 @@ where
         let updated = ObjectResolution {
             id: object.id,
             name: input.name.clone(),
-            collection_id: collection.id,
+            collection_id: object.collection_id,
             class_id: class.id,
             exists_in_db: true,
         };
