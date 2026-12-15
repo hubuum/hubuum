@@ -775,19 +775,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   timelines, historical relationships and as-of class object populations.
   External policy decisions and token restrictions are applied before counting.
 
-- Container builds and static binaries built with Docker use ThinLTO and
-  serialize the final builds to lower peak memory. Native builds retain fat LTO.
-  Docker build contexts now exclude local `.env` files and `.worktrees/`.
-- Account-wide login lockouts use the configured base duration on every
-  occurrence. Network-specific throttles retain exponential backoff.
-- **Breaking installation change.** Select a server tag or image explicitly
-  for new single-host installs. Replace `latest` or untagged server images
-  with a version tag or digest. For the
-  first upgrade, run the target release's updater. Subsequent updates use
-  the saved or requested server tag for the installer and check helper
-  digests before rollout. See [Updates](docs/deployment.md#updates).
-- **Breaking filter limit.** Split oversized JSON list filters into requests
-  of at most 1,024 entries each.
 - **Breaking upgrade for early Project 3 databases.** The project archive
   expiry migration now uses version `20261205000001` to avoid the released
   external authentication version. Before upgrading a project database that
@@ -1033,18 +1020,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
-- Collection lists now apply explicit permission filters to both results and
-  totals, including when a token restricts the caller's permissions.
-- The memory storage adapter now grants collection owners access on creation
-  and applies catalog and relation filters before counting and paging.
-  Related classes and objects honor traversal depth, visibility and cursors.
-  Related-object includes and template hydration respect per-root limits and
-  path selection.
-- Rust SDK cursor values now compare equivalent decimal and nested JSON
-  numbers consistently. Encoding rejects invalid or out-of-range decimals.
-  Graph capture reports serialization failures separately from size limits.
-- Apply inherited collection permissions consistently to resource checks and
-  preserve literal question marks in relation pagination cursors.
 - Audit pages and totals from the memory storage adapter now honor revision
   filters and nested structured audit predicates.
 
@@ -1383,18 +1358,34 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- **Project 3 rollback requires a matching database.** Back up PostgreSQL
+  and the independent recovery repository together before upgrading.
+  [Reverting class ownership](docs/deployment.md#revert-only-the-class-ownership-migration)
+  leaves the lifecycle migrations in place. Do not restart v0.0.25 on a
+  Project 3 database.
+- Lifecycle audit events require direct access to their collection. Only
+  unscoped administrators can read system lifecycle events. Related-collection
+  membership grants no access to those events or their totals.
+
+## [0.0.26] - 2026-12-15
+
+### Security
+
 - **Breaking change for class moves.** Only empty classes can change
-  collections. Grant `DeleteClass` and `UpdateClass` together on the source and
-  `CreateClass` on the destination. **This migration requires downtime.**
+  collections. Moving a nonempty class returns HTTP 409. Grant
+  `DeleteClass` and `UpdateClass` together on the source and `CreateClass`
+  on the destination. **This migration requires downtime.**
   Stop all writers and
-  [check existing ownership](docs/deployment.md#check-class-ownership-before-upgrading).
-  Resolve mismatches before retrying the upgrade. Back up PostgreSQL and
-  the independent recovery repository together. On this project branch,
-  `hubuum-admin --revert-class-ownership` reverses only the ownership
-  migration. The remaining lifecycle migrations prevent a v0.0.25 restart.
+  [check existing ownership](https://hubuum.github.io/hubuum/v0.0.26/deployment/#check-class-ownership-before-upgrading).
+  Resolve mismatches before retrying the upgrade. For a return to v0.0.25,
+  run [`hubuum-admin --revert-class-ownership`](https://hubuum.github.io/hubuum/v0.0.26/deployment/#revert-class-ownership-for-v0025)
+  from v0.0.26 while writers are stopped. This reverses only the ownership
+  migration in place and preserves subsequent writes without a database
+  snapshot or restore.
 - **Breaking database connection change.** Remote runtime, restore and
   migration connections require verified TLS, including when `sslmode` is
-  omitted or set to `prefer`. Configure a trusted CA and matching hostname.
+  omitted or set to `prefer` or `require`. Configure a trusted CA and matching
+  hostname for [remote PostgreSQL](https://hubuum.github.io/hubuum/v0.0.26/deployment/#existing-postgres).
   Use `sslmode=disable` only on intentionally unencrypted networks. Refresh
   managed single-host configuration before starting new containers.
 - **Breaking export changes.** Reduce oversized export pages or includes to
@@ -1415,9 +1406,38 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Protect archive directory permission changes, redact sensitive outbound
   headers and event sink URLs, restrict the template worker override in
   production, and update `lettre` and `ecdsa`.
-- Lifecycle audit events require direct access to their collection. Only
-  unscoped administrators can read system lifecycle events. Related-collection
-  membership grants no access to those events or their totals.
+
+### Changed
+
+- Container builds and static binaries built with Docker use ThinLTO and
+  serialize the final builds to lower peak memory. Native builds retain fat LTO.
+  Docker build contexts now exclude local `.env` files and `.worktrees/`.
+- Account-wide login lockouts use the configured base duration on every
+  occurrence. Network-specific throttles retain exponential backoff.
+- **Breaking installation change.** Select a server tag or image explicitly
+  for new single-host installs. Replace `latest` or untagged server images
+  with a version tag or digest. For the first upgrade, download and run
+  `scripts/update-single-host.sh` from the v0.0.26 server tag. Subsequent
+  updates use the saved or requested server tag for the installer and check
+  helper digests before rollout. See [Updates](https://hubuum.github.io/hubuum/v0.0.26/deployment/#updates).
+- **Breaking filter limit.** Split oversized JSON list filters into requests
+  of at most 1,024 entries each.
+
+### Fixed
+
+- Collection lists now apply explicit permission filters to both results and
+  totals, including when a token restricts the caller's permissions.
+- The memory storage adapter now grants collection owners access on creation
+  and applies catalog and relation filters before counting and paging.
+  Related classes and objects honor traversal depth, visibility and cursors.
+  Related-object includes and template hydration respect per-root limits and
+  path selection.
+- Rust SDK cursor values now compare equivalent decimal and nested JSON
+  numbers consistently. Encoding rejects invalid or out-of-range decimals.
+  Graph capture reports serialization failures separately from size limits.
+  See the [adapter checks](https://hubuum.github.io/hubuum/v0.0.26/storage_adapter_sdk/#catalog-and-relation-query-checks).
+- Apply inherited collection permissions consistently to resource checks and
+  preserve literal question marks in relation pagination cursors.
 
 ## [0.0.25] - 2026-12-09
 

@@ -17,6 +17,7 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
     use tokio_rustls::rustls::{
         ServerConfig,
+        crypto::{CryptoProvider, aws_lc_rs},
         pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     };
 
@@ -563,14 +564,17 @@ mod tests {
         body: Vec<u8>,
         pause: Option<oneshot::Receiver<()>>,
     ) -> (u16, oneshot::Receiver<String>) {
-        let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let _ = aws_lc_rs::default_provider().install_default();
+        let provider = CryptoProvider::get_default().unwrap();
         let cert_der = base64::engine::general_purpose::STANDARD
             .decode(LOCALHOST_CERT_DER_B64)
             .unwrap();
         let key_der = base64::engine::general_purpose::STANDARD
             .decode(LOCALHOST_KEY_DER_B64)
             .unwrap();
-        let config = ServerConfig::builder()
+        let config = ServerConfig::builder_with_provider(Arc::clone(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(
                 vec![CertificateDer::from(cert_der)],

@@ -468,7 +468,8 @@ pub(crate) async fn verify_native_delivery(
     tls: Option<crate::config::TlsBackend>,
     response: NativeResponse,
 ) {
-    crate::tls::install_default_crypto_provider().unwrap();
+    #[cfg(any(feature = "tls-rustls", feature = "tls-openssl"))]
+    let provider = crate::tls::default_crypto_provider().unwrap();
     let app_context = context(storage);
     let server = actix_web::HttpServer::new(move || {
         App::new()
@@ -530,7 +531,9 @@ pub(crate) async fn verify_native_delivery(
                 .unwrap(),
             )
             .unwrap();
-        let config = rustls::ClientConfig::builder()
+        let config = rustls::ClientConfig::builder_with_provider(Arc::clone(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));

@@ -23,6 +23,9 @@ use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
+#[cfg(any(feature = "tls-rustls", feature = "tls-openssl"))]
+use crate::tls::default_crypto_provider;
+
 const DRIVER_FIXTURE_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct DriverWitness {
@@ -221,8 +224,10 @@ async fn exercise_driver_release(transport: Transport, backpressure: bool) {
         #[cfg(feature = "tls-rustls")]
         Transport::Rustls => {
             use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-            crate::tls::install_default_crypto_provider().unwrap();
-            let config = rustls::ServerConfig::builder()
+            let provider = default_crypto_provider().unwrap();
+            let config = rustls::ServerConfig::builder_with_provider(Arc::clone(provider))
+                .with_safe_default_protocol_versions()
+                .unwrap()
                 .with_no_client_auth()
                 .with_single_cert(
                     vec![CertificateDer::from_pem_slice(TEST_CERT).unwrap()],
@@ -262,12 +267,14 @@ async fn exercise_driver_release(transport: Transport, backpressure: bool) {
         Transport::Plain => Box::new(client),
         _ => {
             use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
-            crate::tls::install_default_crypto_provider().unwrap();
+            let provider = default_crypto_provider().unwrap();
             let mut roots = rustls::RootCertStore::empty();
             roots
                 .add(CertificateDer::from_pem_slice(TEST_CERT).unwrap())
                 .unwrap();
-            let config = rustls::ClientConfig::builder()
+            let config = rustls::ClientConfig::builder_with_provider(Arc::clone(provider))
+                .with_safe_default_protocol_versions()
+                .unwrap()
                 .with_root_certificates(roots)
                 .with_no_client_auth();
             let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
