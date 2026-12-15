@@ -59,7 +59,7 @@ Once the tag is pushed, the CI workflow will:
 - verify the tagged commit already passed CI on `main`
 - regenerate OpenAPI and compare it with the immediately preceding stable tag
 - resolve the latest stable release, migrate its representative data under live
-  API probes for rolling upgrades or an offline snapshot for incompatible
+  API probes for rolling upgrades or with all writers stopped for offline
   migrations, exercise the declared recovery procedure, and prove the candidate can recover both
   adjacent-release and current backup artifacts before publishing
 - verify that the tag, `Cargo.toml`, changelog, and OpenAPI versions match
@@ -163,7 +163,13 @@ while migrating, and exercises cross-version reads and writes. It then restarts
 both the old API and worker against the migrated database, verifies event
 fanout and a completed export task, and resumes the candidate.
 
-For offline transitions, CI stops the old API and worker before taking a
+For the offline upgrade from v0.0.25 to v0.0.26, CI stops the old API and
+worker, applies the class ownership migration and writes data with v0.0.26.
+It then [reverses that migration in place](deployment.md#revert-class-ownership-for-v0025)
+and verifies that v0.0.25 can read the new data. This transition requires
+downtime and preserves post-upgrade writes.
+
+For other offline transitions, CI stops the old API and worker before taking a
 PostgreSQL snapshot and applying migrations. It restores that snapshot before
 restarting and exercising both old processes. No zero-outage or binary-only
 rollback guarantee applies; latency/outage probe fields are null. In particular,

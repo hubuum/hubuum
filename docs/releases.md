@@ -43,6 +43,13 @@ and [backup and restore](backup-restore.md) guidance. A client using only normal
 object reads can have different upgrade needs from an administrator automating
 credential management or restores.
 
+For v0.0.25 to v0.0.26, plan downtime, stop writers and
+[check class ownership](deployment.md#check-class-ownership-before-upgrading).
+Review [remote PostgreSQL verification](deployment.md#existing-postgres) and
+use the [v0.0.26 updater](deployment.md#updates) on a single host. To return
+to v0.0.25, [reverse the ownership migration](deployment.md#revert-class-ownership-for-v0025)
+with the v0.0.26 administrator before restarting the previous release.
+
 When upgrading from v0.0.24 to v0.0.25, schedule downtime for the authentication
 migration and update administrator clients before changing providers. External
 storage adapters need the complete SDK 0.11 contract.
