@@ -7,20 +7,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.0.26] - 2026-12-15
+
 ### Security
 
 - **Breaking change for class moves.** Only empty classes can change
-  collections. Grant `DeleteClass` and `UpdateClass` together on the source and
-  `CreateClass` on the destination. **This migration requires downtime.**
+  collections. Moving a nonempty class returns HTTP 409. Grant
+  `DeleteClass` and `UpdateClass` together on the source and `CreateClass`
+  on the destination. **This migration requires downtime.**
   Stop all writers and
-  [check existing ownership](docs/deployment.md#check-class-ownership-before-upgrading).
+  [check existing ownership](https://hubuum.github.io/hubuum/v0.0.26/deployment/#check-class-ownership-before-upgrading).
   Resolve mismatches before retrying the upgrade. For a return to v0.0.25,
-  use the new release’s `hubuum-admin --revert-class-ownership` while writers
-  are stopped. This reverses only the ownership migration in place and
-  preserves subsequent writes without a database snapshot or restore.
+  run [`hubuum-admin --revert-class-ownership`](https://hubuum.github.io/hubuum/v0.0.26/deployment/#revert-class-ownership-for-v0025)
+  from v0.0.26 while writers are stopped. This reverses only the ownership
+  migration in place and preserves subsequent writes without a database
+  snapshot or restore.
 - **Breaking database connection change.** Remote runtime, restore and
   migration connections require verified TLS, including when `sslmode` is
-  omitted or set to `prefer`. Configure a trusted CA and matching hostname.
+  omitted or set to `prefer` or `require`. Configure a trusted CA and matching
+  hostname for [remote PostgreSQL](https://hubuum.github.io/hubuum/v0.0.26/deployment/#existing-postgres).
   Use `sslmode=disable` only on intentionally unencrypted networks. Refresh
   managed single-host configuration before starting new containers.
 - **Breaking export changes.** Reduce oversized export pages or includes to
@@ -51,10 +56,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   occurrence. Network-specific throttles retain exponential backoff.
 - **Breaking installation change.** Select a server tag or image explicitly
   for new single-host installs. Replace `latest` or untagged server images
-  with a version tag or digest. For the
-  first upgrade, run the target release's updater. Subsequent updates use
-  the saved or requested server tag for the installer and check helper
-  digests before rollout. See [Updates](docs/deployment.md#updates).
+  with a version tag or digest. For the first upgrade, download and run
+  `scripts/update-single-host.sh` from the v0.0.26 server tag. Subsequent
+  updates use the saved or requested server tag for the installer and check
+  helper digests before rollout. See [Updates](https://hubuum.github.io/hubuum/v0.0.26/deployment/#updates).
 - **Breaking filter limit.** Split oversized JSON list filters into requests
   of at most 1,024 entries each.
 
@@ -70,6 +75,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Rust SDK cursor values now compare equivalent decimal and nested JSON
   numbers consistently. Encoding rejects invalid or out-of-range decimals.
   Graph capture reports serialization failures separately from size limits.
+  See the [adapter checks](https://hubuum.github.io/hubuum/v0.0.26/storage_adapter_sdk/#catalog-and-relation-query-checks).
 - Apply inherited collection permissions consistently to resource checks and
   preserve literal question marks in relation pagination cursors.
 

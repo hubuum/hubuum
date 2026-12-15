@@ -17,8 +17,8 @@ The website opens the latest released documentation. Select a release version
 or explicitly choose `main` for development documentation, and check
 [client compatibility](docs/integrations/clients.md#choose-compatible-versions).
 
-The latest release is [Hubuum `0.0.25`](https://github.com/hubuum/hubuum/releases/tag/v0.0.25),
-dated December 9, 2026. Hubuum is suitable for evaluation and early deployments,
+The latest release is [Hubuum `0.0.26`](https://github.com/hubuum/hubuum/releases/tag/v0.0.26),
+dated December 15, 2026. Hubuum is suitable for evaluation and early deployments,
 but its API and configuration may change before `1.0.0`. Pin deployments to an explicit
 version instead of using the moving `main` image tag. See [Releases](#releases) for recent
 changes and upgrade guidance.
@@ -39,8 +39,13 @@ Install matching versions of all three together; template rendering and validati
 require the worker executable beside the server and administrator binaries.
 
 ```sh
-docker pull ghcr.io/hubuum/hubuum-server:v0.0.25
+docker pull ghcr.io/hubuum/hubuum-server:v0.0.26
 ```
+
+**Upgrading from v0.0.25 requires downtime.** Stop all writers and
+[check class ownership](docs/deployment.md#check-class-ownership-before-upgrading)
+before migrating. For a single-host installation, use the
+[v0.0.26 updater](docs/deployment.md#updates).
 
 Run `hubuum-admin --migrate` as a one-shot workload before starting or upgrading the
 server. Container server entrypoints do not apply migrations. The default `single`
@@ -320,6 +325,7 @@ Recent published releases:
 
 | Release | Date | Highlights |
 | --- | --- | --- |
+| [0.0.26](https://github.com/hubuum/hubuum/releases/tag/v0.0.26) | 2026-12-15 | Enforces class ownership, verifies remote PostgreSQL connections, limits exports and fixes permission filters and relation paging. Requires an offline migration. |
 | [0.0.25](https://github.com/hubuum/hubuum/releases/tag/v0.0.25) | 2026-12-09 | Adds Keycloak and OAuth sign-in, delegated Keycloak access, and verified provider and authorization changes. Requires an offline migration and upgrades to administrator clients and external storage adapters. |
 | [0.0.24](https://github.com/hubuum/hubuum/releases/tag/v0.0.24) | 2026-12-08 | Encrypts queued import credentials, isolates template rendering, adds startup validation and enables TLS 1.3 on OpenSSL listeners. Tightens task, group and import permissions. |
 | [0.0.23](https://github.com/hubuum/hubuum/releases/tag/v0.0.23) | 2026-11-21 | Updates HTTP and SMTP dependencies and the single-host container images. Adds runtime controls for operational policies and requires an offline database migration. |
@@ -335,6 +341,25 @@ Recent published releases:
 | [0.0.13](https://github.com/hubuum/hubuum/releases/tag/v0.0.13) | 2026-09-09 | Fixes full-restore coordination with live servers and preserves JSON `null` during PostgreSQL restores. Existing format 5 backups remain compatible. |
 | [0.0.12](https://github.com/hubuum/hubuum/releases/tag/v0.0.12) | 2026-09-08 | Adds OpenTelemetry tracing, mounted-file secrets, token hash key rotation, backup verification, optional split database roles, and isolated template and restore execution. Includes breaking deployment and resource-limit changes. |
 | [0.0.11](https://github.com/hubuum/hubuum/releases/tag/v0.0.11) | 2026-08-30 | Adds the experimental memory storage backend and a coordinated public storage adapter SDK, with bounded authorization queries. |
+
+### Upgrading from 0.0.25 to 0.0.26
+
+- Schedule downtime and save the deployment files, keys and image references.
+  Stop all writers, including restore executors. Run the
+  [ownership check](docs/deployment.md#check-class-ownership-before-upgrading)
+  and reconcile any mismatches. Only empty classes can move between collections.
+- Configure trusted certificates and matching hostnames for remote PostgreSQL
+  connections, including migrations and restores. Use direct HTTPS for
+  Treetop outside loopback.
+- Pin single-host installs to an explicit server tag or image digest. For
+  the first upgrade, [run the updater from v0.0.26](docs/deployment.md#updates)
+  to refresh the configuration. For other deployments, migrate once and
+  start matching API and worker binaries.
+- Review the [release notes](https://github.com/hubuum/hubuum/releases/tag/v0.0.26)
+  for export limits, automatic CSV escaping, import scopes and JSON filter limits.
+- To [return to v0.0.25](docs/deployment.md#revert-class-ownership-for-v0025),
+  stop all writers and run `hubuum-admin --revert-class-ownership` from v0.0.26
+  before starting the old binaries. This preserves writes made since the upgrade.
 
 ### Upgrading from 0.0.24 to 0.0.25
 
