@@ -242,6 +242,7 @@ async fn load_raw_object_page(
         (status = 201, description = "Object created in class", body = HubuumObject),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
+        (status = 403, description = "CreateObject denied on class or destination collection", body = ApiErrorResponse),
         (status = 409, description = "Conflict", body = ApiErrorResponse)
     )
 )]
@@ -333,6 +334,15 @@ async fn create_object_in_resolved_class(
         [Permissions::CreateObject],
         target.class()
     );
+    if object.collection_id != target.class().collection_id {
+        can!(
+            context,
+            &requestor.principal,
+            requestor.scopes(),
+            [Permissions::CreateObject],
+            CollectionID::new(object.collection_id)?
+        );
+    }
     let event_context = requestor.event_context(req);
     context
         .object_service()

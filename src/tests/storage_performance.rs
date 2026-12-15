@@ -913,8 +913,9 @@ async fn object_aggregate_query_count_is_constant_with_page_size() {
         "one admin lookup and one aggregate transaction are expected: {:#?}",
         large_queries.query_counts()
     );
-    assert_eq!(large_queries.total_queries(), 6);
-    assert_eq!(large_queries.domain_queries(), 4);
+    // Admin visibility needs no enumeration of collection IDs.
+    assert_eq!(large_queries.total_queries(), 5);
+    assert_eq!(large_queries.domain_queries(), 3);
     assert_eq!(large_queries.control_queries(), 2);
     assert_eq!(
         large_queries.queries_matching("count( DISTINCT jsonb_build_array"),

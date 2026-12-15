@@ -551,12 +551,16 @@ async fn every_available_storage_backend_supplies_object_aggregates() {
             vec![serde_json::json!({"compatibility": true})],
         )
         .await;
+        let owner =
+            create_backend_object_fixture(&backend, &prefix("aggregate_owner"), vec![]).await;
+        super::history_fixtures::move_class(&backend, fixture.class.id(), owner.collection.id())
+            .await;
         let query = || {
             StorageObjectAggregateQuery::builder(
                 StorageObjectAggregateTarget::new(
                     fixture.class.id(),
                     fixture.class.name().to_string(),
-                    fixture.collection.id(),
+                    owner.collection.id(),
                 ),
                 QueryOptions::new(
                     vec![
@@ -619,6 +623,7 @@ async fn every_available_storage_backend_supplies_object_aggregates() {
         assert_eq!(total, Some(1));
         assert!(next_cursor.is_none());
         delete_backend_object_fixture(&backend, fixture).await;
+        delete_backend_object_fixture(&backend, owner).await;
     }
 }
 

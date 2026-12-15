@@ -68,6 +68,17 @@ impl<'a> VisibleResources<'a> {
         }
     }
 
+    /// Apply token limits before the delegated backend decides object access.
+    pub(super) fn delegated_candidates(
+        visibility: &'a StorageVisibility,
+        required: &[StorageAuthorizationPermission],
+    ) -> Self {
+        Self {
+            allowed: (!visibility.allows_permissions(required)).then(BTreeSet::new),
+            scope: visibility.resources(),
+        }
+    }
+
     fn allowed(&self, id: CollectionId) -> bool {
         self.allowed.as_ref().is_none_or(|ids| ids.contains(&id))
     }

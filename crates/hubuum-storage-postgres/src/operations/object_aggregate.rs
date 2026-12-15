@@ -17,7 +17,7 @@ use hubuum_storage_core::{
 use crate::operations::computed_objects::query::{
     ComputedQuerySnapshot, resolve_computed_query_fields,
 };
-use crate::operations::visibility::authorized_collection_ids;
+use crate::operations::visibility::CollectionVisibility;
 use crate::{PostgresRuntime, PostgresStorageError};
 
 use self::accumulator::{
@@ -169,31 +169,23 @@ async fn aggregate_objects_with_local_authorization(
     let runtime = execution.runtime;
     runtime
         .with_transaction(async move |connection| {
-            let authorized = authorized_collection_ids(
+            let authorized = CollectionVisibility::resolve(
                 connection,
                 &execution.visibility,
                 &execution.required_permissions,
             )
             .await?;
-            if !authorized.contains(&execution.target.collection_id) {
-                tracing::debug!(
-                    operation = "aggregate_objects",
-                    backend = "postgresql",
-                    authorization = "denied",
-                    "object aggregate target is not visible"
-                );
+            if authorized.restriction().is_some_and(<[i32]>::is_empty) {
                 return empty_aggregate_page(&execution.paging.query_options);
             }
-
-            tracing::debug!(
-                operation = "aggregate_objects",
-                backend = "postgresql",
-                authorization = "granted",
-                "object aggregate target is visible"
-            );
             let mut execution = execution;
             if execution.paging.has_computed_filter()
-                && !local_computed_filter_has_visible_candidates(connection, &execution).await?
+                && !local_computed_filter_has_visible_candidates(
+                    connection,
+                    &execution,
+                    &authorized,
+                )
+                .await?
             {
                 return empty_aggregate_page(&execution.paging.query_options);
             }
@@ -206,9 +198,19 @@ async fn aggregate_objects_with_local_authorization(
                 )
                 .await?;
             if !execution.paging.spec.has_computed_field() {
-                return aggregate_visible_filtered_objects_with_sql(connection, execution).await;
+                return aggregate_visible_filtered_objects_with_sql(
+                    connection,
+                    execution,
+                    &authorized,
+                )
+                .await;
             }
-            aggregate_visible_filtered_objects_with_local_batches(connection, execution).await
+            aggregate_visible_filtered_objects_with_local_batches(
+                connection,
+                execution,
+                &authorized,
+            )
+            .await
         })
         .await
 }
@@ -216,6 +218,7 @@ async fn aggregate_objects_with_local_authorization(
 async fn local_computed_filter_has_visible_candidates(
     connection: &mut crate::PostgresConnection,
     execution: &ObjectAggregateExecution<'_>,
+    authorized: &CollectionVisibility,
 ) -> Result<bool, PostgresStorageError> {
     let mut candidate_options =
         object_aggregate_authorization_chunk_options(&execution.paging.query_options);
@@ -225,7 +228,8 @@ async fn local_computed_filter_has_visible_candidates(
     let database_options = candidate_execution_options(&candidate_options)?;
     let candidate_query = ObjectAggregateCandidateQuery::new(
         &database_options,
-        execution.target.collection_id,
+        execution.target.class_id,
+        authorized,
         &execution.paging.spec,
     )
     .resource_scope(execution.visibility.resources());
@@ -239,6 +243,7 @@ async fn local_computed_filter_has_visible_candidates(
 async fn aggregate_visible_filtered_objects_with_local_batches(
     connection: &mut crate::PostgresConnection,
     execution: ObjectAggregateExecution<'_>,
+    authorized: &CollectionVisibility,
 ) -> Result<StorageObjectAggregatePage, PostgresStorageError> {
     let ObjectAggregateExecution {
         runtime,
@@ -258,7 +263,8 @@ async fn aggregate_visible_filtered_objects_with_local_batches(
         let database_options = candidate_execution_options(&chunk_options)?;
         let candidate_query = ObjectAggregateCandidateQuery::new(
             &database_options,
-            target.collection_id,
+            target.class_id,
+            authorized,
             &paging.spec,
         )
         .resource_scope(visibility.resources());
@@ -341,6 +347,7 @@ async fn aggregate_visible_filtered_objects_with_external_batches(
             let mut computed_definitions =
                 (!paging.spec.has_computed_field()).then(ComputedAggregateDefinitions::default);
             let mut accumulator = ExternalAggregateAccumulator::default();
+            let candidates = CollectionVisibility::delegated_candidates();
             let filters_computed_values = paging.has_computed_filter();
             let mut chunk_options =
                 object_aggregate_authorization_chunk_options(&paging.query_options);
@@ -350,7 +357,8 @@ async fn aggregate_visible_filtered_objects_with_external_batches(
                 let database_options = candidate_execution_options(&chunk_options)?;
                 let candidate_query = ObjectAggregateCandidateQuery::new(
                     &database_options,
-                    target.collection_id,
+                    target.class_id,
+                    &candidates,
                     &paging.spec,
                 )
                 .resource_scope(visibility.resources());
@@ -478,11 +486,12 @@ fn validate_candidate_target(
     candidates: &[ObjectAggregateCandidate],
     target: &ObjectAggregateRouteTarget,
 ) -> Result<(), PostgresStorageError> {
-    if candidates.iter().any(|object| {
-        object.hubuum_class_id != target.class_id || object.collection_id != target.collection_id
-    }) {
+    if candidates
+        .iter()
+        .any(|object| object.hubuum_class_id != target.class_id)
+    {
         return Err(PostgresStorageError::database(
-            "Object aggregate candidates do not belong to the requested class and collection",
+            "Object aggregate candidates do not belong to the requested class",
         ));
     }
     Ok(())
