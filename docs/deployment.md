@@ -32,20 +32,20 @@ Podman support is intended for rootful installs only.
 ## All-In-One
 
 Download the installer from the server release you are deploying. These
-examples pin the server and management scripts to **v0.0.26**. Set
+examples pin the server and management scripts to **v0.0.27**. Set
 `FRONTEND_TAG` to a published tag from the
 [frontend compatibility matrix](https://hubuum.github.io/hubuum-frontend/compatibility/)
 before running an all-in-one example.
 
 ```bash
 curl --fail --location --output install-single-host.sh \
-  https://raw.githubusercontent.com/hubuum/hubuum/v0.0.26/scripts/install-single-host.sh
+  https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh
 sudo bash ./install-single-host.sh \
   --web hubuum.example.com \
   --api hubuum-api.example.com \
   --email admin@example.com \
-  --script-ref v0.0.26 \
-  --server-tag v0.0.26 \
+  --script-ref v0.0.27 \
+  --server-tag v0.0.27 \
   --frontend-tag "$FRONTEND_TAG"
 ```
 
@@ -88,7 +88,7 @@ update; a migration that blocks application queries can still cause request
 latency even though an HTTP replica remains online.
 
 Whether an upgrade can roll depends on its pending migrations. Both the
-v0.0.26 ownership change and the subsequent restoration of
+v0.0.26 ownership change and the v0.0.27 restoration of
 [independent object collections](#independent-object-collections) require
 downtime.
 
@@ -164,7 +164,7 @@ sudo bash ./install-single-host.sh \
   --web hubuum.example.com \
   --api hubuum-api.example.com \
   --email admin@example.com \
-  --server-tag v0.0.26 \
+  --server-tag v0.0.27 \
   --frontend-tag "$FRONTEND_TAG"
 ```
 
@@ -208,7 +208,7 @@ You can use the same DNS name and public `80`/`443` ports for both frontend and 
 
 ```bash
 sudo bash ./install-single-host.sh \
-  --server-tag v0.0.26 --frontend-tag "$FRONTEND_TAG" \
+  --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG" \
   --web hubuum.example.com \
   --api hubuum.example.com \
   --shared-host-routing direct \
@@ -228,9 +228,9 @@ The frontend makes shared-host deployments easier by keeping internal/BFF routes
 The installer is self-contained enough to run directly from the repository:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.26/scripts/install-single-host.sh \
+curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh \
   | sudo bash -s -- \
-      --script-ref v0.0.26 --server-tag v0.0.26 --frontend-tag "$FRONTEND_TAG" \
+      --script-ref v0.0.27 --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG" \
       --web hubuum.example.com \
       --api hubuum-api.example.com \
       --email admin@example.com
@@ -239,10 +239,10 @@ curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.26/scripts/insta
 Use a branch, tag, commit SHA, or PR ref by changing the raw GitHub URL. Pass the same ref with `--script-ref` so the installed management helpers come from the same source:
 
 ```bash
-REF=v0.0.26
+REF=v0.0.27
 curl -fsSL "https://raw.githubusercontent.com/hubuum/hubuum/${REF}/scripts/install-single-host.sh" \
   | sudo bash -s -- \
-      --script-ref "${REF}" --server-tag v0.0.26 --frontend-tag "$FRONTEND_TAG" \
+      --script-ref "${REF}" --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG" \
       --web hubuum.example.com \
       --api hubuum-api.example.com \
       --email admin@example.com
@@ -269,7 +269,7 @@ The script installs management helpers into the install directory:
 
 ```bash
 sudo ./scripts/install-backend.sh \
-  --server-tag v0.0.26 \
+  --server-tag v0.0.27 \
   --api hubuum-api.example.com \
   --email admin@example.com
 ```
@@ -278,7 +278,7 @@ Equivalent explicit form:
 
 ```bash
 sudo bash ./install-single-host.sh \
-  --server-tag v0.0.26 \
+  --server-tag v0.0.27 \
   --mode backend \
   --api hubuum-api.example.com \
   --email admin@example.com
@@ -291,7 +291,7 @@ use `sslmode=verify-full`, supported from v0.0.26. Set `FRONTEND_TAG` to
 a compatible frontend release and use the matching server installer.
 
 ```bash
-SERVER_TAG=v0.0.26
+SERVER_TAG=v0.0.27
 curl --fail --location --output install-single-host.sh \
   "https://raw.githubusercontent.com/hubuum/hubuum/$SERVER_TAG/scripts/install-single-host.sh"
 ```
@@ -352,7 +352,7 @@ For runtime-managed LDAP, OIDC, OAuth and hosted browser routing, follow
 
 ```bash
 sudo bash ./install-single-host.sh \
-  --server-tag v0.0.26 --frontend-tag "$FRONTEND_TAG" \
+  --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG" \
   --web hubuum.example.com \
   --api hubuum-api.example.com \
   --email admin@example.com \
@@ -439,16 +439,17 @@ For independent verification of the installer itself, pass
 `--installer-sha256 HEX` with a digest obtained through a trusted channel.
 A tag alone does not guarantee immutable contents.
 
-**First upgrade from an older updater.** Schedule downtime, stop writers and
-check class ownership below. Retain the previous release’s deployment files,
-image references, keys and configuration securely. Download and inspect the
+**First upgrade from an older updater.** Stop all writers and back up the
+database before [upgrading to v0.0.27](#independent-object-collections).
+Keep the previous deployment files, image references, keys and configuration
+in a secure location. Download and inspect the
 updater from the exact target server tag. This updater runs the matching
 installer in refresh mode and preserves operator settings. Set `FRONTEND_TAG`
 to a compatible published tag. For a backend-only
 installation, omit `--frontend-tag`.
 
 ```bash
-SERVER_TAG=v0.0.26
+SERVER_TAG=v0.0.27
 curl --fail --location --output update-single-host.sh \
   "https://raw.githubusercontent.com/hubuum/hubuum/$SERVER_TAG/scripts/update-single-host.sh"
 sudo bash ./update-single-host.sh --dir /opt/hubuum \
@@ -462,11 +463,11 @@ refreshes the saved versions.
 
 ### Independent object collections
 
-For builds containing `2026-12-15-000001_independent_object_collections`,
-back up the database and configuration and stop all writers, including
-workers. Run the **target build's** `hubuum-admin --migrate` and restart only
-matching binaries. Upgrading from v0.0.26 removes the constraint that forced
-objects into the class collection. Both original deletion cascades remain.
+For v0.0.27, stop all writers, including workers and restore executors.
+Back up the database and configuration. Run `hubuum-admin --migrate` from
+v0.0.27 and restart only matching binaries. Upgrading from v0.0.26 removes
+the constraint that forced objects into the class collection. Both original
+deletion cascades remain.
 
 A direct upgrade from v0.0.25 or earlier preserves existing objects even
 when their owners differ from the class owner. The embedded runner installs
@@ -559,10 +560,10 @@ future updates:
 
 ```bash
 # Select the compatible server and frontend releases explicitly.
-sudo ./update-single-host.sh --server-tag v0.0.26 --frontend-tag "$FRONTEND_TAG"
+sudo ./update-single-host.sh --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG"
 
 # Pin only the server; keep the saved frontend choice.
-sudo ./update-single-host.sh --server-tag v0.0.26
+sudo ./update-single-host.sh --server-tag v0.0.27
 
 # Follow server development builds while keeping the frontend on stable releases.
 sudo ./update-single-host.sh --tag main --frontend-tag "$FRONTEND_TAG"
@@ -689,8 +690,8 @@ If the installed updater predates these options or automatic configuration
 refresh, use the pinned installer to refresh the scripts and saved configuration:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.26/scripts/install-single-host.sh \
-  | sudo bash -s -- --dir /opt/hubuum --script-ref v0.0.26
+curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh \
+  | sudo bash -s -- --dir /opt/hubuum --script-ref v0.0.27
 ```
 
 Add per-application tag options to change saved image choices after reviewing
@@ -709,11 +710,11 @@ The installer is idempotent and doubles as an in-place updater. Re-running it ag
 
 ```bash
 # Pull the latest configured images and apply any changed configuration in place.
-curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.26/scripts/install-single-host.sh \
-  | sudo bash -s -- --dir /opt/hubuum --script-ref v0.0.26
+curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh \
+  | sudo bash -s -- --dir /opt/hubuum --script-ref v0.0.27
 
 # Change a single setting (for example, pin a new backend image) and reuse the rest.
-sudo ./install-single-host.sh --server-tag v0.0.26 --frontend-tag "$FRONTEND_TAG"
+sudo ./install-single-host.sh --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG"
 ```
 
 Any value passed explicitly on the command line overrides the stored one;
