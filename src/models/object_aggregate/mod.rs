@@ -894,11 +894,6 @@ impl ObjectAggregateRequestBuilder {
             SearchOperator::Equals { is_negated: false },
             &self.target.class_id.id().to_string(),
         )?;
-        self.query.query_options.filters_mut().add_filter(
-            FilterField::CollectionId,
-            SearchOperator::Equals { is_negated: false },
-            &self.target.collection_id.id().to_string(),
-        )?;
         let (query_options, spec) = self.query.into_parts();
         let requires_personal_owner = spec.has_personal_computed_field()
             || query_options.filters().iter().any(|filter| {
