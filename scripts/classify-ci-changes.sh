@@ -410,7 +410,7 @@ for path in "$@"; do
       code=true
       container=true
       ;;
-    tests/python/integration/task_retention.py | tests/python/support/task_effects.py | \
+    .github/workflows/task-retention-qualification.yml | tests/python/integration/task_retention.py | tests/python/support/task_effects.py | \
       tests/python/support/task_retention_recovery.py | tests/python/support/task_retention_safety.py)
       code=true
       rust=true

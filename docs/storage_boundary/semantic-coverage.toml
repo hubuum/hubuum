@@ -109,6 +109,7 @@ event_coordination = [
     "EventDeliveryWorkerStorage::finish_event_delivery",
     "EventDeliveryWorkerStorage::mark_event_delivery_succeeded",
     "EventDeliveryWorkerStorage::mark_event_delivery_failed",
+    "EventFanoutStorage::change_lifecycle_delivery",
     "EventFanoutStorage::process_event_fanout_batch",
     "EventRetentionStorage::claim_event_retention_batch",
     "EventRetentionStorage::complete_event_retention_batch",
@@ -345,9 +346,10 @@ native_scenarios = ["src/tests/storage_contract/postgres_faults.rs::postgres_del
 
 [traits.EventFanoutStorage]
 source = "crates/hubuum-storage-core/src/events.rs"
-methods = ["process_event_fanout_batch"]
-effects = { workflow_mutation = ["process_event_fanout_batch"] }
-shared_scenarios = ["src/tests/storage_contract/operations.rs::every_available_storage_backend_processes_event_fanout"]
+methods = ["change_lifecycle_delivery", "lifecycle_delivery_slot", "process_event_fanout_batch"]
+effects = { point_read = ["lifecycle_delivery_slot"], workflow_mutation = ["change_lifecycle_delivery", "process_event_fanout_batch"] }
+shared_scenarios = ["src/tests/storage_contract/operations.rs::every_available_storage_backend_processes_event_fanout", "src/tests/storage_contract/operations.rs::lifecycle_slots_require_explicit_limits"]
+native_scenarios = ["crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::failed_gap_write_rolls_back_the_dispatch"]
 
 [traits.EventHealthStorage]
 source = "crates/hubuum-storage-core/src/operational.rs"

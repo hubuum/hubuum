@@ -764,6 +764,29 @@ diesel::table! {
 }
 
 diesel::table! {
+    lifecycle_delivery_reservations (event_uuid, subscription_uuid) {
+        event_uuid -> Uuid,
+        subscription_uuid -> Uuid,
+        visibility_seconds -> Int4,
+        purge_after -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    lifecycle_delivery_slots (subscription_uuid) {
+        subscription_uuid -> Uuid,
+        collection_uuid -> Nullable<Uuid>,
+        gap_seconds -> Int4,
+        retire_at -> Nullable<Timestamptz>,
+        gap_revision -> Int8,
+        omitted -> Nullable<Int8>,
+        first_observed -> Nullable<Timestamptz>,
+        last_observed -> Nullable<Timestamptz>,
+        gap_until -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
     object_computed_data (object_id) {
         object_id -> Int4,
         class_id -> Int4,
@@ -1312,6 +1335,7 @@ diesel::joinable!(hubuumobject -> hubuumclass (hubuum_class_id));
 diesel::joinable!(hubuumobject_relation -> hubuumclass_relation (class_relation_id));
 diesel::joinable!(import_task_results -> tasks (task_id));
 diesel::joinable!(ldap_refresh_claims -> principals (principal_id));
+diesel::joinable!(lifecycle_delivery_reservations -> lifecycle_delivery_slots (subscription_uuid));
 diesel::joinable!(object_computed_data -> hubuumclass (class_id));
 diesel::joinable!(object_computed_data -> hubuumobject (object_id));
 diesel::joinable!(object_schema_evidence -> hubuumobject (object_id));
@@ -1396,6 +1420,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     identity_scopes,
     import_task_results,
     ldap_refresh_claims,
+    lifecycle_delivery_reservations,
+    lifecycle_delivery_slots,
     object_computed_data,
     object_schema_evidence,
     permissions,

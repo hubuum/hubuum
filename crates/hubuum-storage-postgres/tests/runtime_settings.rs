@@ -1,5 +1,9 @@
 #![cfg(feature = "integration-test-support")]
 
+mod runtime_settings {
+    mod lifecycle;
+}
+
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
 use futures_util::StreamExt;
 use hubuum_domain::ResourceRevision;

@@ -17,6 +17,24 @@ with a separate remote-effect recovery probe. Running it does not by itself
 establish that the P6 target in [lifecycle budgets](lifecycle_budgets.md) passed;
 the raw denominators, occupancy, resource ceilings and recovery results matter.
 
+## Run the qualification series
+
+Use the **Task retention qualification** workflow on a selected revision, or
+apply `ci:retention-qualification` once to a same-repository pull request.
+Remove the label after collecting the reports. This explicit run builds the
+production image and native probes once. Separate Linux runners measure five
+local and five shared cohorts and run the one-hour output and recovery probes.
+The probe cohort uses 100 tasks and contributes no timing samples. A runtime
+failure in a repeated series leaves the failed reports in place, runs the
+remaining cohorts and fails the job.
+
+Download the three `retention-*` evidence artifacts within 90 days. Compare
+the source, checksums, host details and measured resource enforcement before
+combining samples. Check occupancy throughout refill, eligible and missing
+observations, both p95 bounds and actual drain. Verify isolation separately.
+A green job alone cannot establish P6 acceptance. The workflow excludes
+credentials, private checkpoints, recovery keys and raw application logs.
+
 ## Reproduce the diagnostic
 
 Use Python 3.11 or newer, Docker, Linux `/proc`, and binaries built from the same

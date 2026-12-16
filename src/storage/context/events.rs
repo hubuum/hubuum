@@ -1,9 +1,11 @@
 use super::*;
+use hubuum_domain::ResourceIdentity;
 use hubuum_events_core::EventSubscriptionScope;
 use hubuum_storage_core::StorageHistoryCollectionScope;
 use hubuum_storage_core::{
     LifecycleAuditMembership, ProtectedErasureMembership, StorageEventDeliveryDisposition,
 };
+use hubuum_storage_core::{LifecycleDeliveryChange, LifecycleDeliverySlot};
 use hubuum_storage_core::{StorageAuthorizedEventSink, StorageEventSinkGrantChange};
 use hubuum_storage_core::{StorageEventNotificationInput, StorageEventNotificationSelection};
 
@@ -501,6 +503,42 @@ impl EventDeliveryWorkerStorage for StorageHandle {
 
 #[async_trait]
 impl EventFanoutStorage for StorageHandle {
+    async fn change_lifecycle_delivery(
+        &self,
+        subscription: ResourceIdentity,
+        change: LifecycleDeliveryChange,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::EventFanout,
+            "change_lifecycle_delivery",
+            async {
+                dispatch_backend!(self, |backend| {
+                    backend
+                        .change_lifecycle_delivery(subscription, change)
+                        .await
+                })
+            },
+        )
+        .await
+    }
+    async fn lifecycle_delivery_slot(
+        &self,
+        subscription: ResourceIdentity,
+    ) -> Result<Option<LifecycleDeliverySlot>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::EventFanout,
+            "lifecycle_delivery_slot",
+            async {
+                dispatch_backend!(self, |backend| {
+                    backend.lifecycle_delivery_slot(subscription).await
+                })
+            },
+        )
+        .await
+    }
+
     async fn process_event_fanout_batch(
         &self,
         settings: EventFanoutSettings,

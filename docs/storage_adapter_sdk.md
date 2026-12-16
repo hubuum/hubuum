@@ -4,6 +4,16 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
+**Breaking event adapter change.** Implement
+`EventFanoutStorage::change_lifecycle_delivery` and
+`EventFanoutStorage::lifecycle_delivery_slot`. Serialize slot allocation,
+retirement, completion, fan-out and bounded purge with writes to the `events`
+policy. Use the stable subscription UUID and original collection UUID or system
+scope. Retain terminal charges through actual deletion. Refuse a new slot if
+limits are absent or exhausted. Persist any omission in the same transaction as
+the dispatch marker. A reservation grants no permission to send. See the
+[lifecycle contract](lifecycle_audit_contract.md) for the retention rules.
+
 **Breaking export submission change.** Implement
 `ExportTemplateStorage::get_export_template_run` with a
 `StorageExportTemplateRunTarget`. The server first loads the template's name and

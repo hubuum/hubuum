@@ -718,6 +718,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- **Breaking for storage adapters.** Implement the two lifecycle capacity
+  operations on `EventFanoutStorage` and update dispatch and retention together.
+  Apply the PostgreSQL migration before deploying the server. Drain retained
+  reservations and subscription tombstones before downgrading. Existing
+  subscriptions remain unchanged and live lifecycle delivery stays disabled.
+
 - The restore coordinator waits 1.25 seconds between successful heartbeats
   during normal operation to reduce idle database traffic. A new drain may
   take up to 250 ms longer to detect. Once draining or in recovery quarantine,

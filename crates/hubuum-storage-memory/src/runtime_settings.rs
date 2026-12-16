@@ -21,6 +21,12 @@ impl MemoryRuntimeSettings {
         }
     }
 
+    pub(super) fn events(&self) -> &StorageRuntimeSettingsAssignment {
+        self.snapshot
+            .record(StorageRuntimeSettingsGroup::Events)
+            .assignment()
+    }
+
     pub(super) fn authentication_assignment(&self) -> &StorageRuntimeSettingsAssignment {
         self.snapshot
             .record(StorageRuntimeSettingsGroup::Authentication)

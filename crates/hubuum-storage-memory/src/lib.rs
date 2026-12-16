@@ -473,6 +473,7 @@ struct MemoryState {
     event_sinks: BTreeMap<i32, StorageEventSink>,
     event_sink_grants: BTreeSet<(i32, i32)>,
     event_subscriptions: BTreeMap<i32, StorageEventSubscription>,
+    lifecycle_capacity: events::LifecycleCapacity,
     event_deliveries: EventDeliveries,
     event_sink_schedule: BTreeMap<i32, (DateTime<Utc>, DateTime<Utc>)>,
     event_retention_batches: BTreeMap<Uuid, Vec<i64>>,

@@ -191,6 +191,7 @@ impl MemoryState {
             event_sinks: BTreeMap::new(),
             event_sink_grants: BTreeSet::new(),
             event_subscriptions: BTreeMap::new(),
+            lifecycle_capacity: Default::default(),
             event_deliveries: Default::default(),
             event_sink_schedule: BTreeMap::new(),
             event_retention_batches: BTreeMap::new(),

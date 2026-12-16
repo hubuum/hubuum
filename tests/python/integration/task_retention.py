@@ -833,5 +833,14 @@ def main(argv=None):
     arguments.scale_binary = arguments.scale_binary.resolve(strict=True)
     arguments.admin_binary = arguments.admin_binary.resolve(strict=True)
     arguments.output_directory.mkdir(mode=0o700)
-    for run_index in range(arguments.runs):
-        measured_run(arguments, arguments.output_directory / f"run-{run_index + 1}", run_index + 1)
+    failures = []
+    for run_index in range(1, arguments.runs + 1):
+        try:
+            measured_run(arguments, arguments.output_directory / f"run-{run_index}", run_index)
+        except RuntimeError as error:
+            if arguments.runs == 1:
+                raise
+            error.add_note(f"Retention measurement {run_index} failed")
+            failures.append(error)
+    if failures:
+        raise ExceptionGroup("Retention measurements failed", failures)

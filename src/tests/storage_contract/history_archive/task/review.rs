@@ -799,13 +799,23 @@ async fn failed_archive_request_records_a_single_private_payload_free_fact(#[cas
 }
 
 #[rstest]
-#[case::queued(false)]
-#[case::claimed(true)]
+#[case::queued(StorageTaskStatus::Queued)]
+#[case::claimed(StorageTaskStatus::Running)]
+#[case::provider_wait(StorageTaskStatus::Waiting)]
 #[actix_web::test]
-async fn archive_cancellation_audit_commits_once_when_the_task_stops(#[case] claimed: bool) {
+async fn archive_cancellation_audit_commits_once_when_the_task_stops(
+    #[case] status: StorageTaskStatus,
+) {
     with_overflow_backend(async |ctx| {
-        let version = ctx.closed().await.identity().version();
-        let task = reviewed_result_task(ctx, version).await;
+        let claimed = status == StorageTaskStatus::Running;
+        let task = if status == StorageTaskStatus::Waiting {
+            park_delayed_archive(ctx, Utc::now() + TimeDelta::minutes(15))
+                .await
+                .0
+        } else {
+            let version = ctx.closed().await.identity().version();
+            reviewed_result_task(ctx, version).await
+        };
         let stable = task.identity().unwrap();
         let claim = if claimed {
             Some(claim_archive_task(ctx, &task).await)
@@ -849,6 +859,24 @@ async fn archive_cancellation_audit_commits_once_when_the_task_stops(#[case] cla
             cancel().await.unwrap().task().status(),
             StorageTaskStatus::Cancelled
         );
+        if status == StorageTaskStatus::Waiting {
+            let runtime = ctx.storage.register_runtime().await.unwrap();
+            let worker =
+                task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()));
+            crate::tasks::run_standard_iteration_for_test(&worker, TaskWorkerId::generate())
+                .await
+                .unwrap();
+            ctx.storage.unregister_runtime(runtime).await.unwrap();
+            let (stopped, _) = ctx
+                .storage
+                .get_task_access(task.id())
+                .await
+                .unwrap()
+                .into_parts();
+            assert_eq!(stopped.status(), StorageTaskStatus::Cancelled);
+            assert_eq!(stopped.attempt_count(), task.attempt_count());
+            assert!(!stopped.has_lease());
+        }
         let facts = facts().await;
         let [fact] = facts.as_slice() else {
             panic!("expected one settled cancellation")

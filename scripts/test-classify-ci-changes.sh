@@ -785,7 +785,7 @@ for lifecycle_input in \
   assert_flag "$lifecycle_output" container false
 done
 
-for retention_driver in tests/python/integration/task_retention.py \
+for retention_driver in .github/workflows/task-retention-qualification.yml tests/python/integration/task_retention.py \
   tests/python/support/task_effects.py tests/python/support/task_retention_recovery.py \
   tests/python/support/task_retention_safety.py; do
   retention_driver_output="$(bash "$classifier" "$retention_driver")"

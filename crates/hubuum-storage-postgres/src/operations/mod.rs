@@ -36,6 +36,7 @@ pub mod import_workflow;
 pub mod inventory;
 #[doc(hidden)]
 pub mod json_filter;
+pub(crate) mod lifecycle_delivery;
 pub mod maintenance;
 pub mod meta;
 pub mod metrics;
