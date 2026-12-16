@@ -15,8 +15,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Upgrade
 
-- Apply the `2026-12-16-000001_task_acknowledgements` migration before
-  starting the updated server. Existing tasks start unacknowledged.
+- **Breaking deployment change.** The
+  [task acknowledgement migration](docs/deployment.md#shared-task-acknowledgements)
+  requires downtime. Stop all writers, take a PostgreSQL snapshot, run
+  `hubuum-admin --migrate` and restart with matching binaries. Existing tasks
+  start unacknowledged. Returning to v0.0.27 requires restoring the snapshot
+  and discards later writes.
 - **Breaking storage SDK change.** External adapters must implement
   `TaskQueueStorage::task_review_cutoff` and `acknowledge_tasks`, persist the
   shared review timestamp and filter before counting and paging. See the
