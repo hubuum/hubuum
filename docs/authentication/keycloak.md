@@ -60,8 +60,12 @@ separate qualification, oidc-provider 9.16.0 issued an ML-DSA-65 ID token
 for a browser login and signed the retained session's refresh with a new key.
 Upgrade every API and worker replica and regenerate administrator clients
 before adding a value to `signing_algorithms`. Discovery requires at least one
-uniquely selectable public key for an algorithm both sides allow. Give keys
-for the same algorithm distinct IDs during rollover. RS256 requires an RSA
+uniquely selectable public key for an algorithm both sides allow. Give each
+new signing key a new `kid`. If you reuse the same ID and algorithm, Hubuum
+can select the cached key and reject the new signature. A signature failure
+does not trigger a key fetch. This can affect interactive requests for up to
+five seconds and delegated requests for up to 60 seconds. A rejected refresh
+can require a new sign-in even after the cache expires. RS256 requires an RSA
 modulus of at least 2048 bits. If the issuer loses its last eligible key,
 renewal reports the provider unavailable before sending the retained credential.
 Upstream logout uses the issuer’s revocation endpoint even when signing keys
@@ -133,6 +137,7 @@ claims and do not substitute for group paths. Example non-secret definition:
 ```
 
 For `claim_source: "userinfo"`, enable the mapper's UserInfo output as well.
+Discovery requires a `userinfo_endpoint` for this mapping.
 Hubuum requests UserInfo only for that profile and requires its `sub` to match
 the validated ID token. UserInfo must return one `application/json` Content-Type
 header. A missing, repeated or incorrect media type blocks sign-in. During renewal
@@ -228,6 +233,18 @@ is due at 12:05. During a temporary outage, its write or administrator grants
 can remain usable only until 12:15. Failed checks and Hubuum token rotations
 cannot extend that deadline.
 
+Before enabling retention, verify that the provider returns a signed
+`id_token` on every refresh. [OIDC Core §12.2](https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokenResponse)
+allows providers to omit it. Hubuum requires it to verify the original
+subject and renew authority, including when UserInfo supplies the groups.
+If the provider cannot issue it, leave retention disabled.
+
+For both login and renewal, return nonblank printable ASCII tokens. Bearer
+access tokens must follow [RFC 6750 §2.1](https://www.rfc-editor.org/rfc/rfc6750.html#section-2.1).
+Enable debug logging for `hubuum_auth_oidc` to see the failing discovery
+field or validation reason. These diagnostics omit credentials, claim
+values and provider responses.
+
 Refresh tokens and callback secrets are encrypted at rest with the versioned
 runtime secret key and associated provider, revision, originating interaction
 and immutable subject. Each authenticated interaction issues at most one
@@ -235,7 +252,9 @@ session, and the retained record is attached atomically to that principal and
 session. Concurrent callers claim one token; the old encrypted credential is
 removed before exchange and a validated replacement commits with membership
 updates. If the verified refresh response omits a replacement, Hubuum retains
-the original refresh token for the next renewal. Ambiguous failures never retry
+the original refresh token for the next renewal. To indicate no rotation,
+omit `refresh_token` entirely. An explicit `null` or empty token invalidates
+the grant. Ambiguous failures never retry
 the old token. Temporary failures may
 use the last successful snapshot only within its configured maximum-stale
 bound. Invalid grants, subject changes and definitive rejection invalidate
