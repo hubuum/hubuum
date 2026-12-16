@@ -576,6 +576,7 @@ mod tests {
     #[rstest]
     fn canonicalization_omits_only_empty_task_control(
         #[values(
+            "acknowledged_at",
             "cancel_requested_at",
             "cancel_requested_by",
             "cancel_reason",

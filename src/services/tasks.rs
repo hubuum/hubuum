@@ -6,6 +6,7 @@ use std::time::Duration;
 use tracing::{Instrument, field, info_span};
 
 use crate::errors::ApiError;
+use crate::extractors::Authenticated;
 use crate::models::search::QueryOptions;
 use crate::models::{
     BackupOutputLookup, BackupTaskOutput, BackupTaskOutputSummary, ExportOutputLookup,
@@ -14,7 +15,9 @@ use crate::models::{
     TokenID, TokenScope,
 };
 use crate::observability::tracing as telemetry;
-use crate::pagination::SKIPPED_TOTAL_COUNT;
+use crate::pagination::{SKIPPED_TOTAL_COUNT, finalize_page, prepare_db_pagination};
+use crate::permissions::AppContext;
+use crate::permissions::visibility::filter_authorized_cursor_page_from_storage;
 use crate::permissions::{
     AuthorizationContext, AuthorizationMode, PermissionDecision, PrincipalRef, ResourceRef,
 };
@@ -591,7 +594,168 @@ where
     }
 }
 
-pub(crate) async fn list_tasks(
+pub(crate) struct TaskListFilters {
+    pub(crate) search: StorageTaskSearch,
+    pub(crate) submitted_by: Option<i32>,
+}
+
+impl TaskListFilters {
+    pub(crate) async fn visible_page(
+        &self,
+        context: &AppContext,
+        requestor: &Authenticated,
+        params: &QueryOptions,
+    ) -> Result<(Vec<TaskRecord>, i64), ApiError> {
+        let search_params = prepare_db_pagination::<TaskRecord>(params)?;
+        let backend = context.permission_backend();
+        let principal = PrincipalRef::load(context, &requestor.principal).await?;
+        // A scoped token never inherits an administrator's task-wide visibility.
+        let is_admin = requestor.scopes().is_none() && backend.is_admin(&principal).await?;
+        let excluded_kind = (!is_admin).then_some(TaskKind::SchemaValidation);
+        let submitted_by_filter = if is_admin {
+            self.submitted_by
+        } else if requestor.scopes().is_some() || backend.supports_storage_visibility_filtering() {
+            Some(requestor.principal.id().id())
+        } else {
+            None
+        };
+        // Filtering on retained import details reveals them through matches, cursors
+        // and totals. Apply the reader's scope before forming the visible page.
+        let import_reader = requestor.scopes().filter(|_| {
+            self.search.discovery().is_some_and(|search| {
+                search.predicates().iter().any(|predicate| {
+                    predicate
+                        .applicable_kinds()
+                        .contains(&StorageTaskKind::Import)
+                })
+            })
+        });
+        if backend.supports_storage_visibility_filtering() && import_reader.is_none() {
+            list_tasks(
+                context,
+                submitted_by_filter,
+                self.search.clone(),
+                excluded_kind,
+                search_params,
+            )
+            .await
+        } else {
+            let page = filter_authorized_cursor_page_from_storage(
+                backend,
+                params,
+                |options| async {
+                    list_tasks(
+                        context,
+                        submitted_by_filter,
+                        self.search.clone(),
+                        excluded_kind,
+                        options,
+                    )
+                    .await
+                    .map(|page| page.0)
+                },
+                |mut candidates: Vec<TaskRecord>| {
+                    let principal = &principal;
+                    async move {
+                        if let Some(reader) = import_reader {
+                            candidates.retain(|task| {
+                                task.kind != TaskKind::Import.as_str()
+                                    || task.require_artifact_scope(Some(reader)).is_ok()
+                            });
+                        }
+                        if backend.supports_storage_visibility_filtering() || candidates.is_empty()
+                        {
+                            return Ok(candidates);
+                        }
+                        let resources = candidates.iter().map(task_resource).collect::<Vec<_>>();
+                        let decisions = backend.authorize_tasks(principal, &resources).await?;
+                        if decisions.len() != candidates.len() {
+                            return Err(ApiError::InternalServerError(
+                                "Permission backend returned an unexpected number of task decisions"
+                                    .to_string(),
+                            ));
+                        }
+                        Ok(candidates
+                            .into_iter()
+                            .zip(decisions)
+                            .filter_map(|(task, decision)| {
+                                (decision == PermissionDecision::Allow).then_some(task)
+                            })
+                            .collect())
+                    }
+                },
+            )
+            .await?;
+            Ok((page.rows, page.total_count))
+        }
+    }
+
+    /// Process a bounded page at a time, using the same scope and policy
+    /// decisions as task discovery. Seek by ID even as reviewed rows disappear.
+    pub(crate) async fn acknowledge_failures(
+        mut self,
+        context: &AppContext,
+        requestor: &Authenticated,
+        mut params: QueryOptions,
+    ) -> Result<(), ApiError> {
+        if self.search.acknowledged() == Some(true)
+            || !self.search.statuses().is_some_and(|statuses| {
+                statuses.iter().all(|status| {
+                    matches!(
+                        status,
+                        StorageTaskStatus::Failed | StorageTaskStatus::PartiallySucceeded
+                    )
+                })
+            })
+        {
+            return Err(ApiError::BadRequest(
+                "Select unacknowledged failed or partially_succeeded tasks".into(),
+            ));
+        }
+        let now = context.backend().task_review_cutoff().await?;
+        if self
+            .search
+            .finished()
+            .before()
+            .is_none_or(|before| before > now)
+        {
+            return Err(ApiError::BadRequest(
+                "Supply finished_before from X-Task-Review-Before".into(),
+            ));
+        }
+        self.search = self.search.with_acknowledged(Some(false));
+        params.set_include_total(false);
+        loop {
+            let (tasks, _) = self.visible_page(context, requestor, &params).await?;
+            let page = finalize_page(tasks, &params)?;
+            let targets = page
+                .items
+                .into_iter()
+                // A submitter filter ignored for non-admin list reads must never
+                // broaden a write beyond the requested submitter.
+                .filter(|task| {
+                    self.submitted_by
+                        .is_none_or(|id| task.submitted_by == Some(id))
+                })
+                .map(|task| {
+                    task.review_target.ok_or_else(|| {
+                        ApiError::InternalServerError("Failure has no completion timestamp".into())
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if !targets.is_empty() {
+                context.backend().acknowledge_tasks(targets).await?;
+            }
+            let Some(cursor) = page.next_cursor else {
+                break;
+            };
+            params.set_cursor(Some(cursor))?;
+        }
+        Ok(())
+    }
+}
+
+async fn list_tasks(
     backend: &impl StorageContext,
     submitted_by: Option<i32>,
     search: StorageTaskSearch,
@@ -788,6 +952,7 @@ pub(crate) fn task_from_storage(task: StorageTask) -> Result<TaskRecord, ApiErro
     let scope = task.scope_snapshot();
     let progress = task.progress();
     Ok(TaskRecord {
+        review_target: task.review_target(),
         discovery_metadata: task.metadata().cloned(),
         discovery_state: task.discovery_state().clone(),
         discovery_authorized: true,
@@ -974,8 +1139,8 @@ pub async fn execute_schema_validation(
 /// may withdraw only work submitted with that exact token; they gain no owner-
 /// group or administrator authority over another credential's work.
 pub(crate) async fn cancel_task(
-    backend: &crate::permissions::AppContext,
-    requestor: &crate::extractors::Authenticated,
+    backend: &AppContext,
+    requestor: &Authenticated,
     task_id: TaskID,
     request: crate::models::TaskCancelRequest,
     event: hubuum_events_core::EventContext,

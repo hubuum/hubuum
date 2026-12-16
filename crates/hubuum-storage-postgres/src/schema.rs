@@ -1083,6 +1083,7 @@ diesel::table! {
         #[max_length = 32]
         terminal_reason -> Nullable<Varchar>,
         discovery_metadata -> Nullable<Jsonb>,
+        acknowledged_at -> Nullable<Timestamp>,
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use hubuum_storage_conformance::verify_task_acknowledgement;
 use hubuum_storage_core::{
     StorageTask, StorageTaskCancellationChange, StorageTaskCancellationRequest,
     StorageTaskExecutionAdmission, TaskOutputState,
@@ -104,6 +105,99 @@ impl Fixture {
                 .unwrap();
         }
         delete_backend_user(&self.backend, self.user).await;
+    }
+}
+
+#[actix_web::test]
+async fn shared_reviews_preserve_failed_results_and_filter_counts() {
+    use hubuum_storage_core::StorageTaskSearch;
+
+    let _permit = postgres_permit().await;
+    for environment in available_backend_environments() {
+        let fixture = Fixture::new(environment, StorageTaskKind::Export).await;
+        assert!(fixture.task.review_target().is_none());
+        let lease = fixture.claim().await;
+        let before = fixture.backend.task_review_cutoff().await.unwrap();
+        let failed = fixture
+            .backend
+            .fail_task(StorageTaskFailure::new(
+                lease,
+                "export failure",
+                StorageTaskEventInput::new("failed", "export failure"),
+            ))
+            .await
+            .unwrap();
+        assert!(failed.finished_at().unwrap() >= before);
+        let events = fixture.events().await;
+        verify_task_acknowledgement(&fixture.backend, &failed)
+            .await
+            .unwrap();
+        assert_eq!(fixture.events().await, events);
+        let query = StorageTaskListQuery::new(
+            Some(fixture.user.principal_id),
+            None,
+            Some(StorageTaskStatus::Failed),
+            QueryOptions::new(vec![], vec![], Some(1), None, true).unwrap(),
+        )
+        .searching(StorageTaskSearch::default().with_acknowledged(Some(false)));
+        let (rows, count) = fixture
+            .backend
+            .list_tasks(query)
+            .await
+            .unwrap()
+            .into_parts();
+        assert!(rows.is_empty());
+        assert_eq!(count, Some(0));
+        fixture.cleanup().await;
+    }
+}
+
+#[actix_web::test]
+async fn a_stale_submitter_prevents_review_of_the_entire_batch() {
+    let _permit = postgres_permit().await;
+    for environment in available_backend_environments() {
+        let first = Fixture::new(environment.clone(), StorageTaskKind::Export).await;
+        let second = Fixture::new(environment, StorageTaskKind::Export).await;
+        let cancel = async |fixture: &Fixture| {
+            fixture
+                .backend
+                .request_task_cancellation(fixture.request())
+                .await
+                .unwrap()
+        };
+        let valid = cancel(&first).await;
+        let other = cancel(&second).await;
+        let task = other.task();
+        let stale = StorageTask::builder(
+            task.id(),
+            task.kind(),
+            task.status(),
+            task.created_at(),
+            task.updated_at(),
+        )
+        .submitted_by(Some(first.user.principal_id))
+        .finished_at(task.finished_at())
+        .try_build()
+        .unwrap();
+        let error = first
+            .backend
+            .acknowledge_tasks(vec![
+                valid.task().review_target().unwrap(),
+                stale.review_target().unwrap(),
+            ])
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), StorageErrorKind::Conflict);
+        for fixture in [first, second] {
+            let (stored, _) = fixture
+                .backend
+                .get_task_access(fixture.task.id())
+                .await
+                .unwrap()
+                .into_parts();
+            assert!(stored.control().acknowledged_at().is_none());
+            fixture.cleanup().await;
+        }
     }
 }
 

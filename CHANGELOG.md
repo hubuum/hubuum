@@ -7,6 +7,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Review completed tasks once for everyone with access. Filter task history
+  by `acknowledged` and dismiss matching failures across pages with a
+  server-provided finish cutoff. Later failures remain outstanding (#747).
+
+### Upgrade
+
+- Apply the `2026-12-16-000001_task_acknowledgements` migration before
+  starting the updated server. Existing tasks start unacknowledged.
+- **Breaking storage SDK change.** External adapters must implement
+  `TaskQueueStorage::task_review_cutoff` and `acknowledge_tasks`, persist the
+  shared review timestamp and filter before counting and paging. See the
+  [adapter migration guide](docs/storage_adapter_sdk.md#shared-task-acknowledgements).
+
 ### Fixed
 
 - OIDC discovery now reports a missing UserInfo endpoint when the group

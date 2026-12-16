@@ -13,31 +13,24 @@ use crate::errors::ApiError;
 use crate::extractors::{AccessEventContext, Authenticated};
 use crate::models::search::{QueryOptions, parse_query_parameter_with_passthrough};
 use crate::models::{
-    BackupOutputLookup, ExportOutputLookup, TaskEventResponse, TaskID, TaskKind, TaskRecord,
-    TaskResponse, TaskStatus,
+    BackupOutputLookup, ExportOutputLookup, TaskEventResponse, TaskID, TaskKind, TaskResponse,
+    TaskStatus,
 };
 use crate::pagination::prepare_db_pagination;
 use crate::permissions::AppContext;
-use crate::permissions::visibility::filter_authorized_cursor_page_from_storage;
-use crate::permissions::{PermissionDecision, PrincipalRef};
 use crate::services::tasks::{
-    backup_output_summary, export_output_summary, list_backup_output_summaries,
-    list_export_output_summaries, list_task_events, list_tasks, load_authorized_task,
-    task_resource,
+    TaskListFilters, backup_output_summary, export_output_summary, list_backup_output_summaries,
+    list_export_output_summaries, list_task_events, load_authorized_task,
 };
+use crate::storage::TaskQueueStorage;
 use crate::tasks::ensure_task_worker_running;
-
-#[derive(Debug, Default)]
-struct TaskListFilters {
-    search: StorageTaskSearch,
-    submitted_by: Option<i32>,
-}
 
 fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFilters), ApiError> {
     const FILTERS: &[&str] = &[
         "kind",
         "status",
         "terminal",
+        "acknowledged",
         "submitted_by",
         "created_after",
         "created_before",
@@ -119,6 +112,7 @@ fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFi
         .lifecycle(kinds, statuses, boolean("terminal")?)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?
         .time_ranges(range("created")?, range("started")?, range("finished")?)
+        .with_acknowledged(boolean("acknowledged")?)
         .operations(boolean("cancel_requested")?, reason)
         .with_trace_id(values.get("trace_id").cloned())
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -172,6 +166,7 @@ fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFi
         ("kind" = Option<String>, Query, description = "Comma-separated task kinds (import|export|backup|reindex|remote_call|schema_validation; schema tasks require administrator access)"),
         ("status" = Option<String>, Query, description = "Comma-separated task statuses"),
         ("terminal" = Option<bool>, Query, description = "Restrict to terminal or nonterminal states; must agree with status"),
+        ("acknowledged" = Option<bool>, Query, description = "Match shared acknowledgement state before pagination. False includes unfinished tasks unless status or terminal excludes them."),
         ("cancel_requested" = Option<bool>, Query, description = "Match durable cancellation intent"),
         ("terminal_reason" = Option<String>, Query, description = "cancel_requested or deadline_exceeded"),
         ("trace_id" = Option<String>, Query, description = "32 hexadecimal digits identifying the originating trace"),
@@ -187,7 +182,8 @@ fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFi
         ("cursor" = Option<String>, Query, description = "Cursor token from X-Next-Cursor")
     ),
     responses(
-        (status = 200, description = "Visible tasks", body = [TaskResponse]),
+        (status = 200, description = "Visible tasks", body = [TaskResponse],
+            headers(("X-Task-Review-Before" = String, description = "Exclusive RFC 3339 completion cutoff returned with acknowledged=false. Reuse as finished_before for bulk acknowledgement."))),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse)
     )
@@ -203,89 +199,12 @@ pub async fn get_tasks(
     ensure_task_worker_running(context.clone());
     let (params, filters) = parse_task_list_query(req.query_string())?;
     discovery::authorize_filters(&context, &requestor, &filters.search).await?;
-    let search_params = prepare_db_pagination::<TaskResponse>(&params)?;
-    let backend = context.permission_backend();
-    let principal = PrincipalRef::load(&context, &requestor.principal).await?;
-    // A scoped token never inherits an administrator's task-wide visibility.
-    let is_admin = requestor.scopes().is_none() && backend.is_admin(&principal).await?;
-    let submitted_by_filter = if is_admin {
-        filters.submitted_by
-    } else if requestor.scopes().is_some() || backend.supports_storage_visibility_filtering() {
-        Some(requestor.principal.id().id())
+    let cutoff = if filters.search.acknowledged() == Some(false) {
+        Some(context.backend().task_review_cutoff().await?)
     } else {
         None
     };
-    // Filtering on retained import details reveals them through matches, cursors
-    // and totals. Apply the reader's scope before forming the visible page.
-    let import_reader = requestor.scopes().filter(|_| {
-        filters.search.discovery().is_some_and(|search| {
-            search.predicates().iter().any(|predicate| {
-                predicate
-                    .applicable_kinds()
-                    .contains(&StorageTaskKind::Import)
-            })
-        })
-    });
-    let (mut tasks, total_count) = if backend.supports_storage_visibility_filtering()
-        && import_reader.is_none()
-    {
-        list_tasks(
-            &context,
-            submitted_by_filter,
-            filters.search.clone(),
-            (!is_admin || requestor.scopes().is_some()).then_some(TaskKind::SchemaValidation),
-            search_params.clone(),
-        )
-        .await?
-    } else {
-        let page = filter_authorized_cursor_page_from_storage(
-            backend,
-            &params,
-            |options| async {
-                list_tasks(
-                    &context,
-                    submitted_by_filter,
-                    filters.search.clone(),
-                    (!is_admin || requestor.scopes().is_some())
-                        .then_some(TaskKind::SchemaValidation),
-                    options,
-                )
-                .await
-                .map(|page| page.0)
-            },
-            |mut candidates: Vec<TaskRecord>| {
-                let principal = &principal;
-                async move {
-                    if let Some(reader) = import_reader {
-                        candidates.retain(|task| {
-                            task.kind != TaskKind::Import.as_str()
-                                || task.require_artifact_scope(Some(reader)).is_ok()
-                        });
-                    }
-                    if backend.supports_storage_visibility_filtering() || candidates.is_empty() {
-                        return Ok(candidates);
-                    }
-                    let resources = candidates.iter().map(task_resource).collect::<Vec<_>>();
-                    let decisions = backend.authorize_tasks(principal, &resources).await?;
-                    if decisions.len() != candidates.len() {
-                        return Err(ApiError::InternalServerError(
-                            "Permission backend returned an unexpected number of task decisions"
-                                .to_string(),
-                        ));
-                    }
-                    Ok(candidates
-                        .into_iter()
-                        .zip(decisions)
-                        .filter_map(|(task, decision)| {
-                            (decision == PermissionDecision::Allow).then_some(task)
-                        })
-                        .collect())
-                }
-            },
-        )
-        .await?;
-        (page.rows, page.total_count)
-    };
+    let (mut tasks, total_count) = filters.visible_page(&context, &requestor, &params).await?;
     discovery::redact(&context, &requestor, &mut tasks).await?;
     let export_task_ids = tasks
         .iter()
@@ -339,7 +258,15 @@ pub async fn get_tasks(
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    ApiResponse::paginated(tasks, total_count, &params)
+    let response = ApiResponse::paginated(tasks, total_count, &params)?;
+    let mut response = response.customize();
+    if let Some(cutoff) = cutoff {
+        response = response.insert_header((
+            "X-Task-Review-Before",
+            cutoff.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+        ));
+    }
+    Ok(response)
 }
 
 #[utoipa::path(
@@ -476,6 +403,84 @@ pub async fn cancel_task(
     ))
 }
 
+/// Acknowledge a completed task for all readers.
+///
+/// Requires the same access as reading this task. Repeated requests preserve
+/// the first review, original result, lifecycle timestamps and task history.
+#[utoipa::path(
+    post, path = "/api/v1/tasks/{task_id}/acknowledge", tag = "tasks",
+    security(("bearer_auth" = [])),
+    params(("task_id" = TaskID, Path, description = "Visible terminal task")),
+    responses(
+        (status = 204, description = "Acknowledged for all readers, including repeat requests"),
+        (status = 401, description = "Unauthenticated", body = ApiErrorResponse),
+        (status = 403, description = "Access denied", body = ApiErrorResponse),
+        (status = 404, description = "Task not found", body = ApiErrorResponse),
+        (status = 409, description = "Task is unfinished or changed during review", body = ApiErrorResponse)
+    )
+)]
+#[post("/{task_id}/acknowledge")]
+pub async fn acknowledge_task(
+    context: AppContext,
+    requestor: Authenticated,
+    task_id: web::Path<TaskID>,
+) -> Result<impl Responder, ApiError> {
+    let task = load_authorized_task(
+        &context,
+        &requestor.principal,
+        task_id.into_inner(),
+        requestor.scopes(),
+    )
+    .await?;
+    let target = task
+        .review_target
+        .ok_or_else(|| ApiError::Conflict("Only terminal tasks can be acknowledged".into()))?;
+    context.backend().acknowledge_tasks(vec![target]).await?;
+    Ok(ApiResponse::no_content())
+}
+
+/// Acknowledge matching failures across all pages for all readers.
+///
+/// Pass the original task filters and the list's X-Task-Review-Before value as
+/// finished_before. Omit pagination parameters. Each batch commits independently.
+/// Retry with the same cutoff to leave later failures outstanding.
+#[utoipa::path(
+    post, path = "/api/v1/tasks/acknowledge", tag = "tasks",
+    security(("bearer_auth" = [])),
+    params(
+        ("status" = String, Query, description = "failed, partially_succeeded or both, comma-separated"),
+        ("finished_before" = String, Query, description = "Exclusive RFC 3339 review cutoff from X-Task-Review-Before"),
+        ("submitted_by" = Option<i32>, Query, description = "Restrict review to this submitter within the caller’s visible tasks"),
+        ("acknowledged" = Option<bool>, Query, description = "Only false is accepted")
+    ),
+    responses(
+        (status = 204, description = "All matching visible failures acknowledged, including repeat requests"),
+        (status = 400, description = "Invalid filter, pagination, missing or future cutoff", body = ApiErrorResponse),
+        (status = 401, description = "Unauthenticated", body = ApiErrorResponse),
+        (status = 403, description = "Access denied", body = ApiErrorResponse),
+        (status = 404, description = "Discovery resource not found", body = ApiErrorResponse),
+        (status = 409, description = "Task changed during review", body = ApiErrorResponse)
+    )
+)]
+#[post("/acknowledge")]
+pub async fn acknowledge_tasks(
+    context: AppContext,
+    requestor: Authenticated,
+    req: HttpRequest,
+) -> Result<impl Responder, ApiError> {
+    let (params, filters) = parse_task_list_query(req.query_string())?;
+    if params.has_cursor() || params.limit().is_some() || !params.sort().is_empty() {
+        return Err(ApiError::BadRequest(
+            "Omit cursor, limit and sort when acknowledging all matching failures".into(),
+        ));
+    }
+    discovery::authorize_filters(&context, &requestor, &filters.search).await?;
+    filters
+        .acknowledge_failures(&context, &requestor, params)
+        .await?;
+    Ok(ApiResponse::no_content())
+}
+
 #[cfg(test)]
 mod search_tests {
     use super::parse_task_list_query;
@@ -484,6 +489,7 @@ mod search_tests {
     #[rstest]
     #[case("kind=import,export&status=succeeded,failed&terminal=true")]
     #[case("terminal=false")]
+    #[case("status=failed&acknowledged=false")]
     #[case("created_after=2026-01-01T00:00:00Z&created_before=2026-01-02T01:00:00%2B01:00")]
     #[case("cancel_requested=false&terminal_reason=deadline_exceeded")]
     #[case("trace_id=ABCDEF1234567890abcdef1234567890")]
@@ -501,6 +507,8 @@ mod search_tests {
     #[case("status=cancelled&terminal=false")]
     #[case("status=succeeded,queued&terminal=true")]
     #[case("terminal=1")]
+    #[case("acknowledged=1")]
+    #[case("acknowledged=false&acknowledged=true")]
     #[case("terminal=true&terminal=false")]
     #[case("created_after=2026-01-01T00:00:00")]
     #[case("started_after=2026-01-02T00:00:00Z&started_before=2026-01-01T00:00:00Z")]

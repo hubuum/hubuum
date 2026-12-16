@@ -55,6 +55,7 @@ pub(crate) struct TaskRow {
     pub(super) remote_dispatched_at: Option<NaiveDateTime>,
     pub(super) terminal_reason: Option<String>,
     pub(super) discovery_metadata: Option<Value>,
+    pub(super) acknowledged_at: Option<NaiveDateTime>,
 }
 
 impl TaskRow {
@@ -177,7 +178,7 @@ impl TaskRow {
                 })
             })
             .transpose()?;
-        crate::validate_persisted(
+        let mut control = crate::validate_persisted(
             "task execution control",
             StorageTaskControl::try_new(
                 kind,
@@ -186,7 +187,11 @@ impl TaskRow {
                 phase,
                 terminal_reason,
             ),
-        )
+        )?;
+        if let Some(at) = self.acknowledged_at {
+            control.record_acknowledgement(at.and_utc());
+        }
+        Ok(control)
     }
 }
 
@@ -277,6 +282,7 @@ mod tests {
             remote_dispatched_at: None,
             terminal_reason: None,
             discovery_metadata: None,
+            acknowledged_at: None,
         }
     }
 

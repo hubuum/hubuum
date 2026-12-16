@@ -194,6 +194,10 @@ for an exception.
   `ComputedFieldStorage::execute_computed_field_rebuild`, and
   `TaskQueueStorage::create_task` create or advance durable work whose task row,
   submitter, claim, and task-event stream carry its provenance.
+  `TaskQueueStorage::acknowledge_tasks` records shared review state for a
+  batch of authorized terminal tasks. It checks identity, submitter, kind
+  and finish time atomically and preserves the first review timestamp.
+  A review leaves the task-event stream and execution state untouched.
   `TaskExecutionStorage::request_task_cancellation` records the authorized
   actor from its typed request and serializes intent with claim/finalization.
   Worker-only transitions are `TaskExecutionStorage::admit_task_execution`,
