@@ -45,6 +45,13 @@ impl Fixture {
         }
     }
 
+    // Fixture creation has finished publishing the initial checkpoint.
+    // A concurrent fork can still briefly hold its repository lock.
+    async fn runtime_permit_after_checkpoint(&self) -> Result<RuntimeRecoveryPermit, ApiError> {
+        let options = self.options();
+        after_repository_release(|| require_runtime_permit(&self.storage, &options)).await
+    }
+
     #[cfg(feature = "integration-test-support")]
     pub(crate) async fn exclusive_isolation(&self) -> RuntimeIsolationGuard {
         after_repository_release(|| runtime_isolation(&self.directory, &self.key, true))
@@ -345,11 +352,7 @@ async fn runtime_rejects_retained_decisions_after_successful_recovery() {
 #[tokio::test]
 async fn runtime_allows_verified_empty_authority() {
     let fixture = Fixture::new().await;
-    assert!(
-        require_runtime_permit(&fixture.storage, &fixture.options())
-            .await
-            .is_ok()
-    );
+    fixture.runtime_permit_after_checkpoint().await.unwrap();
 }
 
 #[tokio::test]
@@ -432,9 +435,7 @@ async fn recovered_authority_restricts_http_exposure(#[case] path: &str, #[case]
 #[tokio::test]
 async fn offline_recovery_requires_process_exit_and_revokes_old_runtime_access() {
     let fixture = Fixture::new().await;
-    let permit = require_runtime_permit(&fixture.storage, &fixture.options())
-        .await
-        .unwrap();
+    let permit = fixture.runtime_permit_after_checkpoint().await.unwrap();
     let registration = fixture
         .storage
         .register_runtime_isolated(permit.isolation_domain())
@@ -607,9 +608,7 @@ async fn offline_recovery_retires_only_publications_with_proven_process_isolatio
     use crate::storage::StorageExecutionScope;
     use hubuum_storage_core::{ExecutionStorage, HistoryPublicationKind};
     let fixture = Fixture::new().await;
-    let permit = require_runtime_permit(&fixture.storage, &fixture.options())
-        .await
-        .unwrap();
+    let permit = fixture.runtime_permit_after_checkpoint().await.unwrap();
     let registration = fixture
         .storage
         .register_history_runtime(if known {
@@ -693,9 +692,7 @@ async fn unknown_recovered_copy_cannot_be_released_by_reapplication() {
 #[tokio::test]
 async fn abandoned_runtime_lifetime_keeps_process_isolation_until_exit() {
     let fixture = Fixture::new().await;
-    let permit = require_runtime_permit(&fixture.storage, &fixture.options())
-        .await
-        .unwrap();
+    let permit = fixture.runtime_permit_after_checkpoint().await.unwrap();
     drop(permit.into_runtime_lifetime());
     assert!(
         runtime_isolation(&fixture.directory, &fixture.key, true)
@@ -707,9 +704,7 @@ async fn abandoned_runtime_lifetime_keeps_process_isolation_until_exit() {
 #[tokio::test]
 async fn explicit_settled_runtime_lifetime_releases_process_isolation() {
     let fixture = Fixture::new().await;
-    let permit = require_runtime_permit(&fixture.storage, &fixture.options())
-        .await
-        .unwrap();
+    let permit = fixture.runtime_permit_after_checkpoint().await.unwrap();
     permit.into_runtime_lifetime().release();
     assert!(
         runtime_isolation(&fixture.directory, &fixture.key, true)
