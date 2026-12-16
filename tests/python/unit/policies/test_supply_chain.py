@@ -125,8 +125,11 @@ class CargoDenyWorkspaceTests(unittest.TestCase):
                 result, arguments = self.run_manifest(manifest)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual("--warn" in arguments, standalone)
-                if standalone:
-                    self.assertEqual(arguments[-2:], ["--warn", "advisory-not-detected"])
+                level = "--warn" if standalone else "--deny"
+                self.assertEqual(
+                    arguments[arguments.index("check") + 1:],
+                    [level, "advisory-not-detected", level, "unmatched-source"],
+                )
 
     def test_fuzz_audit_preserves_scanner_failure_status(self):
         result, _ = self.run_manifest("fuzz/Cargo.toml", status=23)

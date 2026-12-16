@@ -4,6 +4,8 @@ use jose4rs::{
     jwk::{JsonWebKeyGenerator, MlDsaJsonWebKey, MlDsaParameterSet, OutputControlLevel},
     jws::AlgorithmIdentifier,
 };
+use openidconnect::JsonWebKey;
+use rsa::BoxedUint;
 
 fn issuer_key(algorithm: &str, id: &str, seed: u8) -> MlDsaJsonWebKey {
     let parameters = MlDsaParameterSet::from_jose_name(algorithm).unwrap();
@@ -227,7 +229,7 @@ fn different_algorithms_can_share_a_key_id() {
 fn discovery_accepts_a_2048_bit_rsa_modulus() {
     let key = serde_json::to_value(signing_key("current").as_verification_key()).unwrap();
     let modulus = URL_SAFE_NO_PAD.decode(key["n"].as_str().unwrap()).unwrap();
-    assert_eq!(rsa::BigUint::from_bytes_be(&modulus).bits(), 2048);
+    assert_eq!(BoxedUint::from_be_slice_vartime(&modulus).bit_width(), 2048);
     let alg = OidcSigningAlgorithm::RS256;
     assert!(
         signing::verification_keys(
@@ -237,6 +239,33 @@ fn discovery_accepts_a_2048_bit_rsa_modulus() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn discovery_accepts_a_4096_bit_rsa_modulus() {
+    let mut key = serde_json::to_value(signing_key("current").as_verification_key()).unwrap();
+    key["n"] = json!(URL_SAFE_NO_PAD.encode([0xff; 512]));
+    assert!(signing::VerificationKey::try_from(key).is_ok());
+}
+
+#[rstest]
+#[case::modulus("n")]
+#[case::exponent("e")]
+fn rs256_verifies_with_zero_padded_public_components(#[case] field: &str) {
+    let signer = signing_key("current");
+    let mut key = serde_json::to_value(signer.as_verification_key()).unwrap();
+    let bytes = URL_SAFE_NO_PAD
+        .decode(key[field].as_str().unwrap())
+        .unwrap();
+    key[field] = json!(URL_SAFE_NO_PAD.encode([vec![0; 16], bytes].concat()));
+    let signature = signer
+        .sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256, b"payload")
+        .unwrap();
+    let algorithm = SigningAlgorithm::from(&OidcSigningAlgorithm::RS256);
+    signing::VerificationKey::try_from(key)
+        .unwrap()
+        .verify_signature(&algorithm, b"payload", &signature)
+        .unwrap();
 }
 
 #[rstest]
@@ -270,6 +299,10 @@ fn discovery_accepts_classical_public_keys_without_alg(
 #[case::rsa_1024("n", json!(URL_SAFE_NO_PAD.encode([0xff; 128])))]
 #[case::padded_short_modulus("n", json!(URL_SAFE_NO_PAD.encode([vec![0; 128], vec![0xff; 128]].concat())))]
 #[case::oversized_rsa_modulus("n", json!(URL_SAFE_NO_PAD.encode([0xff; 513])))]
+#[case::zero_modulus("n", json!(URL_SAFE_NO_PAD.encode([0; 256])))]
+#[case::empty_exponent("e", json!(""))]
+#[case::even_exponent("e", json!(URL_SAFE_NO_PAD.encode([2])))]
+#[case::oversized_exponent("e", json!(URL_SAFE_NO_PAD.encode([0xff; 5])))]
 #[case::key_ops("key_ops", json!(["encrypt"]))]
 #[case::declared_algorithm("alg", json!("RS384"))]
 fn unusable_classical_jwk_cannot_satisfy_discovery(#[case] field: &str, #[case] invalid: Value) {
