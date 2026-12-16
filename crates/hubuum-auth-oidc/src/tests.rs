@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::io::{self, Write};
+use std::sync::Mutex;
 
 use super::*;
 use hubuum_domain::{
@@ -6,12 +8,74 @@ use hubuum_domain::{
     InteractionId, InteractionProviderId, ResourceRevision,
 };
 use openidconnect::{
-    JsonWebKeyId, PrivateSigningKey,
+    AccessToken, JsonWebKeyId, PrivateSigningKey,
     core::{CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey},
 };
 use rstest::rstest;
 use serde_json::json;
 use uuid::Uuid;
+
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Capture {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[rstest]
+#[case::issuer("issuer_mismatch")]
+#[case::nonce("invalid_nonce")]
+#[case::signature("invalid_signature")]
+#[case::hash("access_token_hash_mismatch")]
+#[tokio::test]
+async fn diagnostics_only_disclose_the_failure_category(#[case] reason: &str) {
+    let capture = Capture::default();
+    let writer = capture.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let (adapter, discovered, context) = fixture();
+    let error = if reason == "issuer_mismatch" {
+        let mut document = metadata();
+        document["issuer"] = json!("https://private-issuer.example");
+        validate_metadata(&document, &adapter.definition).unwrap_err()
+    } else {
+        let mut claims = claims();
+        claims["sub"] = json!("private-subject");
+        if reason == "invalid_nonce" {
+            claims["nonce"] = json!("private-nonce");
+        } else if reason == "access_token_hash_mismatch" {
+            claims["at_hash"] = json!("private-hash");
+        }
+        let mut response = response(
+            claims,
+            "current",
+            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+            reason == "invalid_signature",
+        );
+        response.set_access_token(AccessToken::new("private-access".into()));
+        response.set_refresh_token(Some(RefreshToken::new("private-refresh".into())));
+        adapter
+            .verify(&discovered, response, "nonce", &context, None)
+            .await
+            .err()
+            .unwrap()
+    };
+    assert_eq!(error, OidcError::InvalidResponse);
+    let logs = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains(reason), "missing diagnostic {reason}");
+    assert!(!logs.contains("private-"));
+}
 
 fn definition() -> OidcProviderDefinition {
     serde_json::from_value(json!({
@@ -77,7 +141,7 @@ fn retained_credentials(
     auth_time: Option<DateTime<Utc>>,
 ) -> RetainedCredentials {
     RetainedCredentials {
-        refresh: "original".into(),
+        refresh: RetainedRefreshToken::try_from(RefreshToken::new("original".into())).unwrap(),
         nonce: "nonce".into(),
         subject: "stable-subject".into(),
         issuer: adapter.definition.issuer().as_str().into(),
@@ -274,6 +338,25 @@ fn rejects_unqualified_discovery(#[case] field: &str, #[case] value: Value) {
     assert!(validate_metadata(&metadata, &definition()).is_err());
 }
 
+#[rstest]
+#[case::required("userinfo", None, Err(OidcError::Configuration))]
+#[case::available("userinfo", Some("https://id.example/userinfo"), Ok(()))]
+#[case::unused("id_token", None, Ok(()))]
+fn discovery_checks_membership_source(
+    #[case] source: &str,
+    #[case] endpoint: Option<&str>,
+    #[case] expected: Result<(), OidcError>,
+) {
+    let mut config = serde_json::to_value(definition()).unwrap();
+    config["membership"]["claim_source"] = json!(source);
+    let definition = serde_json::from_value(config).unwrap();
+    let mut document = metadata();
+    if let Some(endpoint) = endpoint {
+        document["userinfo_endpoint"] = json!(endpoint);
+    }
+    assert_eq!(validate_metadata(&document, &definition), expected);
+}
+
 #[tokio::test]
 async fn revocation_sends_the_refresh_token_after_the_signing_keys_are_withdrawn() {
     let (adapter, _, _) = fixture();
@@ -282,15 +365,19 @@ async fn revocation_sends_the_refresh_token_after_the_signing_keys_are_withdrawn
         "revocation_endpoint": "https://id.example/revoke",
     });
     let sent = adapter
-        .revoke_from_metadata(&document, "retained".into(), |request| async move {
-            assert_eq!(request.uri(), "https://id.example/revoke");
-            assert_eq!(request.method(), "POST");
-            assert!(request.headers().contains_key("authorization"));
-            let body: HashMap<_, _> = url::form_urlencoded::parse(request.body()).collect();
-            assert_eq!(body["token"], "retained");
-            assert_eq!(body["token_type_hint"], "refresh_token");
-            Ok(openidconnect::http::Response::new(Vec::new()))
-        })
+        .revoke_from_metadata(
+            &document,
+            RefreshToken::new("retained".into()),
+            |request| async move {
+                assert_eq!(request.uri(), "https://id.example/revoke");
+                assert_eq!(request.method(), "POST");
+                assert!(request.headers().contains_key("authorization"));
+                let body: HashMap<_, _> = url::form_urlencoded::parse(request.body()).collect();
+                assert_eq!(body["token"], "retained");
+                assert_eq!(body["token_type_hint"], "refresh_token");
+                Ok(openidconnect::http::Response::new(Vec::new()))
+            },
+        )
         .await;
     assert_eq!(sent, Ok(true));
 }
@@ -306,7 +393,7 @@ async fn revocation_requires_the_original_issuer_and_a_valid_endpoint(
 ) {
     let (adapter, _, _) = fixture();
     let result = adapter
-        .revoke_from_metadata(&document, "retained".into(), |_| async {
+        .revoke_from_metadata(&document, RefreshToken::new("retained".into()), |_| async {
             panic!("revocation was dispatched")
         })
         .await;
@@ -538,12 +625,27 @@ async fn classifies_decodable_refresh_grants(
 }
 
 #[rstest]
-#[case::rotated(Some("replacement"), "replacement")]
-#[case::non_rotating(None, "original")]
+#[case::rotated("refresh_token", Some(json!("replacement")), Ok("replacement"))]
+#[case::non_rotating("refresh_token", None, Ok("original"))]
+#[case::null_refresh("refresh_token", Some(Value::Null), Err(OidcError::InvalidResponse))]
+#[case::opaque_refresh("refresh_token", Some(json!("opaque value")), Ok("opaque value"))]
+#[case::blank_refresh("refresh_token", Some(json!(" ")), Err(OidcError::InvalidResponse))]
+#[case::empty_refresh("refresh_token", Some(json!("")), Err(OidcError::InvalidResponse))]
+#[case::control_refresh("refresh_token", Some(json!("bad\ntoken")), Err(OidcError::InvalidResponse))]
+#[case::unicode_refresh("refresh_token", Some(json!("é")), Err(OidcError::InvalidResponse))]
+#[case::null_access("access_token", Some(Value::Null), Err(OidcError::InvalidResponse))]
+#[case::missing_access("access_token", None, Err(OidcError::InvalidResponse))]
+#[case::empty_access("access_token", Some(json!("")), Err(OidcError::InvalidResponse))]
+#[case::padded_bearer("access_token", Some(json!("a.b-c_d~e+/==")), Ok("refresh"))]
+#[case::invalid_padding("access_token", Some(json!("x=y")), Err(OidcError::InvalidResponse))]
+#[case::blank_access("access_token", Some(json!(" ")), Err(OidcError::InvalidResponse))]
+#[case::control_access("access_token", Some(json!("bad\rtoken")), Err(OidcError::InvalidResponse))]
+#[case::missing_id_token("id_token", None, Err(OidcError::InvalidResponse))]
 #[tokio::test]
 async fn verified_refresh_retains_usable_token(
-    #[case] replacement: Option<&str>,
-    #[case] expected: &str,
+    #[case] field: &str,
+    #[case] value: Option<Value>,
+    #[case] expected: Result<&str, OidcError>,
 ) {
     let (adapter, discovered, context) = fixture();
     let mut claims = claims();
@@ -553,20 +655,55 @@ async fn verified_refresh_retains_usable_token(
     );
     let original_time = original.auth_time;
     claims.as_object_mut().unwrap().remove("auth_time");
-    let mut response = response(
+    let mut wire = serde_json::to_value(response(
         claims,
         "current",
         CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
         false,
-    );
-    response.set_refresh_token(replacement.map(|token| RefreshToken::new(token.into())));
+    ))
+    .unwrap();
+    if let Some(value) = value {
+        wire[field] = value;
+    } else {
+        wire.as_object_mut().unwrap().remove(field);
+    }
     let verified = adapter
-        .verify_refresh(&discovered, response, original, &context)
-        .await
+        .refresh_using(&discovered, original, &context, |_| {
+            std::future::ready(Ok(openidconnect::http::Response::builder()
+                .header("content-type", "application/json")
+                .body(serde_json::to_vec(&wire).unwrap())
+                .unwrap()))
+        })
+        .await;
+    assert_eq!(
+        verified.map(|auth| {
+            let credential = auth.credentials.unwrap();
+            assert_eq!(credential.auth_time, original_time);
+            credential.refresh.0.secret().to_owned()
+        }),
+        expected.map(str::to_owned)
+    );
+}
+
+#[test]
+fn mislabeled_null_replacement_remains_a_provider_outage() {
+    let reply = openidconnect::http::Response::builder()
+        .header("content-type", "text/plain")
+        .body(br#"{"refresh_token":null}"#.to_vec())
         .unwrap();
-    let credential = verified.credentials.unwrap();
-    assert_eq!(credential.refresh, expected);
-    assert_eq!(credential.auth_time, original_time);
+    assert_eq!(validate_grant_envelope(&reply), Err(OidcError::Unavailable));
+}
+
+#[test]
+fn invalid_stored_refresh_token_cannot_be_restored() {
+    let (adapter, _, _) = fixture();
+    let mut wire = serde_json::to_value(retained_credentials(&adapter, None)).unwrap();
+    wire["refresh"] = json!("");
+    let secret = serialize_secret(&wire).unwrap();
+    assert!(matches!(
+        RetainedCredentials::restore(&secret),
+        Err(OidcError::Denied)
+    ));
 }
 
 #[rstest]

@@ -2887,6 +2887,8 @@ dependencies = [
  "serde_json",
  "sha3",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
 ]
