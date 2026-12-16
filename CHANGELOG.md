@@ -7,6 +7,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- OIDC discovery now reports a missing UserInfo endpoint when the group
+  mapping requires it. Sign-in and renewal reject malformed access and
+  refresh tokens. **Compatibility change for OIDC providers.** Return nonblank
+  printable ASCII tokens and use RFC 6750 syntax for bearer access tokens.
+  Providers that keep the same refresh token must omit `refresh_token` or
+  return a valid token instead of `null` or an empty string.
+- OIDC debug logs distinguish discovery and token verification failures
+  without recording credentials, claims or provider responses.
+
 ## [0.0.27] - 2026-12-15
 
 ### Fixed
