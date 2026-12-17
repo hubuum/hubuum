@@ -2003,6 +2003,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#shared-task-acknowledgements" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Shared task acknowledgements
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#independent-object-collections" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5417,6 +5428,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#shared-task-acknowledgements" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Shared task acknowledgements
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#independent-object-collections" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5716,10 +5738,10 @@ also pauses while the primary is replaced. Database migrations must remain
 compatible with the old application version for the duration of the rolling
 update; a migration that blocks application queries can still cause request
 latency even though an HTTP replica remains online.</p>
-<p>Whether an upgrade can roll depends on its pending migrations. Both the
-v0.0.26 ownership change and the v0.0.27 restoration of
-<a href="#independent-object-collections">independent object collections</a> require
-downtime.</p>
+<p>Whether an upgrade can roll depends on its pending migrations. The
+v0.0.26 ownership change, the v0.0.27 restoration of
+<a href="#independent-object-collections">independent object collections</a> and
+<a href="#shared-task-acknowledgements">shared task acknowledgements</a> require downtime.</p>
 <p>The standby owns its own database pool and application memory. Capacity-plan
 external PostgreSQL servers for both API pools, the primary's task-lease
 connection, migration/administration work, and operational headroom. See
@@ -6005,6 +6027,20 @@ installation, omit <code>--frontend-tag</code>.</p>
 script ref even when you change the server tag. For subsequent upgrades run
 the installed updater with the target tags. Running it without arguments
 refreshes the saved versions.</p>
+<h3 id="shared-task-acknowledgements">Shared task acknowledgements<a class="headerlink" href="#shared-task-acknowledgements" title="Permanent link">&para;</a></h3>
+<p>Migration <code>2026-12-16-000001_task_acknowledgements</code> requires an <strong>offline
+upgrade</strong> from v0.0.27. The previous API and worker refuse to start when
+they find the new migration version. Plan a maintenance window.</p>
+<ol>
+<li>Stop all writers, including API replicas, workers and restore executors.</li>
+<li>Take a PostgreSQL snapshot and retain the previous binaries, credentials
+   and configuration. The updater does not take the snapshot for you.</li>
+<li>Run the new <code>hubuum-admin --migrate</code> and restart only matching binaries.
+   Existing tasks start unacknowledged.</li>
+</ol>
+<p>To return to v0.0.27, stop all writers and restore the pre-upgrade snapshot
+before restarting the previous release. <strong>Restoring the snapshot discards
+all writes made after it was taken.</strong></p>
 <h3 id="independent-object-collections">Independent object collections<a class="headerlink" href="#independent-object-collections" title="Permanent link">&para;</a></h3>
 <p>For v0.0.27, stop all writers, including workers and restore executors.
 Back up the database and configuration. Run <code>hubuum-admin --migrate</code> from

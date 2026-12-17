@@ -4029,6 +4029,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#shared-task-acknowledgements" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Shared task acknowledgements
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#independent-object-collections" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5215,6 +5226,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#shared-task-acknowledgements" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Shared task acknowledgements
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#independent-object-collections" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5656,6 +5678,25 @@ coexist; it is not the routine evolution mechanism.</p>
 crate. Its result supplements the policy above: a change that is behaviorally
 breaking still requires the coordinated incompatible release even if a source
 API checker cannot detect it.</p>
+<h2 id="shared-task-acknowledgements">Shared task acknowledgements<a class="headerlink" href="#shared-task-acknowledgements" title="Permanent link">&para;</a></h2>
+<p>This unreleased change breaks the <code>TaskQueueStorage</code> contract. Ship it with
+the next coordinated incompatible SDK minor release. The application
+storage handle, PostgreSQL, memory and the external adapter compile fixture
+use the two new required operations.</p>
+<ul>
+<li>Return a UTC instant from the same clock used for task finishes in
+  <code>task_review_cutoff</code>. The application uses it as an exclusive upper bound.</li>
+<li>Project <code>StorageTaskControl::acknowledged_at</code> on every read. Apply
+  <code>StorageTaskSearch::acknowledged</code> before counting, seeking or limiting.
+  Preserve the nullable timestamp in terminal task history across restores.</li>
+<li>Implement <code>acknowledge_tasks</code> for the authorized <code>StorageTaskReview</code> values
+  obtained through <code>StorageTask::review_target</code>. Recheck identity, submitter,
+  kind and finish time atomically. Return <code>Conflict</code> for a missing or changed
+  target. Keep the first acknowledgement, preserve lifecycle timestamps and
+  emit no task events.</li>
+<li>Run <code>verify_task_acknowledgement</code> with a fresh terminal result. PostgreSQL
+  requires migration <code>2026-12-16-000001_task_acknowledgements</code>.</li>
+</ul>
 <h2 id="independent-object-collections">Independent object collections<a class="headerlink" href="#independent-object-collections" title="Permanent link">&para;</a></h2>
 <p>The unreleased ownership correction changes adapter behavior. The Rust
 signatures for <code>StorageResolvedObject::try_new</code> and the lifecycle traits

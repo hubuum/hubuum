@@ -5127,6 +5127,9 @@ without depending on the root server crate or PostgreSQL implementation.</p>
 <p>The supported entrypoints are the public fixture traits, probe types, recording
 observer and sink helpers, and <code>verify_*</code> functions exported by the crate.
 Application-owned HTTP fixture implementations remain outside this crate.</p>
+<p><code>verify_task_acknowledgement</code> accepts a <code>TaskQueueStorage</code> adapter and an
+unreviewed terminal task. It checks that acknowledging the task twice
+preserves its result and the first review timestamp.</p>
 <p><code>verify_related_object_limits</code> accepts a <code>RelationQueryStorage</code> implementation
 and fixture values. Give each of two roots the same two neighbors, with the
 later neighbor first in name order. The verifier checks that each root gets

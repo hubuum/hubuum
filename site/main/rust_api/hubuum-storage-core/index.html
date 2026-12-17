@@ -5285,6 +5285,9 @@ Adapters must apply that bound before materializing rows, after endpoint
 selection and visibility; zero requests no rows. <code>new</code> and <code>into_parts</code> retain
 their signatures, so read the bound before consuming the query. External
 adapters must implement the added bound before serving delegated traversal.</p>
+<p>The next incompatible SDK minor adds shared terminal task review to
+<code>TaskQueueStorage</code>. Implement the <a href="../../storage_adapter_sdk/#shared-task-acknowledgements">review operations and search predicate</a>
+before upgrading.</p>
 <p>Task queries now optionally carry <code>StorageTaskSearch</code> through <code>searching</code> and
 <code>search</code>. The constructor and <code>into_parts</code> signatures remain compatible, but
 external adapters must read and apply the search before consuming the query.
