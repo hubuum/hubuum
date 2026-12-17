@@ -18,6 +18,8 @@ Endpoints:
 - `GET /api/v1/tasks/{task_id}`
 - `GET /api/v1/tasks/{task_id}/events`
 - `POST /api/v1/tasks/{task_id}/cancel`
+- `POST /api/v1/tasks/{task_id}/acknowledge`
+- `POST /api/v1/tasks/acknowledge`
 
 Authentication:
 
@@ -112,6 +114,55 @@ The normal CI run checks reconnect and the reported deadline immediately.
 python3 -I -S tests/python/run.py integration task-reconnect --image hubuum-server:verify --next-day
 ```
 
+## Acknowledge completed tasks
+
+**Acknowledgement is shared.** Anyone who can read a task can mark its result
+as reviewed for everyone. Reading, polling and cancellation leave the review
+state alone. Acknowledgement preserves the original status, timestamps,
+artifacts, events and retry behavior. History backups retain this state.
+Tasks from older backups start unacknowledged.
+
+For one task, send an empty POST after reviewing its result.
+
+```http
+POST /api/v1/tasks/12/acknowledge
+Authorization: Bearer <token>
+```
+
+The first request and any repeats return `204 No Content`. All four terminal
+statuses qualify. A task still in progress returns `409 Conflict`.
+
+### Dismiss all matching failures
+
+Fetch the outstanding failures. Save the `X-Task-Review-Before` response
+header from the first page, for example `2026-12-16T11:15:30.123456Z`.
+
+```http
+GET /api/v1/tasks?status=failed&acknowledged=false&sort=finished_at.desc,id.desc&limit=5
+Authorization: Bearer <token>
+```
+
+Send the same filters without `limit`, `sort` or `cursor`. Set
+`finished_before` to the saved value. If the original query already had an
+earlier upper bound, keep the earlier value.
+
+```http
+POST /api/v1/tasks/acknowledge?status=failed&acknowledged=false&finished_before=2026-12-16T11:15:30.123456Z
+Authorization: Bearer <token>
+```
+
+The server acknowledges visible matches on every page and returns
+`204 No Content`. The usual task visibility, credential scope and discovery
+checks apply. Specify `status=failed`, `status=partially_succeeded` or both
+comma-separated. The operation only selects unacknowledged tasks. An
+absent or future cutoff, other statuses or pagination parameters return
+`400 Bad Request`.
+
+The cutoff uses the storage clock and excludes tasks that finish at or after
+that instant, even if submitted earlier. Each batch commits independently.
+If a request is interrupted or a task changes during review (`409`), retry
+with the **same filters and cutoff**. Refresh the list to see new failures.
+
 ## Cancel a task
 
 ```http
@@ -195,6 +246,7 @@ Example:
   "id": 12,
   "kind": "import",
   "status": "running",
+  "acknowledged": false,
   "submitted_by": 7,
   "created_at": "2026-03-07T10:15:22",
   "started_at": "2026-03-07T10:15:22",
@@ -344,6 +396,7 @@ Example response:
     "id": 13,
     "kind": "import",
     "status": "queued",
+    "acknowledged": false,
     "submitted_by": 7,
     "created_at": "2026-03-07T10:20:00",
     "started_at": null,
@@ -393,6 +446,9 @@ Filters:
   `finished_after`, `finished_before`: timezone-qualified RFC 3339 timestamps.
   Lower bounds are inclusive; upper bounds are exclusive. Null timestamps do
   not match a range. Paired bounds must have `after < before`.
+- `acknowledged` selects reviewed tasks with `true` or outstanding tasks with
+  `false` before counting and pagination. Unfinished tasks are unacknowledged.
+  Omit this filter to see both. See [bulk review](#dismiss-all-matching-failures).
 - `cancel_requested`: boolean matching durable cancellation intent.
 - `terminal_reason`: `cancel_requested` or `deadline_exceeded`.
 - `trace_id`: a nonzero 32-digit hexadecimal originating trace ID.

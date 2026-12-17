@@ -69,6 +69,7 @@ pub struct StorageTaskControl {
     deadline: Option<DateTime<Utc>>,
     phase: StorageTaskExecutionPhase,
     terminal_reason: Option<TaskStopReason>,
+    acknowledged_at: Option<DateTime<Utc>>,
 }
 
 impl StorageTaskControl {
@@ -84,12 +85,23 @@ impl StorageTaskControl {
                 StorageTaskExecutionPhase::Uncommitted
             },
             terminal_reason: None,
+            acknowledged_at: None,
         }
     }
 
     #[must_use]
     pub const fn kind(&self) -> StorageTaskKind {
         self.kind
+    }
+
+    /// The first shared review of a terminal result, independent of cancellation.
+    #[must_use]
+    pub const fn acknowledged_at(&self) -> Option<DateTime<Utc>> {
+        self.acknowledged_at
+    }
+
+    pub fn record_acknowledgement(&mut self, at: DateTime<Utc>) {
+        self.acknowledged_at.get_or_insert(at);
     }
 
     pub fn request_cancellation(&mut self, cancellation: StorageTaskCancellation) {
@@ -201,6 +213,7 @@ impl StorageTaskControl {
             deadline,
             phase,
             terminal_reason,
+            acknowledged_at: None,
         })
     }
 

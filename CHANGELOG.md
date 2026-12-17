@@ -9,6 +9,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Review completed tasks once for everyone with access. Filter task history
+  by `acknowledged` and dismiss matching failures across pages with a
+  server-provided finish cutoff. Later failures remain outstanding (#747).
+
 - Administrators can set or clear lifecycle delivery limits in the revisioned
   `events` runtime settings. The policy covers retained rows and payload bytes
   per scope and across the deployment, gap slots and visibility windows.
@@ -1024,6 +1028,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   resolution, and consume the validated restore replay as described in the
   [0.7 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-06-to-07).
 
+### Upgrade
+
+- **Breaking deployment change.** The
+  [task acknowledgement migration](docs/deployment.md#shared-task-acknowledgements)
+  requires downtime. Stop all writers, take a PostgreSQL snapshot, run
+  `hubuum-admin --migrate` and restart with matching binaries. Existing tasks
+  start unacknowledged. On Project 3, preserve the independent recovery
+  repository with the snapshot and apply the complete migration set.
+  Returning to v0.0.27 requires restoring the snapshot
+  and discards later writes.
+- **Breaking storage SDK change.** External adapters must implement
+  `TaskQueueStorage::task_review_cutoff` and `acknowledge_tasks`, persist the
+  shared review timestamp and filter before counting and paging. Recheck
+  the captured task UUID and detail visibility before acknowledging. See the
+  [adapter migration guide](docs/storage_adapter_sdk.md#shared-task-acknowledgements).
+
 ### Fixed
 
 - OIDC discovery now reports a missing UserInfo endpoint when the group
@@ -1372,6 +1392,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   subscription and its pending deliveries intact.
 
 ### Security
+
+- Upgraded OIDC public-key validation and signature verification to `rsa` 0.10
+  to resolve [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html).
+  Hubuum used only public keys in production. Source builds temporarily fetch
+  a pinned [OpenID Connect revision](https://github.com/ramosbugs/openidconnect-rs/pull/259)
+  from GitHub.
 
 - **Project 3 rollback requires a matching database.** Back up PostgreSQL
   and the independent recovery repository together before upgrading.

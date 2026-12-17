@@ -137,6 +137,7 @@ fn import_task_fixture() -> TaskRecord {
     let timestamp = test_timestamp();
     TaskRecord {
         identity: None,
+        review_target: None,
         discovery_metadata: None,
         discovery_state: Default::default(),
         discovery_authorized: true,
@@ -209,6 +210,7 @@ fn export_task_details_include_persisted_phase_timings() {
     let timestamp = test_timestamp();
     let task = TaskRecord {
         identity: None,
+        review_target: None,
         discovery_metadata: None,
         discovery_state: Default::default(),
         discovery_authorized: true,

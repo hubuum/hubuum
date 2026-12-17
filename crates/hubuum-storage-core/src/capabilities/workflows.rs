@@ -22,6 +22,7 @@ pub use crate::{
 use crate::{StorageError, StorageMutationOutcome, StoragePage};
 pub use crate::{StorageRestoreArtifactSummary, StorageRestoreArtifactSummaryParts};
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use hubuum_domain::{ClassId, CollectionId, SchemaReference, TaskId};
 use hubuum_events_core::EventContext;
 
@@ -43,6 +44,13 @@ pub trait TaskQueueStorage: Send + Sync {
     ) -> Result<crate::TaskActivationOutcome, StorageError>;
 
     async fn get_task_access(&self, task_id: TaskId) -> Result<StorageTaskAccess, StorageError>;
+
+    /// Read the exclusive review boundary from the task completion clock.
+    async fn task_review_cutoff(&self) -> Result<DateTime<Utc>, StorageError>;
+
+    /// Record the first shared acknowledgement for a batch of authorized results.
+    /// A changed or missing target fails the entire batch with Conflict.
+    async fn acknowledge_tasks(&self, targets: Vec<StorageTaskReview>) -> Result<(), StorageError>;
 
     async fn list_tasks(
         &self,

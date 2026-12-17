@@ -293,6 +293,44 @@ impl TaskQueueStorage for MemoryStorage {
         ))
     }
 
+    async fn task_review_cutoff(&self) -> Result<DateTime<Utc>, StorageError> {
+        let _state = self.state.read().await?;
+        Ok(Utc::now())
+    }
+
+    async fn acknowledge_tasks(&self, targets: Vec<StorageTaskReview>) -> Result<(), StorageError> {
+        let mut state = self.state.write().await?;
+        for target in &targets {
+            if !state.task_details_visible(target.id())
+                || target.identity() != Some(state.task_identity(target.id())?)
+            {
+                return Err(StorageError::conflict("Task changed during review"));
+            }
+            let current = state
+                .tasks
+                .get(&target.id().id())
+                .filter(|task| task.deleted_at.is_none());
+            if !current.is_some_and(|task| {
+                task.submitted_by == target.submitted_by()
+                    && task.kind == target.kind()
+                    && task.finished_at == Some(target.finished_at())
+                    && task.status.is_terminal()
+            }) {
+                return Err(StorageError::conflict("Task changed during review"));
+            }
+        }
+        let now = Utc::now();
+        for target in targets {
+            state
+                .tasks
+                .get_mut(&target.id().id())
+                .expect("checked under write lock")
+                .control
+                .record_acknowledgement(now);
+        }
+        Ok(())
+    }
+
     async fn list_tasks(
         &self,
         query: StorageTaskListQuery,

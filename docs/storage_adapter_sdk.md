@@ -822,6 +822,26 @@ crate. Its result supplements the policy above: a change that is behaviorally
 breaking still requires the coordinated incompatible release even if a source
 API checker cannot detect it.
 
+## Shared task acknowledgements
+
+This unreleased change breaks the `TaskQueueStorage` contract. Ship it with
+the next coordinated incompatible SDK minor release. The application
+storage handle, PostgreSQL, memory and the external adapter compile fixture
+use the two new required operations.
+
+- Return a UTC instant from the same clock used for task finishes in
+  `task_review_cutoff`. The application uses it as an exclusive upper bound.
+- Project `StorageTaskControl::acknowledged_at` on every read. Apply
+  `StorageTaskSearch::acknowledged` before counting, seeking or limiting.
+  Preserve the nullable timestamp in terminal task history across restores.
+- Implement `acknowledge_tasks` for the authorized `StorageTaskReview` values
+  obtained through `StorageTask::review_target`. Recheck the ID, captured task
+  UUID, detail visibility, submitter, kind and finish time atomically. Return
+  `Conflict` for a missing, restricted or changed target. Keep the first acknowledgement, preserve lifecycle timestamps and
+  emit no task events.
+- Run `verify_task_acknowledgement` with a fresh terminal result. PostgreSQL
+  requires migration `2026-12-16-000001_task_acknowledgements`.
+
 ## Independent object collections
 
 The unreleased ownership correction changes adapter behavior. The Rust

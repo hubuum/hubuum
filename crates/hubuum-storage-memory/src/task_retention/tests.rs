@@ -340,6 +340,24 @@ async fn protected_mode_never_falls_back_to_legacy_task_rows(#[case] wrong_key: 
 }
 
 #[tokio::test]
+async fn purge_intent_invalidates_a_pending_task_review() {
+    let storage = MemoryStorage::new();
+    configure(&storage, 3600).await;
+    let (_, id) = completed(&storage, 'a').await;
+    let (task, _) = storage.get_task_access(id).await.unwrap().into_parts();
+    let review = task.review_target().unwrap();
+    storage
+        .prepare_task_details_purge(
+            TaskPurgeSelection::new(64, TaskPurgeBudget::default()).unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let error = storage.acknowledge_tasks(vec![review]).await.unwrap_err();
+    assert_eq!(error.kind(), StorageErrorKind::Conflict);
+}
+
+#[tokio::test]
 async fn task_purge_is_bounded_restricts_reads_and_preserves_receipt_and_global_audit() {
     let storage = MemoryStorage::new();
     configure(&storage, 3600).await;

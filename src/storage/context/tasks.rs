@@ -5,7 +5,7 @@ use hubuum_storage_core::{
     StorageTaskCancellationOutcome, StorageTaskCancellationRequest, StorageTaskCapacitySnapshot,
     StorageTaskExecutionAdmission, StorageTaskExecutionObservation, StorageTaskPolicy,
     StorageTaskPolicyUpdate, StorageTaskRemoteDispatch, StorageTaskResumeOutcome,
-    StorageTaskResumeRequest, StorageTaskSubmissionOutcome, StorageTaskWait,
+    StorageTaskResumeRequest, StorageTaskReview, StorageTaskSubmissionOutcome, StorageTaskWait,
     StorageTaskWaitRequest, TaskActivationOutcome, TaskAdmissionPolicy, TaskCapacityStorage,
     TaskSubmissionLookup, TaskSubmissionResolution,
 };
@@ -114,6 +114,26 @@ impl TaskQueueStorage for StorageHandle {
             StorageCapability::TaskQueue,
             "get_task_access",
             async { dispatch_backend!(self, |backend| { backend.get_task_access(task_id).await }) },
+        )
+        .await
+    }
+
+    async fn task_review_cutoff(&self) -> Result<DateTime<Utc>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::TaskQueue,
+            "task_review_cutoff",
+            async { dispatch_backend!(self, |backend| backend.task_review_cutoff().await) },
+        )
+        .await
+    }
+
+    async fn acknowledge_tasks(&self, targets: Vec<StorageTaskReview>) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::TaskQueue,
+            "acknowledge_tasks",
+            async { dispatch_backend!(self, |backend| backend.acknowledge_tasks(targets).await) },
         )
         .await
     }

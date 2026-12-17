@@ -381,7 +381,7 @@ pub use task_queue::{
     StorageImportTaskResultBuilder, StorageTask, StorageTaskAccess, StorageTaskBuilder,
     StorageTaskChildListQuery, StorageTaskCreateRequest, StorageTaskCreateRequestBuilder,
     StorageTaskDurations, StorageTaskEvent, StorageTaskEventBuilder, StorageTaskOutputLookup,
-    StorageTaskProgress, StorageTaskRemoteInvocation, StorageTaskScopeSnapshot,
+    StorageTaskProgress, StorageTaskRemoteInvocation, StorageTaskReview, StorageTaskScopeSnapshot,
 };
 pub use task_search::StorageTaskListQuery;
 pub use task_search::{StorageTaskSearch, TaskTimeRange};

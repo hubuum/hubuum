@@ -217,6 +217,7 @@ pub use hubuum_domain::TaskId as TaskID;
 #[derive(Clone)]
 pub struct TaskRecord {
     pub(crate) identity: Option<TaskIdentity>,
+    pub(crate) review_target: Option<hubuum_storage_core::StorageTaskReview>,
     pub(crate) discovery_metadata: Option<hubuum_storage_core::StorageTaskMetadata>,
     pub(crate) discovery_state: hubuum_storage_core::StorageTaskDiscoveryState,
     pub(crate) discovery_authorized: bool,
@@ -1250,6 +1251,9 @@ pub struct TaskResponse {
     /// Present when the archive query's discovery metadata is visible.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive_result: Option<ArchiveResultAvailability>,
+    /// Shared review state. Reading a task never acknowledges it.
+    #[serde(default)]
+    pub acknowledged: bool,
     pub remote_side_effect_state: Option<TaskRemoteSideEffectState>,
     pub cancel_requested_at: Option<NaiveDateTime>,
     pub cancel_requested_by: Option<i32>,
@@ -1448,6 +1452,7 @@ impl TaskRecord {
         Ok(TaskResponse {
             task_identity: self.identity,
             archive_result: self.archive_result_availability(now),
+            acknowledged: self.control.acknowledged_at().is_some(),
             remote_side_effect_state,
             cancel_requested_at: self
                 .control

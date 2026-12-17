@@ -29,7 +29,8 @@ use hubuum_domain::ResourceRevision;
 use hubuum_storage_core::{
     AuditDocument, ObjectStorage, StorageClass, StorageError, StorageErrorKind,
     StorageEventRetentionBatchId, StorageEventRetentionSummary, StorageMutationOutcome,
-    StorageObject, StorageObservation, StorageObserver, StorageRecordedEvent,
+    StorageObject, StorageObservation, StorageObserver, StorageRecordedEvent, StorageTask,
+    TaskQueueStorage,
 };
 
 /// Verify that transferring a populated class leaves the object's owner,
@@ -52,6 +53,42 @@ pub async fn verify_independent_object_owner(
     let resolved = storage.get_object(original.id()).await?;
     if resolved.object() != original || resolved.class() != moved_class {
         return Err("moving a class changed its object or left a stale class binding".into());
+    }
+    Ok(())
+}
+
+/// Verify that reviewing an unacknowledged terminal task changes only the
+/// shared review timestamp and that a repeated review preserves it.
+///
+/// # Errors
+///
+/// Returns an error on a bad fixture, storage failure or unexpected mutation.
+pub async fn verify_task_acknowledgement(
+    storage: &dyn TaskQueueStorage,
+    task: &StorageTask,
+) -> Result<(), FixtureError> {
+    let target = task.review_target().ok_or("expected a terminal task")?;
+    if task.control().acknowledged_at().is_some() {
+        return Err("expected an unacknowledged task".into());
+    }
+    storage.acknowledge_tasks(vec![target]).await?;
+    let (first, _) = storage.get_task_access(task.id()).await?.into_parts();
+    if first.control().acknowledged_at().is_none()
+        || first.review_target() != Some(target)
+        || first.status() != task.status()
+        || first.created_at() != task.created_at()
+        || first.started_at() != task.started_at()
+        || first.updated_at() != task.updated_at()
+        || first.summary() != task.summary()
+        || first.progress() != task.progress()
+        || first.attempt_count() != task.attempt_count()
+    {
+        return Err("acknowledgement missing or task history changed".into());
+    }
+    storage.acknowledge_tasks(vec![target]).await?;
+    let (repeated, _) = storage.get_task_access(task.id()).await?.into_parts();
+    if repeated != first {
+        return Err("repeated acknowledgement changed the task".into());
     }
     Ok(())
 }

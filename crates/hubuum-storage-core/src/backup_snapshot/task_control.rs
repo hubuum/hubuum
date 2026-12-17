@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 pub(super) const SNAPSHOT_FIELDS: &[&str] = &[
+    "acknowledged_at",
     "cancel_requested_at",
     "cancel_requested_by",
     "cancel_reason",
@@ -84,13 +85,25 @@ impl StorageTaskControl {
                 "Stop acknowledgement requires cancelled task status",
             ));
         }
-        Self::try_new(
+        let mut control = Self::try_new(
             kind,
             cancellation,
             timestamp(row, "execution_deadline_at")?,
             phase,
             terminal_reason,
-        )
+        )?;
+        if let Some(at) = timestamp(row, "acknowledged_at")? {
+            if !row
+                .get("status")
+                .and_then(Value::as_str)
+                .and_then(crate::StorageTaskStatus::from_persisted)
+                .is_some_and(crate::StorageTaskStatus::is_terminal)
+            {
+                return Err(invalid("Only terminal tasks can be acknowledged"));
+            }
+            control.record_acknowledgement(at);
+        }
+        Ok(control)
     }
 
     /// Backend-neutral logical fields used by backup capture and restore.
@@ -102,6 +115,7 @@ impl StorageTaskControl {
             StorageTaskExecutionPhase::RemoteDispatched { at } => (None, Some(at)),
         };
         json!({
+            "acknowledged_at": self.acknowledged_at(),
             "cancel_requested_at": self.cancellation().map(StorageTaskCancellation::requested_at),
             "cancel_requested_by": self.cancellation().and_then(StorageTaskCancellation::requested_by),
             "cancel_reason": self.cancellation().and_then(StorageTaskCancellation::reason).map(TaskCancellationReason::as_str),
@@ -159,6 +173,7 @@ mod tests {
             Some(TaskCancellationReason::new("operator withdrawal").unwrap()),
         ));
         control.acknowledge_stop(now).unwrap();
+        control.record_acknowledgement(now);
         let mut fields = control.snapshot_fields();
         fields.insert("status".into(), json!("cancelled"));
         let row = StorageBackupRow::try_from_value(Value::Object(fields)).unwrap();

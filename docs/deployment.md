@@ -87,10 +87,10 @@ compatible with the old application version for the duration of the rolling
 update; a migration that blocks application queries can still cause request
 latency even though an HTTP replica remains online.
 
-Whether an upgrade can roll depends on its pending migrations. Both the
-v0.0.26 ownership change and the v0.0.27 restoration of
-[independent object collections](#independent-object-collections) require
-downtime.
+Whether an upgrade can roll depends on its pending migrations. The
+v0.0.26 ownership change, the v0.0.27 restoration of
+[independent object collections](#independent-object-collections) and
+[shared task acknowledgements](#shared-task-acknowledgements) require downtime.
 
 The standby owns its own database pool and application memory. Capacity-plan
 external PostgreSQL servers for both API pools, the primary's task-lease
@@ -460,6 +460,34 @@ This also replaces the legacy updater. Older updaters may reuse a saved
 script ref even when you change the server tag. For subsequent upgrades run
 the installed updater with the target tags. Running it without arguments
 refreshes the saved versions.
+
+### Shared task acknowledgements
+
+Migration `2026-12-16-000001_task_acknowledgements` requires an **offline
+upgrade** from v0.0.27. The previous API and worker refuse to start when
+they find the new migration version. Plan a maintenance window.
+
+1. Stop all writers, including API replicas, workers and restore executors.
+2. Take a PostgreSQL snapshot and retain the previous binaries, credentials
+   and configuration. The updater does not take the snapshot for you.
+3. Run the new `hubuum-admin --migrate` and restart only matching binaries.
+   Existing tasks start unacknowledged.
+
+For Project 3, preserve the independent recovery repository with the
+snapshot and apply the complete migration set. The follow-up
+`2026-12-17-000002_task_review_identity_clock` keeps the original task
+timestamps during authorized identity backfill and shared review. Keep
+the application offline until both migrations have run.
+
+Early development builds of #761 used the acknowledgement version number
+for delivery capacity. If a disposable database used that build, recreate
+it from a clean fixture. For retained data, stop before upgrading and use
+a verified pre-test backup with matching recovery material. Never relabel
+migration records or bypass later deletion decisions.
+
+To roll back an upgrade **from v0.0.27**, stop all writers and restore the
+pre-upgrade snapshot before restarting the previous release. **Restoring the snapshot discards
+all writes made after it was taken.**
 
 ### Independent object collections
 

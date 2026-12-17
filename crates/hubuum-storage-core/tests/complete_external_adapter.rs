@@ -2261,6 +2261,14 @@ impl TaskQueueStorage for CompleteExternalAdapter {
         fixture_result()
     }
 
+    async fn task_review_cutoff(&self) -> Result<DateTime<Utc>, StorageError> {
+        fixture_result()
+    }
+
+    async fn acknowledge_tasks(&self, targets: Vec<StorageTaskReview>) -> Result<(), StorageError> {
+        fixture_result()
+    }
+
     async fn list_tasks(
         &self,
         query: StorageTaskListQuery,

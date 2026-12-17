@@ -51,6 +51,7 @@ const OFFLINE_MIGRATIONS: &[&str] = &[
     "20261206000003",
     CLASS_OWNERSHIP_VERSION,
     INDEPENDENT_COLLECTIONS_VERSION,
+    "20261216000001",
 ];
 
 /// Whether pending migrations permit the previous API to remain online.
@@ -505,6 +506,7 @@ mod tests {
     #[case::external_authentication("20261206000001")]
     #[case::class_ownership(CLASS_OWNERSHIP_VERSION)]
     #[case::independent_collections(INDEPENDENT_COLLECTIONS_VERSION)]
+    #[case::task_acknowledgements("20261216000001")]
     #[case::receipt_erasure("20261206000002")]
     #[case::audit_and_retrieval_accounting("20261206000003")]
     fn pending_lifecycle_migration_requires_an_offline_upgrade(#[case] pending: &str) {

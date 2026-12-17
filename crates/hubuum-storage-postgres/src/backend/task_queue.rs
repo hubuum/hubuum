@@ -1,13 +1,15 @@
 use crate::operations::task_queue as postgres_task_queue;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use hubuum_domain::TaskId;
 
 use hubuum_storage_core::{
     ProtectedTaskAdmission, StorageBackupOutput, StorageBackupOutputSummary, StorageError,
     StorageExportOutput, StorageExportOutputSummary, StorageImportTaskResult, StoragePage,
     StorageTask, StorageTaskAccess, StorageTaskChildListQuery, StorageTaskCreateRequest,
-    StorageTaskEvent, StorageTaskListQuery, StorageTaskOutputLookup, StorageTaskSubmissionOutcome,
-    TaskActivationOutcome, TaskQueueStorage, TaskSubmissionLookup, TaskSubmissionResolution,
+    StorageTaskEvent, StorageTaskListQuery, StorageTaskOutputLookup, StorageTaskReview,
+    StorageTaskSubmissionOutcome, TaskActivationOutcome, TaskQueueStorage, TaskSubmissionLookup,
+    TaskSubmissionResolution,
 };
 
 use super::PostgresStorage;
@@ -43,6 +45,18 @@ impl TaskQueueStorage for PostgresStorage {
 
     async fn get_task_access(&self, task_id: TaskId) -> Result<StorageTaskAccess, StorageError> {
         postgres_task_queue::get_task_access(self.runtime(), task_id.id())
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn task_review_cutoff(&self) -> Result<DateTime<Utc>, StorageError> {
+        postgres_task_queue::task_review_cutoff(self.runtime())
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn acknowledge_tasks(&self, targets: Vec<StorageTaskReview>) -> Result<(), StorageError> {
+        postgres_task_queue::acknowledge_tasks(self.runtime(), targets)
             .await
             .map_err(StorageError::from)
     }

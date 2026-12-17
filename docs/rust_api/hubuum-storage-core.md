@@ -122,6 +122,10 @@ selection and visibility; zero requests no rows. `new` and `into_parts` retain
 their signatures, so read the bound before consuming the query. External
 adapters must implement the added bound before serving delegated traversal.
 
+The next incompatible SDK minor adds shared terminal task review to
+`TaskQueueStorage`. Implement the [review operations and search predicate](../storage_adapter_sdk.md#shared-task-acknowledgements)
+before upgrading.
+
 Task queries now optionally carry `StorageTaskSearch` through `searching` and
 `search`. The constructor and `into_parts` signatures remain compatible, but
 external adapters must read and apply the search before consuming the query.

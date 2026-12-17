@@ -55,6 +55,7 @@ pub struct StorageTaskSearch {
     created: TaskTimeRange,
     started: TaskTimeRange,
     finished: TaskTimeRange,
+    acknowledged: Option<bool>,
     cancel_requested: Option<bool>,
     terminal_reason: Option<TaskStopReason>,
     trace_id: Option<String>,
@@ -150,6 +151,17 @@ impl StorageTaskSearch {
         self
     }
     #[must_use]
+    pub const fn with_acknowledged(mut self, acknowledged: Option<bool>) -> Self {
+        self.acknowledged = acknowledged;
+        self
+    }
+
+    #[must_use]
+    pub const fn acknowledged(&self) -> Option<bool> {
+        self.acknowledged
+    }
+
+    #[must_use]
     pub fn operations(
         mut self,
         cancel_requested: Option<bool>,
@@ -217,6 +229,9 @@ impl StorageTaskSearch {
             && self.created.matches(Some(task.created_at()))
             && self.started.matches(task.started_at())
             && self.finished.matches(task.finished_at())
+            && self
+                .acknowledged
+                .is_none_or(|expected| task.control().acknowledged_at().is_some() == expected)
             && self
                 .cancel_requested
                 .is_none_or(|v| task.control().cancellation().is_some() == v)

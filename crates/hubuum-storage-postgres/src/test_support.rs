@@ -759,6 +759,42 @@ pub async fn find_task_by_idempotency(
         .transpose()
 }
 
+/// Fence the live lease created by a running synthetic task without ever
+/// making the fixture claimable by concurrent workers.
+pub async fn running_fixture_lease(
+    pool: &PostgresPool,
+    task_id: TaskId,
+) -> Result<StorageTaskLease, PostgresStorageError> {
+    use crate::schema::tasks::dsl as stored;
+
+    crate::with_transaction(
+        pool,
+        async |connection| -> Result<_, PostgresStorageError> {
+            let token = stored::tasks
+                .filter(stored::id.eq(task_id.id()))
+                .filter(stored::status.eq(StorageTaskStatus::Running.as_str()))
+                .for_no_key_update()
+                .select(stored::lease_token)
+                .first::<Option<uuid::Uuid>>(connection)
+                .await?
+                .ok_or_else(|| {
+                    PostgresStorageError::invalid_input("Running fixture has no lease")
+                })?;
+            let fence = crate::operations::task_execution::record_task_execution_claim(
+                connection,
+                task_id.id(),
+                token,
+            )
+            .await?;
+            Ok(
+                StorageTaskLease::new(task_id, StorageTaskClaimToken::new(token.to_string()))
+                    .with_execution_fence(fence),
+            )
+        },
+    )
+    .await
+}
+
 /// Claim one exact queued task for deterministic application integration tests.
 pub async fn claim_task_by_id(
     pool: &PostgresPool,

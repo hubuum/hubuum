@@ -31680,6 +31680,15 @@
             }
           },
           {
+            "name": "acknowledged",
+            "in": "query",
+            "description": "Match shared acknowledgement state before pagination. False includes unfinished tasks unless status or terminal excludes them.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "cancel_requested",
             "in": "query",
             "description": "Match durable cancellation intent",
@@ -31826,6 +31835,12 @@
                 },
                 "description": "Effective page size used by the server after applying the configured default and maximum."
               },
+              "X-Task-Review-Before": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Exclusive RFC 3339 completion cutoff returned with acknowledged=false. Reuse as finished_before for bulk acknowledgement."
+              },
               "X-Total-Count": {
                 "schema": {
                   "type": "string"
@@ -31856,6 +31871,421 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/acknowledge": {
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Acknowledge matching failures across all pages for all readers.",
+        "description": "Pass the original task filters and the list's X-Task-Review-Before value as\nfinished_before. Omit pagination parameters. Each batch commits independently.\nRetry with the same cutoff to leave later failures outstanding.",
+        "operationId": "postApiV1TasksAcknowledge",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "failed, partially_succeeded or both, comma-separated",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "finished_before",
+            "in": "query",
+            "description": "Exclusive RFC 3339 review cutoff from X-Task-Review-Before",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "submitted_by",
+            "in": "query",
+            "description": "Restrict review to this submitter within the caller’s visible tasks",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "acknowledged",
+            "in": "query",
+            "description": "Only false is accepted",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "task_identity",
+            "in": "query",
+            "description": "Exact immutable task UUID, subject to current visibility and retention",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "class_id",
+            "in": "query",
+            "description": "Explicit target class",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "object_id",
+            "in": "query",
+            "description": "Explicit target object",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "collection_id",
+            "in": "query",
+            "description": "Explicit target collection",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "relation_type",
+            "in": "query",
+            "description": "class_relation or object_relation; requires relation_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "relation_id",
+            "in": "query",
+            "description": "Explicit relation identity; requires relation_type",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "schema_revision",
+            "in": "query",
+            "description": "Target schema revision; requires class_id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "schema_work_kind",
+            "in": "query",
+            "description": "Retained work kind: impact or revalidation",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "schema_work_status",
+            "in": "query",
+            "description": "Retained work status: running, failed, complete, cancelled, superseded",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "computation_revision",
+            "in": "query",
+            "description": "Target computation revision; requires class_id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "remote_target_id",
+            "in": "query",
+            "description": "Remote target configuration identity",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "remote_side_effect_state",
+            "in": "query",
+            "description": "not_sent, possibly_sent or legacy_unknown",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "export_scope_kind",
+            "in": "query",
+            "description": "Captured export scope kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "export_template_id",
+            "in": "query",
+            "description": "Resolved export template identity",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "export_has_warnings",
+            "in": "query",
+            "description": "Known export warning outcome",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "export_truncated",
+            "in": "query",
+            "description": "Known export truncation outcome",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "import_dry_run",
+            "in": "query",
+            "description": "Captured import dry run option",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "import_atomicity",
+            "in": "query",
+            "description": "strict or best_effort",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "import_collision_policy",
+            "in": "query",
+            "description": "abort or overwrite",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "import_permission_policy",
+            "in": "query",
+            "description": "abort or continue",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "import_has_failed_items",
+            "in": "query",
+            "description": "Known terminal import failure count is nonzero",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "backup_include_history",
+            "in": "query",
+            "description": "Captured backup history option",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "output_state",
+            "in": "query",
+            "description": "available, expired, not_produced or unknown for exports, backups, schema profiles and archive queries",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Comma-separated task kinds, including archive_query. Schema validation tasks require administrator access.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "terminal",
+            "in": "query",
+            "description": "Restrict to terminal or nonterminal states; must agree with status",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "cancel_requested",
+            "in": "query",
+            "description": "Match durable cancellation intent",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "terminal_reason",
+            "in": "query",
+            "description": "cancel_requested or deadline_exceeded",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "trace_id",
+            "in": "query",
+            "description": "32 hexadecimal digits identifying the originating trace",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "created_after",
+            "in": "query",
+            "description": "RFC 3339 created timestamp; inclusive lower bound",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "created_before",
+            "in": "query",
+            "description": "RFC 3339 created timestamp; exclusive upper bound",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "started_after",
+            "in": "query",
+            "description": "RFC 3339 started timestamp; inclusive lower bound",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "started_before",
+            "in": "query",
+            "description": "RFC 3339 started timestamp; exclusive upper bound",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "finished_after",
+            "in": "query",
+            "description": "RFC 3339 finished timestamp; inclusive lower bound",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "All matching visible failures acknowledged, including repeat requests"
+          },
+          "400": {
+            "description": "Invalid filter, pagination, missing or future cutoff",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Discovery resource not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Task changed during review",
             "content": {
               "application/json": {
                 "schema": {
@@ -31925,6 +32355,77 @@
           },
           "404": {
             "description": "Task not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/acknowledge": {
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Acknowledge a completed task for all readers.",
+        "description": "Requires the same access as reading this task. Repeated requests preserve\nthe first review, original result, lifecycle timestamps and task history.",
+        "operationId": "postApiV1TasksByTaskIdAcknowledge",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "description": "Visible terminal task",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TaskID"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Acknowledged for all readers, including repeat requests"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Access denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Task not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Task is unfinished or changed during review",
             "content": {
               "application/json": {
                 "schema": {
@@ -52576,6 +53077,10 @@
           "links"
         ],
         "properties": {
+          "acknowledged": {
+            "type": "boolean",
+            "description": "Shared review state. Reading a task never acknowledges it."
+          },
           "archive_result": {
             "oneOf": [
               {

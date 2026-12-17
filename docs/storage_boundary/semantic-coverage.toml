@@ -86,6 +86,7 @@ workflow_state_machine = [
     "TaskQueueStorage::activate_task_submission",
     "TaskExecutionStorage::wait_task",
     "TaskExecutionStorage::resume_task",
+    "TaskQueueStorage::acknowledge_tasks",
     "TaskExecutionStorage::request_task_cancellation",
     "TaskExecutionStorage::admit_task_execution",
     "TaskExecutionStorage::acknowledge_task_stop",
@@ -524,9 +525,9 @@ native_scenarios = ["crates/hubuum-storage-postgres/src/backend/api_request_admi
 
 [traits.TaskQueueStorage]
 source = "crates/hubuum-storage-core/src/capabilities/workflows.rs"
-methods = ["lookup_task_submission", "activate_task_submission", "create_task", "get_task_access", "list_tasks", "list_task_events", "list_import_task_results", "list_export_output_summaries", "list_backup_output_summaries", "get_export_output_summary", "get_backup_output_summary", "get_export_output", "get_backup_output"]
-effects = { point_read = ["lookup_task_submission", "get_task_access", "get_export_output_summary", "get_backup_output_summary", "get_export_output", "get_backup_output"], page_read = ["list_tasks", "list_task_events", "list_import_task_results"], batch_read = ["list_export_output_summaries", "list_backup_output_summaries"], workflow_mutation = ["create_task", "activate_task_submission"] }
-shared_scenarios = ["crates/hubuum-storage-conformance/src/task_retention.rs::verify_protected_task_admission", "crates/hubuum-storage-memory/src/task_retention/tests.rs::pending_generation_reserves_once_and_is_unclaimable_until_protected_activation", "crates/hubuum-storage-memory/src/task_retention/tests.rs::task_purge_is_bounded_restricts_reads_and_preserves_receipt_and_global_audit", "src/tests/storage_contract/task_queue.rs::every_available_storage_backend_supplies_the_complete_task_queue", "src/tests/storage_contract/schema_evolution.rs::generic_schema_tasks_require_administrator_report_access"]
+methods = ["lookup_task_submission", "activate_task_submission", "create_task", "task_review_cutoff", "acknowledge_tasks", "get_task_access", "list_tasks", "list_task_events", "list_import_task_results", "list_export_output_summaries", "list_backup_output_summaries", "get_export_output_summary", "get_backup_output_summary", "get_export_output", "get_backup_output"]
+effects = { point_read = ["lookup_task_submission", "task_review_cutoff", "get_task_access", "get_export_output_summary", "get_backup_output_summary", "get_export_output", "get_backup_output"], page_read = ["list_tasks", "list_task_events", "list_import_task_results"], batch_read = ["list_export_output_summaries", "list_backup_output_summaries"], workflow_mutation = ["create_task", "activate_task_submission", "acknowledge_tasks"] }
+shared_scenarios = ["src/tests/storage_contract/task_control.rs::shared_reviews_preserve_failed_results_and_filter_counts", "src/tests/storage_contract/task_control.rs::stale_target_prevents_review_of_the_entire_batch", "crates/hubuum-storage-conformance/src/task_retention.rs::verify_protected_task_admission", "crates/hubuum-storage-memory/src/task_retention/tests.rs::pending_generation_reserves_once_and_is_unclaimable_until_protected_activation", "crates/hubuum-storage-memory/src/task_retention/tests.rs::task_purge_is_bounded_restricts_reads_and_preserves_receipt_and_global_audit", "src/tests/storage_contract/task_queue.rs::every_available_storage_backend_supplies_the_complete_task_queue", "src/tests/storage_contract/schema_evolution.rs::generic_schema_tasks_require_administrator_report_access"]
 
 [traits.TaskExecutionStorage]
 source = "crates/hubuum-storage-core/src/capabilities/workflows.rs"
