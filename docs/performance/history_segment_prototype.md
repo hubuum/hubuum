@@ -724,3 +724,41 @@ coverage and final result encoding have separate costs.
 ```bash
 source .env && ./run_tests.sh postgres_catalog_timeline_read_traffic -- --ignored --nocapture --test-threads=1
 ```
+
+## Project 3 repeat measurements on 17 December 2026
+
+The [five runs and all touched segments](history_archive_lifecycle.json)
+come from `c07eed8c` on macOS arm64 with Docker Desktop PostgreSQL 18.7.
+One warm-up preceded five fresh processes per diagnostic. The commands above
+cover `postgres_archive_catalog_allocation`, both `subset_rewrite_traffic`
+tests, and `history_segments` with 10,000 records and either one or 1,000
+timeline candidates. The host also ran other tests. The numbers below count
+bytes. With five observations, nearest-rank p95 equals the maximum.
+
+| Versions | Packed metadata median | Packed metadata p95 | P1 allowance | Headroom at p95 |
+| ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 1,143,821 | 1,144,108 | 1,834,346 | 690,238 |
+| 100,000 | 8,818,887 | 8,826,323 | 8,916,091 | 89,768 |
+
+P1 here includes the packed online catalog, embedded indexes and PostgreSQL
+artifact metadata. The denominator uses framed records. At 100,000 collection
+versions the remaining margin is only about 1% of the allowance.
+
+For a 4,407-byte result, cold exact and as-of lookups each consumed 360,980
+bytes in every single-candidate run. Both fit the smaller applicable P2
+allowances of 1,083,832 and 2,167,664 bytes respectively. With 1,000 timeline
+candidates the lookup maximum was 345,298 bytes and the full timeline read
+reached 4,801,746 bytes. These isolated segment costs exclude service work
+such as resolving external dependencies and checking authorization.
+
+| Store | Versions | Touched per run | Median total source and writes | Largest touched segment | Median verification |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Memory | 10,000 | 32 | 28,268,881 | 4,623,784 | 15,481,728 |
+| Filesystem | 10,000 | 32 | 28,269,661 | 4,622,985 | 15,482,208 |
+| Memory | 100,000 | 36 | 256,469,750 | 45,516,363 | 129,739,580 |
+| Filesystem | 100,000 | 36 | 256,469,759 | 45,516,363 | 129,739,588 |
+
+Each run removed 1% of versions. All 680 segment observations fit the
+134,217,728-byte P8 ceiling with destination verification tracked separately.
+These diagnostics leave the named deployment, broader history families and
+end-to-end read budgets open. They grant no permission to retire a primary copy.

@@ -434,3 +434,53 @@ H5 qualification still requires measurements of database input, intermediate
 memory and repeated work for each operation. Import and export preparation have
 separate costs from their durable workers. The [resource acceptance table](../api_request_admission.md#remaining-h5-resource-acceptance)
 lists the enforced bounds and the remaining measurements per path.
+
+## Project 3 measurements on 17 December 2026
+
+At `c07eed8c`, the [60 rounds and 20 packaged requests](api_admission_lifecycle.json)
+used macOS arm64 and disposable PostgreSQL 18.7 containers. Other tests and
+builds ran on the host, so these elapsed times are diagnostic. The split-role
+`api-admission-v1` probe used a separate database with statement tracking.
+Each table cell gives the nearest-rank p95 over 50 measured requests.
+A block visit counts a shared hit or read, including repeat visits.
+
+| Operation and fixture rows | Page visits | With total visits | Page time (ms) | With total time (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Collection audit, 1,000 | 222 | 350 | 50.377 | 61.888 |
+| Collection audit, 10,000 | 222 | 1,484 | 47.494 | 245.056 |
+| Collection history, 1,000 | 246 | 3,742 | 79.707 | 78.247 |
+| Collection history, 10,000 | 2,254 | 29,067 | 157.356 | 109.480 |
+| Object groups, 1,000 | 1,402 | 2,652 | 81.505 | 49.973 |
+| Object groups, 10,000 | 10,344 | 20,503 | 71.374 | 131.842 |
+
+None of the 600 samples recorded temporary block I/O. At 10,000 history
+versions the exact total added one PostgreSQL call and increased p95 block
+visits almost thirteenfold. Those visits do not measure distinct rows or
+logical input. The aggregate sample with the most shared reads recorded
+16,320. Cache state and host contention varied across fixtures.
+
+### Larger packaged history pages
+
+The locked dual-TLS image ran in API-only mode with the single-role disposable
+deployment from `tests/python/integration/api_admission.py`. An ordinary member
+read one collection with 10,000 versions after 9,999 updates. Each update set
+the description to the hexadecimal MD5 of the update number repeated 256 times,
+giving 8,192 bytes. After `ANALYZE`, rotate the four cases below over five rounds.
+Use a fresh process for each case. Warm it with a collection GET, then request
+history in descending history ID order. Verify every description, page size
+and the presence or absence of the exact total. The client reads and decodes
+the entire response.
+
+| Rows | Exact total | Largest body (bytes) | Largest high-water mark (bytes) | Largest increase over warm RSS (bytes) |
+| ---: | --- | ---: | ---: | ---: |
+| 25 | No | 217,504 | 178,073,600 | 3,690,496 |
+| 25 | Yes | 217,504 | 178,462,720 | 3,637,248 |
+| 250 | No | 2,175,229 | 182,562,816 | 7,884,800 |
+| 250 | Yes | 2,175,229 | 180,609,024 | 7,847,936 |
+
+For each process subtract warm `VmRSS` from post-request `VmHWM` in
+`/proc/1/status`. The high-water mark includes startup. These are single-reader
+measurements. Delegated authorization, simultaneous large responses and
+cumulative scan and retry costs still need H5 review. Separately the packaged
+two-replica check verified shared denial, ordinary-read availability, disconnect
+settlement, recovery after process loss and preservation of charges on restore.
