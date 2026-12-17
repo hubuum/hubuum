@@ -2005,10 +2005,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#oidc-public-key-verification-exception" class="md-nav__link">
+  <a href="#oidc-dependency-pin" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        OIDC public-key verification exception
+        OIDC dependency pin
       </span>
     </span>
   </a>
@@ -5020,10 +5020,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#oidc-public-key-verification-exception" class="md-nav__link">
+  <a href="#oidc-dependency-pin" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        OIDC public-key verification exception
+        OIDC dependency pin
       </span>
     </span>
   </a>
@@ -5187,10 +5187,10 @@ and the daily scheduled supply-chain workflow.</p>
 vulnerability exception must be present in both the tool-specific policy and
 <code>.github/supply-chain-exceptions.json</code>. Each metadata entry requires a reason,
 owner, and ISO 8601 expiry date. CI rejects expired or unmatched entries.</p>
-<p>The main workspace audit also rejects unused advisory exceptions. The separate
-fuzz workspace shares this policy, but reports the <code>advisory-not-detected</code> lint as a warning
-because root-only exceptions can fall outside its workspace dependency scope.
-Matching advisory errors remain blocking in both audits.</p>
+<p>The main workspace audit rejects unused advisory exceptions and unused source
+allowances. The separate fuzz workspace omits application dependencies, so its
+audit reports <code>advisory-not-detected</code> and <code>unmatched-source</code> as warnings.
+Both audits reject unknown sources and unapproved advisories.</p>
 <p>An exception has this shape:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p">{</span>
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"container-vulnerability"</span><span class="p">,</span>
@@ -5200,20 +5200,17 @@ Matching advisory errors remain blocking in both audits.</p>
 <a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">  </span><span class="nt">"expires"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026-09-01"</span>
 <a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="p">}</span>
 </code></pre></div>
-<h3 id="oidc-public-key-verification-exception">OIDC public-key verification exception<a class="headerlink" href="#oidc-public-key-verification-exception" title="Permanent link">&para;</a></h3>
-<p>The OIDC adapter's <code>openidconnect</code> 4.1 dependency requires <code>rsa</code> 0.9, which is
-covered by <a href="https://rustsec.org/advisories/RUSTSEC-2023-0071/">RUSTSEC-2023-0071</a>.
-The advisory concerns timing leakage during RSA private-key operations.
-Production OIDC code only verifies provider signatures using public keys; it
-does not sign or decrypt with RSA private keys. Test-only signing uses a public,
-disposable fixture under <code>cfg(test)</code>.</p>
-<p>The matching policy exception is owned by <code>@terjekv</code> and expires on 2027-02-12.
-It must be removed when <code>openidconnect</code> supports the fixed <code>rsa</code> 0.10 series,
-or reassessed before adding any production RSA private-key operation. The
-exception does not suppress other RSA advisories or dependency checks.
-The root dependency audit rejects unused exceptions. The standalone fuzz graph
-omits OIDC and reports unused root exceptions as warnings while retaining all
-other advisory, license, source and ban checks.</p>
+<h3 id="oidc-dependency-pin">OIDC dependency pin<a class="headerlink" href="#oidc-dependency-pin" title="Permanent link">&para;</a></h3>
+<p>Hubuum validates provider public keys and verifies signatures with <code>rsa</code> 0.10,
+which fixes <a href="https://rustsec.org/advisories/RUSTSEC-2023-0071.html">RUSTSEC-2023-0071</a>.
+The crates.io release of <code>openidconnect</code> 4.1.0 still requires <code>rsa</code> 0.9.
+The OIDC adapter therefore pins the <a href="https://github.com/ramosbugs/openidconnect-rs/commit/b2ed575efc89cce89a7e6dfc8a51362d9fa98fd4">upstream fix</a>
+by full commit ID. Source builds need access to that Git repository on the
+first fetch.</p>
+<p>When a crates.io release includes the fix, switch the adapter back to the
+registry, remove the corresponding <code>allow-git</code> entry in <code>deny.toml</code> and refresh
+<code>Cargo.lock</code>. Check both dependency paths with
+<code>cargo tree --workspace --all-features --locked -i rsa</code> and rerun both audits.</p>
 <h3 id="temporary-chrono-maintenance-exception">Temporary Chrono maintenance exception<a class="headerlink" href="#temporary-chrono-maintenance-exception" title="Permanent link">&para;</a></h3>
 <p>Until <strong>2026-12-17</strong>, owner <strong>@terjekv</strong> accepts
 <a href="https://rustsec.org/advisories/RUSTSEC-2026-0543">RUSTSEC-2026-0543</a>, which
