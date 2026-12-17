@@ -114,6 +114,9 @@ jobs:
             evidence/run-*/admission.json
             evidence/run-*/api-request-policy.json
             evidence/run-*/cleanup.json
+            evidence/run-*/cleanup-processes/refill-*.json
+            !evidence/run-*/cleanup-processes/refill-*-resources.json
+            !evidence/run-*/cleanup-processes/refill-*-recipe.json
             evidence/run-*/resources.json
             evidence/run-*/output-expiry.json
             evidence/run-*/safety.json

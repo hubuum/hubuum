@@ -47,19 +47,33 @@ impl RuntimeIsolationGuard {
     }
 }
 
+impl CheckpointSession {
+    /// The verified session already owns publication. Do not reacquire LOCK
+    /// or authenticate a different HEAD while establishing runtime isolation.
+    pub(in crate::services::deletion_recovery) fn shared_isolation(
+        &self,
+    ) -> Result<RuntimeIsolationGuard, ApiError> {
+        self.repository.runtime_isolation_locked(false)
+    }
+}
+
 impl CheckpointRepository {
-    #[cfg(unix)]
     pub(in crate::services::deletion_recovery) fn runtime_isolation(
         &self,
         exclusive: bool,
     ) -> Result<RuntimeIsolationGuard, ApiError> {
+        let _publication = self.lock()?;
+        self.latest_locked()?;
+        self.runtime_isolation_locked(exclusive)
+    }
+
+    #[cfg(unix)]
+    fn runtime_isolation_locked(&self, exclusive: bool) -> Result<RuntimeIsolationGuard, ApiError> {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
 
         // Serialize first creation with checkpoint writers. Initialization is
         // durable before registration can store the domain in PostgreSQL.
-        let _publication = self.lock()?;
-        self.latest_locked()?;
         let mut file = checked_file(&self.root.join("RUNTIME_LOCK"), true)?;
         let operation = if exclusive {
             libc::LOCK_EX
@@ -110,7 +124,7 @@ impl CheckpointRepository {
     }
 
     #[cfg(not(unix))]
-    pub(in crate::services::deletion_recovery) fn runtime_isolation(
+    fn runtime_isolation_locked(
         &self,
         _exclusive: bool,
     ) -> Result<RuntimeIsolationGuard, ApiError> {

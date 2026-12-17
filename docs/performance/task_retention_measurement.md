@@ -102,17 +102,22 @@ recipe's submission concurrency while observations continue during a refill.
 The observer joins the producer, including on failure, before the fixture
 can be removed. Its existing 120-second process timeout and 512 MiB resident
 limit still apply, and every admitted identity must appear in the final evidence.
-Between producers, physical receipt observations over the complete registered
-cohort determine the next bounded refill. Receipt presence can only decrease
-during that scan, so the count conservatively bounds occupancy when selecting
-arrivals. Refill scheduling does not wait for administrator status-lock access;
-every decision records its observed count, requested arrivals and original time.
-These counts schedule load only. Cleanup success still requires both physical
-removal and independently verified checkpoint evidence.
-Cleanup is performed by the running production workers. The observer invokes
-read-only administrator `status`, verifies the returned checkpoint identity and
-checks physical database removal. It does not invoke extra cleanup sweeps.
-A busy publication lock is retried at the observer's normal one-second cadence.
+During steady load, each observer pass records a single PostgreSQL count of
+physical receipts in the isolated fixture database. The count includes arrivals
+even while the producer is running. After the producer returns all its UUIDs,
+the next batch fills at most the deficit in that snapshot. The observer records
+the count, request size and decision time before attempting administrator status.
+The per-UUID scan continues to record deadlines and physical absence. Only a
+verified checkpoint and matching primary evidence can prove cleanup.
+
+Workers alone perform cleanup. Read-only administrator `status` acquires one
+authenticated publication session for runtime isolation and the database
+coverage check. It retries only publication lock contention for up to one
+second. The observer waits at least five seconds after a successful checkpoint
+read during steady load, with one-second sleeps between physical scans.
+Refusals and the final drain keep the one-second retry cadence. All elapsed
+time, including contention, verification and polling, counts toward the same
+60-second latency limit.
 Standalone observer use therefore requires active production workers as well.
 Use `--refill-max-batch 1000` when the smaller batch cannot replenish the target
 between cleanup observations. This bounds the number of arrivals per refill;
@@ -240,12 +245,19 @@ Source support alone is not evidence that this drill passed.
 | `admission.json` | Every HTTP timing and original task UUID; duplicate responses must identify the same task and changed requests must conflict. |
 | `metrics/*.prom` | Production publisher counters before and after admission. |
 | `resources.json` | Sampled RSS, Linux process high-water marks, sampled repository occupancy, effective limits, and measurement errors. |
-| `cleanup.json` | Original database anchors, verified physical removal observations, raw task lifetimes, censored work, and lag distributions. |
+| `cleanup.json` | Original anchors, raw lifetimes, censored work, lag distributions, checkpoint occupancy and physical population samples during refill. |
 | `cleanup-processes/pass-*.json` | Actual administrator exit status, bounded output, process resource measurements, and publisher counters. |
 | `cleanup-processes/latest-lifetimes.json` | Most recent original anchors and observations, retained even if a later cleanup invocation fails. |
 | `cleanup-processes/refill-*.json` | Actual bounded refill admissions and their child-process resource reports. |
 | `probe-*.json`, `logical-recovery.json` | Rust-verified external effect counts, retry results, and actual logical restore duration. |
 | `safety-*.json` | Held and dependent detail observations, large-child cleanup, and interrupted-effect retry evidence from the separate safety drill. |
+
+For steady runs, `physical_occupancy` gives the start and completion bounds of
+each database count. `producer_pending` means the observer has not joined the
+producer. `registered_scan_receipts` only covers UUIDs already reported and can
+span multiple queries. Use the single-snapshot `receipts` for population review.
+A shortfall remains visible even when both expiry percentiles pass. Neither
+checkpoint counts nor an interpolation between samples proves continuous load.
 
 Application RSS and repository occupancy are sampled every 20 ms. Kernel
 `VmHWM` is reported separately from sampled RSS. The administrator process tree

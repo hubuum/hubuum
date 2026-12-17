@@ -722,6 +722,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- `hubuum-admin --task-retention status` retries a busy publication lock
+  for up to one second and verifies the report against a single checkpoint.
+  Workers reuse the initial checkpoint for pending admissions and eligible
+  receipts selected at the start of the sweep (#561).
+
 - **Breaking for storage adapters.** Implement the two lifecycle capacity
   operations on `EventFanoutStorage` and update dispatch and retention together.
   Apply the PostgreSQL migration before deploying the server. Drain retained

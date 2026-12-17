@@ -94,12 +94,17 @@ pub(super) struct TaskRetentionAdminOptions {
     task_hold_reason: Option<HoldReason>,
 }
 
+pub(super) enum RetentionRequest {
+    Status,
+    Administer(TaskRetentionAdminAction),
+}
+
 impl TaskRetentionAdminOptions {
     pub(super) fn selected(&self) -> bool {
         self.task_retention.is_some()
     }
 
-    pub(super) fn action(&self) -> Result<Option<TaskRetentionAdminAction>, ApiError> {
+    pub(super) fn action(&self) -> Result<Option<RetentionRequest>, ApiError> {
         let Some(command) = self.task_retention else {
             return Ok(None);
         };
@@ -132,8 +137,8 @@ impl TaskRetentionAdminOptions {
                 "--task-receipt-generation only applies to erase-receipt",
             ));
         }
-        Ok(Some(match command {
-            Command::Status => TaskRetentionAdminAction::Status,
+        Ok(Some(RetentionRequest::Administer(match command {
+            Command::Status => return Ok(Some(RetentionRequest::Status)),
             Command::Preview => TaskRetentionAdminAction::Preview,
             Command::Enable => TaskRetentionAdminAction::Enable {
                 confirmation: self
@@ -184,7 +189,7 @@ impl TaskRetentionAdminOptions {
                 .map_err(|error| invalid(&error.to_string()))?,
             },
             Command::Run => TaskRetentionAdminAction::Run,
-        }))
+        })))
     }
 }
 

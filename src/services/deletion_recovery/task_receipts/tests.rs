@@ -38,7 +38,14 @@ struct Fixture {
 
 impl Fixture {
     async fn new(details: Option<Duration>, budget: TaskPurgeBudget) -> Self {
-        let storage = StorageHandle::memory();
+        Self::with_storage(StorageHandle::memory(), details, budget).await
+    }
+
+    async fn with_storage(
+        storage: StorageHandle,
+        details: Option<Duration>,
+        budget: TaskPurgeBudget,
+    ) -> Self {
         let actor = storage
             .create_user(StorageUserCreate::new(
                 None,
@@ -568,6 +575,36 @@ async fn background_maintenance_drains_debt_without_the_idle_poll_delay(
     maintenance.await.unwrap();
     drained
         .expect("productive and contended maintenance must resume before the 30-second idle poll");
+}
+
+#[actix_web::test]
+async fn pending_admissions_use_only_the_sweeps_initial_authority_capture() {
+    use hubuum_storage_conformance::RecordingStorageObserver;
+    use hubuum_storage_memory::MemoryStorage;
+
+    let observer = Arc::new(RecordingStorageObserver::default());
+    let storage = StorageHandle::from_registered_backend_with_observer(
+        MemoryStorage::new(),
+        observer.clone(),
+    );
+    let fixture = Fixture::with_storage(storage, None, TaskPurgeBudget::default()).await;
+    fixture.admit("one-capture", StorageTaskKind::Import).await;
+    let captures = || observer.operation_count("deletion_control", "capture_control_checkpoint");
+    let before = captures();
+    fixture
+        .service
+        .sweep_task_retention(&fixture.storage)
+        .await
+        .unwrap();
+    assert_eq!(captures() - before, 1);
+    assert!(
+        fixture
+            .storage
+            .list_pending_task_admissions(1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[actix_web::test]

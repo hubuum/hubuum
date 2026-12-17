@@ -279,7 +279,7 @@ async fn admission_lock_wait_rechecks_the_key_instead_of_retrying_authentication
         .unwrap()
         .unwrap();
     assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
-        if message == "Control authentication key changed while task admission was running"));
+        if message == "Control authentication key changed while waiting for task control"));
 }
 
 #[actix_web::test]

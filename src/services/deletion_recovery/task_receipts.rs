@@ -126,6 +126,10 @@ impl TaskReceiptService {
         })
     }
 
+    pub(super) async fn status_session(&self) -> Result<CheckpointSession, ApiError> {
+        wait_for_session(self.configuration()?).await
+    }
+
     pub(crate) fn is_configured(&self) -> bool {
         self.configured.is_some()
     }
@@ -233,7 +237,10 @@ impl TaskReceiptService {
         let _coalescing = configuration.publication.lock().await;
         wait.finish(true);
         let session = open_session(configuration).await?;
-        let (_session, _) = expire_one_batch(context, session).await?;
+        let _session = match select_expiry(context).await? {
+            Some(batch) => expire_batch(context, session, batch).await?,
+            None => session,
+        };
         // Pending protection is intentionally returned to the application for
         // current receipt authorization before it may help activate the task.
         Ok(storage.lookup_task_submission(lookup).await?)
@@ -322,12 +329,20 @@ impl TaskReceiptService {
         let Some(session) = try_open_session(configuration).await? else {
             return Ok(None);
         };
-        // A previous process may have committed expiry or removal and lost its
-        // acknowledgement before publishing the resulting complete authority.
-        // Such work no longer appears in pending selectors; repair it first.
-        let session = publish_current(context, session).await?;
-        let (session, activated) = activate_pending(context, session).await?;
-        let (mut session, expired) = expire_one_batch(context, session).await?;
+        // Freeze the two bounded selections before the initial capture. New
+        // arrivals need not force another full snapshot of the same authority.
+        // Both selections are read-only. A lost acknowledgement must still be
+        // repaired before either selection can change primary state.
+        let pending_admissions = storage
+            .list_pending_task_admissions(MAX_PENDING_ADMISSIONS_PER_PASS)
+            .await?;
+        let expiry = select_expiry(context).await?;
+        let mut session = publish_current(context, session).await?;
+        let activated = activate_pending(context, &session, pending_admissions).await?;
+        let expired = expiry.is_some();
+        if let Some(batch) = expiry {
+            session = expire_batch(context, session, batch).await?;
+        }
         let budget = storage.read_task_retention_policy().await?.cleanup_budget();
         let selection =
             TaskPurgeSelection::new(MAX_SELECTED_TASKS, budget).map_err(invalid_control)?;
@@ -451,7 +466,7 @@ async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
     // Include requests that arrive while another process owns publication or
     // while this session verifies its checkpoint. Selecting first strands those
     // waiters in another session even when the capture already includes them.
-    let session = wait_for_admission_session(configuration).await;
+    let session = wait_for_session(configuration).await;
     let mut batch: Vec<WaitingAdmission> = Vec::new();
     {
         let captured = |ticket: &TaskAdmissionTicket| {
@@ -558,21 +573,15 @@ async fn activate_captured(
 
 async fn activate_pending(
     context: &impl StorageContext,
-    mut session: CheckpointSession,
-) -> Result<(CheckpointSession, bool), ApiError> {
-    let pending = storage_handle(context)
-        .list_pending_task_admissions(MAX_PENDING_ADMISSIONS_PER_PASS)
-        .await?;
-    if pending.is_empty() {
-        return Ok((session, false));
-    }
+    session: &CheckpointSession,
+    pending: Vec<TaskAdmissionTicket>,
+) -> Result<bool, ApiError> {
     // Deadline-expired admissions are excluded by the adapters and settled by
     // the worker's preceding bounded lease recovery. Remaining tickets retain
     // their original admission provenance; this helper cannot invent it.
-    session = publish_current(context, session).await?;
     let mut activated = false;
     for ticket in pending {
-        match activate_captured(context, &session, ticket).await {
+        match activate_captured(context, session, ticket).await {
             Ok(TaskActivationOutcome::Activated(_)) => activated = true,
             Ok(
                 TaskActivationOutcome::AlreadyActive(_) | TaskActivationOutcome::DetailsExpired(_),
@@ -583,7 +592,7 @@ async fn activate_pending(
             Err(error) => return Err(error),
         }
     }
-    Ok((session, activated))
+    Ok(activated)
 }
 
 fn require_captured_purge(
@@ -647,7 +656,7 @@ async fn open_session(configuration: &Arc<Configuration>) -> Result<CheckpointSe
         .ok_or_else(repository_busy)
 }
 
-async fn wait_for_admission_session(
+async fn wait_for_session(
     configuration: &Arc<Configuration>,
 ) -> Result<CheckpointSession, ApiError> {
     // Contention between replicas must not turn one pending admission into a
@@ -672,7 +681,7 @@ async fn try_open_session(
             CheckpointRepository::open(&configuration.directory, &configuration.key_file)?;
         if repository.task_receipt_key()?.fingerprint()? != configuration.key.fingerprint()? {
             return Err(unavailable(
-                "Control authentication key changed while task admission was running",
+                "Control authentication key changed while waiting for task control",
             ));
         }
         repository
@@ -731,10 +740,9 @@ fn receipt_expiry_is_covered(session: &CheckpointSession, batch: &ReceiptExpiryB
     })
 }
 
-async fn expire_one_batch(
+async fn select_expiry(
     context: &impl StorageContext,
-    mut session: CheckpointSession,
-) -> Result<(CheckpointSession, bool), ApiError> {
+) -> Result<Option<ReceiptExpiryBatch>, ApiError> {
     let storage = storage_handle(context);
     let limit = storage
         .read_task_retention_policy()
@@ -742,12 +750,17 @@ async fn expire_one_batch(
         .cleanup_budget()
         .max_rows()
         .min(ReceiptExpirySelection::MAX_RECEIPTS);
-    let Some(batch) = storage
+    Ok(storage
         .select_expired_task_receipts(ReceiptExpirySelection::new(limit).map_err(invalid_control)?)
-        .await?
-    else {
-        return Ok((session, false));
-    };
+        .await?)
+}
+
+async fn expire_batch(
+    context: &impl StorageContext,
+    mut session: CheckpointSession,
+    batch: ReceiptExpiryBatch,
+) -> Result<CheckpointSession, ApiError> {
+    let storage = storage_handle(context);
     // Publish terminal anchors before forgetting their matching fields. A last
     // independent MayExecute record cannot be silently expired by a timestamp.
     // The initial sweep publication can already cover this selection. Reuse
@@ -787,7 +800,7 @@ async fn expire_one_batch(
             "Independent checkpoint does not acknowledge exact receipt expiry",
         ));
     }
-    Ok((session, true))
+    Ok(session)
 }
 
 #[cfg(all(test, unix))]
