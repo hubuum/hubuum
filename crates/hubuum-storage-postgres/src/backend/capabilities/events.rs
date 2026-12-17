@@ -1,8 +1,10 @@
 use super::super::*;
+use hubuum_domain::ResourceIdentity;
 use hubuum_events_core::EventSubscriptionScope;
 use hubuum_storage_core::LifecycleAuditMembership;
 use hubuum_storage_core::StorageEventDeliveryDisposition;
 use hubuum_storage_core::StorageHistoryCollectionScope;
+use hubuum_storage_core::{LifecycleDeliveryChange, LifecycleDeliverySlot};
 use hubuum_storage_core::{StorageAuthorizedEventSink, StorageEventSinkGrantChange};
 use hubuum_storage_core::{StorageEventNotificationInput, StorageEventNotificationSelection};
 
@@ -307,6 +309,24 @@ impl EventDeliveryWorkerStorage for PostgresStorage {
 
 #[async_trait]
 impl EventFanoutStorage for PostgresStorage {
+    async fn change_lifecycle_delivery(
+        &self,
+        subscription: ResourceIdentity,
+        change: LifecycleDeliveryChange,
+    ) -> Result<(), StorageError> {
+        crate::operations::lifecycle_delivery::change(self.runtime(), subscription, change)
+            .await
+            .map_err(Into::into)
+    }
+    async fn lifecycle_delivery_slot(
+        &self,
+        subscription: ResourceIdentity,
+    ) -> Result<Option<LifecycleDeliverySlot>, StorageError> {
+        crate::operations::lifecycle_delivery::read(self.runtime(), subscription)
+            .await
+            .map_err(Into::into)
+    }
+
     async fn process_event_fanout_batch(
         &self,
         settings: EventFanoutSettings,

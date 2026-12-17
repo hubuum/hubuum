@@ -7,7 +7,7 @@
 #![allow(unused_variables)]
 
 use hubuum_domain::PrincipalIdentity;
-use hubuum_storage_core::HistoryWarmMigrationSubmission;
+use hubuum_domain::ResourceIdentity;
 use hubuum_storage_core::artifacts::{DestinationId, TaskArtifactCleanup};
 use hubuum_storage_core::{
     ArchiveCatalogWithdrawal, ArchiveCatalogWithdrawalOutcome, ArchiveErasureInspection,
@@ -22,6 +22,9 @@ use hubuum_storage_core::{HistoryArchiveRetrievalAccess, HistoryArchiveRetrieval
 use hubuum_storage_core::{
     HistoryExpiryTaskAdmission, HistoryExpiryTaskSubmission, HistoryPolicyReference,
     HistorySizeObservation, StorageTask, StorageTaskClaimRequest,
+};
+use hubuum_storage_core::{
+    HistoryWarmMigrationSubmission, LifecycleDeliveryChange, LifecycleDeliverySlot,
 };
 
 use hubuum_domain::{InteractionBrowserBinding, InteractionDigest};
@@ -1653,6 +1656,20 @@ impl EventDeliveryWorkerStorage for CompleteExternalAdapter {
 
 #[async_trait]
 impl EventFanoutStorage for CompleteExternalAdapter {
+    async fn change_lifecycle_delivery(
+        &self,
+        _subscription: ResourceIdentity,
+        _change: LifecycleDeliveryChange,
+    ) -> Result<(), StorageError> {
+        fixture_result()
+    }
+    async fn lifecycle_delivery_slot(
+        &self,
+        _subscription: ResourceIdentity,
+    ) -> Result<Option<LifecycleDeliverySlot>, StorageError> {
+        fixture_result()
+    }
+
     async fn process_event_fanout_batch(
         &self,
         settings: EventFanoutSettings,

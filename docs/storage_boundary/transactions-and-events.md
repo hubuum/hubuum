@@ -232,6 +232,7 @@ for an exception.
   `EventDeliveryWorkerStorage::finish_event_delivery`,
   `EventDeliveryWorkerStorage::mark_event_delivery_succeeded`,
   `EventDeliveryWorkerStorage::mark_event_delivery_failed`,
+  `EventFanoutStorage::change_lifecycle_delivery`,
   `EventFanoutStorage::process_event_fanout_batch`,
   `EventRetentionStorage::claim_event_retention_batch`, and
   `EventRetentionStorage::complete_event_retention_batch`. Claims and task or

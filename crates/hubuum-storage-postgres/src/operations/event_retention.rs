@@ -145,6 +145,7 @@ pub async fn claim_event_retention_batch(
                     "Event delivery retention exceeds the PostgreSQL timestamp range",
                 )
             })?;
+            super::lifecycle_delivery::purge(connection, settings.query_batch_size()).await?;
             let events = select_events_for_retention_purge(
                 connection,
                 event_cutoff,
@@ -385,6 +386,7 @@ async fn select_event_ids_for_retention_purge(
          FROM events e
          WHERE e.occurred_at < $1
            AND e.dispatched_at IS NOT NULL
+           AND NOT EXISTS (SELECT FROM lifecycle_delivery_reservations r WHERE r.event_uuid = e.event_id)
            AND NOT EXISTS (
              SELECT 1
              FROM event_deliveries d

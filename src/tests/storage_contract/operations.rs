@@ -278,6 +278,25 @@ async fn every_available_storage_backend_supplies_complete_event_administration(
 }
 
 #[actix_web::test]
+async fn lifecycle_slots_require_explicit_limits() {
+    use hubuum_storage_core::{LifecycleDeliveryChange, LifecycleDeliveryScope};
+    let _permit = postgres_permit().await;
+    for backend in available_backends() {
+        let id = ResourceIdentity::generate();
+        let result = backend
+            .change_lifecycle_delivery(
+                id,
+                LifecycleDeliveryChange::Reserve {
+                    scope: LifecycleDeliveryScope::System,
+                },
+            )
+            .await;
+        assert_eq!(result.unwrap_err().kind(), StorageErrorKind::Conflict);
+        assert!(backend.lifecycle_delivery_slot(id).await.unwrap().is_none());
+    }
+}
+
+#[actix_web::test]
 async fn every_available_storage_backend_processes_event_fanout() {
     let _permit = postgres_permit().await;
     let settings = EventFanoutSettings::new(10, 30_000)

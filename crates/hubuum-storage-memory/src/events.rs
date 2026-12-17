@@ -1,5 +1,8 @@
+use hubuum_domain::ResourceIdentity;
 use hubuum_storage_core::StorageHistoryCollectionScope;
+use hubuum_storage_core::{LifecycleDeliveryChange, LifecycleDeliverySlot};
 mod audit_filters;
+mod lifecycle;
 use super::*;
 use crate::event_deliveries::{rebuild_event_delivery, with_deferred_reason};
 use audit_filters::AuditFilters;
@@ -12,6 +15,7 @@ use hubuum_storage_core::{
 use hubuum_storage_core::{LifecycleAuditMembership, StorageAuditPageBudget};
 use hubuum_storage_core::{ProtectedErasureMembership, StorageEventDeliveryConfiguration};
 use hubuum_storage_core::{StorageEventNotificationInput, StorageEventNotificationSelection};
+pub(super) use lifecycle::LifecycleCapacity;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};
 use std::time::Instant;
@@ -1461,6 +1465,30 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
 
 #[async_trait]
 impl EventFanoutStorage for MemoryStorage {
+    async fn change_lifecycle_delivery(
+        &self,
+        subscription: ResourceIdentity,
+        change: LifecycleDeliveryChange,
+    ) -> Result<(), StorageError> {
+        self.state
+            .write()
+            .await?
+            .change_lifecycle_delivery(subscription, change)
+    }
+    async fn lifecycle_delivery_slot(
+        &self,
+        subscription: ResourceIdentity,
+    ) -> Result<Option<LifecycleDeliverySlot>, StorageError> {
+        Ok(self
+            .state
+            .read()
+            .await?
+            .lifecycle_capacity
+            .slots
+            .get(&subscription)
+            .copied())
+    }
+
     async fn process_event_fanout_batch(
         &self,
         settings: EventFanoutSettings,
@@ -1528,6 +1556,10 @@ impl EventFanoutStorage for MemoryStorage {
                 }
             }
         }
+        let settings = state.runtime_settings.events().clone();
+        state
+            .lifecycle_capacity
+            .fanout(&events, settings.lifecycle_delivery_limits())?;
         state.delivery_ids = delivery_ids;
         for delivery in pending {
             state.store_event_delivery(delivery);
@@ -1643,11 +1675,20 @@ impl EventRetentionStorage for MemoryStorage {
         {
             return Ok(None);
         }
+        state
+            .lifecycle_capacity
+            .purge(Utc::now(), settings.batch_size());
         let retained = state
             .events
             .iter()
             .filter_map(|recorded| {
                 let (event, _, _) = recorded.clone().into_parts();
+                if event.entity_type() == hubuum_events_core::EntityType::Lifecycle
+                    && (event.id().get() > state.fanout_event_cursor
+                        || state.lifecycle_capacity.retains(event.event_id()))
+                {
+                    return None;
+                }
                 (event.occurred_at() < cutoff).then_some(event)
             })
             .take(settings.batch_size())
@@ -1802,7 +1843,7 @@ mod tests {
     use super::*;
     use rstest::rstest;
 
-    fn run(future: impl Future<Output = ()>) {
+    pub(super) fn run(future: impl Future<Output = ()>) {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()

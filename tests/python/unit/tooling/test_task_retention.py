@@ -86,6 +86,17 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
                 self.assertFalse(output.exists())
                 api.request.assert_called_once()
 
+    def test_repeat_measurements_preserve_every_failure_and_attempt_all_runs(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(RETENTION, "measured_run") as measured:
+            root = Path(temporary) / "reports"
+            measured.side_effect = [RuntimeError("first"), None, RuntimeError("third")]
+            with self.assertRaises(ExceptionGroup) as errors:
+                RETENTION.main(["--image", "fixture", "--scale-binary", __file__, "--admin-binary", __file__,
+                                "--output-directory", str(root), "--runs", "3"])
+            self.assertEqual([str(error) for error in errors.exception.exceptions], ["first", "third"])
+            self.assertEqual([call.args[1:] for call in measured.call_args_list],
+                             [(root / f"run-{i}", i) for i in (1, 2, 3)])
+
     def test_invalid_refill_bounds_fail_before_provisioning(self):
         for batch in ("0", "1001"):
             with self.subTest(batch=batch), patch.object(RETENTION, "measured_run") as measured, \

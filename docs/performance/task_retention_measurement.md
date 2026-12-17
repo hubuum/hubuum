@@ -17,6 +17,24 @@ with a separate remote-effect recovery probe. Running it does not by itself
 establish that the P6 target in [lifecycle budgets](lifecycle_budgets.md) passed;
 the raw denominators, occupancy, resource ceilings and recovery results matter.
 
+## Run the qualification series
+
+Use the **Task retention qualification** workflow on a selected revision, or
+apply `ci:retention-qualification` once to a same-repository pull request.
+Remove the label after collecting the reports. This explicit run builds the
+production image and native probes once. Separate Linux runners measure five
+local and five shared cohorts and run the one-hour output and recovery probes.
+The probe cohort uses 100 tasks and contributes no timing samples. A runtime
+failure in a repeated series leaves the failed reports in place, runs the
+remaining cohorts and fails the job.
+
+Download the three `retention-*` evidence artifacts within 90 days. Compare
+the source, checksums, host details and measured resource enforcement before
+combining samples. Check occupancy throughout refill, eligible and missing
+observations, both p95 bounds and actual drain. Verify isolation separately.
+A green job alone cannot establish P6 acceptance. The workflow excludes
+credentials, private checkpoints, recovery keys and raw application logs.
+
 ## Reproduce the diagnostic
 
 Use Python 3.11 or newer, Docker, Linux `/proc`, and binaries built from the same
@@ -604,3 +622,87 @@ Raw reports and source/image metadata remain under
 check is recorded in `shared-refill-scheduling-1-physical-spotchecks.jsonl` beside
 that directory. This diagnostic establishes neither P6 acceptance nor the
 remaining repeated local/shared, real-hour output, or recovery qualification.
+
+## 17 December 2026 qualification review
+
+**P6 failed in all ten runs.** At
+[`c07eed8c`](https://github.com/hubuum/hubuum/commit/c07eed8c7933e4f3cb68d2bf18f7ff2b8693cac3),
+the [qualification workflow](https://github.com/hubuum/hubuum/actions/runs/49924932133)
+drained 67,378 tasks locally and 71,207 on the shared profile. Every verified
+p95 exceeded 60 seconds. Every run fell below 10,000 receipts before refill.
+The existing deferral and performance targets in
+[#561](https://github.com/hubuum/hubuum/issues/561) remain in effect.
+
+The [retained report](task_retention_lifecycle.json) records the source, image,
+binary and report digests, per-run counts, distributions, resource peaks,
+refill decisions and recovery results. Download the
+[local reports](https://github.com/hubuum/hubuum/actions/runs/49924932133/artifacts/17071706948),
+[shared reports](https://github.com/hubuum/hubuum/actions/runs/49924932133/artifacts/17068977321)
+and [long probes](https://github.com/hubuum/hubuum/actions/runs/49924932133/artifacts/17068119993)
+within the 90-day artifact retention window for every task lifetime.
+
+### Timing and occupancy
+
+Each cohort used the checked-in workload, readiness and authentication warm-up,
+30-second detail window, 120-second terminal-anchored receipt window,
+360 seconds of refill and at most 1,000 submissions per refill. The minimum
+column uses physical receipt counts just before a refill decision. Status
+observations alone missed dips. All eligible counts below had zero unknown
+deadlines, zero censored completions and zero remaining overdue age at drain.
+The timing columns are verified nearest-rank p95 upper bounds in milliseconds.
+
+| Profile and run | Admitted | Minimum | Eligible details | Detail p95 | Eligible receipts | Receipt p95 | Busy status attempts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Local 1 | 13,190 | 9,392 | 4,391 | 146,429 | 3,465 | 145,441 | 212/239 |
+| Local 2 | 13,269 | 9,072 | 5,013 | 271,575 | 3,966 | 245,828 | 221/240 |
+| Local 3 | 13,566 | 9,160 | 4,934 | 282,185 | 3,878 | 280,184 | 211/236 |
+| Local 4 | 13,547 | 9,215 | 4,899 | 287,787 | 3,834 | 290,872 | 224/244 |
+| Local 5 | 13,806 | 9,068 | 5,054 | 320,606 | 3,995 | 307,820 | 226/242 |
+| Shared 1 | 14,515 | 5,674 | 10,483 | 164,097 | 8,429 | 122,446 | 255/267 |
+| Shared 2 | 13,580 | 5,679 | 11,032 | 217,365 | 8,704 | 226,957 | 246/261 |
+| Shared 3 | 14,568 | 5,505 | 10,664 | 312,347 | 8,620 | 284,035 | 253/264 |
+| Shared 4 | 14,756 | 5,159 | 11,021 | 188,176 | 8,679 | 191,580 | 255/266 |
+| Shared 5 | 13,788 | 6,031 | 10,661 | 323,536 | 8,445 | 251,303 | 253/264 |
+
+Pooling individual eligible lifetimes within each profile gives the following
+distributions in milliseconds. The review independently recomputed each
+per-run distribution from the recorded deadlines and verified observations.
+
+| Profile and expiry | Eligible | p50 | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Local details | 24,291 | 96,999 | 288,803 | 321,066 | 333,180 |
+| Local receipts | 19,138 | 168,448 | 287,784 | 308,193 | 316,347 |
+| Shared details | 53,861 | 94,792 | 298,470 | 324,171 | 334,246 |
+| Shared receipts | 42,877 | 115,296 | 254,032 | 284,088 | 293,976 |
+
+The largest per-run p95 for physical absence was 13,709 ms. During refill,
+2,356 of 2,523 status attempts found the control repository busy. This delays
+independent verification. The oldest eligible receipt seen by successful
+status observations reached 2,274 ms locally and 7,551 ms on shared. Missed
+observations prevent treating either as a bound on backlog. Investigate
+contention during checkpoint verification and the time between refills.
+Preserve both physical absence and authenticated checkpoint evidence.
+
+### Resources and independent recovery probes
+
+The release image and probes came from one build. Each profile ran alone on
+a separate four-vCPU Ubuntu 24.04 hosted VM. Host exclusivity beyond the VM
+is unverified. PostgreSQL 18.7 supersedes the 18.6 profile reference for this
+diagnostic. The driver verified CPU and memory cgroups and configured eight
+pool connections per process. Local PostgreSQL used two CPUs and 2 GiB,
+shared PostgreSQL four CPUs and 4 GiB. Each API or worker had two CPUs and
+512 MiB. The shared quotas exceed the VM's simultaneous CPU capacity.
+All resource samples were valid. Peak application RSS and kernel high-water
+marks were 295,575,552 and 295,575,552 bytes locally and 267,591,680 and
+268,128,256 bytes on shared. Maximum measured shared database RTT was
+1,312,090 ns, below 2 ms. These checks cannot establish host equivalence.
+
+The timing cohorts had no deliberate outages or holds. The separate 100-task
+probe exercised held and dependent details, 1,201-child imports and an
+interrupted external effect. Its real one-hour output disappeared 2,662 ms
+after expiry. The safety drill completed in 108.060 seconds. Logical restore
+preserved the external counter in 3.816 seconds. Physical rollback retained
+independent authority and quarantine across an interrupted reapplication,
+then passed the native replay check in 4.796 seconds overall. These drill
+durations are below 300 seconds. General orphan cleanup after other failures
+and sustained-load acceptance remain open.

@@ -334,6 +334,7 @@ pub async fn fanout_events(
                     .filter(id.eq_any(event_ids))
                     .filter(dispatched_at.is_null())
                     .order(id.asc())
+                    .for_update()
                     .select((
                         id,
                         event_id,
@@ -367,6 +368,7 @@ pub async fn fanout_events(
                 if envelopes.is_empty() {
                     return Ok(StorageEventFanoutOutcome::new(0, Vec::new()));
                 }
+                super::lifecycle_delivery::fanout(connection, &envelopes).await?;
                 let processed = envelopes.len();
 
                 let trace_links = envelopes
@@ -395,7 +397,7 @@ pub async fn fanout_events(
                     processed_event_ids.push(envelope.id().get());
                 }
 
-                diesel::update(events.filter(id.eq_any(processed_event_ids)))
+                let dispatched = diesel::update(events.filter(id.eq_any(processed_event_ids)))
                     .set((
                         dispatched_at.eq(Some(Utc::now().naive_utc())),
                         fanout_locked_until.eq::<Option<NaiveDateTime>>(None),
@@ -403,6 +405,9 @@ pub async fn fanout_events(
                     ))
                     .execute(connection)
                     .await?;
+                if dispatched != processed {
+                    return Err(PostgresStorageError::conflict("Incomplete event dispatch"));
+                }
                 if inserted > 0 {
                     notify_event_delivery(connection).await?;
                 }

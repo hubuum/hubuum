@@ -124,6 +124,20 @@ pub async fn load_runtime_settings(
         .await
 }
 
+pub(super) async fn lock_event_settings(
+    connection: &mut crate::PostgresConnection,
+) -> Result<StorageRuntimeSettingsAssignment, PostgresStorageError> {
+    use crate::schema::runtime_settings::dsl as settings;
+    let group = StorageRuntimeSettingsGroup::Events;
+    let value = settings::runtime_settings
+        .find(group.as_str())
+        .for_update()
+        .select(settings::value)
+        .first::<Option<Value>>(connection)
+        .await?;
+    assignment(group, value.as_ref())
+}
+
 pub(super) async fn load_runtime_settings_group(
     runtime: &PostgresRuntime,
     group: StorageRuntimeSettingsGroup,

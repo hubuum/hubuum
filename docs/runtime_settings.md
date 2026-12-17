@@ -144,7 +144,8 @@ or the system scope. The example allows up to 100 rows in total and up to
 deletion tombstone. The visibility windows describe terminal deliveries
 and gap records respectively. See the
 [delivery contract](lifecycle_audit_contract.md#bounded-delivery-and-gap-evidence)
-for the remaining reservation and retention work.
+for reservation and retention rules. Resetting the policy prevents new
+reservations. Prior charges remain until purge.
 
 Omit `lifecycle_delivery` to preserve the policy when changing ordinary event
 settings. To clear only these limits, send the current revision and

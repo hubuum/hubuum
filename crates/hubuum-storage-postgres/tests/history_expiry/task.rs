@@ -1190,6 +1190,61 @@ async fn native_oversized_source_task_commits_its_warning_and_continuation() {
 }
 
 #[rstest::rstest]
+#[case::age(false)]
+#[case::logical_size(true)]
+#[tokio::test]
+async fn a_released_hold_allows_the_original_admitted_batch_to_resume(#[case] size: bool) {
+    let _guard = CONTROL_LOCK.lock().await;
+    let family = StorageIdentityHistoryKind::Object;
+    let test = TaskFixture::with_size(family, size).await;
+    let result = async {
+        let storage = &test.fixture.storage;
+        let checkpoint = test.process(true).await?;
+        let admitted = storage.capture_history_lifecycle().await?;
+        let manifest = checkpoint.retained_manifest(&admitted).unwrap();
+        let target = manifest.members()[0].target();
+        let actor = PrincipalIdentity::generate();
+        let id = Uuid::new_v4();
+        let hold =
+            HistoryRetentionHold::new(id, manifest.key(), admitted.observed_at(), None, actor)
+                .unwrap();
+        let change = admitted
+            .control()
+            .create_hold(hold, admitted.fence())
+            .unwrap();
+        phase(
+            &test.fixture,
+            &test.scope,
+            storage.commit_history_lifecycle(change),
+        )
+        .await?;
+        assert!(remove(&test, protection(&admitted)).await.is_err());
+        assert_eq!(copy_count(&test, family, target).await, 1);
+
+        let held = storage.capture_history_lifecycle().await?;
+        let release = held
+            .control()
+            .release_hold(id, actor, held.fence(), held.observed_at())
+            .unwrap();
+        phase(
+            &test.fixture,
+            &test.scope,
+            storage.commit_history_lifecycle(release),
+        )
+        .await?;
+        let current = storage.capture_history_lifecycle().await?;
+        assert_eq!(checkpoint.retained_manifest(&current).unwrap(), manifest);
+        let resumed = remove(&test, protection(&current)).await?;
+        assert!(resumed.admitted());
+        assert_eq!(copy_count(&test, family, target).await, 0);
+        Ok::<_, StorageError>(())
+    }
+    .await;
+    test.cleanup().await;
+    result.unwrap();
+}
+
+#[rstest::rstest]
 #[case::independent_membership("protection")]
 #[case::current_hold("hold")]
 #[case::canonical_audit("audit")]

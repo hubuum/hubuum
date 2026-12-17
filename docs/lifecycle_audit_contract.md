@@ -338,9 +338,21 @@ overload and unavailable history explicit.
 The server persists the [delivery limits](runtime_settings.md#lifecycle-delivery-limits)
 on the `events` settings revision. Administrator discovery reports the field
 schema and the settings API reports the applied values. The storage SDK
-calculates remaining capacity from retained counts. Durable reservations,
-gap records and live fan-out still require implementation. Configuring limits
-alone does not enable subscriptions or test sends.
+calculates remaining capacity from retained counts. Memory and PostgreSQL
+now reserve delivery capacity and coalesce capacity omissions at dispatch.
+The ledger stores source and subscription identities without copying private
+audit payloads. Live subscriptions, transport, status endpoints, test sends
+and catch-up remain disabled. Configuring limits alone creates no slots.
+
+PostgreSQL locks the source rows in ID order and serializes ledger changes
+on the `events` settings row. Retention skips locked source rows. A batch
+pins the terminal visibility window on each successful reservation. Completion
+starts that window once. Each omission advances the slot revision, including
+after a policy reset. Expiry leaves evidence of unknown history and the next
+count stays unknown. Retirement preserves the longer of the tombstone window
+and any existing gap deadline. A bounded retention pass removes eligible rows
+first, then tombstones with no remaining charges. Disabling purge retains those
+charges. Downgrade requires an empty ledger.
 
 Before lifecycle subscriptions can activate, require one persisted, validated
 delivery policy revision with deployment and per-scope retained-row and reserved

@@ -1,4 +1,6 @@
+use crate::{LifecycleDeliveryChange, LifecycleDeliverySlot};
 use async_trait::async_trait;
+use hubuum_domain::ResourceIdentity;
 use hubuum_domain::{
     EventDeliveryId, EventFanoutSettings, EventRetentionSettings, EventSinkId, EventSubscriptionId,
     ResourceRevision,
@@ -128,6 +130,20 @@ impl std::fmt::Debug for StorageEventFanoutOutcome {
 
 #[async_trait]
 pub trait EventFanoutStorage: Send + Sync {
+    /// Reserve a stable slot, retire it or mark one charge terminal.
+    /// This operation never activates transport.
+    async fn change_lifecycle_delivery(
+        &self,
+        subscription: ResourceIdentity,
+        change: LifecycleDeliveryChange,
+    ) -> Result<(), StorageError>;
+
+    /// Load retained evidence, including expired gaps and deletion tombstones.
+    async fn lifecycle_delivery_slot(
+        &self,
+        subscription: ResourceIdentity,
+    ) -> Result<Option<LifecycleDeliverySlot>, StorageError>;
+
     async fn process_event_fanout_batch(
         &self,
         settings: EventFanoutSettings,
