@@ -174,6 +174,7 @@ pub use hubuum_domain::TaskId as TaskID;
 
 #[derive(Clone)]
 pub struct TaskRecord {
+    pub(crate) review_target: Option<hubuum_storage_core::StorageTaskReview>,
     pub(crate) discovery_metadata: Option<hubuum_storage_core::StorageTaskMetadata>,
     pub(crate) discovery_state: hubuum_storage_core::StorageTaskDiscoveryState,
     pub(crate) discovery_authorized: bool,
@@ -1109,6 +1110,9 @@ pub enum TaskRemoteSideEffectState {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub struct TaskResponse {
+    /// Shared review state. Reading a task never acknowledges it.
+    #[serde(default)]
+    pub acknowledged: bool,
     pub remote_side_effect_state: Option<TaskRemoteSideEffectState>,
     pub cancel_requested_at: Option<NaiveDateTime>,
     pub cancel_requested_by: Option<i32>,
@@ -1302,6 +1306,7 @@ impl TaskRecord {
             }
         });
         Ok(TaskResponse {
+            acknowledged: self.control.acknowledged_at().is_some(),
             remote_side_effect_state,
             cancel_requested_at: self
                 .control

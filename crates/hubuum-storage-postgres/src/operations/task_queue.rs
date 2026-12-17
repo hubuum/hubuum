@@ -22,7 +22,7 @@ use hubuum_storage_core::{
     StorageExportOutputSummary, StorageImportTaskResult, StoragePage, StorageTask,
     StorageTaskAccess, StorageTaskChildListQuery, StorageTaskCreateRequest, StorageTaskDurations,
     StorageTaskEvent, StorageTaskKind, StorageTaskListQuery, StorageTaskOutputLookup,
-    StorageTaskSearch, StorageTaskStatus,
+    StorageTaskReview, StorageTaskSearch, StorageTaskStatus,
 };
 use serde_json::{Value, json};
 
@@ -431,6 +431,71 @@ pub async fn get_task_access(
     ))
 }
 
+pub async fn task_review_cutoff(
+    runtime: &PostgresRuntime,
+) -> Result<DateTime<Utc>, PostgresStorageError> {
+    runtime
+        .with_connection(async |connection| super::task_execution::database_now(connection).await)
+        .await
+        .map(|now| now.and_utc())
+}
+
+pub async fn acknowledge_tasks(
+    runtime: &PostgresRuntime,
+    mut targets: Vec<StorageTaskReview>,
+) -> Result<(), PostgresStorageError> {
+    use crate::schema::tasks::dsl as stored;
+    use diesel::sql_types::{Nullable, Timestamp};
+
+    // Collapse identical targets only. Conflicting facts for one ID must fail.
+    targets.sort_unstable_by_key(|target| target.id().id());
+    targets.dedup();
+    runtime
+        .with_transaction(async move |connection| {
+            // Lock in a stable order for overlapping reviews. Recheck the facts
+            // used to authorize the batch before changing any rows.
+            let ids: Vec<_> = targets.iter().map(|target| target.id().id()).collect();
+            let rows = stored::tasks
+                .filter(stored::id.eq_any(&ids))
+                .filter(stored::deleted_at.is_null())
+                .order(stored::id)
+                .for_no_key_update()
+                .select((
+                    stored::id,
+                    stored::submitted_by,
+                    stored::kind,
+                    stored::finished_at,
+                ))
+                .load::<(i32, Option<i32>, String, Option<NaiveDateTime>)>(connection)
+                .await?;
+            if rows.len() != targets.len()
+                || rows
+                    .into_iter()
+                    .zip(targets)
+                    .any(|((id, owner, kind, finished), target)| {
+                        target.id().id() != id
+                            || target.submitted_by().map(PrincipalId::id) != owner
+                            || target.kind().as_str() != kind
+                            || Some(target.finished_at().naive_utc()) != finished
+                    })
+            {
+                return Err(PostgresStorageError::conflict("Task changed during review"));
+            }
+            diesel::update(
+                stored::tasks
+                    .filter(stored::id.eq_any(ids))
+                    .filter(stored::acknowledged_at.is_null()),
+            )
+            .set(stored::acknowledged_at.eq(sql::<Nullable<Timestamp>>(
+                "clock_timestamp() AT TIME ZONE 'UTC'",
+            )))
+            .execute(connection)
+            .await?;
+            Ok(())
+        })
+        .await
+}
+
 pub async fn list_tasks(
     runtime: &PostgresRuntime,
     query: StorageTaskListQuery,
@@ -670,6 +735,13 @@ fn build_task_query(
     if let Some(values) = search.statuses() {
         query = query
             .filter(stored::status.eq_any(values.iter().map(|v| v.as_str()).collect::<Vec<_>>()));
+    }
+    if let Some(value) = search.acknowledged() {
+        query = if value {
+            query.filter(stored::acknowledged_at.is_not_null())
+        } else {
+            query.filter(stored::acknowledged_at.is_null())
+        };
     }
     if let Some(value) = search.cancel_requested() {
         if value {

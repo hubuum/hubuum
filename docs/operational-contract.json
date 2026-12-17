@@ -1844,6 +1844,7 @@
           "values": [
             "abandon_schema_revision",
             "acknowledge_task_stop",
+            "acknowledge_tasks",
             "activate_schema_revision",
             "activate_security_candidate",
             "add_group_member",
@@ -2147,6 +2148,7 @@
             "stage_schema_revision",
             "start_restore_draining",
             "sync_external_user",
+            "task_review_cutoff",
             "tick_restore_coordinator",
             "token_key_usage",
             "update_class",
@@ -2290,6 +2292,7 @@
           "values": [
             "abandon_schema_revision",
             "acknowledge_task_stop",
+            "acknowledge_tasks",
             "activate_schema_revision",
             "activate_security_candidate",
             "add_group_member",
@@ -2593,6 +2596,7 @@
             "stage_schema_revision",
             "start_restore_draining",
             "sync_external_user",
+            "task_review_cutoff",
             "tick_restore_coordinator",
             "token_key_usage",
             "update_class",

@@ -13,6 +13,10 @@ The supported entrypoints are the public fixture traits, probe types, recording
 observer and sink helpers, and `verify_*` functions exported by the crate.
 Application-owned HTTP fixture implementations remain outside this crate.
 
+`verify_task_acknowledgement` accepts a `TaskQueueStorage` adapter and an
+unreviewed terminal task. It checks that acknowledging the task twice
+preserves its result and the first review timestamp.
+
 `verify_related_object_limits` accepts a `RelationQueryStorage` implementation
 and fixture values. Give each of two roots the same two neighbors, with the
 later neighbor first in name order. The verifier checks that each root gets

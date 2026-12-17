@@ -5,8 +5,8 @@ mod tests {
     use rstest::rstest;
 
     use crate::models::{TaskKind, TaskResponse, TaskStatus};
-    use crate::pagination::NEXT_CURSOR_HEADER;
-    use crate::tests::api_operations::get_request;
+    use crate::pagination::{NEXT_CURSOR_HEADER, PageLimits, with_request_page_limits};
+    use crate::tests::api_operations::{get_request, post_request};
     use crate::tests::asserts::{
         assert_paginated_collection_total_count, assert_response_status, header_value,
     };
@@ -31,6 +31,16 @@ mod tests {
         .expect("synthetic task should be persisted");
 
         task.id
+    }
+
+    async fn delete_synthetic_tasks(context: &TestContext, ids: &[i32]) {
+        let tasks = ids
+            .iter()
+            .map(|&id| hubuum_domain::TaskId::new(id).unwrap())
+            .collect::<Vec<_>>();
+        hubuum_storage_postgres::test_support::delete_tasks(&context.pool, &tasks)
+            .await
+            .unwrap();
     }
 
     async fn list_visible_task_ids(
@@ -65,6 +75,314 @@ mod tests {
         let resp = get_request(&context.pool, token, url).await;
         let resp = assert_response_status(resp, StatusCode::OK).await;
         test::read_body_json(resp).await
+    }
+
+    #[rstest]
+    #[case(TaskStatus::Failed)]
+    #[case(TaskStatus::PartiallySucceeded)]
+    #[case(TaskStatus::Succeeded)]
+    #[case(TaskStatus::Cancelled)]
+    #[actix_web::test]
+    async fn acknowledgement_is_shared_and_preserves_history(#[case] status: TaskStatus) {
+        let context = TestContext::new().await;
+        let id = create_synthetic_task(
+            &context,
+            context.normal_user.id,
+            TaskKind::Export,
+            status,
+            "review",
+        )
+        .await;
+        let url = format!("{TASKS_ENDPOINT}/{id}");
+        let read = |token| get_request(&context.pool, token, &url);
+        let mut before: serde_json::Value =
+            test::read_body_json(read(&context.admin_token).await).await;
+        assert_eq!(before["acknowledged"], false);
+        for _ in 0..2 {
+            let response = post_request(
+                &context.pool,
+                &context.normal_token,
+                &format!("{url}/acknowledge"),
+                (),
+            )
+            .await;
+            assert_response_status(response, StatusCode::NO_CONTENT).await;
+        }
+        let after: serde_json::Value = test::read_body_json(read(&context.admin_token).await).await;
+        before["acknowledged"] = true.into();
+        assert_eq!(after, before);
+        let history = get_tasks(
+            &context,
+            &context.admin_token,
+            &format!(
+                "{TASKS_ENDPOINT}?submitted_by={}&acknowledged=true",
+                context.normal_user.id
+            ),
+        )
+        .await;
+        assert_eq!(
+            history.iter().map(|t| (t.id, t.status)).collect::<Vec<_>>(),
+            [(id, status)]
+        );
+        delete_synthetic_tasks(&context, &[id]).await;
+    }
+
+    #[actix_web::test]
+    async fn dismissing_a_failure_refills_the_first_page_and_bulk_reaches_older_pages() {
+        let context = TestContext::new().await;
+        let user = context.normal_user.id;
+        let mut ids = Vec::new();
+        for _ in 0..7 {
+            ids.push(
+                create_synthetic_task(
+                    &context,
+                    user,
+                    TaskKind::Export,
+                    TaskStatus::Failed,
+                    "failed",
+                )
+                .await,
+            );
+        }
+        let other = create_synthetic_task(
+            &context,
+            user,
+            TaskKind::Import,
+            TaskStatus::Failed,
+            "other",
+        )
+        .await;
+        let query = "kind=export&status=failed&acknowledged=false";
+        let url = format!("{TASKS_ENDPOINT}?{query}&sort=finished_at.desc,id.desc&limit=5");
+        let page = || get_request(&context.pool, &context.normal_token, &url);
+        let first = assert_response_status(page().await, StatusCode::OK).await;
+        let cutoff = header_value(&first, "X-Task-Review-Before").unwrap();
+        let visible: Vec<TaskResponse> = test::read_body_json(first).await;
+        assert_eq!(visible.len(), 5);
+        let response = post_request(
+            &context.pool,
+            &context.normal_token,
+            &format!("{TASKS_ENDPOINT}/{}/acknowledge", ids[6]),
+            (),
+        )
+        .await;
+        assert_response_status(response, StatusCode::NO_CONTENT).await;
+        let next = assert_response_status(page().await, StatusCode::OK).await;
+        assert_eq!(header_value(&next, "X-Total-Count").as_deref(), Some("6"));
+        let cursor = header_value(&next, NEXT_CURSOR_HEADER).unwrap();
+        let visible: Vec<TaskResponse> = test::read_body_json(next).await;
+        assert_eq!(
+            visible.iter().map(|t| t.id).collect::<Vec<_>>(),
+            ids[1..6].iter().rev().copied().collect::<Vec<_>>()
+        );
+        let last = get_tasks(
+            &context,
+            &context.normal_token,
+            &format!("{url}&cursor={cursor}"),
+        )
+        .await;
+        assert_eq!(last.iter().map(|t| t.id).collect::<Vec<_>>(), [ids[0]]);
+
+        // Force three storage batches while the matching set shrinks.
+        let response = with_request_page_limits(
+            PageLimits::new(2, 5).unwrap(),
+            post_request(
+                &context.pool,
+                &context.normal_token,
+                &format!("{TASKS_ENDPOINT}/acknowledge?{query}&finished_before={cutoff}"),
+                (),
+            ),
+        )
+        .await;
+        assert_response_status(response, StatusCode::NO_CONTENT).await;
+        let remaining = get_tasks(
+            &context,
+            &context.normal_token,
+            &format!("{TASKS_ENDPOINT}?status=failed&acknowledged=false"),
+        )
+        .await;
+        assert_eq!(remaining.iter().map(|t| t.id).collect::<Vec<_>>(), [other]);
+        ids.push(other);
+        delete_synthetic_tasks(&context, &ids).await;
+    }
+
+    #[actix_web::test]
+    async fn replaying_a_review_excludes_an_earlier_submission_that_failed_later() {
+        use hubuum_storage_core::{
+            StorageTaskClaimToken, StorageTaskEventInput, StorageTaskFailure, StorageTaskLease,
+            StorageTaskStatus, TaskExecutionStorage,
+        };
+        use hubuum_storage_postgres::{PostgresStorage, test_support::assign_task_lease};
+        let context = TestContext::new().await;
+        let user = context.normal_user.id;
+        let id = create_synthetic_task(
+            &context,
+            user,
+            TaskKind::Export,
+            TaskStatus::Running,
+            "running",
+        )
+        .await;
+        // Start with a live lease so the parallel test worker cannot claim this job.
+        let task_id = hubuum_domain::TaskId::new(id).unwrap();
+        let token = uuid::Uuid::new_v4();
+        assign_task_lease(
+            &context.pool,
+            task_id,
+            StorageTaskStatus::Running,
+            token,
+            chrono::Utc::now().naive_utc() + chrono::Duration::minutes(1),
+        )
+        .await
+        .unwrap();
+        let lease = StorageTaskLease::new(task_id, StorageTaskClaimToken::new(token.to_string()));
+        let earlier = create_synthetic_task(
+            &context,
+            user,
+            TaskKind::Export,
+            TaskStatus::Failed,
+            "already failed",
+        )
+        .await;
+        let url = format!("{TASKS_ENDPOINT}?status=failed&acknowledged=false");
+        let response = get_request(&context.pool, &context.normal_token, &url).await;
+        let cutoff = header_value(&response, "X-Task-Review-Before").unwrap();
+        let bulk = format!("{TASKS_ENDPOINT}/acknowledge?status=failed&finished_before={cutoff}");
+        let dismiss = || post_request(&context.pool, &context.normal_token, &bulk, ());
+        assert_response_status(dismiss().await, StatusCode::NO_CONTENT).await;
+        PostgresStorage::unobserved(context.pool.get_ref().clone())
+            .fail_task(StorageTaskFailure::new(
+                lease,
+                "late failure",
+                StorageTaskEventInput::new("failed", "late failure"),
+            ))
+            .await
+            .unwrap();
+        assert_response_status(dismiss().await, StatusCode::NO_CONTENT).await;
+        let remaining = get_tasks(&context, &context.normal_token, &url).await;
+        assert_eq!(remaining.iter().map(|t| t.id).collect::<Vec<_>>(), [id]);
+        delete_synthetic_tasks(&context, &[id, earlier]).await;
+    }
+
+    #[actix_web::test]
+    async fn cannot_acknowledge_unfinished_work() {
+        let context = TestContext::new().await;
+        let id = create_synthetic_task(
+            &context,
+            context.normal_user.id,
+            TaskKind::Export,
+            TaskStatus::Running,
+            "active",
+        )
+        .await;
+        let response = post_request(
+            &context.pool,
+            &context.normal_token,
+            &format!("{TASKS_ENDPOINT}/{id}/acknowledge"),
+            (),
+        )
+        .await;
+        assert_response_status(response, StatusCode::CONFLICT).await;
+        delete_synthetic_tasks(&context, &[id]).await;
+    }
+
+    #[rstest]
+    #[case("status=failed")]
+    #[case("status=failed&finished_before=2999-01-01T00:00:00Z")]
+    #[case("finished_before=2020-01-01T00:00:00Z")]
+    #[case("status=failed,running&finished_before=2020-01-01T00:00:00Z")]
+    #[case("status=failed&finished_before=2020-01-01T00:00:00Z&limit=1")]
+    #[actix_web::test]
+    async fn bulk_review_requires_a_bounded_failure_query(#[case] query: &str) {
+        let context = TestContext::new().await;
+        let response = post_request(
+            &context.pool,
+            &context.normal_token,
+            &format!("{TASKS_ENDPOINT}/acknowledge?{query}"),
+            (),
+        )
+        .await;
+        assert_response_status(response, StatusCode::BAD_REQUEST).await;
+    }
+
+    #[rstest]
+    #[case::foreign_principal(false, false)]
+    #[case::scoped_admin(true, false)]
+    #[case::denied_by_policy(false, true)]
+    #[actix_web::test]
+    async fn review_cannot_change_hidden_failures(#[case] scoped: bool, #[case] delegated: bool) {
+        use crate::models::Permissions;
+        use crate::permissions::test_support::mock_treetop::MockTreetopBackend;
+        use crate::tests::api_operations::post_request_with_permission_backend;
+        use crate::tests::scoped_token;
+        use std::sync::Arc;
+
+        let context = TestContext::new().await;
+        let owner = if scoped || delegated {
+            context.normal_user.id
+        } else {
+            context.admin_user.id
+        };
+        let id = create_synthetic_task(
+            &context,
+            owner,
+            TaskKind::Export,
+            TaskStatus::Failed,
+            "hidden",
+        )
+        .await;
+        let token = if scoped {
+            scoped_token(
+                &context.pool,
+                context.admin_user.id,
+                &[Permissions::ReadCollection],
+            )
+            .await
+        } else if delegated {
+            context.admin_token.clone()
+        } else {
+            context.normal_token.clone()
+        };
+        let response = get_request(
+            &context.pool,
+            &context.admin_token,
+            "/api/v1/tasks?acknowledged=false&limit=1",
+        )
+        .await;
+        let cutoff = header_value(&response, "X-Task-Review-Before").unwrap();
+        let single = format!("{TASKS_ENDPOINT}/{id}/acknowledge");
+        let bulk = format!(
+            "{TASKS_ENDPOINT}/acknowledge?status=failed&finished_before={cutoff}&submitted_by={owner}"
+        );
+        let denied = if delegated {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        for (url, expected) in [(single, denied), (bulk, StatusCode::NO_CONTENT)] {
+            let response = if delegated {
+                post_request_with_permission_backend(
+                    &context.pool,
+                    &token,
+                    &url,
+                    (),
+                    Arc::new(MockTreetopBackend::new()),
+                )
+                .await
+            } else {
+                post_request(&context.pool, &token, &url, ()).await
+            };
+            assert_response_status(response, expected).await;
+        }
+        let response = get_request(
+            &context.pool,
+            &context.admin_token,
+            &format!("{TASKS_ENDPOINT}/{id}"),
+        )
+        .await;
+        let task: TaskResponse = test::read_body_json(response).await;
+        assert!(!task.acknowledged);
+        delete_synthetic_tasks(&context, &[id]).await;
     }
 
     #[rstest]
@@ -520,14 +838,7 @@ mod tests {
                 if include_total { vec![8] } else { vec![2] }
             );
         }
-        hubuum_storage_postgres::test_support::delete_tasks(
-            &context.pool,
-            &ids.into_iter()
-                .map(|id| crate::models::TaskID::new(id).unwrap())
-                .collect::<Vec<_>>(),
-        )
-        .await
-        .unwrap();
+        delete_synthetic_tasks(&context, &ids).await;
         fixture.cleanup().await.unwrap();
     }
     #[rstest]
