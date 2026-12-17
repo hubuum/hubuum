@@ -35,9 +35,9 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   } >> "$GITHUB_STEP_SUMMARY"
 fi
 
-# Root-only exceptions need not match the separate fuzz workspace. The root
-# audit still rejects unused exceptions; matching advisory errors stay fatal.
-unused_exception_lint="$(
+# The fuzz workspace omits application dependencies such as openidconnect.
+# Only unused policy entries may warn there. Unknown sources still fail.
+unused_policy_lint="$(
   python3 - "$manifest_path" "$repo_root/fuzz/Cargo.toml" <<'PY'
 from pathlib import Path
 import sys
@@ -48,7 +48,8 @@ PY
 
 set +e
 cargo deny --manifest-path "$manifest_path" --config "$repo_root/deny.toml" \
-  --all-features --locked check "$unused_exception_lint" advisory-not-detected 2>&1 | tee "$report_path"
+  --all-features --locked check "$unused_policy_lint" advisory-not-detected \
+  "$unused_policy_lint" unmatched-source 2>&1 | tee "$report_path"
 status="${PIPESTATUS[0]}"
 set -e
 exit "$status"

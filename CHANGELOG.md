@@ -26,6 +26,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   shared review timestamp and filter before counting and paging. See the
   [adapter migration guide](docs/storage_adapter_sdk.md#shared-task-acknowledgements).
 
+### Security
+
+- Upgraded OIDC public-key validation and signature verification to `rsa` 0.10
+  to resolve [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html).
+  Hubuum used only public keys in production. Source builds temporarily fetch
+  a pinned [OpenID Connect revision](https://github.com/ramosbugs/openidconnect-rs/pull/259)
+  from GitHub.
+
 ### Fixed
 
 - OIDC discovery now reports a missing UserInfo endpoint when the group

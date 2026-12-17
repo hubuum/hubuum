@@ -20,7 +20,7 @@ use openidconnect::{
         CoreTokenType,
     },
 };
-use rsa::{BigUint, RsaPublicKey};
+use rsa::{BoxedUint, PublicKey as RsaPublicKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha3::{
@@ -182,24 +182,33 @@ impl TryFrom<Value> for VerificationKey {
             return Err("Expected a public verification key".into());
         }
         // CoreJsonWebKey can deserialize incomplete keys. Import the public material
-        // before it counts toward readiness, using the token verifier's RSA bounds.
+        // before it counts toward readiness.
         let key = match &header.kty {
             KeyType::Core(CoreJsonWebKeyType::RSA) => {
-                let component = |name: &str| {
+                let mut wire = wire;
+                let mut component = |name: &str| -> Result<BoxedUint, String> {
                     let encoded = wire
                         .get(name)
                         .and_then(Value::as_str)
                         .ok_or_else(|| format!("Missing RSA parameter {name}"))?;
-                    URL_SAFE_NO_PAD
+                    let bytes = URL_SAFE_NO_PAD
                         .decode(encoded)
-                        .map(|bytes| BigUint::from_bytes_be(&bytes))
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| error.to_string())?;
+                    // BoxedUint retains leading zero limbs. Strip optional padding for
+                    // both validation and verification so only the key sets the precision.
+                    let start = bytes
+                        .iter()
+                        .position(|&byte| byte != 0)
+                        .ok_or_else(|| format!("Empty or zero RSA parameter {name}"))?;
+                    let significant = &bytes[start..];
+                    if start != 0 {
+                        wire[name] = Value::String(URL_SAFE_NO_PAD.encode(significant));
+                    }
+                    Ok(BoxedUint::from_be_slice_vartime(significant))
                 };
-                let modulus = component("n")?;
-                if modulus.bits() < 2048 {
-                    return Err("RS256 requires a modulus of at least 2048 bits".into());
-                }
-                RsaPublicKey::new(modulus, component("e")?).map_err(|e| e.to_string())?;
+                // rsa 0.10 defaults to 1024–8192 bits. Preserve Hubuum's RS256 limits.
+                RsaPublicKey::new_with_size_limits(component("n")?, component("e")?, 2048..=4096)
+                    .map_err(|e| e.to_string())?;
                 PublicKey::Core(serde_json::from_value(wire).map_err(|e| e.to_string())?)
             }
             KeyType::Core(CoreJsonWebKeyType::EllipticCurve) | KeyType::AlgorithmKeyPair => {
