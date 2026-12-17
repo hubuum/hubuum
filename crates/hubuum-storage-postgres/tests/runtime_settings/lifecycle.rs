@@ -8,7 +8,7 @@ use hubuum_storage_core::{
 };
 
 const CAPACITY: &str =
-    include_str!("../../migrations/2026-12-16-000001_lifecycle_delivery_capacity/up.sql");
+    include_str!("../../migrations/2026-12-17-000001_lifecycle_delivery_capacity/up.sql");
 const SYSTEM: hubuum_storage_core::LifecycleDeliveryChange = Reserve {
     scope: LifecycleDeliveryScope::System,
 };
@@ -279,7 +279,7 @@ async fn clearing_limits_keeps_the_slot_and_records_omissions_across_replicas() 
 #[tokio::test]
 async fn downgrade_refuses_a_retained_tombstone() {
     const DOWN: &str =
-        include_str!("../../migrations/2026-12-16-000001_lifecycle_delivery_capacity/down.sql");
+        include_str!("../../migrations/2026-12-17-000001_lifecycle_delivery_capacity/down.sql");
     let f = fixture(1).await;
     let id = ResourceIdentity::generate();
     let storage = f.replica();
