@@ -122,7 +122,9 @@ async fn runtime_isolation(
     let directory = directory.to_owned();
     let key_file = key_file.to_owned();
     tokio::task::spawn_blocking(move || {
-        CheckpointRepository::open(&directory, &key_file)?.runtime_isolation(exclusive)
+        CheckpointRepository::open(&directory, &key_file)?
+            .into_session()?
+            .runtime_isolation(exclusive)
     })
     .await
     .map_err(|_| unavailable("Runtime isolation worker failed"))?

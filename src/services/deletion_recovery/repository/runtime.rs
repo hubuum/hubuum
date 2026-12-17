@@ -53,28 +53,23 @@ impl CheckpointSession {
     pub(in crate::services::deletion_recovery) fn shared_isolation(
         &self,
     ) -> Result<RuntimeIsolationGuard, ApiError> {
-        self.repository.runtime_isolation_locked(false)
+        self.runtime_isolation(false)
     }
-}
 
-impl CheckpointRepository {
+    // Both startup and status must own this repository's authenticated LOCK
+    // before trying RUNTIME_LOCK. The runtime guard can outlive the session.
+    // Never block on the second lock: an active runtime can need publication.
+    #[cfg(unix)]
     pub(in crate::services::deletion_recovery) fn runtime_isolation(
         &self,
         exclusive: bool,
     ) -> Result<RuntimeIsolationGuard, ApiError> {
-        let _publication = self.lock()?;
-        self.latest_locked()?;
-        self.runtime_isolation_locked(exclusive)
-    }
-
-    #[cfg(unix)]
-    fn runtime_isolation_locked(&self, exclusive: bool) -> Result<RuntimeIsolationGuard, ApiError> {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
 
         // Serialize first creation with checkpoint writers. Initialization is
         // durable before registration can store the domain in PostgreSQL.
-        let mut file = checked_file(&self.root.join("RUNTIME_LOCK"), true)?;
+        let mut file = checked_file(&self.repository.root.join("RUNTIME_LOCK"), true)?;
         let operation = if exclusive {
             libc::LOCK_EX
         } else {
@@ -95,7 +90,8 @@ impl CheckpointRepository {
             file.write_all(nonce.as_bytes())
                 .and_then(|()| file.sync_all())
                 .map_err(|_| unavailable("Cannot durably initialize runtime isolation"))?;
-            self.directory
+            self.repository
+                .directory
                 .sync_all()
                 .map_err(|_| unavailable("Cannot sync runtime isolation directory"))?;
             nonce
@@ -124,7 +120,7 @@ impl CheckpointRepository {
     }
 
     #[cfg(not(unix))]
-    fn runtime_isolation_locked(
+    pub(in crate::services::deletion_recovery) fn runtime_isolation(
         &self,
         _exclusive: bool,
     ) -> Result<RuntimeIsolationGuard, ApiError> {
@@ -139,12 +135,26 @@ mod tests {
     use crate::services::deletion_recovery::repository::tests::Fixture;
 
     #[test]
+    fn failed_isolation_releases_publication_when_the_session_ends() {
+        let fixture = Fixture::new();
+        fixture.repository.publish(&fixture.initial, true).unwrap();
+        let recovery = fixture.session().runtime_isolation(true).unwrap();
+        let session = fixture.session();
+        assert!(session.shared_isolation().is_err());
+        assert!(fixture.repository.latest().is_err());
+        drop(session);
+        assert!(fixture.repository.latest().is_ok());
+        drop(recovery);
+        assert!(fixture.session().shared_isolation().is_ok());
+    }
+
+    #[test]
     fn exclusive_recovery_cannot_downgrade_its_lock_to_install_renderers() {
         let fixture = Fixture::new();
         fixture.repository.publish(&fixture.initial, true).unwrap();
-        let mut recovery = fixture.repository.runtime_isolation(true).unwrap();
+        let mut recovery = fixture.session().runtime_isolation(true).unwrap();
         assert!(recovery.protect_renderers().is_err());
-        assert!(fixture.repository.runtime_isolation(false).is_err());
+        assert!(fixture.session().runtime_isolation(false).is_err());
         assert!(!recovery.domain().excludes_renderers());
     }
 
@@ -152,16 +162,16 @@ mod tests {
     fn shared_runtimes_exclude_recovery_until_every_owner_exits() {
         let fixture = Fixture::new();
         fixture.repository.publish(&fixture.initial, true).unwrap();
-        let first = fixture.repository.runtime_isolation(false).unwrap();
-        let second = fixture.repository.runtime_isolation(false).unwrap();
+        let first = fixture.session().runtime_isolation(false).unwrap();
+        let second = fixture.session().runtime_isolation(false).unwrap();
         assert_eq!(first.domain(), second.domain());
-        assert!(fixture.repository.runtime_isolation(true).is_err());
+        assert!(fixture.session().runtime_isolation(true).is_err());
         drop(first);
-        assert!(fixture.repository.runtime_isolation(true).is_err());
+        assert!(fixture.session().runtime_isolation(true).is_err());
         drop(second);
-        let recovery = fixture.repository.runtime_isolation(true).unwrap();
-        assert!(fixture.repository.runtime_isolation(false).is_err());
+        let recovery = fixture.session().runtime_isolation(true).unwrap();
+        assert!(fixture.session().runtime_isolation(false).is_err());
         drop(recovery);
-        assert!(fixture.repository.runtime_isolation(false).is_ok());
+        assert!(fixture.session().runtime_isolation(false).is_ok());
     }
 }

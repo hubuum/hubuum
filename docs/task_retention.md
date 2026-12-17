@@ -185,6 +185,16 @@ interval if shorter. This gives other publishers time to acquire the repository
 without postponing known debt for an entire idle poll. Idle, blocked-only and
 failed passes retain the configured worker poll interval.
 Shutdown interrupts that wait. Artifact cleanup uses the same maintenance loop.
+
+Each detail purge consumes one retained recovery manifest even when it covers
+only one task. After preparing a detail manifest below its task or row limit,
+a worker waits until three seconds after preparation before selecting another
+new detail batch. The worker releases publication ownership between passes.
+It continues processing prepared manifests, expired outputs, pending admissions
+and receipt expirations. This scheduling hint is local to each process and
+resets on restart. Explicit administrator sweeps bypass it. Original deadlines,
+eligibility checks and the 1,024-manifest ceiling still apply.
+
 Task visibility compares stable UUIDs directly against retained targets, and
 queue claims use an index matching their status, kind and creation order.
 Retained decisions therefore do not require a full target scan for each claim. Explicit administrator sweeps use the same

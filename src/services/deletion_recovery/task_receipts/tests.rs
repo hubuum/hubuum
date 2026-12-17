@@ -798,6 +798,120 @@ async fn held_old_manifest_does_not_prevent_new_unheld_cleanup() {
 }
 
 #[actix_web::test]
+async fn background_detail_selections_group_arrivals_after_a_partial_manifest() {
+    let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::default()).await;
+    let sweep = || fixture.service.try_sweep_task_retention(&fixture.storage);
+    fixture
+        .complete("first", StorageTaskCompletionPayload::Import)
+        .await;
+    sweep().await.unwrap().unwrap();
+    for key in ["second", "third"] {
+        fixture
+            .complete(key, StorageTaskCompletionPayload::Import)
+            .await;
+    }
+    assert!(matches!(
+        sweep().await.unwrap(),
+        Some(TaskRetentionSweep::Protected { more: true, .. })
+    ));
+    assert_eq!(
+        fixture
+            .storage
+            .read_task_control()
+            .await
+            .unwrap()
+            .purge_batches()
+            .len(),
+        1
+    );
+
+    // Advance only this process's selection schedule, never the expiry clocks.
+    fixture
+        .service
+        .configuration()
+        .unwrap()
+        .publication
+        .lock()
+        .await
+        .resume_at = Some(Instant::now());
+    sweep().await.unwrap().unwrap();
+    let state = fixture.storage.read_task_control().await.unwrap();
+    let mut sizes: Vec<_> = state
+        .purge_batches()
+        .values()
+        .filter(|batch| batch.removed().is_some())
+        .map(|batch| batch.ticket().manifest().tasks().len())
+        .collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [1, 2]);
+}
+
+#[rstest::rstest]
+#[case::explicit_sweep(SweepSource::Administrator, 64, Duration::ZERO, false)]
+#[case::partial(SweepSource::Worker, 64, Duration::ZERO, true)]
+#[case::full_budget(SweepSource::Worker, 1, Duration::ZERO, false)]
+#[case::end_of_window(SweepSource::Worker, 64, DETAIL_BATCH_WINDOW, false)]
+#[actix_web::test]
+async fn only_a_partial_detail_manifest_defers_worker_selection(
+    #[case] source: SweepSource,
+    #[case] rows: u32,
+    #[case] elapsed: Duration,
+    #[case] deferred: bool,
+) {
+    let budget = TaskPurgeBudget::new(rows, TaskPurgeBudget::MAX_BYTES).unwrap();
+    let fixture = Fixture::new(Some(Duration::ZERO), budget).await;
+    fixture
+        .complete("partial", StorageTaskCompletionPayload::Import)
+        .await;
+    let selection = TaskPurgeSelection::new(MAX_SELECTED_TASKS, budget).unwrap();
+    let ticket = fixture
+        .storage
+        .prepare_task_details_purge(selection)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut schedule = DetailBatchSchedule::default();
+    let now = Instant::now();
+    schedule.prepared(&ticket, selection, now);
+    assert_eq!(schedule.deferred(source, now + elapsed), deferred);
+}
+
+#[actix_web::test]
+async fn deferred_details_do_not_block_prepared_purges() {
+    let budget = TaskPurgeBudget::default();
+    let fixture = Fixture::new(Some(Duration::ZERO), budget).await;
+    fixture
+        .complete("pending", StorageTaskCompletionPayload::Import)
+        .await;
+    let ticket = fixture
+        .storage
+        .prepare_task_details_purge(TaskPurgeSelection::new(MAX_SELECTED_TASKS, budget).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    fixture
+        .service
+        .configuration()
+        .unwrap()
+        .publication
+        .lock()
+        .await
+        .resume_at = Some(Instant::now() + DETAIL_BATCH_WINDOW);
+    fixture
+        .service
+        .try_sweep_task_retention(&fixture.storage)
+        .await
+        .unwrap()
+        .unwrap();
+    let state = fixture.storage.read_task_control().await.unwrap();
+    assert!(
+        state.purge_batches()[&ticket.manifest().id()]
+            .removed()
+            .is_some()
+    );
+}
+
+#[actix_web::test]
 async fn retention_sweep_batches_multiple_manifests_before_acknowledging_completion() {
     let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::default()).await;
     let mut expected = BTreeSet::new();

@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +19,9 @@ use serde::Serialize;
 use tokio::sync::{Mutex, oneshot};
 use tokio::time::{Instant, sleep_until};
 
+mod admission_queue;
+use admission_queue::AdmissionQueue;
+
 use super::repository::{
     AuthenticatedPayloadCache, CheckpointRepository, CheckpointSession, DurableCheckpoint,
     repository_busy,
@@ -36,6 +38,36 @@ const MAX_WAITING_ADMISSIONS_PER_BATCH: usize = 32;
 const ADMISSION_COALESCING_WINDOW: Duration = Duration::from_millis(10);
 const MAX_PURGE_BATCHES_PER_PASS: u32 = 8;
 const MAX_SELECTED_TASKS: u32 = 64;
+const DETAIL_BATCH_WINDOW: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SweepSource {
+    Worker,
+    Administrator,
+}
+
+/// A partially filled manifest consumed a whole slot in the recovery authority.
+/// Let new detail expirations accumulate before reserving another slot. This
+/// process-local hint never authorizes deletion or changes a stored deadline.
+#[derive(Default)]
+struct DetailBatchSchedule {
+    resume_at: Option<Instant>,
+}
+
+impl DetailBatchSchedule {
+    fn deferred(&self, source: SweepSource, now: Instant) -> bool {
+        source == SweepSource::Worker && self.resume_at.is_some_and(|resume| now < resume)
+    }
+
+    fn prepared(&mut self, ticket: &TaskPurgeTicket, selection: TaskPurgeSelection, now: Instant) {
+        let manifest = ticket.manifest();
+        if manifest.scope() == TaskPurgeScope::TaskDetails {
+            let capacity = selection.max_tasks().min(selection.budget().max_rows());
+            self.resume_at =
+                (manifest.tasks().len() < capacity as usize).then(|| now + DETAIL_BATCH_WINDOW);
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct TaskReceiptService {
@@ -48,8 +80,8 @@ struct Configuration {
     key: TaskReceiptKey,
     // Coalesce work within this process. The owned repository session supplies
     // cross-process exclusion and survives cancellation during blocking IO.
-    publication: Mutex<()>,
-    admissions: Mutex<VecDeque<WaitingAdmission>>,
+    publication: Mutex<DetailBatchSchedule>,
+    admissions: AdmissionQueue,
     payload_cache: Arc<AuthenticatedPayloadCache>,
 }
 
@@ -114,8 +146,8 @@ impl TaskReceiptService {
                 directory,
                 key_file,
                 key: repository.task_receipt_key()?,
-                publication: Mutex::new(()),
-                admissions: Mutex::new(VecDeque::new()),
+                publication: Mutex::new(DetailBatchSchedule::default()),
+                admissions: AdmissionQueue::default(),
                 payload_cache: Arc::new(AuthenticatedPayloadCache::default()),
             })
         })
@@ -255,17 +287,14 @@ impl TaskReceiptService {
         let storage = storage_handle(context);
         self.validate_activation(&storage.read_task_receipt_activation().await?)?;
         let (result, mut received) = oneshot::channel();
-        {
-            let mut waiting = configuration.admissions.lock().await;
-            // A blocked publisher must not retain an accumulating history of
-            // HTTP requests whose callers have already disconnected.
-            waiting.retain(|admission| !admission.result.is_closed());
-            waiting.push_back(WaitingAdmission {
+        configuration
+            .admissions
+            .enqueue(WaitingAdmission {
                 storage,
                 ticket,
                 result,
-            });
-        }
+            })
+            .await;
         let wait = CheckpointTimer::start(CheckpointOperation::CoalescingWait);
         loop {
             tokio::select! {
@@ -288,7 +317,7 @@ impl TaskReceiptService {
         &self,
         context: &impl StorageContext,
     ) -> Result<TaskRetentionOutcome, ApiError> {
-        self.try_sweep_with_checkpoint(context)
+        self.try_sweep_with_checkpoint(context, SweepSource::Administrator)
             .await?
             .ok_or_else(repository_busy)
     }
@@ -300,7 +329,7 @@ impl TaskReceiptService {
         context: &impl StorageContext,
     ) -> Result<Option<TaskRetentionSweep>, ApiError> {
         Ok(self
-            .try_sweep_with_checkpoint(context)
+            .try_sweep_with_checkpoint(context, SweepSource::Worker)
             .await?
             .map(|outcome| outcome.progress()))
     }
@@ -308,6 +337,7 @@ impl TaskReceiptService {
     async fn try_sweep_with_checkpoint(
         &self,
         context: &impl StorageContext,
+        source: SweepSource,
     ) -> Result<Option<TaskRetentionOutcome>, ApiError> {
         let storage = storage_handle(context);
         let activation = storage.read_task_receipt_activation().await?;
@@ -324,7 +354,7 @@ impl TaskReceiptService {
             ));
         }
         let wait = CheckpointTimer::start(CheckpointOperation::CoalescingWait);
-        let _coalescing = configuration.publication.lock().await;
+        let mut schedule = configuration.publication.lock().await;
         wait.finish(true);
         let Some(session) = try_open_session(configuration).await? else {
             return Ok(None);
@@ -355,6 +385,7 @@ impl TaskReceiptService {
             .saturating_sub(existing.len() as u32)
             .max(2)
             .min(budget.max_rows().max(2));
+        let mut deferred_details = false;
         for index in 0..preparation_limit {
             // Details already cover their owned outputs, so try them first.
             let scopes = if index == 1 {
@@ -366,13 +397,18 @@ impl TaskReceiptService {
             for scope in scopes {
                 let ticket = match scope {
                     TaskPurgeScope::TaskDetails => {
+                        if schedule.deferred(source, Instant::now()) {
+                            deferred_details = true;
+                            continue;
+                        }
                         storage.prepare_task_details_purge(selection).await?
                     }
                     TaskPurgeScope::ExpiredOutputs => {
                         storage.prepare_expired_task_outputs(selection).await?
                     }
                 };
-                if ticket.is_some() {
+                if let Some(ticket) = ticket {
+                    schedule.prepared(&ticket, selection, Instant::now());
                     prepared = true;
                     break;
                 }
@@ -389,7 +425,9 @@ impl TaskReceiptService {
         }
         let mut rows = 0;
         let mut bytes = 0;
-        let mut more = expired || activated;
+        // Keep polling through a grouping window without sleeping under the
+        // lock. Pending manifests, admissions, outputs and receipts still run.
+        let mut more = expired || activated || deferred_details;
         let mut completed = Vec::new();
         for ticket in pending {
             if rows == budget.max_rows() || bytes == budget.max_bytes() {
@@ -452,7 +490,7 @@ impl TaskReceiptService {
 /// a current application fence. A bounded batch releases publication ownership
 /// between groups so retention and recovery can make progress.
 async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
-    let waiting = configuration.admissions.lock().await.len();
+    let waiting = configuration.admissions.len().await;
     if waiting == 0 {
         return;
     }
@@ -467,37 +505,10 @@ async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
     // while this session verifies its checkpoint. Selecting first strands those
     // waiters in another session even when the capture already includes them.
     let session = wait_for_session(configuration).await;
-    let mut batch: Vec<WaitingAdmission> = Vec::new();
-    {
-        let captured = |ticket: &TaskAdmissionTicket| {
-            session
-                .as_ref()
-                .is_ok_and(|session| admission_is_captured(session, ticket))
-        };
-        let mut waiting = configuration.admissions.lock().await;
-        while let Some(next) = waiting.front() {
-            if next.result.is_closed() {
-                waiting.pop_front();
-                continue;
-            }
-            if batch.len() == MAX_WAITING_ADMISSIONS_PER_BATCH
-                || batch
-                    .first()
-                    .is_some_and(|first| !first.storage.same_instance(&next.storage))
-            {
-                break;
-            }
-            // Another publisher may already have protected the oldest requests.
-            // Finish that prefix without forcing a new publication for arrivals
-            // behind it. Leave the first uncaptured request at the queue head so
-            // later protected requests cannot continually overtake it.
-            if batch.first().is_some_and(|first| captured(&first.ticket)) && !captured(&next.ticket)
-            {
-                break;
-            }
-            batch.push(waiting.pop_front().expect("nonempty admission queue"));
-        }
-    }
+    let batch = configuration
+        .admissions
+        .take_batch(session.as_ref().ok())
+        .await;
     let Some(first) = batch.first() else {
         return;
     };
