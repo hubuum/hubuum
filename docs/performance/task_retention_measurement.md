@@ -143,6 +143,9 @@ python3 -I -S tests/python/run.py integration task-retention \
 Repeat with `--profile shared` and a fresh output directory. These commands still
 need actual execution and acceptance review. The fixture records its readiness
 and authentication warm-up; it does not fabricate completed warm-up tasks.
+The admission client keeps no idle HTTP connections. Initial and refill
+reports record `http_max_idle_per_host` as zero. Connection setup counts
+toward the original request timeout. A transport error still fails the cohort.
 Only HTTP 503 receives a bounded same-key retry. Actual unavailable attempts and
 total elapsed time remain visible, including repository lock contention.
 

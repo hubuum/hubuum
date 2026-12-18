@@ -17,6 +17,17 @@ use crate::{Result, write_json};
 
 const MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_IDLE_PER_HOST: usize = 0;
+
+// Publications can leave a replica's connections idle while the other replica
+// serves a burst of retries. Count fresh connection setup in the measurement
+// so a POST cannot reuse an idle socket while the peer is closing it.
+fn admission_client(timeout: Duration) -> Result<Client> {
+    Ok(Client::builder()
+        .timeout(timeout)
+        .pool_max_idle_per_host(MAX_IDLE_PER_HOST)
+        .build()?)
+}
 
 #[derive(Debug, Args)]
 pub struct TaskRetentionArgs {
@@ -351,9 +362,7 @@ pub async fn run(options: TaskRetentionArgs) -> Result<()> {
             Ok(origin.trim_end_matches('/').to_owned())
         })
         .collect::<Result<Vec<_>>>()?;
-    let client = Client::builder()
-        .timeout(Duration::from_secs(workload.timeout_seconds))
-        .build()?;
+    let client = admission_client(Duration::from_secs(workload.timeout_seconds))?;
     metrics(
         &client,
         &origins,
@@ -400,6 +409,7 @@ pub async fn run(options: TaskRetentionArgs) -> Result<()> {
             "format_version":1, "phase":"protected_admission", "workload_file":options.workload_spec,
             "cohort":options.cohort, "requested":workload.count, "completed":admissions.len(), "failures":failures,
             "concurrency":workload.concurrency, "principals":tokens.len(), "origins":origins.len(),
+            "http_max_idle_per_host":MAX_IDLE_PER_HOST,
             "elapsed_ms":started.elapsed().as_millis(), "admissions":admissions,
             "expiry_acceptance_measured":false,
         }),
@@ -413,6 +423,38 @@ pub async fn run(options: TaskRetentionArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn admission_client_releases_idle_http_connections() {
+        use std::io::{BufRead, BufReader, Read};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let timeout = Duration::from_secs(5);
+        let server = tokio::task::spawn_blocking(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(timeout)).unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() != 0 && line != "\r\n" {
+                line.clear();
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}",
+                )
+                .unwrap();
+            socket.read(&mut [0; 1]).unwrap()
+        });
+        let client = admission_client(timeout).unwrap();
+        client.get(url).send().await.unwrap().bytes().await.unwrap();
+        // Keep the client alive through the check. Dropping it would also
+        // close a pooled connection and mask an unintended configuration.
+        assert_eq!(server.await.unwrap(), 0);
+        drop(client);
+    }
+
     #[test]
     fn workload_substitution_preserves_json_types_and_only_changes_declared_strings() {
         let value = json!({"description":"${cohort}-${sequence}", "count":2, "nested":["${sequence}",true]});
