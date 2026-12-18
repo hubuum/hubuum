@@ -18,6 +18,7 @@ class TaskEffectFixtureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             with EffectFixture(Path(temporary) / "effect") as fixture:
                 context = ssl.create_default_context(cafile=str(fixture.certificate))
+                context.verify_flags |= ssl.VERIFY_X509_STRICT
                 request = urllib.request.Request(fixture.remote_url.replace("retention-effect", "localhost"),
                                                  method="POST", data=b'{"probe":"tls"}',
                                                  headers={"Content-Type": "application/json"})
