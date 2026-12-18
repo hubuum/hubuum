@@ -6,14 +6,17 @@ use diesel::{QueryableByName, sql_query};
 use diesel_async::{AsyncConnection, RunQueryDsl, SimpleAsyncConnection};
 use hubuum_domain::{PrincipalIdentity, TaskIdentity};
 use hubuum_storage_core::{
-    ProtectedTaskKey, TaskHoldChange, TaskHoldId, TaskHoldReason, TaskPurgeScope, TaskPurgeTicket,
-    TaskReceiptGeneration, TaskReceiptReference, TaskRetentionHold, TaskSubmissionIdentity,
+    ProtectedTaskAdmission, ProtectedTaskKey, StorageTaskCreateRequest, TaskHoldChange, TaskHoldId,
+    TaskHoldReason, TaskPurgeScope, TaskPurgeTicket, TaskReceiptGeneration, TaskReceiptReference,
+    TaskRetentionHold, TaskSubmissionIdentity,
 };
 use hubuum_storage_postgres::test_support::{
     database_role_tests_enabled, integration_test_database_roles, integration_test_migration_pool,
     integration_test_pool,
 };
-use hubuum_storage_postgres::{PostgresConnection, PostgresStorageError, with_transaction};
+use hubuum_storage_postgres::{
+    PostgresConnection, PostgresStorage, PostgresStorageError, with_transaction,
+};
 use rstest::rstest;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -919,21 +922,17 @@ async fn native_adapter_satisfies_shared_protected_admission_contract() {
     result.unwrap();
 }
 
-#[tokio::test]
-async fn protected_activation_proceeds_while_another_activation_holds_control_stable() {
-    use std::time::Duration;
-
+async fn protected_admission(
+    storage: &PostgresStorage,
+    request: StorageTaskCreateRequest,
+) -> ProtectedTaskAdmission {
     use hubuum_storage_core::{
-        DeletionCheckpointIdentity, DeletionControlStorage, ProtectedTaskAdmission,
-        StorageTaskSubmissionOutcome, TaskActivationOutcome, TaskControlCheckpoint,
-        TaskQueueStorage, TaskRetentionStorage,
+        DeletionCheckpointIdentity, DeletionControlStorage, StorageTaskSubmissionOutcome,
+        TaskControlCheckpoint, TaskQueueStorage, TaskRetentionStorage,
     };
 
-    let _guard = CONTROL_TEST_LOCK.lock().await;
-    let fixture = AdmissionFixture::new().await;
-    let storage = fixture.runtime();
     let StorageTaskSubmissionOutcome::PendingProtection(ticket) =
-        storage.create_task(fixture.request()).await.unwrap()
+        storage.create_task(request).await.unwrap()
     else {
         panic!("pending admission")
     };
@@ -946,7 +945,76 @@ async fn protected_activation_proceeds_while_another_activation_holds_control_st
     )
     .unwrap();
     let fence = storage.read_application_control().await.unwrap().fence();
-    let protected = ProtectedTaskAdmission::new(ticket, checkpoint, fence).unwrap();
+    ProtectedTaskAdmission::new(ticket, checkpoint, fence).unwrap()
+}
+
+#[tokio::test]
+async fn submission_lookup_during_settlement_uses_one_snapshot() {
+    use std::time::Duration;
+
+    use hubuum_events_core::EventContext;
+    use hubuum_storage_core::{
+        StorageTaskCancellationRequest, StorageTaskStatus, TaskActivationOutcome,
+        TaskExecutionStorage, TaskQueueStorage, TaskSubmissionResolution,
+    };
+    use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let request = fixture.request();
+    let lookup = request.receipt_binding().unwrap().lookup().clone();
+    let admission = protected_admission(&storage, request).await;
+    let TaskActivationOutcome::Activated(task) =
+        storage.activate_task_submission(admission).await.unwrap()
+    else {
+        panic!("fixture must activate the task");
+    };
+    let pause =
+        PostgresFaultController::pausing(PostgresFaultPoint::TaskSubmissionAfterReceiptRead);
+    let read = pause.run(storage.lookup_task_submission(lookup.clone()));
+    let settle = async {
+        pause.wait_until_reached().await;
+        let outcome = storage
+            .request_task_cancellation(StorageTaskCancellationRequest::new(
+                &task,
+                EventContext::system(),
+            ))
+            .await;
+        pause.resume();
+        outcome
+    };
+    // Commit a real terminal transition between the receipt and task reads.
+    // The lookup must neither block the writer nor infer that details expired.
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(read, settle)
+    })
+    .await;
+    let after = storage.lookup_task_submission(lookup).await;
+    fixture.finish().await;
+
+    let (during, settlement) = result.expect("settlement must proceed while the lookup is paused");
+    settlement.unwrap();
+    assert!(
+        matches!(after.unwrap(), TaskSubmissionResolution::Available(row)
+        if row.id() == task.id() && row.status() == StorageTaskStatus::Cancelled)
+    );
+    assert!(
+        matches!(during.unwrap(), TaskSubmissionResolution::Available(row)
+        if row.id() == task.id() && row.status() == StorageTaskStatus::Queued)
+    );
+}
+
+#[tokio::test]
+async fn protected_activation_proceeds_while_another_activation_holds_control_stable() {
+    use std::time::Duration;
+
+    use hubuum_storage_core::{TaskActivationOutcome, TaskQueueStorage};
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let protected = protected_admission(&storage, fixture.request()).await;
     let holder = integration_test_pool(1);
     let result = with_transaction(&holder, async |connection| {
         sql_query("SELECT public.hubuum_task_admission_lock()")

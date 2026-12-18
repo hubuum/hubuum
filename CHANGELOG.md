@@ -1054,6 +1054,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- PostgreSQL reads a protected task and its submission receipt from the same
+  snapshot. Retrying a submission during task completion could previously
+  return HTTP 410 while the task details were still available (#561).
+
 - OIDC discovery now reports a missing UserInfo endpoint when the group
   mapping requires it. Sign-in and renewal reject malformed access and
   refresh tokens. **Compatibility change for OIDC providers.** Return nonblank

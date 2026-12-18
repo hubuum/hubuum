@@ -243,6 +243,12 @@ pub(crate) async fn resolve_on(
             "Idempotency key is already in use for a different task submission",
         ));
     }
+    #[cfg(feature = "integration-test-support")]
+    crate::reach_fault_point(
+        crate::PostgresFaultPoint::TaskSubmissionAfterReceiptRead,
+        Some(connection),
+    )
+    .await?;
     let Some(task) = find_task_identity_on(connection, receipt.reference().task()).await? else {
         return Ok(TaskSubmissionResolution::DetailsExpired(
             receipt.expired_projection(),
@@ -288,8 +294,11 @@ pub async fn lookup_task_submission(
     runtime: &PostgresRuntime,
     lookup: TaskSubmissionLookup,
 ) -> Result<TaskSubmissionResolution, PostgresStorageError> {
+    // A worker can settle the task and receipt between statements. Pairing
+    // a pre-settlement receipt with the new terminal row would report a false
+    // detail expiry. Fresh admission still rechecks under the retention lock.
     runtime
-        .with_transaction(async move |connection| {
+        .with_read_only_snapshot(async move |connection| {
             let header = read_on(connection).await?;
             resolve_on(connection, &header, &lookup).await
         })
