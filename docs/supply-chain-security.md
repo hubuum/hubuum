@@ -56,7 +56,7 @@ registry, remove the corresponding `allow-git` entry in `deny.toml` and refresh
 
 ### Temporary Chrono maintenance exception
 
-Until **2026-12-17**, owner **@terjekv** accepts
+On 2026-12-18, **@terjekv** renewed the exception through **2027-01-16** for
 [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543), which
 reports Chrono as unmaintained across all versions. The advisory identifies no
 specific vulnerability and offers no patched version.
@@ -66,7 +66,7 @@ SDK types while a maintained replacement is evaluated. Review `time` and `jiff`
 against timestamp precision, existing API/event formats and SDK compatibility,
 then remove or explicitly reassess this exception before expiry. CI rejects the
 exception after its expiry date. The registry entry in
-`.github/supply-chain-exceptions.json` records the accepted rationale and owner;
+`.github/supply-chain-exceptions.json` records the accepted rationale and owner.
 `deny.toml` ignores only this advisory. Other Chrono advisories and unrelated
 dependency vulnerabilities remain subject to the existing blocking policy.
 
