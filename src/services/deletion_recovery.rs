@@ -23,7 +23,9 @@ mod task_admin;
 mod task_key;
 pub(crate) use task_key::ReceiptInput;
 mod task_receipts;
-pub(crate) use task_admin::{TaskRetentionAdminAction, administer_task_retention};
+pub(crate) use task_admin::{
+    TaskRetentionAdminAction, administer_task_retention, task_retention_status,
+};
 pub(crate) use task_receipts::{TaskReceiptService, TaskRetentionSweep};
 
 pub(crate) use cleanup::cleanup_object_history;
@@ -120,7 +122,9 @@ async fn runtime_isolation(
     let directory = directory.to_owned();
     let key_file = key_file.to_owned();
     tokio::task::spawn_blocking(move || {
-        CheckpointRepository::open(&directory, &key_file)?.runtime_isolation(exclusive)
+        CheckpointRepository::open(&directory, &key_file)?
+            .into_session()?
+            .runtime_isolation(exclusive)
     })
     .await
     .map_err(|_| unavailable("Runtime isolation worker failed"))?

@@ -17,6 +17,9 @@ with a separate remote-effect recovery probe. Running it does not by itself
 establish that the P6 target in [lifecycle budgets](lifecycle_budgets.md) passed;
 the raw denominators, occupancy, resource ceilings and recovery results matter.
 
+See the [18 December results](#18-december-2026-qualification-review) for the
+latest timing, refill and drain measurements.
+
 ## Run the qualification series
 
 Use the **Task retention qualification** workflow on a selected revision, or
@@ -102,17 +105,22 @@ recipe's submission concurrency while observations continue during a refill.
 The observer joins the producer, including on failure, before the fixture
 can be removed. Its existing 120-second process timeout and 512 MiB resident
 limit still apply, and every admitted identity must appear in the final evidence.
-Between producers, physical receipt observations over the complete registered
-cohort determine the next bounded refill. Receipt presence can only decrease
-during that scan, so the count conservatively bounds occupancy when selecting
-arrivals. Refill scheduling does not wait for administrator status-lock access;
-every decision records its observed count, requested arrivals and original time.
-These counts schedule load only. Cleanup success still requires both physical
-removal and independently verified checkpoint evidence.
-Cleanup is performed by the running production workers. The observer invokes
-read-only administrator `status`, verifies the returned checkpoint identity and
-checks physical database removal. It does not invoke extra cleanup sweeps.
-A busy publication lock is retried at the observer's normal one-second cadence.
+During steady load, each observer pass records a single PostgreSQL count of
+physical receipts in the isolated fixture database. The count includes arrivals
+even while the producer is running. After the producer returns all its UUIDs,
+the next batch fills at most the deficit in that snapshot. The observer records
+the count, request size and decision time before attempting administrator status.
+The per-UUID scan continues to record deadlines and physical absence. Only a
+verified checkpoint and matching primary evidence can prove cleanup.
+
+Workers alone perform cleanup. Read-only administrator `status` acquires one
+authenticated publication session for runtime isolation and the database
+coverage check. It retries only publication lock contention for up to one
+second. The observer waits at least five seconds after a successful checkpoint
+read during steady load, with one-second sleeps between physical scans.
+Refusals and the final drain keep the one-second retry cadence. All elapsed
+time, including contention, verification and polling, counts toward the same
+60-second latency limit.
 Standalone observer use therefore requires active production workers as well.
 Use `--refill-max-batch 1000` when the smaller batch cannot replenish the target
 between cleanup observations. This bounds the number of arrivals per refill;
@@ -138,6 +146,9 @@ python3 -I -S tests/python/run.py integration task-retention \
 Repeat with `--profile shared` and a fresh output directory. These commands still
 need actual execution and acceptance review. The fixture records its readiness
 and authentication warm-up; it does not fabricate completed warm-up tasks.
+The admission client keeps no idle HTTP connections. Initial and refill
+reports record `http_max_idle_per_host` as zero. Connection setup counts
+toward the original request timeout. A transport error still fails the cohort.
 Only HTTP 503 receives a bounded same-key retry. Actual unavailable attempts and
 total elapsed time remain visible, including repository lock contention.
 
@@ -240,12 +251,19 @@ Source support alone is not evidence that this drill passed.
 | `admission.json` | Every HTTP timing and original task UUID; duplicate responses must identify the same task and changed requests must conflict. |
 | `metrics/*.prom` | Production publisher counters before and after admission. |
 | `resources.json` | Sampled RSS, Linux process high-water marks, sampled repository occupancy, effective limits, and measurement errors. |
-| `cleanup.json` | Original database anchors, verified physical removal observations, raw task lifetimes, censored work, and lag distributions. |
+| `cleanup.json` | Original anchors, raw lifetimes, censored work, lag distributions, checkpoint occupancy and physical population samples during refill. |
 | `cleanup-processes/pass-*.json` | Actual administrator exit status, bounded output, process resource measurements, and publisher counters. |
 | `cleanup-processes/latest-lifetimes.json` | Most recent original anchors and observations, retained even if a later cleanup invocation fails. |
 | `cleanup-processes/refill-*.json` | Actual bounded refill admissions and their child-process resource reports. |
 | `probe-*.json`, `logical-recovery.json` | Rust-verified external effect counts, retry results, and actual logical restore duration. |
 | `safety-*.json` | Held and dependent detail observations, large-child cleanup, and interrupted-effect retry evidence from the separate safety drill. |
+
+For steady runs, `physical_occupancy` gives the start and completion bounds of
+each database count. `producer_pending` means the observer has not joined the
+producer. `registered_scan_receipts` only covers UUIDs already reported and can
+span multiple queries. Use the single-snapshot `receipts` for population review.
+A shortfall remains visible even when both expiry percentiles pass. Neither
+checkpoint counts nor an interpolation between samples proves continuous load.
 
 Application RSS and repository occupancy are sampled every 20 ms. Kernel
 `VmHWM` is reported separately from sampled RSS. The administrator process tree
@@ -706,3 +724,137 @@ independent authority and quarantine across an interrupted reapplication,
 then passed the native replay check in 4.796 seconds overall. These drill
 durations are below 300 seconds. General orphan cleanup after other failures
 and sustained-load acceptance remain open.
+
+## 18 December 2026 qualification review
+
+**P6 remains open.** Every measured p95 on
+[`129f8782`](https://github.com/hubuum/hubuum/commit/129f87823284e8306ce2cbac921b4a5950aee9bf)
+met the 60-second limit. The five local reruns and five shared runs drained
+127,952 tasks. All ten dropped below 10,000 receipts. Four earlier local
+cohorts timed out. The [workflow](https://github.com/hubuum/hubuum/actions/runs/50253891660)
+passed on retry, but sustained load and host suitability still require review.
+
+The [evidence summary](task_retention_observer.json) includes all four revisions,
+their build identities, checksums, resource peaks, refill decisions, failed
+attempts and per-run distributions. The raw reports have 90-day retention.
+Download the [first local attempt](https://github.com/hubuum/hubuum/actions/runs/50253891660/artifacts/17219813151),
+[local retry](https://github.com/hubuum/hubuum/actions/runs/50253891660/artifacts/17230602285),
+[shared series](https://github.com/hubuum/hubuum/actions/runs/50253891660/artifacts/17218344270)
+and [separate probes](https://github.com/hubuum/hubuum/actions/runs/50253891660/artifacts/17216242012)
+for individual lifetimes. Image and binary hashes matched across these artifacts.
+Only the local job was repeated on this revision.
+
+### Changes and earlier attempts
+
+- [One authenticated session for status](https://github.com/hubuum/hubuum/actions/runs/50126490588)
+  reduced observation delay. All five local cohorts reached the 1,024-manifest
+  ceiling and retained 280–857 task rows. Shared run five lost a refill response.
+- [Grouping partial detail batches](https://github.com/hubuum/hubuum/actions/runs/50181116494)
+  allowed all local cohorts to drain using 326–333 manifests. Shared runs one
+  and two exceeded the 2 ms database RTT limit. Run three stopped on HTTP 410.
+  A deterministic test reproduced an inconsistent read when a task settled
+  between reading its receipt and its details. The hosted trace cannot establish
+  whether this race caused the 410.
+- [Using a single snapshot for retries](https://github.com/hubuum/hubuum/actions/runs/50213010748)
+  passed that regression. No further 410 occurred. Both shared attempts had one
+  failed HTTP send and four complete cohorts. Neither attempt established five
+  consecutive complete runs.
+- The final client kept no idle connections. It had no send failures. This
+  observation alone cannot establish what caused the previous errors.
+  Concurrency, submission deadlines and HTTP 503 retries stayed unchanged.
+
+### Steady expiry and complete drain
+
+Each row covers 360 seconds of refill after the initial 10,000 tasks. Minimum
+occupancy includes physical counts taken while a refill was running. The two
+p95 columns give verified upper bounds in milliseconds. Recomputing nearest
+ranks from original task deadlines and observations reproduced every result.
+Each eligible denominator had zero unknown deadlines, zero censored observations
+and zero remaining overdue age. The drain column also covers tasks outside the
+steady window. No deliberate holds or outages occurred during timing runs.
+
+| Profile and run | Admitted | Minimum | Eligible details | Detail p95 | Eligible receipts | Receipt p95 | Busy status | Drained |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Local first 1 | 12,273 | 9,847 | 3,057 | 11,368 | 2,285 | 11,400 | 23/70 | No |
+| Local first 2 | 12,381 | 9,869 | 2,858 | 14,156 | 2,420 | 15,393 | 35/78 | No |
+| Local first 3 | 12,277 | 9,700 | 2,993 | 25,277 | 2,290 | 32,897 | 43/82 | Yes |
+| Local first 4 | 12,226 | 9,815 | 2,730 | 15,211 | 2,231 | 17,228 | 36/79 | No |
+| Local first 5 | 12,081 | 9,845 | 2,887 | 17,266 | 2,162 | 20,144 | 34/78 | No |
+| Local retry 1 | 12,557 | 9,698 | 3,282 | 14,574 | 2,568 | 15,937 | 33/75 | Yes |
+| Local retry 2 | 12,624 | 9,771 | 3,457 | 14,585 | 2,649 | 15,484 | 39/78 | Yes |
+| Local retry 3 | 12,442 | 9,846 | 3,258 | 14,241 | 2,479 | 15,516 | 37/77 | Yes |
+| Local retry 4 | 12,533 | 9,797 | 3,322 | 18,843 | 2,554 | 18,925 | 33/74 | Yes |
+| Local retry 5 | 12,533 | 9,749 | 3,307 | 14,705 | 2,561 | 15,205 | 32/74 | Yes |
+| Shared 1 | 12,542 | 8,381 | 4,615 | 26,907 | 3,714 | 26,822 | 52/88 | Yes |
+| Shared 2 | 12,896 | 8,352 | 5,489 | 21,133 | 4,507 | 22,306 | 49/85 | Yes |
+| Shared 3 | 13,016 | 8,130 | 5,277 | 17,514 | 4,471 | 15,959 | 31/73 | Yes |
+| Shared 4 | 13,066 | 8,599 | 5,450 | 21,444 | 4,360 | 22,658 | 44/82 | Yes |
+| Shared 5 | 13,743 | 8,376 | 5,504 | 22,552 | 4,485 | 23,528 | 42/82 | Yes |
+
+Pooled distributions use individual eligible lifetimes within each attempt.
+All latency values are milliseconds. The first local attempt stays separate
+to preserve its drain failures.
+
+| Profile and expiry | Eligible | p50 | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Local first details | 14,525 | 6,435 | 15,325 | 27,606 | 44,206 |
+| Local first receipts | 11,388 | 6,879 | 20,640 | 32,990 | 42,591 |
+| Local retry details | 16,626 | 6,944 | 14,895 | 20,134 | 29,029 |
+| Local retry receipts | 12,811 | 7,444 | 16,191 | 20,412 | 27,611 |
+| Shared details | 26,335 | 7,790 | 22,552 | 49,621 | 75,076 |
+| Shared receipts | 21,537 | 10,526 | 23,295 | 27,835 | 38,646 |
+
+The 1,200-second observer limit expired in first local runs 1, 2, 4 and 5.
+They still had 1,025, 1,415, 2,144 and 1,163 physical receipts respectively.
+The latest known receipt deadlines fell beyond the observation limit in all
+four. Runs 2 and 4 also lacked terminal timestamps for 174 and 960 tasks at
+shutdown. No run on this build consumed more than 330 manifests. The repeat
+used the same 1,200-second limit and completed in 1,157–1,182 seconds per cohort.
+
+### Why the population fell
+
+During the local retry and shared runs, 392 of 788 status attempts met a busy
+repository, compared with 2,356 of 2,523 on the previous measurement method.
+The sampling cadence changed. Those figures describe observation opportunities
+and cannot measure lock utilization. The highest physical-absence p95 was
+5,781 ms locally and 20,845 ms on shared. The largest overdue receipt ages
+seen at successful status reads were 3,430 and 24,889 ms respectively.
+
+- **Local retry.** 530 of 860 snapshots were below target, 379 during an active
+  refill. Across 151 batches there were 28 HTTP 503 retries. Summing the
+  intervals between launch decisions minus the preceding reported admission
+  durations gives 237.878 seconds across five runs. This includes process
+  startup, registration and observation overhead.
+- **Shared.** 600 of 915 snapshots were below target, 570 during an active
+  refill. Across 30 batches there were 15,330 HTTP 503 retries. The same
+  between-batch estimate totals 37.925 seconds. Batches of 1,000 took
+  56.565–100.799 seconds. The lowest pre-launch count was 8,171, above the
+  physical minimum of 8,130.
+
+Measure where shared admission spends time during publication contention and
+why requests receive 503. A faster observer alone cannot refill capacity while
+the only producer is busy. For local runs, measure producer startup and the
+tail of task execution separately. Keep the 10,000 target, original clocks,
+bounded producer, verification requirements and failure evidence.
+
+### Resource and recovery checks
+
+The workflow used separate four-vCPU Ubuntu 24.04 VMs and PostgreSQL 18.7.
+Readiness and authentication were warmed without executing tasks. CPU and
+memory limits were verified and process monitoring was valid. Each application
+process had two CPUs, 512 MiB and a pool configured for eight connections.
+Local PostgreSQL had two CPUs and 2 GiB, shared PostgreSQL four CPUs and 4 GiB.
+The shared quotas exceed available simultaneous CPUs. Physical host exclusivity
+and equivalence to the reference profile remain unverified.
+
+Local retry peak sampled RSS and kernel high-water mark were both 302,632,960
+bytes. Shared peaks were 265,699,328 and 266,018,816 bytes. The maximum shared
+database RTT was 1,586,851 ns, below 2 ms.
+
+The separate probe drained 100 tasks and observed output removal 3,205 ms
+after the one-hour deadline. The safety drill covered holds, dependencies,
+1,201-child imports and an interrupted external effect in 107.761 seconds.
+Logical recovery preserved the external counter in 3.809 seconds. Physical
+rollback preserved independent authority and quarantine during interrupted
+reapplication and verified replay in 4.706 seconds overall. These drills were
+within 300 seconds. General orphan cleanup and full P6 acceptance remain open.

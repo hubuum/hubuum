@@ -798,6 +798,13 @@ mod tests {
             }
         }
 
+        pub(super) fn session(&self) -> CheckpointSession {
+            CheckpointRepository::open(&self.root.join("repository"), &self.root.join("key"))
+                .unwrap()
+                .into_session()
+                .unwrap()
+        }
+
         pub(super) fn next(&self) -> DeletionControlCapture {
             let target = DeletionSubject::Version {
                 identity: serde_json::from_value(serde_json::json!(Uuid::new_v4())).unwrap(),

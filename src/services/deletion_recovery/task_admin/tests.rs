@@ -53,6 +53,42 @@ impl Drop for Fixture {
 }
 
 #[actix_web::test]
+async fn status_observes_a_publisher_that_releases_the_lock_during_the_wait() {
+    let fixture = Fixture::new().await;
+    let (directory, key) = repository_paths(&fixture.options).unwrap();
+    let held = session(directory, key).await.unwrap();
+    let identity = held.checkpoint().identity().to_owned();
+    let status = read_status(&fixture.storage, &fixture.options);
+    tokio::pin!(status);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut status)
+            .await
+            .is_err()
+    );
+    drop(held);
+    let (_isolation, report) = status.await.unwrap();
+    assert_eq!(report.checkpoint, identity);
+}
+
+#[actix_web::test]
+async fn status_rejects_a_primary_from_a_different_lineage() {
+    let fixture = Fixture::new().await;
+    let other = StorageHandle::memory();
+    let result = read_status(&other, &fixture.options).await;
+    assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
+        if message.contains("Recover independently acknowledged control")));
+}
+
+#[actix_web::test]
+async fn status_does_not_turn_authentication_failure_into_busy() {
+    let fixture = Fixture::new().await;
+    fs::write(fixture.root.join("key"), [29; 32]).unwrap();
+    let result = read_status(&fixture.storage, &fixture.options).await;
+    assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
+        if message.contains("authentication failed")));
+}
+
+#[actix_web::test]
 async fn activation_requires_current_preview_acknowledgement_before_any_mutation() {
     let fixture = Fixture::new().await;
     let original = fixture.storage.read_task_control().await.unwrap();

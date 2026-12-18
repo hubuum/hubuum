@@ -42,6 +42,7 @@ class EffectFixture:
             "basicConstraints=critical,CA:FALSE\n"
             "keyUsage=critical,digitalSignature,keyEncipherment\n"
             "extendedKeyUsage=serverAuth\n"
+            "authorityKeyIdentifier=keyid:always\n"
             "subjectAltName=DNS:retention-effect,DNS:localhost\n",
             encoding="ascii",
         )
@@ -50,6 +51,7 @@ class EffectFixture:
             "-subj", "/CN=Hubuum retention fixture CA",
             "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext", "subjectKeyIdentifier=hash",
             "-keyout", str(ca_key), "-out", str(self.certificate),
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
         subprocess.run([

@@ -467,9 +467,9 @@ async fn offline_recovery_requires_process_exit_and_revokes_old_runtime_access()
 async fn renderer_isolation_runtime_child() {
     use hubuum_templates::{TemplateExecution, TemplateLimits};
     let root = std::env::current_dir().unwrap();
-    let repository =
-        CheckpointRepository::open(&root.join("repository"), &root.join("key")).unwrap();
-    let mut guard = after_repository_release(|| async { repository.runtime_isolation(false) })
+    let directory = root.join("repository");
+    let key = root.join("key");
+    let mut guard = after_repository_release(|| runtime_isolation(&directory, &key, false))
         .await
         .unwrap();
     if fs::read_to_string(root.join("renderer-isolation-case")).unwrap() == "protected" {

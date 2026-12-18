@@ -868,58 +868,70 @@ pub async fn run_admin_from_environment() -> Result<(), ApiError> {
         return result;
     }
 
-    if let Some(action) = task_retention_action {
-        let lifetime = crate::services::deletion_recovery::require_control_runtime_lifetime(
-            &storage,
-            &admin_cli.control_recovery,
-        )
-        .await?
-        .protect_renderers()?;
-        let registration = if action.requires_execution() {
-            Some(
-                storage
-                    .register_runtime_isolated(lifetime.isolation_domain())
-                    .await?,
-            )
-        } else {
-            None
-        };
-        let storage = match &registration {
-            Some(registration) => storage.with_runtime_owner(registration.owner()),
-            None => storage,
-        };
-        let result = if registration.is_some() {
-            match storage.admit_application_work().await {
-                Ok(permit) => {
-                    let scope = storage
-                        .current_execution_scope()
-                        .with_application_access(permit);
-                    storage
-                        .run_in_scope(
-                            scope,
-                            crate::services::deletion_recovery::administer_task_retention(
-                                &storage,
-                                &admin_cli.control_recovery,
-                                action,
-                            ),
-                        )
-                        .await
-                }
-                Err(error) => Err(error.into()),
+    if let Some(request) = task_retention_action {
+        let report = match request {
+            task_retention::RetentionRequest::Status => {
+                crate::services::deletion_recovery::task_retention_status(
+                    &storage,
+                    &admin_cli.control_recovery,
+                )
+                .await?
             }
-        } else {
-            crate::services::deletion_recovery::administer_task_retention(
-                &storage,
-                &admin_cli.control_recovery,
-                action,
-            )
-            .await
+            task_retention::RetentionRequest::Administer(action) => {
+                let lifetime =
+                    crate::services::deletion_recovery::require_control_runtime_lifetime(
+                        &storage,
+                        &admin_cli.control_recovery,
+                    )
+                    .await?
+                    .protect_renderers()?;
+                let registration = if action.requires_execution() {
+                    Some(
+                        storage
+                            .register_runtime_isolated(lifetime.isolation_domain())
+                            .await?,
+                    )
+                } else {
+                    None
+                };
+                let storage = match &registration {
+                    Some(registration) => storage.with_runtime_owner(registration.owner()),
+                    None => storage,
+                };
+                let result = if registration.is_some() {
+                    match storage.admit_application_work().await {
+                        Ok(permit) => {
+                            let scope = storage
+                                .current_execution_scope()
+                                .with_application_access(permit);
+                            storage
+                                .run_in_scope(
+                                    scope,
+                                    crate::services::deletion_recovery::administer_task_retention(
+                                        &storage,
+                                        &admin_cli.control_recovery,
+                                        action,
+                                    ),
+                                )
+                                .await
+                        }
+                        Err(error) => Err(error.into()),
+                    }
+                } else {
+                    crate::services::deletion_recovery::administer_task_retention(
+                        &storage,
+                        &admin_cli.control_recovery,
+                        action,
+                    )
+                    .await
+                };
+                if let Some(registration) = registration {
+                    storage.unregister_runtime(registration).await?;
+                }
+                lifetime.release();
+                result?
+            }
         };
-        if let Some(registration) = registration {
-            storage.unregister_runtime(registration).await?;
-        }
-        lifetime.release();
-        let report = result?;
         println!(
             "{}",
             serde_json::to_string_pretty(&report).map_err(|_| ApiError::InternalServerError(

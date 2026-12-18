@@ -6,10 +6,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use hubuum_domain::TaskIdentity;
 use hubuum_storage_core::{
-    DeletionCheckpointIdentity, DeletionControlStorage, ProtectedReceiptErasure,
-    ProtectedTaskAdmission, StorageValidationError, TaskControlChange, TaskControlCheckpoint,
-    TaskControlState, TaskExecutionStorage, TaskFingerprint, TaskHoldChange, TaskHoldId,
-    TaskHoldReason, TaskPurgeBudget, TaskQueueStorage, TaskReceiptActivation,
+    ControlCheckpointCapture, DeletionCheckpointIdentity, DeletionControlStorage,
+    ProtectedReceiptErasure, ProtectedTaskAdmission, StorageValidationError, TaskControlChange,
+    TaskControlCheckpoint, TaskControlState, TaskExecutionStorage, TaskFingerprint, TaskHoldChange,
+    TaskHoldId, TaskHoldReason, TaskPurgeBudget, TaskQueueStorage, TaskReceiptActivation,
     TaskReceiptGeneration, TaskRetentionHold, TaskRetentionPolicy, TaskRetentionPolicyChange,
     TaskRetentionStorage,
 };
@@ -17,13 +17,14 @@ use serde::Serialize;
 
 use super::repository::{CheckpointRepository, CheckpointSession, DurableCheckpoint};
 use super::task_receipts::{TaskRetentionCompletion, TaskRetentionOutcome};
-use super::{TaskReceiptService, covers_checkpoint, invalid_control, unavailable};
+use super::{
+    RuntimeIsolationGuard, TaskReceiptService, covers_checkpoint, invalid_control, unavailable,
+};
 use crate::config::ControlRecoveryOptions;
 use crate::errors::ApiError;
 use crate::storage::{StorageContext, storage_handle};
 
 pub(crate) enum TaskRetentionAdminAction {
-    Status,
     Preview,
     Enable {
         confirmation: String,
@@ -248,27 +249,23 @@ pub(super) async fn report_sweep(
     }
 }
 
-pub(crate) async fn administer_task_retention(
+fn repository_paths(options: &ControlRecoveryOptions) -> Result<(&Path, &Path), ApiError> {
+    options.paths()?.ok_or_else(|| ApiError::BadRequest(
+        "Task retention administration requires --control-recovery-directory and --control-recovery-key".into()))
+}
+
+async fn checked_capture(
     context: &impl StorageContext,
-    options: &ControlRecoveryOptions,
-    action: TaskRetentionAdminAction,
-) -> Result<TaskRetentionAdminReport, ApiError> {
-    let (directory, key) = options.paths()?.ok_or_else(|| ApiError::BadRequest(
-        "Task retention administration requires --control-recovery-directory and --control-recovery-key".into()))?;
-    let service = TaskReceiptService::configured(options).await?;
-    if matches!(action, TaskRetentionAdminAction::Run) {
-        let outcome = service.sweep_task_retention(context).await?;
-        return report_sweep(context, directory, key, outcome).await;
-    }
-    let mut session = session(directory, key).await?;
-    let storage = storage_handle(context);
-    let capture = storage.capture_control_checkpoint().await?;
+    service: &TaskReceiptService,
+    session: &CheckpointSession,
+) -> Result<ControlCheckpointCapture, ApiError> {
+    let capture = storage_handle(context).capture_control_checkpoint().await?;
     if !covers_checkpoint(&capture, session.checkpoint()) {
         return Err(unavailable(
             "Recover independently acknowledged control before task administration",
         ));
     }
-    let mut state = capture.task_control().clone();
+    let state = capture.task_control();
     let configured_key = service.key_fingerprint()?;
     if state
         .activation()
@@ -279,9 +276,58 @@ pub(crate) async fn administer_task_retention(
             "Configured key does not own protected task authority",
         ));
     }
+    Ok(capture)
+}
+
+/// Read-only status never registers a producer. Acquire runtime isolation
+/// and check the primary against a single authenticated publication.
+pub(crate) async fn task_retention_status(
+    context: &impl StorageContext,
+    options: &ControlRecoveryOptions,
+) -> Result<TaskRetentionAdminReport, ApiError> {
+    let (mut isolation, report) = read_status(context, options).await?;
+    isolation.protect_renderers()?;
+    Ok(report)
+}
+
+async fn read_status(
+    context: &impl StorageContext,
+    options: &ControlRecoveryOptions,
+) -> Result<(RuntimeIsolationGuard, TaskRetentionAdminReport), ApiError> {
+    repository_paths(options)?;
+    let service = TaskReceiptService::configured(options).await?;
+    let session = service.status_session().await?;
+    let (isolation, session) = tokio::task::spawn_blocking(move || {
+        Ok::<_, ApiError>((session.shared_isolation()?, session))
+    })
+    .await
+    .map_err(|_| unavailable("Task status isolation worker failed"))??;
+    let capture = checked_capture(context, &service, &session).await?;
+    Ok((
+        isolation,
+        report(capture.task_control(), session.checkpoint()),
+    ))
+}
+
+pub(crate) async fn administer_task_retention(
+    context: &impl StorageContext,
+    options: &ControlRecoveryOptions,
+    action: TaskRetentionAdminAction,
+) -> Result<TaskRetentionAdminReport, ApiError> {
+    let (directory, key) = repository_paths(options)?;
+    let service = TaskReceiptService::configured(options).await?;
+    if matches!(action, TaskRetentionAdminAction::Run) {
+        let outcome = service.sweep_task_retention(context).await?;
+        return report_sweep(context, directory, key, outcome).await;
+    }
+    let mut session = session(directory, key).await?;
+    let storage = storage_handle(context);
+    let mut state = checked_capture(context, &service, &session)
+        .await?
+        .task_control()
+        .clone();
     let mut backfilled = 0;
     match action {
-        TaskRetentionAdminAction::Status => return Ok(report(&state, session.checkpoint())),
         TaskRetentionAdminAction::ReviewReceipt { task } => {
             let reservation = state
                 .review_receipt_erasure(task, Utc::now())

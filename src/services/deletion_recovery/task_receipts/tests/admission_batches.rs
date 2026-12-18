@@ -22,9 +22,8 @@ async fn enqueue(
             .configuration()
             .unwrap()
             .admissions
-            .lock()
-            .await
             .len()
+            .await
             != tickets.len()
         {
             tokio::task::yield_now().await;
@@ -70,13 +69,12 @@ async fn mixed_batches_reuse_only_the_captured_queue_prefix(#[case] captured_fir
         let (result, received) = oneshot::channel();
         configuration
             .admissions
-            .lock()
-            .await
-            .push_back(WaitingAdmission {
+            .enqueue(WaitingAdmission {
                 storage: fixture.storage.clone(),
                 ticket,
                 result,
-            });
+            })
+            .await;
         results.push(received);
     }
 
@@ -111,13 +109,12 @@ async fn coalescing_admissions_leave_the_repository_available_for_other_publishe
     let (first, mut first_result) = oneshot::channel();
     configuration
         .admissions
-        .lock()
-        .await
-        .push_back(WaitingAdmission {
+        .enqueue(WaitingAdmission {
             storage: fixture.storage.clone(),
             ticket: first_ticket,
             result: first,
-        });
+        })
+        .await;
     let mut publisher = Box::pin(protect_waiting_admissions(configuration));
     assert!(poll!(&mut publisher).is_pending());
 
@@ -131,13 +128,12 @@ async fn coalescing_admissions_leave_the_repository_available_for_other_publishe
     let (second, mut second_result) = oneshot::channel();
     configuration
         .admissions
-        .lock()
-        .await
-        .push_back(WaitingAdmission {
+        .enqueue(WaitingAdmission {
             storage: fixture.storage.clone(),
             ticket: second_ticket,
             result: second,
-        });
+        })
+        .await;
     drop(other_publisher);
     timeout(Duration::from_secs(3), publisher).await.unwrap();
 
@@ -187,13 +183,12 @@ async fn admissions_arriving_during_lock_wait_share_the_acquired_session() {
     let (first, mut first_result) = oneshot::channel();
     configuration
         .admissions
-        .lock()
-        .await
-        .push_back(WaitingAdmission {
+        .enqueue(WaitingAdmission {
             storage: fixture.storage.clone(),
             ticket: tickets[0].clone(),
             result: first,
-        });
+        })
+        .await;
     let publisher_configuration = Arc::clone(configuration);
     let mut publisher = actix_rt::spawn(async move {
         protect_waiting_admissions(&publisher_configuration).await;
@@ -207,13 +202,12 @@ async fn admissions_arriving_during_lock_wait_share_the_acquired_session() {
     let (second, mut second_result) = oneshot::channel();
     configuration
         .admissions
-        .lock()
-        .await
-        .push_back(WaitingAdmission {
+        .enqueue(WaitingAdmission {
             storage: fixture.storage.clone(),
             ticket: tickets[1].clone(),
             result: second,
-        });
+        })
+        .await;
     drop(held);
     timeout(Duration::from_secs(3), publisher)
         .await
@@ -279,7 +273,7 @@ async fn admission_lock_wait_rechecks_the_key_instead_of_retrying_authentication
         .unwrap()
         .unwrap();
     assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
-        if message == "Control authentication key changed while task admission was running"));
+        if message == "Control authentication key changed while waiting for task control"));
 }
 
 #[actix_web::test]
@@ -518,7 +512,7 @@ async fn a_batch_never_uses_one_storage_handles_checkpoint_for_another_handle() 
     let _publication = configuration.publication.lock().await;
     let (first, received) = oneshot::channel();
     let (second, mut deferred) = oneshot::channel();
-    configuration.admissions.lock().await.extend([
+    for admission in [
         WaitingAdmission {
             storage: fixture.storage.clone(),
             ticket: fixture.admit("first", StorageTaskKind::Import).await,
@@ -529,7 +523,9 @@ async fn a_batch_never_uses_one_storage_handles_checkpoint_for_another_handle() 
             ticket: unrelated.admit("second", StorageTaskKind::Import).await,
             result: second,
         },
-    ]);
+    ] {
+        configuration.admissions.enqueue(admission).await;
+    }
 
     protect_waiting_admissions(configuration).await;
 

@@ -722,6 +722,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- `hubuum-admin --task-retention status` retries a busy publication lock
+  for up to one second and verifies the report against a single checkpoint.
+  Workers reuse the initial checkpoint for pending admissions and eligible
+  receipts selected at the start of the sweep. After a partial task-detail
+  purge batch, each worker groups new detail expirations for three seconds
+  to conserve the limited number of recovery manifests. Existing purges and
+  explicit administrator sweeps remain eligible immediately (#561).
+
 - **Breaking for storage adapters.** Implement the two lifecycle capacity
   operations on `EventFanoutStorage` and update dispatch and retention together.
   Apply the PostgreSQL migration before deploying the server. Drain retained
@@ -1045,6 +1053,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [adapter migration guide](docs/storage_adapter_sdk.md#shared-task-acknowledgements).
 
 ### Fixed
+
+- PostgreSQL reads a protected task and its submission receipt from the same
+  snapshot. Retrying a submission during task completion could previously
+  return HTTP 410 while the task details were still available (#561).
 
 - OIDC discovery now reports a missing UserInfo endpoint when the group
   mapping requires it. Sign-in and renewal reject malformed access and

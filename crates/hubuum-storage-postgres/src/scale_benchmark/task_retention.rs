@@ -140,6 +140,24 @@ fn validate_cohort<T: Ord + Copy>(values: &[T]) -> Result<()> {
 }
 
 impl PostgresScaleBackend {
+    /// Count physical receipts in one snapshot of the disposable benchmark
+    /// database. Includes unregistered arrivals while the producer is running.
+    /// This aggregate cannot prove expiry of any particular task.
+    pub async fn task_retention_population(&self) -> Result<usize> {
+        let count = with_connection(
+            &self.pool,
+            async |connection| -> std::result::Result<i64, PostgresStorageError> {
+                Ok(diesel::select(diesel::dsl::sql::<BigInt>(
+                    "(SELECT count(*) FROM hubuum_control.task_receipts)",
+                ))
+                .get_result(connection)
+                .await?)
+            },
+        )
+        .await?;
+        Ok(usize::try_from(count)?)
+    }
+
     /// Ten SELECT 1 round trips on one acquired connection, after an excluded
     /// warmup. Includes transport and server execution, but not pool acquisition.
     pub async fn task_retention_round_trip_nanos(&self) -> Result<Vec<u64>> {
