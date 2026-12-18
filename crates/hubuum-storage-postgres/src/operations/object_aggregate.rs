@@ -7,11 +7,13 @@ mod expressions;
 mod filters;
 mod sql;
 
+use std::num::NonZeroUsize;
+
 use hubuum_query::QueryOptions;
 use hubuum_storage_core::{
     ObjectAggregateAuthorizer, StorageAuthorizationPermission, StorageObjectAggregateAuthorization,
     StorageObjectAggregateCursor, StorageObjectAggregatePage, StorageObjectAggregateQuery,
-    StorageObjectAggregateSpec, StorageVisibility,
+    StorageObjectAggregateSourceBudget, StorageObjectAggregateSpec, StorageVisibility,
 };
 
 use crate::operations::computed_objects::query::{
@@ -26,7 +28,8 @@ use self::accumulator::{
 };
 use self::authorization::DelegatedObjectAggregateAuthorization;
 use self::candidate::{
-    ObjectAggregateCandidate, ObjectAggregateCandidateQuery, load_aggregate_candidate_batch,
+    ObjectAggregateCandidate, ObjectAggregateCandidateQuery, admit_aggregate_sources,
+    load_aggregate_candidate_batch, local_computed_filter_has_visible_candidates,
 };
 use self::computed::{ComputedAggregateDefinitions, load_computed_aggregate_definitions};
 use self::sql::{
@@ -43,6 +46,17 @@ struct ObjectAggregateRouteTarget {
     class_id: i32,
     class_name: String,
     collection_id: i32,
+}
+
+impl ObjectAggregateRouteTarget {
+    fn check_candidate(&self, class_id: i32) -> Result<(), PostgresStorageError> {
+        if class_id != self.class_id {
+            return Err(PostgresStorageError::database(
+                "Object aggregate candidates do not belong to the requested class",
+            ));
+        }
+        Ok(())
+    }
 }
 
 struct ObjectAggregateExecution<'a> {
@@ -69,6 +83,18 @@ impl ObjectAggregatePaging {
             .filters()
             .iter()
             .any(|filter| filter.field().computed_query().is_some())
+    }
+
+    /// Computed dimensions use streamed batches with their own running charge.
+    /// Plain SQL groups once, counts again on counted continuations and probes
+    /// for visible sources before resolving a computed predicate.
+    fn grouped_source_passes(&self) -> Option<NonZeroUsize> {
+        (!self.spec.has_computed_field()).then(|| {
+            NonZeroUsize::MIN.saturating_add(
+                usize::from(self.query_options.include_total() && self.decoded_cursor.is_some())
+                    + usize::from(self.has_computed_filter()),
+            )
+        })
     }
 
     async fn resolve_computed_filters(
@@ -168,7 +194,7 @@ async fn aggregate_objects_with_local_authorization(
     }
     let runtime = execution.runtime;
     runtime
-        .with_transaction(async move |connection| {
+        .with_read_only_snapshot(async move |connection| {
             let authorized = CollectionVisibility::resolve(
                 connection,
                 &execution.visibility,
@@ -178,6 +204,21 @@ async fn aggregate_objects_with_local_authorization(
             if authorized.restriction().is_some_and(<[i32]>::is_empty) {
                 return empty_aggregate_page(&execution.paging.query_options);
             }
+
+            tracing::debug!(
+                operation = "aggregate_objects",
+                backend = "postgresql",
+                authorization = "granted",
+                "object aggregate collection visibility resolved"
+            );
+            admit_aggregate_sources(
+                connection,
+                &execution.target,
+                &authorized,
+                execution.visibility.resources(),
+                execution.paging.grouped_source_passes(),
+            )
+            .await?;
             let mut execution = execution;
             if execution.paging.has_computed_filter()
                 && !local_computed_filter_has_visible_candidates(
@@ -215,31 +256,6 @@ async fn aggregate_objects_with_local_authorization(
         .await
 }
 
-async fn local_computed_filter_has_visible_candidates(
-    connection: &mut crate::PostgresConnection,
-    execution: &ObjectAggregateExecution<'_>,
-    authorized: &CollectionVisibility,
-) -> Result<bool, PostgresStorageError> {
-    let mut candidate_options =
-        object_aggregate_authorization_chunk_options(&execution.paging.query_options);
-    candidate_options
-        .set_limit(Some(1))
-        .expect("the fixed aggregate candidate limit must be valid");
-    let database_options = candidate_execution_options(&candidate_options)?;
-    let candidate_query = ObjectAggregateCandidateQuery::new(
-        &database_options,
-        execution.target.class_id,
-        authorized,
-        &execution.paging.spec,
-    )
-    .resource_scope(execution.visibility.resources());
-    let candidates = load_aggregate_candidate_batch(connection, candidate_query)
-        .await?
-        .into_page(&candidate_options)?;
-    validate_candidate_target(&candidates.items, &execution.target)?;
-    Ok(!candidates.items.is_empty())
-}
-
 async fn aggregate_visible_filtered_objects_with_local_batches(
     connection: &mut crate::PostgresConnection,
     execution: ObjectAggregateExecution<'_>,
@@ -257,6 +273,7 @@ async fn aggregate_visible_filtered_objects_with_local_batches(
     let mut computed_definitions = None;
     let mut chunk_options = object_aggregate_chunk_options(&paging.query_options);
     let mut object_cursor = None;
+    let mut source_budget = StorageObjectAggregateSourceBudget::default();
 
     loop {
         chunk_options.set_validated_cursor(object_cursor.clone());
@@ -273,7 +290,8 @@ async fn aggregate_visible_filtered_objects_with_local_batches(
         } else {
             candidate_query
         };
-        let candidates = load_aggregate_candidate_batch(connection, candidate_query).await?;
+        let candidates =
+            load_aggregate_candidate_batch(connection, candidate_query, &mut source_budget).await?;
         let candidate_page = candidates.into_page(&chunk_options)?;
         validate_candidate_target(&candidate_page.items, &target)?;
         if !candidate_page.items.is_empty() && computed_definitions.is_none() {
@@ -344,14 +362,23 @@ async fn aggregate_visible_filtered_objects_with_external_batches(
                 return empty_aggregate_page(&paging.query_options);
             }
 
+            let candidates = CollectionVisibility::delegated_candidates();
+            admit_aggregate_sources(
+                connection,
+                &target,
+                &candidates,
+                visibility.resources(),
+                None,
+            )
+            .await?;
             let mut computed_definitions =
                 (!paging.spec.has_computed_field()).then(ComputedAggregateDefinitions::default);
             let mut accumulator = ExternalAggregateAccumulator::default();
-            let candidates = CollectionVisibility::delegated_candidates();
             let filters_computed_values = paging.has_computed_filter();
             let mut chunk_options =
                 object_aggregate_authorization_chunk_options(&paging.query_options);
             let mut object_cursor = None;
+            let mut source_budget = StorageObjectAggregateSourceBudget::default();
             loop {
                 chunk_options.set_validated_cursor(object_cursor.clone());
                 let database_options = candidate_execution_options(&chunk_options)?;
@@ -368,7 +395,8 @@ async fn aggregate_visible_filtered_objects_with_external_batches(
                     candidate_query
                 };
                 let candidates =
-                    load_aggregate_candidate_batch(connection, candidate_query).await?;
+                    load_aggregate_candidate_batch(connection, candidate_query, &mut source_budget)
+                        .await?;
                 let candidate_page = candidates.into_page(&chunk_options)?;
                 validate_candidate_target(&candidate_page.items, &target)?;
                 let authorized = authorizer.authorize_objects(candidate_page.items).await?;
@@ -486,15 +514,9 @@ fn validate_candidate_target(
     candidates: &[ObjectAggregateCandidate],
     target: &ObjectAggregateRouteTarget,
 ) -> Result<(), PostgresStorageError> {
-    if candidates
+    candidates
         .iter()
-        .any(|object| object.hubuum_class_id != target.class_id)
-    {
-        return Err(PostgresStorageError::database(
-            "Object aggregate candidates do not belong to the requested class",
-        ));
-    }
-    Ok(())
+        .try_for_each(|object| target.check_candidate(object.hubuum_class_id))
 }
 
 fn reject_unsupported_filters(options: &QueryOptions) -> Result<(), PostgresStorageError> {

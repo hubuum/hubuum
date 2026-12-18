@@ -1,4 +1,5 @@
 use chrono::{NaiveDateTime, Utc};
+use diesel::SelectableHelper;
 use diesel::prelude::{ExpressionMethods, OptionalExtension, QueryDsl};
 use diesel::sql_types::{Array, BigInt, Bool, Jsonb, Nullable, Timestamp, Uuid as SqlUuid};
 use diesel::{Queryable, QueryableByName};
@@ -59,7 +60,8 @@ struct RetentionBatchRow {
 /// Coordination fields are retained in the archive for compatibility with
 /// the existing JSONL format, but this row never crosses the storage boundary
 /// directly.
-#[derive(Queryable, Serialize)]
+#[derive(Queryable, Serialize, diesel::Selectable)]
+#[diesel(table_name = crate::schema::events)]
 struct RetentionEventRow {
     id: i64,
     event_id: Uuid,
@@ -143,6 +145,7 @@ pub async fn claim_event_retention_batch(
                     "Event delivery retention exceeds the PostgreSQL timestamp range",
                 )
             })?;
+            super::lifecycle_delivery::purge(connection, settings.query_batch_size()).await?;
             let events = select_events_for_retention_purge(
                 connection,
                 event_cutoff,
@@ -346,6 +349,7 @@ async fn select_events_for_retention_purge(
     events
         .filter(id.eq_any(ids))
         .order(id.asc())
+        .select(RetentionEventRow::as_select())
         .load::<RetentionEventRow>(connection)
         .await
         .map_err(PostgresStorageError::from)
@@ -382,6 +386,7 @@ async fn select_event_ids_for_retention_purge(
          FROM events e
          WHERE e.occurred_at < $1
            AND e.dispatched_at IS NOT NULL
+           AND NOT EXISTS (SELECT FROM lifecycle_delivery_reservations r WHERE r.event_uuid = e.event_id)
            AND NOT EXISTS (
              SELECT 1
              FROM event_deliveries d

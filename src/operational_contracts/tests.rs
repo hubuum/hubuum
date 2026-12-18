@@ -8,6 +8,7 @@ use super::*;
 
 const METRIC_SOURCES: &[&str] = &[
     include_str!("../observability/metrics.rs"),
+    include_str!("../observability/metrics/checkpoint.rs"),
     include_str!("../observability/metrics/computed_field.rs"),
     include_str!("../observability/metrics/db.rs"),
     include_str!("../observability/metrics/event.rs"),
@@ -204,6 +205,29 @@ fn cli_dependency_probes_supply_last_positionals_after_the_separator() {
             .find(|option| option.id == "last")
             .unwrap()
             .required
+    );
+}
+
+#[rstest]
+#[case::window("archive_catalog_window", ["control_status", "withdraw_archive_catalog"])]
+#[case::rewrite("expect_archive_rewrite", ["archive_copy_target", "expect_archive_catalog_window"])]
+#[case::withdraw("withdraw_archive_catalog", ["archive_copy_target", "expect_archive_catalog_window"])]
+fn archive_cli_contract_lists_both_selector_alternatives(
+    #[case] argument: &str,
+    #[case] alternatives: [&str; 2],
+) {
+    let command = cli_contract("hubuum-admin", crate::administration::admin_command());
+    let option = command
+        .options
+        .iter()
+        .find(|option| option.id == argument)
+        .unwrap();
+    assert_eq!(option.requires_one_of, [alternatives]);
+    assert!(
+        !option
+            .requires
+            .iter()
+            .any(|required| alternatives.contains(&required.as_str()))
     );
 }
 
@@ -622,6 +646,8 @@ fn closed_metric_label_domains_are_enumerated() {
 #[case(ApiError::ReauthenticationRequired)]
 #[case(ApiError::TaskStopped(TaskStopReason::Cancelled))]
 #[case(ApiError::TaskStopped(TaskStopReason::DeadlineExceeded))]
+#[case(ApiError::TaskCapacity(TaskCapacityRejection::Deployment))]
+#[case(ApiError::TaskCapacity(TaskCapacityRejection::IdentityUnavailable))]
 fn credential_and_task_error_classes_are_recordable(#[case] error: ApiError) {
     assert!(metric_label_value_is_allowed(
         "hubuum_api_errors_total",
@@ -806,4 +832,25 @@ fn string_literals_after_call<'a>(
             .split('"')
             .next()
     })
+}
+
+#[test]
+fn observed_context_modules_register_their_operation_vocabulary() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/context");
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let observed = first_quoted_strings_after(&source, ".observe_storage_call(")
+            .chain(first_quoted_strings_after(&source, "self.call("))
+            .next()
+            .is_some();
+        assert!(
+            !observed || STORAGE_OPERATION_SOURCES.contains(&source.as_str()),
+            "{} emits operations absent from the metrics vocabulary source inventory",
+            path.display(),
+        );
+    }
 }

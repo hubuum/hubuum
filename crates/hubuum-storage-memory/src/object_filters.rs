@@ -290,6 +290,12 @@ impl ValueFilter {
         })
     }
 
+    // SQL NULL does not satisfy a negated comparison. Only an explicit
+    // positive null predicate can match a missing scalar audit field.
+    pub(super) fn missing(&self) -> bool {
+        matches!(self.operand, Operand::Null) && !self.negated
+    }
+
     pub(super) fn integer(&self, actual: i64) -> bool {
         matches!(&self.operand, Operand::Numbers(expected)
             if compare(&NumericValue::integer(actual), expected, &self.operator))

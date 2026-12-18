@@ -1,14 +1,16 @@
 #[cfg(test)]
 mod tests {
     use actix_web::{http::StatusCode, test};
-    use hubuum_domain::ClassId;
+    use hubuum_domain::{ClassId, TaskId};
+    use hubuum_storage_postgres::test_support::delete_tasks;
     use rstest::rstest;
 
     use crate::models::{TaskKind, TaskResponse, TaskStatus};
     use crate::pagination::{NEXT_CURSOR_HEADER, PageLimits, with_request_page_limits};
     use crate::tests::api_operations::{get_request, post_request};
     use crate::tests::asserts::{
-        assert_paginated_collection_total_count, assert_response_status, header_value,
+        assert_paginated_collection_total_count, assert_response_status, expect_legacy_task,
+        header_value,
     };
     use crate::tests::{TestContext, create_test_user, test_context};
 
@@ -209,10 +211,9 @@ mod tests {
     #[actix_web::test]
     async fn replaying_a_review_excludes_an_earlier_submission_that_failed_later() {
         use hubuum_storage_core::{
-            StorageTaskClaimToken, StorageTaskEventInput, StorageTaskFailure, StorageTaskLease,
-            StorageTaskStatus, TaskExecutionStorage,
+            StorageTaskEventInput, StorageTaskFailure, TaskExecutionStorage,
         };
-        use hubuum_storage_postgres::{PostgresStorage, test_support::assign_task_lease};
+        use hubuum_storage_postgres::{PostgresStorage, test_support::running_fixture_lease};
         let context = TestContext::new().await;
         let user = context.normal_user.id;
         let id = create_synthetic_task(
@@ -223,19 +224,9 @@ mod tests {
             "running",
         )
         .await;
-        // Start with a live lease so the parallel test worker cannot claim this job.
-        let task_id = hubuum_domain::TaskId::new(id).unwrap();
-        let token = uuid::Uuid::new_v4();
-        assign_task_lease(
-            &context.pool,
-            task_id,
-            StorageTaskStatus::Running,
-            token,
-            chrono::Utc::now().naive_utc() + chrono::Duration::minutes(1),
-        )
-        .await
-        .unwrap();
-        let lease = StorageTaskLease::new(task_id, StorageTaskClaimToken::new(token.to_string()));
+        let lease = running_fixture_lease(&context.pool, TaskId::new(id).unwrap())
+            .await
+            .unwrap();
         let earlier = create_synthetic_task(
             &context,
             user,
@@ -459,7 +450,7 @@ mod tests {
             "tasks_filter_expected",
         )
         .await;
-        let _ = create_synthetic_task(
+        let wrong_status = create_synthetic_task(
             &context,
             other_user.id,
             TaskKind::Import,
@@ -467,7 +458,7 @@ mod tests {
             "tasks_filter_wrong_status",
         )
         .await;
-        let _ = create_synthetic_task(
+        let wrong_kind = create_synthetic_task(
             &context,
             other_user.id,
             TaskKind::Export,
@@ -475,7 +466,7 @@ mod tests {
             "tasks_filter_wrong_kind",
         )
         .await;
-        let _ = create_synthetic_task(
+        let wrong_submitter = create_synthetic_task(
             &context,
             context.normal_user.id,
             TaskKind::Import,
@@ -501,6 +492,14 @@ mod tests {
                 .iter()
                 .all(|task| task.submitted_by == Some(other_user.id))
         );
+
+        delete_tasks(
+            &context.pool,
+            &[expected, wrong_status, wrong_kind, wrong_submitter]
+                .map(|id| TaskId::new(id).unwrap()),
+        )
+        .await
+        .unwrap();
     }
 
     #[rstest]
@@ -1186,10 +1185,11 @@ mod tests {
                     1,
                 )
                 .metadata(Some(metadata))
-                .try_build(100)
+                .try_build()
                 .unwrap(),
             )
             .await
+            .map(expect_legacy_task)
             .unwrap();
         let url = if cancel {
             format!("/api/v1/tasks/{}/cancel", task.id().id())
@@ -1449,10 +1449,11 @@ mod tests {
                         )
                         .metadata(Some(metadata))
                         .trace_link(Some(trace.clone()))
-                        .try_build(100)
+                        .try_build()
                         .unwrap(),
                     )
                     .await
+                    .map(expect_legacy_task)
                     .unwrap();
                 task_ids.push(task.id());
             }

@@ -1,0 +1,38 @@
+{
+  "receipt_uuid": "5c4c363b-a2f5-4457-ab52-99a73aa77751",
+  "generation": "1",
+  "scope": "declared_managed_copies",
+  "unmanaged_exports_covered": false,
+  "archive_rewrite_fingerprint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "archive_descriptors_withdrawn": 1,
+  "archive_selection": {
+    "catalog_window": {
+      "window": {
+        "resource": "59a119c2-9090-492f-9631-39ee26c8047f",
+        "from": "2026-12-03T00:00:00Z",
+        "until": "2026-12-04T00:00:00Z"
+      },
+      "catalog_generation": 1,
+      "selection_fingerprint": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "targets": [
+      { "resource": "59a119c2-9090-492f-9631-39ee26c8047f", "version": "920ccd22-96ac-4ce2-a716-26d914a8de13" }
+    ],
+    "unverified_declared_copies": [
+      { "id": "58c86dda-e341-4164-b46f-3070a156f884", "kind": "backup" },
+      { "id": "abac3022-d12a-4878-84da-065812ee09b8", "kind": "replica" }
+    ],
+    "retirement_blockers": [
+      { "copy": "3ee96a11-67ab-45a1-8111-b328350c48b6", "reason": "survivor_handoff_required" }
+    ]
+  },
+  "application_access_restricted": true,
+  "recovery_protection": "protected",
+  "pending_copies": 0,
+  "blocked_copies": 3,
+  "unbound_copies": 0,
+  "recorded_removed_copies": 0,
+  "confirmed_managed_scope_completion": false,
+  "next_action": "resolve_copy_obligations",
+  "membership": null
+}

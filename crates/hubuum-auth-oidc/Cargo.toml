@@ -12,7 +12,7 @@ rust-api = "workspace-internal"
 base64 = "0.22"
 chrono = "0.4"
 hubuum-auth-core = { path = "../hubuum-auth-core" }
-hubuum-domain = { version = "=0.11.0", path = "../hubuum-domain" }
+hubuum-domain = { version = "=0.20.0", path = "../hubuum-domain" }
 hubuum-outbound-http = { path = "../hubuum-outbound-http" }
 hubuum-secrets = { path = "../hubuum-secrets" }
 jose4rs = { version = "0.9", default-features = false, features = ["base64", "pq-ml-dsa"] }

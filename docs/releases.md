@@ -54,9 +54,14 @@ Returning to v0.0.26 requires restoring the pre-upgrade snapshot.
 For v0.0.25 to v0.0.26, plan downtime, stop writers and
 [check class ownership](deployment.md#check-class-ownership-before-upgrading).
 Review [remote PostgreSQL verification](deployment.md#existing-postgres) and
-use the [v0.0.26 updater](https://hubuum.github.io/hubuum/v0.0.26/deployment/#updates) on a single host. To return
-to v0.0.25, [reverse the ownership migration](deployment.md#revert-class-ownership-for-v0025)
-with the v0.0.26 administrator before restarting the previous release.
+use the [v0.0.26 updater](https://hubuum.github.io/hubuum/v0.0.26/deployment/#updates) on a single host.
+
+- If the database has Project 3 migrations, **keep v0.0.25 offline**.
+  Follow the [project recovery instructions](deployment.md#independent-object-collections)
+  to select a build that matches the schema.
+- To return from the published v0.0.26 release to v0.0.25, stop all writers
+  and [reverse the ownership migration](https://hubuum.github.io/hubuum/v0.0.26/deployment/#revert-class-ownership-for-v0025)
+  with the v0.0.26 administrator before restarting v0.0.25.
 
 When upgrading from v0.0.24 to v0.0.25, schedule downtime for the authentication
 migration and update administrator clients before changing providers. External

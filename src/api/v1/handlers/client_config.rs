@@ -3,8 +3,13 @@ use actix_web::{HttpRequest, Responder, get, http::StatusCode, web};
 
 use crate::config::running::{ClientConfig, RunningConfig};
 use crate::errors::ApiError;
+use crate::extractors::Authenticated;
+use crate::middlewares::history_publication::supports_archive_transport;
+use crate::models::Permissions;
+use crate::models::lifecycle_capabilities::LifecycleCapabilities;
 use crate::pagination::PageLimits;
 use crate::permissions::AppContext;
+use crate::traits::scope_allows;
 
 #[utoipa::path(
     get,
@@ -44,13 +49,63 @@ pub async fn get_client_config(
     Ok(ApiResponse::new(client, StatusCode::OK))
 }
 
+#[utoipa::path(
+    get, path = "/api/v1/config/lifecycle", tag = "config",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Lifecycle operations visible to this credential on the responding replica", body = LifecycleCapabilities),
+        (status = 401, description = "Authentication required", body = ApiErrorResponse),
+        (status = 503, description = "Authorization or application control unavailable", body = ApiErrorResponse)
+    )
+)]
+#[get("")]
+pub async fn get_lifecycle_capabilities(
+    request: HttpRequest,
+    context: AppContext,
+    requestor: Authenticated,
+    config: web::Data<RunningConfig>,
+) -> Result<impl Responder, ApiError> {
+    let archive = supports_archive_transport(&request)
+        && scope_allows(requestor.scopes(), &[Permissions::ReadCollection]);
+    let public = LifecycleCapabilities::for_authenticated_session(archive);
+    let capabilities = match requestor.into_runtime_admin(&context).await {
+        Ok(admin) => public.with_administration(&admin, &context, &config),
+        Err(ApiError::Forbidden(_)) => public,
+        Err(error) => return Err(error),
+    };
+    Ok(ApiResponse::new_no_store(capabilities, StatusCode::OK))
+}
+
 #[cfg(test)]
 mod tests {
-    use actix_web::{App, http::StatusCode, test, web};
+    use actix_web::{
+        App,
+        http::{StatusCode, header::ALLOW},
+        test, web,
+    };
     use clap::Parser;
 
     use super::*;
     use crate::config::AppConfig;
+
+    #[actix_web::test]
+    async fn client_config_rejects_unsupported_methods_with_allowed_methods() {
+        let app = test::init_service(App::new().service(get_client_config)).await;
+        let response =
+            test::call_service(&app, test::TestRequest::post().uri("/config").to_request()).await;
+
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert!(
+            response
+                .headers()
+                .get(ALLOW)
+                .expect("405 response must identify allowed methods")
+                .to_str()
+                .unwrap()
+                .split(',')
+                .any(|method| method.trim() == "GET")
+        );
+    }
 
     #[actix_web::test]
     async fn client_config_exposes_effective_client_defaults_without_authentication() {

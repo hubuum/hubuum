@@ -1,3 +1,4 @@
+use hubuum_storage_core::ApiRequestExactTotal;
 use std::collections::BinaryHeap;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
@@ -37,6 +38,10 @@ fn metadata(row: &Row<'_>) -> Result<StorageHistoryMetadata, StorageError> {
             .map(TaskId::new)
             .transpose()
             .map_err(|_| invalid("task_id"))?,
+    )
+    .with_logical_identity(
+        serde_json::from_value(row.value("logical_identity")?.clone())
+            .map_err(|_| invalid("logical_identity"))?,
     ))
 }
 
@@ -57,6 +62,10 @@ pub(crate) fn list_relation_history(
             "to_object_id",
             id.id(),
         ),
+    };
+    let family = match query.resource() {
+        StorageRelationHistoryResource::Class(_) => StorageIdentityHistoryKind::ClassRelation,
+        StorageRelationHistoryResource::Object(_) => StorageIdentityHistoryKind::ObjectRelation,
     };
     let options = query.options();
     let descending = options.sort()[0].descending;
@@ -87,6 +96,14 @@ pub(crate) fn list_relation_history(
         {
             continue;
         }
+        if !state.raw_history_visible(family, value)? {
+            if matches!(query.selection(), StorageRelationHistorySelection::At(_)) {
+                return Err(StorageError::not_found(
+                    "Historical relation version is expired",
+                ));
+            }
+            continue;
+        }
         total += 1;
         let key = key(row.number("history_entry_id")?);
         if boundary.is_some_and(|boundary| key <= boundary) {
@@ -97,6 +114,11 @@ pub(crate) fn list_relation_history(
             selected.pop();
         }
     }
+    let total = options
+        .include_total()
+        .then(|| ApiRequestExactTotal::new(total))
+        .transpose()?
+        .map(ApiRequestExactTotal::get);
     let records = selected
         .into_sorted_vec()
         .into_iter()
@@ -146,14 +168,26 @@ pub(crate) fn list_relation_history(
         let Some(times) = requests.get(&resource) else {
             continue;
         };
-        for slots in times
-            .range((
-                Included(entry.valid_from),
-                entry.valid_to.map_or(Unbounded, Excluded),
-            ))
-            .map(|(_, slots)| slots)
-        {
+        for (&at, slots) in times.range((
+            Included(entry.valid_from),
+            entry.valid_to.map_or(Unbounded, Excluded),
+        )) {
             for &slot in slots {
+                let captured = records[slot / 2].endpoint_identities()[slot % 2];
+                let actual = entry
+                    .logical_identity
+                    .subject()
+                    .and_then(|subject| subject.record_identity())
+                    .map(|identity| identity.resource());
+                if captured.is_none() || captured != actual {
+                    continue;
+                }
+                state.require_history_as_of(
+                    entry.family(),
+                    Some(&entry.logical_identity),
+                    at,
+                    entry.valid_from,
+                )?;
                 if endpoints[slot].is_none_or(|previous| previous.id < entry.id) {
                     endpoints[slot] = Some(entry);
                 }
@@ -175,8 +209,7 @@ pub(crate) fn list_relation_history(
             .map_err(invalid_contract_value)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    StoragePage::try_new(rows, options.include_total().then_some(total))
-        .map_err(invalid_contract_value)
+    StoragePage::try_new(rows, total).map_err(invalid_contract_value)
 }
 
 fn endpoint_snapshot(

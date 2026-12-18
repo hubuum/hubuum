@@ -210,6 +210,8 @@ pub struct TaskExecutionLimits {
     remote_call: TaskExecutionLimit,
     schema_validation: TaskExecutionLimit,
     schema_profiling: TaskExecutionLimit,
+    history_expiry: TaskExecutionLimit,
+    archive_query: TaskExecutionLimit,
 }
 impl Default for TaskExecutionLimits {
     fn default() -> Self {
@@ -227,6 +229,10 @@ impl Default for TaskExecutionLimits {
             schema_profiling: TaskExecutionLimit::from_milliseconds(300 * 1000)
                 .expect("default duration is valid"),
             schema_validation: TaskExecutionLimit::from_milliseconds(7200 * 1000)
+                .expect("default duration is valid"),
+            archive_query: TaskExecutionLimit::from_milliseconds(7 * 24 * 3600 * 1000)
+                .expect("default duration is valid"),
+            history_expiry: TaskExecutionLimit::from_milliseconds(7200 * 1000)
                 .expect("default duration is valid"),
         }
     }
@@ -246,6 +252,8 @@ impl TaskExecutionLimits {
             TaskKind::RemoteCall => self.remote_call = limit,
             TaskKind::SchemaProfiling => self.schema_profiling = limit,
             TaskKind::SchemaValidation => self.schema_validation = limit,
+            TaskKind::HistoryExpiry => self.history_expiry = limit,
+            TaskKind::ArchiveQuery => self.archive_query = limit,
         }
         Ok(self)
     }
@@ -258,6 +266,8 @@ impl TaskExecutionLimits {
             TaskKind::RemoteCall => self.remote_call,
             TaskKind::SchemaProfiling => self.schema_profiling,
             TaskKind::SchemaValidation => self.schema_validation,
+            TaskKind::HistoryExpiry => self.history_expiry,
+            TaskKind::ArchiveQuery => self.archive_query,
         }
     }
 }
@@ -282,6 +292,7 @@ mod tests {
     #[case::import(TaskKind::Import, 3600)]
     #[case::export(TaskKind::Export, 900)]
     #[case::backup(TaskKind::Backup, 3600)]
+    #[case::archive_query(TaskKind::ArchiveQuery, 604800)]
     #[case::reindex(TaskKind::Reindex, 7200)]
     #[case::remote(TaskKind::RemoteCall, 300)]
     #[case::schema(TaskKind::SchemaValidation, 7200)]

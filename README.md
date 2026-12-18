@@ -375,9 +375,11 @@ Recent published releases:
   start matching API and worker binaries.
 - Review the [release notes](https://github.com/hubuum/hubuum/releases/tag/v0.0.26)
   for export limits, automatic CSV escaping, import scopes and JSON filter limits.
-- To [return to v0.0.25](docs/deployment.md#revert-class-ownership-for-v0025),
-  stop all writers and run `hubuum-admin --revert-class-ownership` from v0.0.26
-  before starting the old binaries. This preserves writes made since the upgrade.
+- On a database upgraded only to the published v0.0.26 release, follow the
+  [v0.0.26 rollback procedure](https://hubuum.github.io/hubuum/v0.0.26/deployment/#revert-class-ownership-for-v0025)
+  to return to v0.0.25 without losing writes made since the upgrade.
+- **Keep v0.0.25 offline on a Project 3 database.** For [independent object collections](docs/deployment.md#independent-object-collections),
+  use the target build's embedded migrator and retain a matching backup for recovery.
 
 ### Upgrading from 0.0.24 to 0.0.25
 

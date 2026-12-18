@@ -70,6 +70,9 @@ impl Fixture {
                 LANGUAGE sql AS 'SELECT public.hubuum_assert_revision_precondition($1, $2)';
             CREATE TRIGGER tokens_revision BEFORE INSERT OR UPDATE ON tokens
                 FOR EACH ROW EXECUTE FUNCTION public.hubuum_manage_resource_revision('none', 'coalesce', 'last_used_at');
+            -- The event projection requires the identity assigned before INSERT returns.
+            CREATE TRIGGER zz_logical_identity BEFORE INSERT OR UPDATE ON events
+                FOR EACH ROW EXECUTE FUNCTION public.hubuum_manage_logical_identity();
             CREATE SEQUENCE fixture_token_ids START 2;
             ALTER TABLE tokens ALTER COLUMN id SET DEFAULT nextval('fixture_token_ids');
             CREATE SEQUENCE fixture_principal_ids START 2;

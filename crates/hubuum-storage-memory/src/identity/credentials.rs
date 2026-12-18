@@ -6,20 +6,20 @@ impl AuthenticationStorage for MemoryStorage {
         &self,
         request: StorageInteractionCreate,
     ) -> Result<StorageInteractionView, StorageError> {
-        self.state.write().await.create_interaction(request)
+        self.state.write().await?.create_interaction(request)
     }
     async fn bind_auth_interaction_browser(
         &self,
         code: InteractionDigest,
         browser: InteractionBrowserBinding,
     ) -> Result<StorageInteractionOutcome, StorageError> {
-        self.state.write().await.bind_interaction(code, browser)
+        self.state.write().await?.bind_interaction(code, browser)
     }
     async fn advance_auth_interaction(
         &self,
         command: StorageInteractionCommand,
     ) -> Result<StorageInteractionOutcome, StorageError> {
-        let mut live = self.state.write().await;
+        let mut live = self.state.write().await?;
         // Local transitions stage their record in advance_interaction. Only
         // external observations can also mutate principals and credentials.
         if !matches!(
@@ -38,7 +38,7 @@ impl AuthenticationStorage for MemoryStorage {
         &self,
         request: StorageInteractionComplete,
     ) -> Result<StorageInteractionCompletion, StorageError> {
-        let mut live = self.state.write().await;
+        let mut live = self.state.write().await?;
         let mut staged = live.clone();
         let result = staged.complete_interaction(request)?;
         *live = staged;
@@ -49,14 +49,14 @@ impl AuthenticationStorage for MemoryStorage {
         access: StorageInteractionAccess,
         context: EventContext,
     ) -> Result<StorageMutationOutcome<Option<StorageUpstreamSession>>, StorageError> {
-        let mut live = self.state.write().await;
+        let mut live = self.state.write().await?;
         let mut staged = live.clone();
         let result = staged.revoke_interaction(access, context)?;
         *live = staged;
         Ok(result)
     }
     async fn purge_auth_interactions(&self, limit: usize) -> Result<usize, StorageError> {
-        self.state.write().await.purge_interactions(limit)
+        self.state.write().await?.purge_interactions(limit)
     }
 
     async fn record_credential_creation(
@@ -64,7 +64,7 @@ impl AuthenticationStorage for MemoryStorage {
         token: TokenId,
         creation: StorageCredentialCreation,
     ) -> Result<(), StorageError> {
-        self.state.write().await.record_creation(token, creation)
+        self.state.write().await?.record_creation(token, creation)
     }
     async fn observe_credential_source(
         &self,
@@ -73,29 +73,29 @@ impl AuthenticationStorage for MemoryStorage {
         policy: CredentialActivityPolicy,
     ) -> Result<(), StorageError> {
         self.state
-            .write()
-            .await
+            .write_authentication()
+            .await?
             .observe_source(token, source, policy)
     }
     async fn credential_activity(
         &self,
         query: StorageActivityQuery,
     ) -> Result<StorageCredentialActivity, StorageError> {
-        self.state.read().await.read_activity(query)
+        self.state.read().await?.read_activity(query)
     }
     async fn purge_credential_sources(
         &self,
         policy: CredentialActivityPolicy,
         limit: usize,
     ) -> Result<usize, StorageError> {
-        Ok(self.state.write().await.purge_sources(policy, limit))
+        Ok(self.state.write().await?.purge_sources(policy, limit))
     }
 
     async fn create_auth_session(
         &self,
         request: StorageSessionCreate,
     ) -> Result<StorageMutationOutcome<StorageSessionIssued>, StorageError> {
-        let mut live = self.state.write().await;
+        let mut live = self.state.write().await?;
         let mut staged = live.clone();
         let result = staged.create_session(request)?;
         *live = staged;
@@ -106,13 +106,13 @@ impl AuthenticationStorage for MemoryStorage {
         credential: RefreshCredential,
         client: hubuum_storage_core::SessionClientId,
     ) -> Result<hubuum_storage_core::RefreshPrincipal, StorageError> {
-        self.state.read().await.refresh_owner(&credential, &client)
+        self.state.read().await?.refresh_owner(&credential, &client)
     }
     async fn rotate_auth_session(
         &self,
         request: StorageSessionRotate,
     ) -> Result<StorageMutationOutcome<StorageSessionRotation>, StorageError> {
-        let mut live = self.state.write().await;
+        let mut live = self.state.write().await?;
         let mut staged = live.clone();
         let result = staged.rotate_session(request)?;
         *live = staged;
@@ -123,14 +123,14 @@ impl AuthenticationStorage for MemoryStorage {
         target: SessionRevocation,
         context: EventContext,
     ) -> Result<StorageMutationOutcome<StorageTokenRevocations>, StorageError> {
-        let mut live = self.state.write().await;
+        let mut live = self.state.write().await?;
         let mut staged = live.clone();
         let result = staged.revoke_sessions(target, context)?;
         *live = staged;
         Ok(result)
     }
     async fn purge_auth_sessions(&self, limit: usize) -> Result<usize, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let purged = state.purge_sessions(limit);
         state.cleanup_credential_activity();
         Ok(purged)
@@ -143,7 +143,7 @@ impl AuthenticationStorage for MemoryStorage {
         let (credentials, migration_target, observed_at, legacy_valid_after) = attempt.into_parts();
         let observation = StorageTokenObservation::try_new(observed_at, legacy_valid_after)
             .map_err(invalid_contract_value)?;
-        let mut state = self.state.write().await;
+        let mut state = self.state.write_authentication().await?;
         let matching = state
             .tokens
             .values()
@@ -244,7 +244,7 @@ impl AuthenticationStorage for MemoryStorage {
         &self,
         principal_id: PrincipalId,
     ) -> Result<StorageAuthenticationIdentity, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let principal = state.principals.get(&principal_id.id()).ok_or_else(|| {
             StorageError::not_found(format!("Principal {} was not found", principal_id.id()))
         })?;
@@ -289,7 +289,7 @@ impl AuthenticationStorage for MemoryStorage {
         let persisted = self
             .state
             .read()
-            .await
+            .await?
             .tokens
             .get(&query.token_id().id())
             .and_then(|record| record.scope.clone());
@@ -310,7 +310,7 @@ impl AuthenticationStorage for MemoryStorage {
 #[async_trait]
 impl LocalIdentityCredentialStorage for MemoryStorage {
     async fn is_default_admin_bootstrap_required(&self) -> Result<bool, StorageError> {
-        Ok(self.state.read().await.users.is_empty())
+        Ok(self.state.read().await?.users.is_empty())
     }
 
     async fn bootstrap_default_admin(
@@ -325,7 +325,7 @@ impl LocalIdentityCredentialStorage for MemoryStorage {
         request: StorageLocalPasswordReset,
     ) -> Result<StorageMutationOutcome<usize>, StorageError> {
         let (name, password_hash, context) = request.into_parts();
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let user_id = state
             .users
             .iter()
@@ -365,7 +365,7 @@ impl LocalIdentityCredentialStorage for MemoryStorage {
             .get(&user_id)
             .cloned()
             .ok_or_else(|| StorageError::internal("password reset principal is missing"))?;
-        state.principals.insert(
+        state.store_principal(
             user_id,
             advanced_principal(
                 &principal,
@@ -398,7 +398,7 @@ impl TokenStorage for MemoryStorage {
         &self,
         request: StorageCredentialApprovalCreate,
     ) -> Result<StorageMutationOutcome<StorageCredentialApprovalMetadata>, StorageError> {
-        let mut live = self.state.write().await;
+        let mut live = self.state.write().await?;
         let mut staged = live.clone();
         let result = staged.create_credential_approval(request)?;
         *live = staged;
@@ -410,7 +410,7 @@ impl TokenStorage for MemoryStorage {
     ) -> Result<StorageCredentialApprovalMetadata, StorageError> {
         self.state
             .read()
-            .await
+            .await?
             .credential_approvals
             .metadata(id)
             .cloned()
@@ -422,7 +422,7 @@ impl TokenStorage for MemoryStorage {
         query: StorageTokenListQuery,
     ) -> Result<StoragePage<StorageTokenMetadata>, StorageError> {
         let (principal_id, options, list_state, observation) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let rows = state
             .tokens
             .values()
@@ -449,7 +449,7 @@ impl TokenStorage for MemoryStorage {
             latest_expiry: Option<DateTime<Utc>>,
         }
 
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let mut usage = BTreeMap::<Option<StorageTokenHashKeyId>, Usage>::new();
         for token in state.tokens.values() {
             let metadata = token.metadata(observation)?;
@@ -508,7 +508,7 @@ impl TokenStorage for MemoryStorage {
         &self,
         request: StorageTokenCreate,
     ) -> Result<StorageMutationOutcome<StorageTokenMetadata>, StorageError> {
-        let mut live = self.state.write().await;
+        let mut live = self.state.write().await?;
         let mut staged = live.clone();
         let result = staged.issue_token(request)?;
         *live = staged;
@@ -521,7 +521,7 @@ impl TokenStorage for MemoryStorage {
     ) -> Result<StorageMutationOutcome<StorageTokenMetadata>, StorageError> {
         let claim = request.take_credential_claim();
         let (source_id, principal_id, digest, expires_at, policy, context) = request.into_parts();
-        let mut live = self.state.write().await;
+        let mut live = self.state.write().await?;
         let mut staged = live.clone();
         let approval_audit = staged.consume_credential_claim(
             claim.as_ref(),
@@ -571,7 +571,7 @@ impl TokenStorage for MemoryStorage {
         token_id: TokenId,
         observation: StorageTokenObservation,
     ) -> Result<StorageTokenMetadata, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let token = state.tokens.get(&token_id.id()).ok_or_else(|| {
             StorageError::not_found(format!("Token {} was not found", token_id.id()))
         })?;
@@ -590,7 +590,7 @@ impl TokenStorage for MemoryStorage {
         token_ids: Vec<TokenId>,
         observation: StorageTokenObservation,
     ) -> Result<Vec<StorageTokenMetadata>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         token_ids
             .into_iter()
             .map(|id| {
@@ -609,7 +609,7 @@ impl TokenStorage for MemoryStorage {
         &self,
         request: StorageTokenRevoke,
     ) -> Result<StorageMutationOutcome<StorageTokenRevocations>, StorageError> {
-        self.state.write().await.revoke_owned_token(request)
+        self.state.write().await?.revoke_owned_token(request)
     }
 
     async fn revoke_token_by_hash(
@@ -617,7 +617,7 @@ impl TokenStorage for MemoryStorage {
         request: StorageTokenHashRevoke,
     ) -> Result<StorageMutationOutcome<Option<StorageUpstreamSession>>, StorageError> {
         let (principal_id, credentials, context) = request.into_parts();
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let Some(token) = state.tokens.values().find(|token| {
             token.revoked_at.is_none()
                 && principal_id.is_none_or(|owner| token.principal_id == owner)
@@ -638,7 +638,7 @@ impl TokenStorage for MemoryStorage {
         request: StoragePrincipalTokensRevoke,
     ) -> Result<StorageMutationOutcome<StorageTokenRevocations>, StorageError> {
         let (principal_id, context) = request.into_parts();
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let now = Utc::now();
         let mut revoked = Vec::new();
         let grants = state.logout_grants(SessionRevocation::All(principal_id).into());

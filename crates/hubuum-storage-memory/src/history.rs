@@ -1,4 +1,54 @@
 use super::*;
+use crate::backup::bounded_encoded_bytes;
+use crate::object_filters::{FilterKind, ValueFilter};
+use hubuum_storage_core::{ApiRequestExactTotal, ApiRequestRejection, StorageHistoryPageBudget};
+
+fn project_resource_history<'a, R>(
+    entries: impl Iterator<Item = &'a MemoryHistoryEntry>,
+    options: &QueryOptions,
+    budget: Option<StorageHistoryPageBudget>,
+    mut project: impl FnMut(&'a MemoryHistoryEntry) -> Result<R, StorageError>,
+) -> Result<StoragePage<R>, StorageError> {
+    let filters = options
+        .filters()
+        .iter()
+        .map(|parameter| {
+            if *parameter.field() != FilterField::Revision {
+                return Err(StorageError::invalid_input(format!(
+                    "Field '{}' is not searchable for history",
+                    parameter.field()
+                )));
+            }
+            ValueFilter::new(parameter, FilterKind::Revision)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let matches = entries.filter(|entry| {
+        filters
+            .iter()
+            .all(|filter| filter.integer(entry.value.revision().get()))
+    });
+    project_page(matches, options, |entry| {
+        charge_history_entry(budget.as_ref(), entry)?;
+        project(entry)
+    })
+}
+
+fn charge_history_entry(
+    budget: Option<&StorageHistoryPageBudget>,
+    entry: &MemoryHistoryEntry,
+) -> Result<(), StorageError> {
+    let Some(budget) = budget else {
+        return Ok(());
+    };
+    let too_large = || StorageError::api_request(ApiRequestRejection::SourceBytes);
+    let resource = entry.resource_size.encoded.ok_or_else(too_large)?;
+    let metadata = bounded_encoded_bytes(
+        &entry.history_metadata(),
+        StorageHistoryPageBudget::MAX_BYTES - resource,
+    )?
+    .ok_or_else(too_large)?;
+    budget.charge(1, resource + metadata)
+}
 
 #[async_trait]
 impl HistoryStorage for MemoryStorage {
@@ -6,7 +56,7 @@ impl HistoryStorage for MemoryStorage {
         &self,
         query: StorageComputedFieldHistoryQuery,
     ) -> Result<Option<StorageHistoricalComputedFields>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         state
             .computed_history
             .iter()
@@ -14,8 +64,15 @@ impl HistoryStorage for MemoryStorage {
             .find(|record| {
                 record.class_id() == query.class_id() && record.is_effective_at(query.at())
             })
-            .cloned()
-            .map(|record| record.select(query).map_err(invalid_contract_value))
+            .map(|record| {
+                state.require_history_as_of(
+                    StorageIdentityHistoryKind::ComputedDefinitions,
+                    record.logical_identity(),
+                    query.at(),
+                    record.valid_from(),
+                )?;
+                record.clone().select(query).map_err(invalid_contract_value)
+            })
             .transpose()
     }
 
@@ -23,7 +80,7 @@ impl HistoryStorage for MemoryStorage {
         &self,
         query: StorageRelationHistoryQuery,
     ) -> Result<StoragePage<StorageRelationHistoryEntry>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         crate::backup::list_relation_history(&state, &query)
     }
 
@@ -31,42 +88,56 @@ impl HistoryStorage for MemoryStorage {
         &self,
         query: StorageHistoryNavigationQuery,
     ) -> Result<StoragePage<StorageHistoryMarker>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let options = query.options();
-        let mut entries = state
-            .history
-            .iter()
-            .filter(|entry| {
-                history_matches_resource(entry, query.resource())
-                    && history_scope_allows(query.scope(), entry.value.collection_id())
-                    && query.time_window().contains(entry.valid_from)
-                    && query
-                        .selected()
-                        .contains(StorageHistoryPosition::new(entry.valid_from, entry.id))
-            })
-            .collect::<Vec<_>>();
-        entries.sort_by_key(|entry| (entry.valid_from, entry.id.id()));
-        if options.sort()[0].descending {
-            entries.reverse();
-        }
-        let total = options.include_total().then_some(entries.len() as i64);
-        if let Some(values) = options
+        let boundary = options
             .cursor_values(options.sort())
             .map_err(|error| StorageError::invalid_input(error.to_string()))?
-        {
-            let [CursorValue::DateTime(at), CursorValue::Integer(id)] = values.as_ref() else {
-                return Err(StorageError::invalid_input("invalid history cursor values"));
-            };
-            entries.retain(|entry| {
-                let key = (entry.valid_from.naive_utc(), entry.id.id());
-                if options.sort()[0].descending {
-                    key < (*at, *id)
+            .map(|values| match values.as_ref() {
+                [CursorValue::DateTime(at), CursorValue::Integer(id)] => Ok((*at, *id)),
+                _ => Err(StorageError::invalid_input("invalid history cursor values")),
+            })
+            .transpose()?;
+        let descending = options.sort()[0].descending;
+        let limit = options.limit().expect("bounded navigation query");
+        let mut selected = BTreeMap::new();
+        let mut total = 0;
+        for entry in state.history.iter().filter(|entry| {
+            state.history_entry_visible(entry)
+                && history_matches_resource(entry, query.resource())
+                && history_scope_allows(query.scope(), entry.value.collection_id())
+                && query.time_window().contains(entry.valid_from)
+                && query
+                    .selected()
+                    .contains(StorageHistoryPosition::new(entry.valid_from, entry.id))
+        }) {
+            if options.include_total() {
+                total = ApiRequestExactTotal::new(total + 1)?.get();
+            }
+            let key = (entry.valid_from.naive_utc(), entry.id.id());
+            if boundary.is_some_and(|after| {
+                if descending {
+                    key >= after
                 } else {
-                    key > (*at, *id)
+                    key <= after
                 }
-            });
+            }) {
+                continue;
+            }
+            selected.insert(key, entry);
+            if selected.len() > limit {
+                if descending {
+                    selected.pop_first();
+                } else {
+                    selected.pop_last();
+                }
+            }
         }
-        entries.truncate(options.limit().expect("bounded navigation query"));
+        let mut entries: Vec<_> = selected.into_values().collect();
+        if descending {
+            entries.reverse();
+        }
+        let total = options.include_total().then_some(total);
         let rows = entries
             .into_iter()
             .map(|entry| {
@@ -90,10 +161,11 @@ impl HistoryStorage for MemoryStorage {
         &self,
         query: StorageHistoryEntryQuery,
     ) -> Result<Option<StorageHistoryEntry>, StorageError> {
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         state
             .history
             .iter()
+            .filter(|entry| state.history_entry_visible(entry))
             .find(|entry| {
                 entry.id == query.history_id() && history_matches_resource(entry, query.resource())
             })
@@ -115,18 +187,25 @@ impl HistoryStorage for MemoryStorage {
 
     async fn resolve_history_principal_names(
         &self,
-        principal_ids: Vec<PrincipalId>,
+        principal_ids: Vec<PrincipalIdentity>,
     ) -> Result<Vec<StorageHistoryPrincipalName>, StorageError> {
-        let state = self.state.read().await;
-        Ok(principal_ids
-            .into_iter()
-            .filter_map(|id| {
-                state
-                    .principals
-                    .get(&id.id())
-                    .map(|principal| StorageHistoryPrincipalName::new(id, principal.name()))
-            })
-            .collect())
+        let state = self.state.read().await?;
+        let requested = principal_ids.into_iter().collect::<BTreeSet<_>>();
+        let mut names = Vec::new();
+        for principal in state.principals.values() {
+            let evidence = state
+                .logical_identities
+                .record(StorageIdentityTarget::Principal(principal.id()))?;
+            if let Some(StorageIdentitySubject::Principal {
+                identity: IdentityReference::Known { identity },
+            }) = evidence.subject()
+                && requested.contains(&identity)
+            {
+                names.push(StorageHistoryPrincipalName::new(identity, principal.name()));
+            }
+        }
+        names.sort_by_key(StorageHistoryPrincipalName::identity);
+        Ok(names)
     }
 
     async fn list_collection_history(
@@ -134,47 +213,74 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryListQuery,
     ) -> Result<StoragePage<StorageCollectionHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
-        let state = self.state.read().await;
-        let mut entries = state
+        let state = self.state.read().await?;
+        let entries = state
             .history
             .iter()
+            .rev()
+            .filter(|entry| state.history_entry_visible(entry))
             .filter(|entry| {
                 entry.value.entity_id() == entity_id.id()
                     && matches!(entry.value, MemoryHistoryValue::Collection(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
-            })
-            .collect::<Vec<_>>();
-        entries.reverse();
-        let rows = entries
-            .into_iter()
-            .map(|entry| match &entry.value {
+            });
+        project_resource_history(
+            entries,
+            &options,
+            self.current_execution_scope().history_page_budget(),
+            |entry| match &entry.value {
                 MemoryHistoryValue::Collection(record) => {
                     StorageCollectionHistoryRecord::try_new(record.clone(), entry.metadata()?)
                         .map_err(invalid_contract_value)
                 }
                 _ => unreachable!("collection history filter guarantees the variant"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        page(rows, &options)
+            },
+        )
     }
 
     async fn get_collection_history_as_of(
         &self,
         query: StorageHistoryAsOfQuery,
     ) -> Result<Option<StorageCollectionHistoryRecord>, StorageError> {
+        let expected_resource = query.expected_resource();
         let (entity_id, at) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let entry = state.history.iter().rev().find(|entry| {
             entry.value.entity_id() == entity_id.id()
                 && matches!(entry.value, MemoryHistoryValue::Collection(_))
                 && entry.valid_from <= at
+                && entry.valid_to.is_none_or(|until| at < until)
         });
+        state.require_history_resource_binding(
+            StorageIdentityHistoryKind::Collection,
+            expected_resource,
+            at,
+            entry,
+        )?;
         let Some(entry) = entry else {
+            state.require_proven_empty_history(
+                StorageIdentityHistoryKind::Collection,
+                entity_id,
+                expected_resource,
+                at,
+            )?;
             return Ok(None);
         };
+        state.require_history_as_of(
+            entry.family(),
+            Some(&entry.logical_identity),
+            at,
+            entry.valid_from,
+        )?;
         if entry.operation == StorageHistoryOperation::Delete {
             return Ok(None);
         }
+        charge_history_entry(
+            self.current_execution_scope()
+                .history_page_budget()
+                .as_ref(),
+            entry,
+        )?;
         match &entry.value {
             MemoryHistoryValue::Collection(record) => {
                 StorageCollectionHistoryRecord::try_new(record.clone(), entry.metadata()?)
@@ -190,47 +296,74 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryListQuery,
     ) -> Result<StoragePage<StorageClassHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
-        let state = self.state.read().await;
-        let mut entries = state
+        let state = self.state.read().await?;
+        let entries = state
             .history
             .iter()
+            .rev()
+            .filter(|entry| state.history_entry_visible(entry))
             .filter(|entry| {
                 entry.value.entity_id() == entity_id.id()
                     && matches!(entry.value, MemoryHistoryValue::Class(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
-            })
-            .collect::<Vec<_>>();
-        entries.reverse();
-        let rows = entries
-            .into_iter()
-            .map(|entry| match &entry.value {
+            });
+        project_resource_history(
+            entries,
+            &options,
+            self.current_execution_scope().history_page_budget(),
+            |entry| match &entry.value {
                 MemoryHistoryValue::Class(record) => {
                     StorageClassHistoryRecord::try_new(record.clone(), entry.metadata()?)
                         .map_err(invalid_contract_value)
                 }
                 _ => unreachable!("class history filter guarantees the variant"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        page(rows, &options)
+            },
+        )
     }
 
     async fn get_class_history_as_of(
         &self,
         query: StorageHistoryAsOfQuery,
     ) -> Result<Option<StorageClassHistoryRecord>, StorageError> {
+        let expected_resource = query.expected_resource();
         let (entity_id, at) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let entry = state.history.iter().rev().find(|entry| {
             entry.value.entity_id() == entity_id.id()
                 && matches!(entry.value, MemoryHistoryValue::Class(_))
                 && entry.valid_from <= at
+                && entry.valid_to.is_none_or(|until| at < until)
         });
+        state.require_history_resource_binding(
+            StorageIdentityHistoryKind::Class,
+            expected_resource,
+            at,
+            entry,
+        )?;
         let Some(entry) = entry else {
+            state.require_proven_empty_history(
+                StorageIdentityHistoryKind::Class,
+                entity_id,
+                expected_resource,
+                at,
+            )?;
             return Ok(None);
         };
+        state.require_history_as_of(
+            entry.family(),
+            Some(&entry.logical_identity),
+            at,
+            entry.valid_from,
+        )?;
         if entry.operation == StorageHistoryOperation::Delete {
             return Ok(None);
         }
+        charge_history_entry(
+            self.current_execution_scope()
+                .history_page_budget()
+                .as_ref(),
+            entry,
+        )?;
         match &entry.value {
             MemoryHistoryValue::Class(record) => {
                 StorageClassHistoryRecord::try_new(record.clone(), entry.metadata()?)
@@ -246,10 +379,12 @@ impl HistoryStorage for MemoryStorage {
         query: StorageObjectHistoryListQuery,
     ) -> Result<StoragePage<StorageObjectHistoryRecord>, StorageError> {
         let (object_id, class_id, options, scope) = query.into_parts();
-        let state = self.state.read().await;
-        let mut entries = state
+        let state = self.state.read().await?;
+        let entries = state
             .history
             .iter()
+            .rev()
+            .filter(|entry| state.history_entry_visible(entry))
             .filter(|entry| match &entry.value {
                 MemoryHistoryValue::Object(record) => {
                     record.id() == object_id
@@ -257,20 +392,19 @@ impl HistoryStorage for MemoryStorage {
                         && history_scope_allows(&scope, record.collection_id())
                 }
                 _ => false,
-            })
-            .collect::<Vec<_>>();
-        entries.reverse();
-        let rows = entries
-            .into_iter()
-            .map(|entry| match &entry.value {
+            });
+        project_resource_history(
+            entries,
+            &options,
+            self.current_execution_scope().history_page_budget(),
+            |entry| match &entry.value {
                 MemoryHistoryValue::Object(record) => {
                     StorageObjectHistoryRecord::try_new(record.clone(), entry.metadata()?)
                         .map_err(invalid_contract_value)
                 }
                 _ => unreachable!("object history filter guarantees the variant"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        page(rows, &options)
+            },
+        )
     }
 
     async fn list_object_history_by_name(
@@ -305,11 +439,18 @@ impl HistoryStorage for MemoryStorage {
                     .collect::<Result<Vec<_>, StorageError>>()
             })
             .transpose()?;
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
+        let budget = self.current_execution_scope().history_page_budget();
         let limit = options.limit().unwrap_or(usize::MAX);
+        let limit = budget.as_ref().map_or(limit, |_| {
+            limit.min(ApiRequestExactTotal::MAX_MATCHES as usize + 1)
+        });
         let mut selected = BinaryHeap::new();
         let mut total = 0;
         for (index, entry) in state.history.iter().enumerate() {
+            if !state.history_entry_visible(entry) {
+                continue;
+            }
             let MemoryHistoryValue::Object(record) = &entry.value else {
                 continue;
             };
@@ -329,7 +470,9 @@ impl HistoryStorage for MemoryStorage {
             if !visible {
                 continue;
             }
-            total += 1;
+            if options.include_total() {
+                total = ApiRequestExactTotal::new(total + 1)?.get();
+            }
             let key = sorts
                 .iter()
                 .map(|sort| {
@@ -358,6 +501,7 @@ impl HistoryStorage for MemoryStorage {
             .into_iter()
             .map(|(_, index)| {
                 let entry = &state.history[index];
+                charge_history_entry(budget.as_ref(), entry)?;
                 let MemoryHistoryValue::Object(record) = &entry.value else {
                     unreachable!()
                 };
@@ -401,8 +545,14 @@ impl HistoryStorage for MemoryStorage {
                     .collect::<Result<Vec<_>, StorageError>>()
             })
             .transpose()?;
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
+        state.require_population_class_binding(&query)?;
+        state.require_population_gap_authorization(&query)?;
+        let budget = self.current_execution_scope().history_page_budget();
         let limit = options.limit().unwrap_or(usize::MAX);
+        let limit = budget.as_ref().map_or(limit, |_| {
+            limit.min(ApiRequestExactTotal::MAX_MATCHES as usize + 1)
+        });
         let mut selected = BinaryHeap::new();
         let mut total = 0;
         for (index, entry) in state.history.iter().enumerate() {
@@ -427,6 +577,27 @@ impl HistoryStorage for MemoryStorage {
             if !visible {
                 continue;
             }
+            state
+                .require_history_as_of(
+                    entry.family(),
+                    Some(&entry.logical_identity),
+                    query.at(),
+                    entry.valid_from,
+                )
+                .map_err(|error| {
+                    if error.kind() == StorageErrorKind::NotFound
+                        && self
+                            .current_execution_scope()
+                            .history_read_override()
+                            .is_some()
+                    {
+                        StorageError::unavailable(
+                            "Expired population lacks original authorization evidence",
+                        )
+                    } else {
+                        error
+                    }
+                })?;
             total += 1;
             let key = sorts
                 .iter()
@@ -451,11 +622,17 @@ impl HistoryStorage for MemoryStorage {
                 selected.pop();
             }
         }
+        let total = options
+            .include_total()
+            .then(|| ApiRequestExactTotal::new(total))
+            .transpose()?
+            .map(ApiRequestExactTotal::get);
         let rows = selected
             .into_sorted_vec()
             .into_iter()
             .map(|(_, index)| {
                 let entry = &state.history[index];
+                charge_history_entry(budget.as_ref(), entry)?;
                 let MemoryHistoryValue::Object(record) = &entry.value else {
                     unreachable!()
                 };
@@ -463,28 +640,56 @@ impl HistoryStorage for MemoryStorage {
                     .map_err(invalid_contract_value)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        StoragePage::try_new(rows, options.include_total().then_some(total))
-            .map_err(invalid_contract_value)
+        StoragePage::try_new(rows, total).map_err(invalid_contract_value)
     }
 
     async fn get_object_history_as_of(
         &self,
         query: StorageObjectHistoryAsOfQuery,
     ) -> Result<Option<StorageObjectHistoryRecord>, StorageError> {
+        let expected_resource = query.expected_resource();
         let (object_id, class_id, at) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let entry = state.history.iter().rev().find(|entry| match &entry.value {
             MemoryHistoryValue::Object(record) => {
-                record.id() == object_id && record.class_id() == class_id && entry.valid_from <= at
+                record.id() == object_id
+                    && record.class_id() == class_id
+                    && entry.valid_from <= at
+                    && entry.valid_to.is_none_or(|until| at < until)
             }
             _ => false,
         });
+        state.require_history_resource_binding(
+            StorageIdentityHistoryKind::Object,
+            expected_resource,
+            at,
+            entry,
+        )?;
         let Some(entry) = entry else {
+            state.require_proven_empty_history(
+                StorageIdentityHistoryKind::Object,
+                ResourceId::new(object_id.id())
+                    .map_err(|error| StorageError::backend_failure(error.to_string()))?,
+                expected_resource,
+                at,
+            )?;
             return Ok(None);
         };
+        state.require_history_as_of(
+            entry.family(),
+            Some(&entry.logical_identity),
+            at,
+            entry.valid_from,
+        )?;
         if entry.operation == StorageHistoryOperation::Delete {
             return Ok(None);
         }
+        charge_history_entry(
+            self.current_execution_scope()
+                .history_page_budget()
+                .as_ref(),
+            entry,
+        )?;
         match &entry.value {
             MemoryHistoryValue::Object(record) => {
                 StorageObjectHistoryRecord::try_new(record.clone(), entry.metadata()?)
@@ -500,47 +705,74 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryListQuery,
     ) -> Result<StoragePage<StorageExportTemplateHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
-        let state = self.state.read().await;
-        let mut entries = state
+        let state = self.state.read().await?;
+        let entries = state
             .history
             .iter()
+            .rev()
+            .filter(|entry| state.history_entry_visible(entry))
             .filter(|entry| {
                 entry.value.entity_id() == entity_id.id()
                     && matches!(entry.value, MemoryHistoryValue::ExportTemplate(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
-            })
-            .collect::<Vec<_>>();
-        entries.reverse();
-        let rows = entries
-            .into_iter()
-            .map(|entry| match &entry.value {
+            });
+        project_resource_history(
+            entries,
+            &options,
+            self.current_execution_scope().history_page_budget(),
+            |entry| match &entry.value {
                 MemoryHistoryValue::ExportTemplate(record) => {
                     StorageExportTemplateHistoryRecord::try_new(record.clone(), entry.metadata()?)
                         .map_err(invalid_contract_value)
                 }
                 _ => unreachable!("export-template history filter guarantees the variant"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        page(rows, &options)
+            },
+        )
     }
 
     async fn get_export_template_history_as_of(
         &self,
         query: StorageHistoryAsOfQuery,
     ) -> Result<Option<StorageExportTemplateHistoryRecord>, StorageError> {
+        let expected_resource = query.expected_resource();
         let (entity_id, at) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let entry = state.history.iter().rev().find(|entry| {
             entry.value.entity_id() == entity_id.id()
                 && matches!(entry.value, MemoryHistoryValue::ExportTemplate(_))
                 && entry.valid_from <= at
+                && entry.valid_to.is_none_or(|until| at < until)
         });
+        state.require_history_resource_binding(
+            StorageIdentityHistoryKind::ExportTemplate,
+            expected_resource,
+            at,
+            entry,
+        )?;
         let Some(entry) = entry else {
+            state.require_proven_empty_history(
+                StorageIdentityHistoryKind::ExportTemplate,
+                entity_id,
+                expected_resource,
+                at,
+            )?;
             return Ok(None);
         };
+        state.require_history_as_of(
+            entry.family(),
+            Some(&entry.logical_identity),
+            at,
+            entry.valid_from,
+        )?;
         if entry.operation == StorageHistoryOperation::Delete {
             return Ok(None);
         }
+        charge_history_entry(
+            self.current_execution_scope()
+                .history_page_budget()
+                .as_ref(),
+            entry,
+        )?;
         match &entry.value {
             MemoryHistoryValue::ExportTemplate(record) => {
                 StorageExportTemplateHistoryRecord::try_new(record.clone(), entry.metadata()?)
@@ -556,47 +788,74 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryListQuery,
     ) -> Result<StoragePage<StorageRemoteTargetHistoryRecord>, StorageError> {
         let (entity_id, options, scope) = query.into_parts();
-        let state = self.state.read().await;
-        let mut entries = state
+        let state = self.state.read().await?;
+        let entries = state
             .history
             .iter()
+            .rev()
+            .filter(|entry| state.history_entry_visible(entry))
             .filter(|entry| {
                 entry.value.entity_id() == entity_id.id()
                     && matches!(entry.value, MemoryHistoryValue::RemoteTarget(_))
                     && history_scope_allows(&scope, entry.value.collection_id())
-            })
-            .collect::<Vec<_>>();
-        entries.reverse();
-        let rows = entries
-            .into_iter()
-            .map(|entry| match &entry.value {
+            });
+        project_resource_history(
+            entries,
+            &options,
+            self.current_execution_scope().history_page_budget(),
+            |entry| match &entry.value {
                 MemoryHistoryValue::RemoteTarget(record) => {
                     StorageRemoteTargetHistoryRecord::try_new(record.clone(), entry.metadata()?)
                         .map_err(invalid_contract_value)
                 }
                 _ => unreachable!("remote-target history filter guarantees the variant"),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        page(rows, &options)
+            },
+        )
     }
 
     async fn get_remote_target_history_as_of(
         &self,
         query: StorageHistoryAsOfQuery,
     ) -> Result<Option<StorageRemoteTargetHistoryRecord>, StorageError> {
+        let expected_resource = query.expected_resource();
         let (entity_id, at) = query.into_parts();
-        let state = self.state.read().await;
+        let state = self.state.read().await?;
         let entry = state.history.iter().rev().find(|entry| {
             entry.value.entity_id() == entity_id.id()
                 && matches!(entry.value, MemoryHistoryValue::RemoteTarget(_))
                 && entry.valid_from <= at
+                && entry.valid_to.is_none_or(|until| at < until)
         });
+        state.require_history_resource_binding(
+            StorageIdentityHistoryKind::RemoteTarget,
+            expected_resource,
+            at,
+            entry,
+        )?;
         let Some(entry) = entry else {
+            state.require_proven_empty_history(
+                StorageIdentityHistoryKind::RemoteTarget,
+                entity_id,
+                expected_resource,
+                at,
+            )?;
             return Ok(None);
         };
+        state.require_history_as_of(
+            entry.family(),
+            Some(&entry.logical_identity),
+            at,
+            entry.valid_from,
+        )?;
         if entry.operation == StorageHistoryOperation::Delete {
             return Ok(None);
         }
+        charge_history_entry(
+            self.current_execution_scope()
+                .history_page_budget()
+                .as_ref(),
+            entry,
+        )?;
         match &entry.value {
             MemoryHistoryValue::RemoteTarget(record) => {
                 StorageRemoteTargetHistoryRecord::try_new(record.clone(), entry.metadata()?)

@@ -1,6 +1,11 @@
 use super::*;
+use hubuum_domain::ResourceIdentity;
 use hubuum_events_core::EventSubscriptionScope;
-use hubuum_storage_core::StorageEventDeliveryDisposition;
+use hubuum_storage_core::StorageHistoryCollectionScope;
+use hubuum_storage_core::{
+    LifecycleAuditMembership, ProtectedErasureMembership, StorageEventDeliveryDisposition,
+};
+use hubuum_storage_core::{LifecycleDeliveryChange, LifecycleDeliverySlot};
 use hubuum_storage_core::{StorageAuthorizedEventSink, StorageEventSinkGrantChange};
 use hubuum_storage_core::{StorageEventNotificationInput, StorageEventNotificationSelection};
 
@@ -25,6 +30,41 @@ impl EventHealthStorage for StorageHandle {
 
 #[async_trait]
 impl AuditEventStorage for StorageHandle {
+    async fn read_archive_movement_membership(
+        &self,
+        event: uuid::Uuid,
+        scope: StorageHistoryCollectionScope,
+    ) -> Result<Option<LifecycleAuditMembership>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::AuditEvent,
+            "read_archive_movement_membership",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .read_archive_movement_membership(event, scope)
+                    .await)
+            },
+        )
+        .await
+    }
+
+    async fn read_protected_erasure_membership(
+        &self,
+        event: uuid::Uuid,
+    ) -> Result<Option<ProtectedErasureMembership>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::AuditEvent,
+            "read_protected_erasure_membership",
+            async {
+                dispatch_backend!(self, |backend| backend
+                    .read_protected_erasure_membership(event)
+                    .await)
+            },
+        )
+        .await
+    }
+
     async fn list_audit_events(
         &self,
         query: StorageAuditEventListQuery,
@@ -463,6 +503,42 @@ impl EventDeliveryWorkerStorage for StorageHandle {
 
 #[async_trait]
 impl EventFanoutStorage for StorageHandle {
+    async fn change_lifecycle_delivery(
+        &self,
+        subscription: ResourceIdentity,
+        change: LifecycleDeliveryChange,
+    ) -> Result<(), StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::EventFanout,
+            "change_lifecycle_delivery",
+            async {
+                dispatch_backend!(self, |backend| {
+                    backend
+                        .change_lifecycle_delivery(subscription, change)
+                        .await
+                })
+            },
+        )
+        .await
+    }
+    async fn lifecycle_delivery_slot(
+        &self,
+        subscription: ResourceIdentity,
+    ) -> Result<Option<LifecycleDeliverySlot>, StorageError> {
+        self.observe_storage_call(
+            self.backend_name(),
+            StorageCapability::EventFanout,
+            "lifecycle_delivery_slot",
+            async {
+                dispatch_backend!(self, |backend| {
+                    backend.lifecycle_delivery_slot(subscription).await
+                })
+            },
+        )
+        .await
+    }
+
     async fn process_event_fanout_batch(
         &self,
         settings: EventFanoutSettings,
