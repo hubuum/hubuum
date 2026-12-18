@@ -5212,7 +5212,7 @@ registry, remove the corresponding <code>allow-git</code> entry in <code>deny.to
 <code>Cargo.lock</code>. Check both dependency paths with
 <code>cargo tree --workspace --all-features --locked -i rsa</code> and rerun both audits.</p>
 <h3 id="temporary-chrono-maintenance-exception">Temporary Chrono maintenance exception<a class="headerlink" href="#temporary-chrono-maintenance-exception" title="Permanent link">&para;</a></h3>
-<p>Until <strong>2026-12-17</strong>, owner <strong>@terjekv</strong> accepts
+<p>On 2026-12-18, <strong>@terjekv</strong> renewed the exception through <strong>2027-01-16</strong> for
 <a href="https://rustsec.org/advisories/RUSTSEC-2026-0543">RUSTSEC-2026-0543</a>, which
 reports Chrono as unmaintained across all versions. The advisory identifies no
 specific vulnerability and offers no patched version.</p>
@@ -5221,7 +5221,7 @@ SDK types while a maintained replacement is evaluated. Review <code>time</code> 
 against timestamp precision, existing API/event formats and SDK compatibility,
 then remove or explicitly reassess this exception before expiry. CI rejects the
 exception after its expiry date. The registry entry in
-<code>.github/supply-chain-exceptions.json</code> records the accepted rationale and owner;
+<code>.github/supply-chain-exceptions.json</code> records the accepted rationale and owner.
 <code>deny.toml</code> ignores only this advisory. Other Chrono advisories and unrelated
 dependency vulnerabilities remain subject to the existing blocking policy.</p>
 <h2 id="immutable-build-inputs">Immutable build inputs<a class="headerlink" href="#immutable-build-inputs" title="Permanent link">&para;</a></h2>
