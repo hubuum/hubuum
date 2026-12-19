@@ -39,8 +39,8 @@ use self::process::ProcessMetrics;
 
 pub(crate) use self::checkpoint::{
     CheckpointLockOutcome, CheckpointMeasurement, CheckpointOperation, CheckpointTimer,
-    checkpoint_gc_removed, checkpoint_lock_finished, checkpoint_measurement, checkpoint_read_bytes,
-    checkpoint_write_bytes,
+    checkpoint_admission_timeouts, checkpoint_gc_removed, checkpoint_lock_finished,
+    checkpoint_measurement, checkpoint_read_bytes, checkpoint_write_bytes,
 };
 pub(crate) use self::computed_field::computed_evaluation_summary;
 pub use self::computed_field::{
@@ -258,6 +258,7 @@ struct Metrics {
     secret_source_info: CheckedU64Gauge,
     secret_resolution_duration: CheckedHistogram,
     secret_resolutions: CheckedCounter,
+    checkpoint_admission_timeouts: CheckedCounter,
     checkpoint_io_bytes: CheckedCounter,
     checkpoint_operations: CheckedCounter,
     checkpoint_duration: CheckedHistogram,

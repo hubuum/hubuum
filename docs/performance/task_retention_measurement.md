@@ -152,6 +152,31 @@ toward the original request timeout. A transport error still fails the cohort.
 Only HTTP 503 receives a bounded same-key retry. Actual unavailable attempts and
 total elapsed time remain visible, including repository lock contention.
 
+### Separating refill delays
+
+Join each `refill_decisions` entry to `refill_timings` and the corresponding
+`refill-<pass>.json` by pass number. All times below are milliseconds except
+the per-request retry durations and the server's cumulative seconds.
+
+| Interval | Measurement |
+| --- | --- |
+| Decision to producer entry | Subtract the decision's `at_ms` from the producer's `producer_entered_ms`. This includes scheduling and process startup on the same host. |
+| Producer setup and workload | `setup_ms` includes the first metrics scrape. `workload_ms` covers database connection, real admissions, identity resolution and retry probes. |
+| Whole child process | `process_ms` includes the workload, final scrape, report and process supervision. These intervals overlap. |
+| Observer delay | `completion_to_join_ms` measures time after the monitored producer finished. `registration_ms` then covers reading, validating and registering all identities, ending at `registered_at_ms`. |
+| Execution after steady load | Compare each original `terminal_at_ms` with `steady_until_ms`. Report unknown terminal clocks separately. Receipt expiry starts at the actual terminal time. |
+
+Each admission separates fresh, duplicate and conflict HTTP 503 attempts,
+time spent receiving those responses (`response_us`) and actual retry sleep
+(`backoff_us`). A null probe was skipped. Duplicate and conflict probes use
+the next origin. Compare `api_before` and `api_after` by origin index only
+when process start time is unchanged. The arrays are empty without metric
+scraping. A missing admission timeout counter is null. Subtract its previous
+reading to count refused checkpoint waiters. Compare against the API error
+classes and the lock, verification and publication totals. Counters include
+concurrent process work, so they cannot attribute individual HTTP responses.
+The archived reports omit raw response bodies and metric labels.
+
 Administrator setup retries only the exact repository-lock refusal for a bounded
 30-second retry budget, retaining attempt counts and total elapsed time. Native
 cleanup observers retain every refused process attempt and retry within their
@@ -836,6 +861,30 @@ why requests receive 503. A faster observer alone cannot refill capacity while
 the only producer is busy. For local runs, measure producer startup and the
 tail of task execution separately. Keep the 10,000 target, original clocks,
 bounded producer, verification requirements and failure evidence.
+
+### Follow-up on the December 18 reports
+
+Across the five shared refill series, 6,972 admissions without duplicate
+or conflict probes encountered 15,148 HTTP 503 responses. For 42 admissions
+the entire request took less than `1,000 × unavailable_attempts` milliseconds.
+The old publisher selected its batch after the one-second lock wait, even on
+timeout. Late arrivals could therefore receive the group's refusal after
+waiting only part of that second. The old reports cannot establish how many
+failures came from this path. The server now leaves later arrivals queued
+on timeout. A successful publisher can still serve them immediately.
+
+In the four incomplete local runs, the last known terminal timestamps were
+1,178–1,202 seconds after observation started, with 174 and 960 unknown
+terminal timestamps in runs two and four. Even the known 120-second receipt
+windows extended past the 1,200-second observation limit. On the successful
+retry, the last terminal timestamps were 1,034–1,059 seconds after start.
+All five retries completed with 19–43 seconds to spare. This isolates a long
+execution tail from the earlier gaps between refill batches.
+
+The observer launches a refill only after recording a deficit. Any such
+launch therefore proves that at least one sample fell below target. Keep
+those samples in the evidence. A fresh series must still demonstrate the
+required sustained workload and satisfy the original P6 review.
 
 ### Resource and recovery checks
 

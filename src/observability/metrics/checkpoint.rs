@@ -175,6 +175,12 @@ fn operation_finished(operation: CheckpointOperation, success: bool, duration: D
     }
 }
 
+pub(crate) fn checkpoint_admission_timeouts(waiters: u64) {
+    if let Some(metrics) = current() {
+        metrics.checkpoint_admission_timeouts.add(waiters, &[]);
+    }
+}
+
 pub(crate) fn checkpoint_read_bytes(bytes: usize) {
     TOTALS.read_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
     if let Some(metrics) = current() {

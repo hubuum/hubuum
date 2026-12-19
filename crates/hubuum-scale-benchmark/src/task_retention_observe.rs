@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use clap::Args;
 use hubuum_domain::TaskIdentity;
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::lifecycle_process::{self, ProcessLimits};
-use crate::{Result, write_json};
+use crate::{Result, now_ms, write_json};
 
 mod refill;
 
@@ -179,12 +179,6 @@ struct SignedControl {
 #[derive(Deserialize)]
 struct Payload {
     task_control: TaskControlState,
-}
-
-fn now_ms() -> Result<i64> {
-    Ok(i64::try_from(
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
-    )?)
 }
 
 fn stable_anchor(saved: &mut Option<i64>, observed: Option<i64>) -> Result<()> {
@@ -408,6 +402,7 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
     let mut physical_occupancy = Vec::new();
     let mut next_status = started;
     let mut refill_decisions = Vec::new();
+    let mut refill_timings = Vec::new();
     let mut completed = false;
     let mut pass = 0;
     let mut pending_refill: Option<PendingRefill> = None;
@@ -416,14 +411,12 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
             .as_ref()
             .is_some_and(PendingRefill::is_finished)
         {
-            register_refill(
+            refill_timings.push(
                 pending_refill
                     .take()
                     .expect("finished refill exists")
-                    .finish()?,
-                &mut identities,
-                &mut samples,
-            )?;
+                    .finish(&mut identities, &mut samples)?,
+            );
         }
         // Observe original clocks before cleanup can retire the receipt that carries them.
         let mut observed_receipts = 0;
@@ -612,7 +605,7 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
     // A timed-out observer still accounts for the admitted identities and joins
     // its bounded producer before reporting incomplete evidence.
     if let Some(refill) = pending_refill {
-        register_refill(refill.finish()?, &mut identities, &mut samples)?;
+        refill_timings.push(refill.finish(&mut identities, &mut samples)?);
     }
     let mut receipt_lags = samples
         .values()
@@ -679,6 +672,7 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
         "observation_time_bounds":"source clocks and query starts round down to milliseconds; removal observations add a checked one-millisecond margin to query completion for an upper bound",
         "refill_execution":"one bounded producer concurrent with expiry observations",
         "refill_decisions":refill_decisions,
+        "refill_timings":refill_timings,
         "refill_source":"single-snapshot physical receipt count in the isolated database with no producer running",
         "physical_occupancy":physical_occupancy,
         "steady_status_interval_ms":STEADY_STATUS_INTERVAL.as_millis(),
