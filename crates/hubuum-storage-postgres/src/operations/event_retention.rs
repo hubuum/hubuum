@@ -209,6 +209,13 @@ pub async fn complete_event_retention_batch(
                 return completed_summary(&claim);
             }
             let summary = purge_event_retention_batch(connection, batch_id).await?;
+            if summary.purged_events() > 0
+                && claim.event_documents.as_array().is_some_and(|rows| {
+                    rows.iter().any(|event| event["entity_type"] == "lifecycle")
+                })
+            {
+                super::lifecycle_delivery::advance_sources(connection, batch_id.as_uuid()).await?;
+            }
             diesel::sql_query(
                 "UPDATE event_retention_batches
                  SET completed_at = clock_timestamp() AT TIME ZONE 'UTC',

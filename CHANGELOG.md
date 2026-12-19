@@ -9,6 +9,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Breaking for Project 3 storage adapters.** Handle
+  `LifecycleDeliveryChange::Acknowledge` in the 0.20 SDK. Apply
+  `2026-12-19-000001_lifecycle_gap_acknowledgement` with writers offline.
+  The storage operation records reviewed gaps and their audit evidence.
+  Public gap review, lifecycle sends and catch-up remain disabled.
+
 - Review completed tasks once for everyone with access. Filter task history
   by `acknowledged` and dismiss matching failures across pages with a
   server-provided finish cutoff. Later failures remain outstanding (#747).
@@ -1070,6 +1076,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   return a valid token instead of `null` or an empty string.
 - OIDC debug logs distinguish discovery and token verification failures
   without recording credentials, claims or provider responses.
+
+- Manual event-delivery retry now returns HTTP 403 and leaves the delivery
+  unchanged if the destination grant has been revoked or an ordinary
+  destination disabled. Restore access or enable the destination before retrying.
 
 - Audit pages and totals from the memory storage adapter now honor revision
   filters and nested structured audit predicates.

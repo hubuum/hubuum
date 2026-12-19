@@ -4,6 +4,16 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
+**Breaking for adapters using the earlier 0.20 project branch.** Handle the
+new `LifecycleDeliveryChange::Acknowledge` variant. Persist the gap ID, source
+generation and latest actor-bound review per slot. Use
+`LifecycleDeliverySlot::from_retained` when reading existing slots. Resolve the
+current operator, subscription, revision and original collection under lock.
+Commit the audit returned by `acknowledge` with the slot, skipping writes for
+an identical replay. Use `LifecycleDeliveryScope::for_dispatch` for fan-out.
+Rotate affected slots' source generations with the audit purge. Refuse manual
+retry for an unavailable destination and recheck grants at send admission.
+
 **Breaking event adapter change.** Implement
 `EventFanoutStorage::change_lifecycle_delivery` and
 `EventFanoutStorage::lifecycle_delivery_slot`. Serialize slot allocation,

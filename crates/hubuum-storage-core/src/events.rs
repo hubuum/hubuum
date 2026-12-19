@@ -130,7 +130,8 @@ impl std::fmt::Debug for StorageEventFanoutOutcome {
 
 #[async_trait]
 pub trait EventFanoutStorage: Send + Sync {
-    /// Reserve a stable slot, retire it or mark one charge terminal.
+    /// Reserve or retire a slot, complete a charge, or record an authorized
+    /// gap acknowledgement and its audit in the same transaction.
     /// This operation never activates transport.
     async fn change_lifecycle_delivery(
         &self,
