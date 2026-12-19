@@ -1,26 +1,39 @@
 //! One bounded producer can run while the observer records real expiry clocks.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use hubuum_domain::TaskIdentity;
 use hubuum_scale_core::LifecycleStageResources;
+use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::ObserveArgs;
+use super::{Lifetime, ObserveArgs, register_refill};
 use crate::lifecycle_process::{self, ProcessLimits};
-use crate::{Result, write_json};
+use crate::{Result, now_ms, write_json};
 
 type ProcessResult = (io::Result<Output>, LifecycleStageResources);
 
 pub(super) struct PendingRefill {
+    pass: usize,
     expected: usize,
     output: PathBuf,
     resources: PathBuf,
-    worker: Option<JoinHandle<ProcessResult>>,
+    worker: Option<JoinHandle<(ProcessResult, Instant)>>,
+}
+
+#[derive(Serialize)]
+pub(super) struct RefillTiming {
+    pass: usize,
+    process_ms: u64,
+    completion_to_join_ms: u128,
+    registration_ms: u128,
+    registered_at_ms: i64,
 }
 
 impl PendingRefill {
@@ -70,8 +83,12 @@ impl PendingRefill {
         let limits = ProcessLimits::new(512 * 1024 * 1024, 120)?;
         let worker = thread::Builder::new()
             .name("retention-refill".into())
-            .spawn(move || lifecycle_process::run(&mut command, &process_directory, &limits))?;
+            .spawn(move || {
+                let result = lifecycle_process::run(&mut command, &process_directory, &limits);
+                (result, Instant::now())
+            })?;
         Ok(Self {
+            pass,
             expected: count,
             output,
             resources: options
@@ -85,13 +102,18 @@ impl PendingRefill {
         self.worker.as_ref().is_some_and(JoinHandle::is_finished)
     }
 
-    pub(super) fn finish(mut self) -> Result<Vec<TaskIdentity>> {
-        let (result, resources) = self
+    pub(super) fn finish(
+        mut self,
+        identities: &mut Vec<TaskIdentity>,
+        samples: &mut BTreeMap<TaskIdentity, Lifetime>,
+    ) -> Result<RefillTiming> {
+        let ((result, resources), completed) = self
             .worker
             .take()
             .ok_or("Refill was already joined")?
             .join()
             .map_err(|_| "Refill process monitor panicked")?;
+        let joined = Instant::now();
         write_json(
             &self.resources,
             &json!({"process":resources,
@@ -103,10 +125,18 @@ impl PendingRefill {
         if !result?.status.success() {
             return Err("Production steady refill failed; inspect refill artifacts".into());
         }
-        admitted_identities(
+        let admitted = admitted_identities(
             &serde_json::from_slice(&fs::read(&self.output)?)?,
             self.expected,
-        )
+        )?;
+        register_refill(admitted, identities, samples)?;
+        Ok(RefillTiming {
+            pass: self.pass,
+            process_ms: resources.elapsed_ms,
+            completion_to_join_ms: joined.duration_since(completed).as_millis(),
+            registration_ms: joined.elapsed().as_millis(),
+            registered_at_ms: now_ms()?,
+        })
     }
 }
 

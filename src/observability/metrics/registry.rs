@@ -185,6 +185,10 @@ fn build_metrics() -> Result<Metrics, String> {
         secret_source_info: u64_gauge(&meter, "hubuum_secret_source_info"),
         secret_resolution_duration: duration_histogram(&meter, "hubuum_secret_resolution_duration"),
         secret_resolutions: u64_counter(&meter, "hubuum_secret_resolutions"),
+        checkpoint_admission_timeouts: u64_counter(
+            &meter,
+            "hubuum_control_checkpoint_admission_timeouts",
+        ),
         checkpoint_io_bytes: u64_counter(&meter, "hubuum_control_checkpoint_io_bytes"),
         checkpoint_operations: u64_counter(&meter, "hubuum_control_checkpoint_operations"),
         checkpoint_duration: duration_histogram(
@@ -308,6 +312,7 @@ fn build_metrics() -> Result<Metrics, String> {
 
     // Alert counters need a baseline before the first failure. Otherwise a
     // lazily exported series starts at one and Prometheus increase misses it.
+    metrics.checkpoint_admission_timeouts.add(0, &[]);
     metrics
         .task_worker_iterations
         .add(0, &[KeyValue::new("outcome", "error")]);
@@ -338,6 +343,7 @@ mod tests {
     use super::*;
 
     #[rstest]
+    #[case::admission_timeout("hubuum_control_checkpoint_admission_timeouts_total")]
     #[case::worker_error("hubuum_task_worker_iterations_total{outcome=\"error\"}")]
     #[case::backup_failure(
         "hubuum_task_completions_total{final_status=\"failed\",kind=\"backup\"}"

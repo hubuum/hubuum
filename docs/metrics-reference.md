@@ -14,6 +14,7 @@ This file is generated from the typed operational-contract registry. Do not edit
 | `hubuum_computed_field_rebuild_batches_total` | counter | none | process | `items` | Computed-field rebuild batches |
 | `hubuum_computed_field_rebuild_completions_total` | counter | none | process | `status` | Computed-field rebuild terminal outcomes |
 | `hubuum_computed_field_rebuild_duration_seconds` | histogram | seconds | process | `status` | Computed-field rebuild duration |
+| `hubuum_control_checkpoint_admission_timeouts_total` | counter | none | process | none | Task admission waiters refused after the checkpoint publication lock wait expired |
 | `hubuum_control_checkpoint_gc_bytes_total` | counter | bytes | process | none | File lengths of authenticated superseded checkpoints removed |
 | `hubuum_control_checkpoint_gc_files_total` | counter | none | process | none | Authenticated superseded checkpoint files removed |
 | `hubuum_control_checkpoint_io_bytes_total` | counter | bytes | process | `operation` | Actual checkpoint file data bytes read or written, including partial operations |

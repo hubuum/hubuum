@@ -20,6 +20,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   this field. Earlier binaries cannot read a configured policy or its audit
   history. Live lifecycle delivery and test sends remain disabled.
 
+- Operators can count task submissions refused after a checkpoint lock timeout
+  with `hubuum_control_checkpoint_admission_timeouts_total`. Requests arriving
+  during a failed wait keep their queue position for the next publisher (#561).
+
 - Administrators can review the current catalog assignments for a warm
   filesystem migration window. The review identifies versions still on the
   draining source, already on the configured replacement or held elsewhere.

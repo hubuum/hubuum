@@ -69,6 +69,15 @@ pub(super) use metric;
 
 pub(crate) const METRICS: &[MetricDefinition] = &[
     metric!(
+        "hubuum_control_checkpoint_admission_timeouts_total",
+        Counter,
+        None,
+        [],
+        &[],
+        Process,
+        "Task admission waiters refused after the checkpoint publication lock wait expired"
+    ),
+    metric!(
         "hubuum_control_checkpoint_io_bytes_total",
         Counter,
         Some("bytes"),

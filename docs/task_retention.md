@@ -392,7 +392,14 @@ the repository and checks its key; an acquired session verifies current recovery
 evidence. Authentication and recovery failures still fail immediately. Waiting
 does not renew a task deadline or authorize execution without its exact proof.
 The bounded group is selected after session acquisition, so requests arriving
-during lock contention or verification can share that session. When the oldest
+during lock contention or verification can share that session. If the wait
+expires, only requests already queued when it began receive the busy response.
+Later arrivals keep their place for the next publisher. This can add one
+bounded wait for those arrivals. The
+`hubuum_control_checkpoint_admission_timeouts_total` counter counts live
+waiters refused for this reason. A single timeout can affect several waiters.
+It excludes administrator probes, failed key checks and individual lock polls.
+When the oldest
 waiting requests are already captured, their contiguous queue prefix activates
 without republishing for newer uncaptured requests. The first uncaptured request
 keeps its queue position; later protected requests cannot overtake it indefinitely.

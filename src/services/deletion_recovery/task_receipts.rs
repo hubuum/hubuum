@@ -20,7 +20,7 @@ use tokio::sync::{Mutex, oneshot};
 use tokio::time::{Instant, sleep_until};
 
 mod admission_queue;
-use admission_queue::AdmissionQueue;
+use admission_queue::{AdmissionQueue, BatchSelection};
 
 use super::repository::{
     AuthenticatedPayloadCache, CheckpointRepository, CheckpointSession, DurableCheckpoint,
@@ -30,7 +30,9 @@ use super::task_key::{ReceiptInput, TaskReceiptKey};
 use super::{invalid_control, unavailable};
 use crate::config::ControlRecoveryOptions;
 use crate::errors::ApiError;
-use crate::observability::metrics::{CheckpointOperation, CheckpointTimer};
+use crate::observability::metrics::{
+    CheckpointOperation, CheckpointTimer, checkpoint_admission_timeouts,
+};
 use crate::storage::{StorageContext, StorageHandle, storage_handle};
 
 const MAX_PENDING_ADMISSIONS_PER_PASS: u32 = 8;
@@ -159,7 +161,9 @@ impl TaskReceiptService {
     }
 
     pub(super) async fn status_session(&self) -> Result<CheckpointSession, ApiError> {
-        wait_for_session(self.configuration()?).await
+        wait_for_session(self.configuration()?)
+            .await?
+            .ok_or_else(repository_busy)
     }
 
     pub(crate) fn is_configured(&self) -> bool {
@@ -504,49 +508,70 @@ async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
     // Include requests that arrive while another process owns publication or
     // while this session verifies its checkpoint. Selecting first strands those
     // waiters in another session even when the capture already includes them.
-    let session = wait_for_session(configuration).await;
+    let wait_started = Instant::now();
+    let session = match wait_for_session(configuration).await {
+        Ok(Some(session)) => session,
+        Ok(None) => {
+            let expired = configuration
+                .admissions
+                .take_batch(BatchSelection::TimedOut { wait_started })
+                .await;
+            checkpoint_admission_timeouts(refuse_admissions(expired, repository_busy()));
+            return;
+        }
+        Err(error) => {
+            let batch = configuration
+                .admissions
+                .take_batch(BatchSelection::Failed)
+                .await;
+            refuse_admissions(batch, error);
+            return;
+        }
+    };
     let batch = configuration
         .admissions
-        .take_batch(session.as_ref().ok())
+        .take_batch(BatchSelection::Verified(&session))
         .await;
     let Some(first) = batch.first() else {
         return;
     };
-    let session = async {
-        let session = session?;
-        let captured = batch
-            .iter()
-            .all(|admission| admission_is_captured(&session, &admission.ticket));
-        if captured {
-            Ok(session)
-        } else {
-            publish_current(&first.storage, session).await
-        }
-    }
-    .await;
-    match session {
-        Ok(session) => {
-            // The bounded group shares publication ownership, not a database
-            // transaction. Independent exact-ticket CAS operations can overlap;
-            // the session remains locked until every activation finishes.
-            join_all(batch.into_iter().map(|admission| {
-                let session = &session;
-                async move {
-                    let result =
-                        activate_captured(&admission.storage, session, admission.ticket).await;
-                    let _ = admission.result.send(result);
-                }
-            }))
-            .await;
-        }
-        Err(error) => {
-            for admission in batch {
-                let _ = admission.result.send(Err(error.clone()));
+    let captured = batch
+        .iter()
+        .all(|admission| admission_is_captured(&session, &admission.ticket));
+    let session = if captured {
+        session
+    } else {
+        match publish_current(&first.storage, session).await {
+            Ok(published) => published,
+            Err(error) => {
+                refuse_admissions(batch, error);
+                return;
             }
         }
-    }
+    };
+    // The bounded group shares publication ownership, not a database
+    // transaction. Independent exact-ticket CAS operations can overlap;
+    // the session remains locked until every activation finishes.
+    join_all(batch.into_iter().map(|admission| {
+        let session = &session;
+        async move {
+            let result = activate_captured(&admission.storage, session, admission.ticket).await;
+            let _ = admission.result.send(result);
+        }
+    }))
+    .await;
     // Cancellation drops these senders and the owned session. Waiters fail
     // closed; their durable pending receipts remain recoverable by maintenance.
+}
+
+fn refuse_admissions(batch: Vec<WaitingAdmission>, error: ApiError) -> u64 {
+    let mut refused = 0;
+    for admission in batch {
+        if admission.result.send(Err(error.clone())).is_ok() {
+            refused += 1;
+        }
+    }
+    refused
 }
 
 fn admission_is_captured(session: &CheckpointSession, ticket: &TaskAdmissionTicket) -> bool {
@@ -669,18 +694,18 @@ async fn open_session(configuration: &Arc<Configuration>) -> Result<CheckpointSe
 
 async fn wait_for_session(
     configuration: &Arc<Configuration>,
-) -> Result<CheckpointSession, ApiError> {
+) -> Result<Option<CheckpointSession>, ApiError> {
     // Contention between replicas must not turn one pending admission into a
     // storm of fully authenticated HTTP retries. Only a busy lock is retried;
     // every attempt still opens and verifies the independent repository.
     let deadline = Instant::now() + Duration::from_secs(1);
     while Instant::now() < deadline {
         if let Some(session) = try_open_session(configuration).await? {
-            return Ok(session);
+            return Ok(Some(session));
         }
         sleep_until(deadline.min(Instant::now() + Duration::from_millis(10))).await;
     }
-    Err(repository_busy())
+    Ok(None)
 }
 
 async fn try_open_session(
