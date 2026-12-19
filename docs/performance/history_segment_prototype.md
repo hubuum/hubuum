@@ -762,3 +762,58 @@ Each run removed 1% of versions. All 680 segment observations fit the
 134,217,728-byte P8 ceiling with destination verification tracked separately.
 These diagnostics leave the named deployment, broader history families and
 end-to-end read budgets open. They grant no permission to retire a primary copy.
+
+## Cold reads with dependencies
+
+The offline [#514](https://github.com/hubuum/hubuum/issues/514) diagnostic
+publishes four format-3 segments in the memory artifact store. One collection
+has 10,000 records per family. Each synthetic JSON payload contains 256 bytes
+of filler, or 64 KiB for every hundredth record. The selected relation points
+to two objects, one of each size. Both reference the same class version, which
+pins a schema version that ended when the selected objects became valid.
+Looking up that schema at the object's start time would return its successor.
+
+Each exact or as-of lookup starts with fresh readers. The diagnostic follows
+the version UUIDs from the returned records, verifies each distinct dependency
+once and compares each complete record with its original. The relation reads
+five records across four segments. Both endpoints share one open object index.
+The same 64 MiB read budget covers every manifest, index and verified block.
+The diagnostic compares actual traffic with both [P2 limits](lifecycle_budgets.md#performance-targets)
+using only the selected root's JSON payload as the result. Extra dependency
+bytes increase the read cost without increasing the allowance.
+
+Run once to warm up, then repeat five times in fresh processes.
+
+```bash
+cargo test --locked --lib archive_dependency_read_traffic -- --ignored --nocapture --test-threads=1
+```
+
+The test emits one `ARCHIVE_DEPENDENCY_READ` record per lookup. Check
+`within_allowance` for each result. A successful test means the fixture read
+and verified all expected records. Total traffic is the sum of `root_bytes`
+and `dependency_bytes`. The separate `open_bytes` count is the portion of
+that total spent opening the segments.
+
+On 19 December 2026, one warm-up and five fresh runs used Rust 1.99.1 on
+macOS arm64 with the debug test binary. Each run generated new UUIDs and
+verified all six lookups. For each row, exact and as-of reads used the same
+number of bytes in each of the five runs. The byte counts below therefore
+give every sample, the median and the nearest-rank p95.
+
+| Root | Payload bytes | Root read | Dependencies | Total read | Segment opens (included) | Exact allowance | As-of allowance |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Object | 267 | 387,286 | 758,974 | 1,146,260 | 949,652 | 1,050,712 | 2,101,424 |
+| Object | 65,547 | 452,822 | 758,974 | 1,211,796 | 949,652 | 1,572,952 | 3,145,904 |
+| Object relation | 267 | 346,076 | 1,277,332 | 1,623,408 | 1,230,192 | 1,050,712 | 2,101,424 |
+
+**P2 remains open.** The small object exceeded the exact allowance by 95,548
+bytes and the relation exceeded it by 572,696 bytes in every run. Opening
+the four relation segments alone exceeded the exact allowance by 179,480
+bytes, excluding the selected frame reads. Reducing only the frame reads
+cannot close that gap. All 15 as-of reads and the five large-object exact
+reads fit their segment traffic allowances.
+
+These counts exclude catalog resolution, authorization, database traffic,
+worker memory and retries. The [collection archive service](../history_archive_reads.md)
+still treats descriptors with dependencies as incomplete. This fixture uses
+synthetic pins and measures segment I/O only.
