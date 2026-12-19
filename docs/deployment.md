@@ -461,6 +461,15 @@ script ref even when you change the server tag. For subsequent upgrades run
 the installed updater with the target tags. Running it without arguments
 refreshes the saved versions.
 
+### Project 3 lifecycle delivery gaps
+
+Stop all writers and retain a matching snapshot of PostgreSQL and the independent
+recovery repository. Apply `2026-12-19-000001_lifecycle_gap_acknowledgement`
+with the target build's migrator before restarting matching replicas. Existing
+delivery slots receive fresh gap IDs and source generations. Existing omissions
+remain open. The reverse migration refuses to discard retained acknowledgements.
+The migration leaves lifecycle delivery, public gap review and catch-up disabled.
+
 ### Shared task acknowledgements
 
 Migration `2026-12-16-000001_task_acknowledgements` requires an **offline

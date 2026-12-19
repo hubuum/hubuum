@@ -1,6 +1,6 @@
 use hubuum_domain::ResourceIdentity;
 use hubuum_storage_core::StorageHistoryCollectionScope;
-use hubuum_storage_core::{LifecycleDeliveryChange, LifecycleDeliverySlot};
+use hubuum_storage_core::{LifecycleDeliveryChange, LifecycleDeliveryScope, LifecycleDeliverySlot};
 mod audit_filters;
 mod lifecycle;
 use super::*;
@@ -1064,6 +1064,17 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
                     delivery_id.id()
                 ))
             })?;
+        if !matches!(
+            current.status(),
+            EventDeliveryStatus::Failed | EventDeliveryStatus::Dead
+        ) {
+            return Err(StorageError::not_found("No failed or dead event delivery"));
+        }
+        if !memory_delivery_allowed(&state, &current) {
+            return Err(StorageError::permission_denied(
+                "Delivery destination is unavailable for retry",
+            ));
+        }
         let delivery = rebuild_event_delivery(
             &current,
             EventDeliveryStatus::Pending,
@@ -1278,9 +1289,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
             .event_sinks
             .get(&sink_id)
             .ok_or_else(|| StorageError::not_found("Sink was removed"))?;
-        let allowed = (delivery.purpose() == hubuum_domain::EventDeliveryPurpose::Test
-            || (sink.enabled() && subscription.enabled()))
-            && memory_sink_allowed(&state, subscription.scope(), sink.id());
+        let allowed = memory_delivery_allowed(&state, &delivery);
         let unchanged = claim.configuration().is_some_and(|configuration| {
             configuration
                 == StorageEventDeliveryConfiguration::new(
@@ -1723,10 +1732,25 @@ impl EventRetentionStorage for MemoryStorage {
         {
             return Ok(StorageEventRetentionSummary::default());
         }
-        let Some(event_ids) = state.event_retention_batches.remove(&batch_id.as_uuid()) else {
+        let Some(event_ids) = state.event_retention_batches.get(&batch_id.as_uuid()) else {
             return Ok(StorageEventRetentionSummary::default());
         };
-        let event_ids = event_ids.into_iter().collect::<BTreeSet<_>>();
+        let event_ids = event_ids.iter().copied().collect::<BTreeSet<_>>();
+        let mut purged_scopes = BTreeSet::new();
+        for recorded in &state.events {
+            let event = recorded.as_parts().0;
+            if event_ids.contains(&event.id().get())
+                && let Some(scope) = LifecycleDeliveryScope::from_audit(event)?
+            {
+                purged_scopes.insert(scope);
+            }
+        }
+        for slot in state.lifecycle_capacity.slots.values_mut() {
+            if purged_scopes.contains(&slot.scope()) {
+                slot.invalidate_source();
+            }
+        }
+        state.event_retention_batches.remove(&batch_id.as_uuid());
         let before_events = state.events.len();
         state.events.retain(|recorded| {
             let (event, _, _) = recorded.clone().into_parts();
@@ -1805,6 +1829,27 @@ fn memory_notification(
         .cloned()
         .ok_or_else(|| StorageError::not_found("Event not found"))?;
     Ok((sink, subscription, event))
+}
+
+fn memory_delivery_allowed(state: &MemoryState, delivery: &StorageEventDelivery) -> bool {
+    let Some(subscription) = state
+        .event_subscriptions
+        .get(&delivery.subscription_id().id())
+    else {
+        return false;
+    };
+    let Some(sink) = state.event_sinks.get(&subscription.sink_id().id()) else {
+        return false;
+    };
+    (delivery.purpose() == EventDeliveryPurpose::Test || (sink.enabled() && subscription.enabled()))
+        && memory_sink_allowed(state, subscription.scope(), sink.id())
+        && state
+            .events
+            .iter()
+            .map(|row| row.as_parts().0)
+            .any(|event| {
+                event.id() == delivery.event_id() && event.entity_type() != EntityType::Lifecycle
+            })
 }
 
 fn memory_sink_allowed(

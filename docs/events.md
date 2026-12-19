@@ -255,7 +255,10 @@ entirely. To change a destination, submit a new URL. Global broker and SMTP
 transports still require administrator configuration and explicit collection
 use grants.
 
-Workers check grants and configuration revisions again at delivery admission.
+Manual retry accepts only failed or dead deliveries. A revoked grant or a
+disabled ordinary destination returns HTTP 403 and leaves the row unchanged.
+Test deliveries retain their explicit enabled-state exception. Workers check
+grants and configuration revisions again at delivery admission.
 Revoked or disabled destinations are not dispatched, including queued retries;
 rejected attempts become dead deliveries. Changed configurations are prepared
 again. Dispatch admitted before revocation may already be in flight and cannot

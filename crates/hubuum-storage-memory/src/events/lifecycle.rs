@@ -1,6 +1,7 @@
 use super::*;
 use hubuum_storage_core::{
-    LifecycleDeliveryBudget, LifecycleDeliveryScope, StorageLifecycleDeliveryLimits,
+    LifecycleDeliveryBudget, LifecycleDeliveryScope, LifecycleGapTarget,
+    StorageIdentityResourceKind, StorageIdentityTarget, StorageLifecycleDeliveryLimits,
     lifecycle_visibility_deadline,
 };
 
@@ -33,6 +34,49 @@ impl MemoryState {
                     capacity.slots.len() as u64,
                 )?;
                 capacity.slots.insert(subscription, slot);
+            }
+            LifecycleDeliveryChange::Acknowledge(request) => {
+                let mut slot = *capacity
+                    .slots
+                    .get(&subscription)
+                    .ok_or_else(|| StorageError::not_found("Lifecycle slot not found"))?;
+                let sub = self
+                    .event_subscriptions
+                    .get(&request.subscription().id())
+                    .ok_or_else(|| StorageError::not_found("Event subscription not found"))?;
+                if !self.principals.contains_key(&request.actor().id()) {
+                    return Err(StorageError::not_found("Principal not found"));
+                }
+                let collection = if let Some(id) = sub.scope().collection_id() {
+                    if !self.collections.contains_key(&id.id()) {
+                        return Err(StorageError::not_found("Collection not found"));
+                    }
+                    Some((
+                        id,
+                        self.logical_identities
+                            .record_ref(StorageIdentityTarget::Resource {
+                                kind: StorageIdentityResourceKind::Collection,
+                                id: id.into(),
+                            })?,
+                    ))
+                } else {
+                    None
+                };
+                let current = LifecycleGapTarget::resolve(
+                    self.logical_identities
+                        .record_ref(StorageIdentityTarget::Resource {
+                            kind: StorageIdentityResourceKind::EventSubscription,
+                            id: sub.id().into(),
+                        })?,
+                    sub.revision(),
+                    self.logical_identities
+                        .record_ref(StorageIdentityTarget::Principal(request.actor()))?,
+                    collection,
+                )?;
+                if let Some(event) = slot.acknowledge(subscription, request, current, Utc::now())? {
+                    self.append_retained_lifecycle_events(vec![event])?;
+                    self.lifecycle_capacity.slots.insert(subscription, slot);
+                }
             }
             LifecycleDeliveryChange::Retire => {
                 capacity
@@ -77,7 +121,7 @@ impl LifecycleCapacity {
         let mut updated = BTreeMap::new();
         let mut pending = BTreeMap::new();
         for event in events {
-            let Some(scope) = LifecycleDeliveryScope::from_audit(event)? else {
+            let Some(scope) = LifecycleDeliveryScope::for_dispatch(event)? else {
                 continue;
             };
             for (&id, slot) in &self.slots {
@@ -137,7 +181,8 @@ mod tests {
     use super::*;
     use hubuum_storage_core::{
         LifecycleDeliveryChange::{Complete, Reserve, Retire},
-        RuntimeSettingsStorage, StorageRuntimeSettingsAssignment, StorageRuntimeSettingsGroup,
+        LifecycleGapAcknowledgement, LifecycleGapReview, RuntimeSettingsStorage,
+        StorageIdentitySubject, StorageRuntimeSettingsAssignment, StorageRuntimeSettingsGroup,
         StorageRuntimeSettingsUpdate, StorageRuntimeSettingsValue,
     };
     use serde_json::{Value, json};
@@ -193,6 +238,130 @@ mod tests {
             })
             .unwrap()
             .event_id()
+    }
+
+    #[tokio::test]
+    async fn acknowledgement_emits_one_actor_bound_audit_without_recursive_fanout() {
+        let storage = configured().await;
+        let user = storage
+            .create_user(StorageUserCreate::new(
+                None,
+                "reviewer",
+                "hash",
+                None,
+                None,
+                EventContext::system(),
+            ))
+            .await
+            .unwrap()
+            .into_value()
+            .into_parts();
+        let actor = PrincipalId::new(user.id().id()).unwrap();
+        let sink = storage
+            .create_event_sink(
+                StorageEventSinkCreate::builder("audit-test", "webhook", EventContext::system())
+                    .try_build()
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .into_value();
+        let sub = storage
+            .create_event_subscription(
+                StorageEventSubscriptionCreate::builder(
+                    EventSubscriptionScope::System,
+                    sink.id(),
+                    "subscription",
+                    EventContext::system(),
+                )
+                .actions(vec![Action::Created])
+                .entity_types(vec![EntityType::EventSink])
+                .try_build()
+                .unwrap(),
+            )
+            .await
+            .unwrap()
+            .into_value();
+        let (id, principal) = {
+            let state = storage.state.read().await.unwrap();
+            let id = state
+                .logical_identities
+                .record_ref(StorageIdentityTarget::Resource {
+                    kind: StorageIdentityResourceKind::EventSubscription,
+                    id: sub.id().into(),
+                })
+                .unwrap()
+                .subject()
+                .unwrap()
+                .record_identity()
+                .unwrap()
+                .resource();
+            let Some(StorageIdentitySubject::Principal { identity }) = state
+                .logical_identities
+                .record_ref(StorageIdentityTarget::Principal(actor))
+                .unwrap()
+                .subject()
+            else {
+                panic!("Expected a principal")
+            };
+            (id, identity.known_identity().unwrap())
+        };
+        storage
+            .change_lifecycle_delivery(
+                id,
+                Reserve {
+                    scope: LifecycleDeliveryScope::System,
+                },
+            )
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            append(&storage, json!({"kind":"system"})).await;
+        }
+        let settings = EventFanoutSettings::new(100, 30_000).unwrap();
+        storage.process_event_fanout_batch(settings).await.unwrap();
+        let before = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+        let review = LifecycleGapReview::new(
+            ResourceRevision::INITIAL,
+            sub.revision(),
+            before.source_generation(),
+            principal,
+        );
+        let request = LifecycleDeliveryChange::Acknowledge(LifecycleGapAcknowledgement::new(
+            sub.id(),
+            actor,
+            before.gap_id(),
+            review,
+        ));
+        for _ in 0..2 {
+            storage
+                .change_lifecycle_delivery(id, request)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            storage
+                .process_event_fanout_batch(settings)
+                .await
+                .unwrap()
+                .processed(),
+            1
+        );
+        let after = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+        assert!(after.is_acknowledged(Utc::now()));
+        assert_eq!(after.gap().unwrap().until(), before.gap().unwrap().until());
+        let state = storage.state.read().await.unwrap();
+        let audit = state.events.last().unwrap().as_parts().0;
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../../docs/contracts/lifecycle-audit/audit-event.schema.json"
+        ))
+        .unwrap();
+        validate_json_value(&schema, &serde_json::to_value(audit).unwrap()).unwrap();
+        assert_eq!(audit.actor_user_id(), Some(actor));
+        assert_eq!(
+            audit.metadata()["lifecycle"]["delivery"]["gap_revision"],
+            "1"
+        );
     }
 
     #[test]

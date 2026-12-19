@@ -783,6 +783,12 @@ diesel::table! {
         first_observed -> Nullable<Timestamptz>,
         last_observed -> Nullable<Timestamptz>,
         gap_until -> Nullable<Timestamptz>,
+        gap_id -> Uuid,
+        source_generation -> Uuid,
+        acknowledged_revision -> Nullable<Int8>,
+        acknowledged_configuration -> Nullable<Int8>,
+        acknowledged_generation -> Nullable<Uuid>,
+        acknowledged_actor -> Nullable<Uuid>,
     }
 }
 

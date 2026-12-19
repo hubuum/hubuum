@@ -1,14 +1,20 @@
 use super::super::*;
-use hubuum_domain::{EventFanoutSettings, EventRetentionSettings, ResourceIdentity};
+use hubuum_domain::{
+    EventFanoutSettings, EventRetentionSettings, EventSubscriptionId, PrincipalId,
+    PrincipalIdentity, ResourceIdentity, VersionIdentity,
+};
 use hubuum_events_core::EventId;
 use hubuum_storage_core::{
-    EventFanoutStorage, EventRetentionStorage,
+    EventFanoutStorage, EventRetentionStorage, LifecycleDeliveryChange,
     LifecycleDeliveryChange::{Complete, Reserve, Retire},
-    LifecycleDeliveryScope,
+    LifecycleDeliveryScope, LifecycleGapAcknowledgement, LifecycleGapReview,
+    StorageEventRetentionBatch,
 };
 
 const CAPACITY: &str =
     include_str!("../../migrations/2026-12-17-000001_lifecycle_delivery_capacity/up.sql");
+const ACKNOWLEDGEMENT: &str =
+    include_str!("../../migrations/2026-12-19-000001_lifecycle_gap_acknowledgement/up.sql");
 const SYSTEM: hubuum_storage_core::LifecycleDeliveryChange = Reserve {
     scope: LifecycleDeliveryScope::System,
 };
@@ -21,19 +27,21 @@ async fn fixture(slots: u64) -> Fixture {
             .as_str()
             .to_owned();
         format!("GRANT SELECT, INSERT, UPDATE, DELETE ON events, event_deliveries, event_retention_batches, lifecycle_delivery_slots, lifecycle_delivery_reservations TO \"{role}\";
-                GRANT SELECT ON system_maintenance, event_subscriptions, event_sinks, event_sink_collection_grants TO \"{role}\";")
+                GRANT SELECT, UPDATE ON event_subscriptions, principals TO \"{role}\"; GRANT SELECT ON system_maintenance, event_sinks, event_sink_collection_grants TO \"{role}\";")
     } else {
         String::new()
     };
     f.owner(&format!(
         "CREATE TABLE system_maintenance AS SELECT * FROM public.system_maintenance;
         CREATE TABLE events (LIKE public.events INCLUDING ALL);
+        ALTER TABLE events ALTER COLUMN logical_identity SET DEFAULT '{{\"subject\":null,\"references\":{{}}}}'::jsonb;
+        CREATE TABLE principals(id integer PRIMARY KEY,logical_identity jsonb);
         CREATE TABLE event_deliveries (LIKE public.event_deliveries INCLUDING ALL);
         CREATE TABLE event_retention_batches (LIKE public.event_retention_batches INCLUDING ALL);
         CREATE TABLE event_subscriptions (LIKE public.event_subscriptions INCLUDING ALL);
         CREATE TABLE event_sinks (LIKE public.event_sinks INCLUDING ALL);
         CREATE TABLE event_sink_collection_grants (LIKE public.event_sink_collection_grants INCLUDING ALL);
-        {CAPACITY} {grants}"
+        {CAPACITY} {ACKNOWLEDGEMENT} {grants}"
     ))
     .await
     .unwrap();
@@ -73,21 +81,19 @@ fn settings() -> EventFanoutSettings {
     EventFanoutSettings::new(1, 30_000).unwrap()
 }
 
-async fn purge(storage: &PostgresStorage) {
+async fn purge(storage: &PostgresStorage) -> StorageEventRetentionBatch {
     // The retention advisory lock is shared even across isolated test schemas.
     let settings = EventRetentionSettings::new(10, 10, 10).unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while storage
-            .claim_event_retention_batch(settings)
-            .await
-            .unwrap()
-            .is_none()
-        {
+        loop {
+            if let Some(claim) = storage.claim_event_retention_batch(settings).await.unwrap() {
+                return claim;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("retention must eventually acquire the database lock");
+    .expect("retention must eventually acquire the database lock")
 }
 
 #[tokio::test]
@@ -301,5 +307,167 @@ async fn downgrade_refuses_a_retained_tombstone() {
     purge(&storage).await;
     assert!(storage.lifecycle_delivery_slot(id).await.unwrap().is_none());
     f.owner(DOWN).await.unwrap();
+    f.cleanup().await;
+}
+
+async fn review(f: &Fixture) -> (ResourceIdentity, LifecycleDeliveryChange) {
+    let id = ResourceIdentity::generate();
+    let actor = PrincipalIdentity::generate();
+    let identity = json!({"subject":{"kind":"resource","identity":{"state":"known","identity":id},"version":VersionIdentity::generate()},"references":{}});
+    let principal = json!({"subject":{"kind":"principal","identity":{"state":"known","identity":actor}},"references":{}});
+    f.owner(&format!(
+        "INSERT INTO principals VALUES(42,'{principal}');
+        INSERT INTO event_subscriptions(id,sink_id,name,entity_types,actions,logical_identity)
+        VALUES(17,1,'review','[\"event_sink\"]','[\"created\"]','{identity}');"
+    ))
+    .await
+    .unwrap();
+    let storage = f.replica();
+    storage.change_lifecycle_delivery(id, SYSTEM).await.unwrap();
+    for _ in 0..2 {
+        append(f).await;
+        storage
+            .process_event_fanout_batch(settings())
+            .await
+            .unwrap();
+    }
+    let slot = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    let request = LifecycleGapAcknowledgement::new(
+        EventSubscriptionId::new(17).unwrap(),
+        PrincipalId::new(42).unwrap(),
+        slot.gap_id(),
+        LifecycleGapReview::new(
+            ResourceRevision::INITIAL,
+            ResourceRevision::INITIAL,
+            slot.source_generation(),
+            actor,
+        ),
+    );
+    (id, LifecycleDeliveryChange::Acknowledge(request))
+}
+
+#[tokio::test]
+async fn racing_acknowledgements_commit_one_audit_and_never_acknowledge_a_later_omission() {
+    let f = fixture(1).await;
+    let (id, request) = review(&f).await;
+    let (a, b) = (f.replica(), f.replica());
+    let (first, second) = tokio::join!(
+        a.change_lifecycle_delivery(id, request),
+        b.change_lifecycle_delivery(id, request)
+    );
+    first.unwrap();
+    second.unwrap();
+    f.owner("DO $$ BEGIN IF (SELECT count(*) FROM events WHERE metadata #>> '{lifecycle,name}'='lifecycle.delivery_gap.acknowledged' AND actor_user_id=42 AND metadata #>> '{lifecycle,delivery,gap_revision}'='1') <> 1 THEN RAISE EXCEPTION 'expected one acknowledgement'; END IF; END $$;").await.unwrap();
+    assert_eq!(
+        a.process_event_fanout_batch(settings())
+            .await
+            .unwrap()
+            .processed(),
+        1
+    );
+    let slot = b.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    assert!(slot.is_acknowledged(chrono::Utc::now()));
+    append(&f).await;
+    b.process_event_fanout_batch(settings()).await.unwrap();
+    a.change_lifecycle_delivery(id, request).await.unwrap();
+    let slot = b.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    assert_eq!(slot.gap().unwrap().revision(), 3);
+    assert!(!slot.is_acknowledged(chrono::Utc::now()));
+    f.cleanup().await;
+}
+
+#[rstest]
+#[case::configuration("UPDATE event_subscriptions SET revision=2")]
+#[case::audit(
+    "CREATE FUNCTION suppress_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$; CREATE TRIGGER reject_audit BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION suppress_audit()"
+)]
+#[tokio::test]
+async fn failed_gap_acknowledgement_keeps_previous_evidence(#[case] change: &str) {
+    let f = fixture(1).await;
+    let (id, request) = review(&f).await;
+    f.owner(change).await.unwrap();
+    let storage = f.replica();
+    let before = storage.lifecycle_delivery_slot(id).await.unwrap();
+    storage
+        .change_lifecycle_delivery(id, request)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        f.replica().lifecycle_delivery_slot(id).await.unwrap(),
+        before
+    );
+    f.cleanup().await;
+}
+
+#[tokio::test]
+async fn source_purge_invalidates_acknowledgement_only_in_the_original_scope() {
+    let f = fixture(2).await;
+    let (id, request) = review(&f).await;
+    let storage = f.replica();
+    let other = ResourceIdentity::generate();
+    storage
+        .change_lifecycle_delivery(
+            other,
+            Reserve {
+                scope: LifecycleDeliveryScope::Collection {
+                    collection_uuid: ResourceIdentity::generate(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    let system = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    let collection = storage.lifecycle_delivery_slot(other).await.unwrap();
+    // The production purge function explicitly qualifies its tables. Install
+    // its actual definition with only those names redirected to our fixture.
+    f.owner(&format!(
+        "DO $$ BEGIN
+             EXECUTE replace(pg_get_functiondef(
+                 'public.hubuum_complete_event_retention_purge(uuid)'::regprocedure),
+                 'public.', '{}.');
+         END $$;
+         UPDATE events SET occurred_at=now()-interval '20 days';",
+        f.schema
+    ))
+    .await
+    .unwrap();
+    if database_role_tests_enabled() {
+        f.owner(&format!(
+            "GRANT EXECUTE ON FUNCTION hubuum_complete_event_retention_purge(uuid) TO \"{}\"",
+            integration_test_database_roles().runtime().as_str()
+        ))
+        .await
+        .unwrap();
+    }
+    let batch = purge(&storage).await;
+    // The first source is still reserved. Only the omitted source is eligible.
+    assert_eq!(batch.events().len(), 1);
+    let summary = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match storage.complete_event_retention_batch(batch.id()).await {
+                Err(error) if error.kind() == StorageErrorKind::Unavailable => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                result => return result.unwrap(),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(summary.purged_events(), 1);
+    assert_eq!(
+        storage.lifecycle_delivery_slot(other).await.unwrap(),
+        collection
+    );
+    let after = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    assert_ne!(after.source_generation(), system.source_generation());
+    assert_eq!(
+        storage
+            .change_lifecycle_delivery(id, request)
+            .await
+            .unwrap_err()
+            .kind(),
+        StorageErrorKind::Conflict
+    );
     f.cleanup().await;
 }

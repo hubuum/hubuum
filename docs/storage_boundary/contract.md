@@ -186,6 +186,20 @@ least once, may be unordered across events, and consumers deduplicate by event
 UUID. Worker notification is a latency optimization; durable polling remains
 the correctness path.
 
+Manual retry requires a failed or dead delivery and current destination
+authority. Return `NotFound` for non-retryable states and `PermissionDenied`
+for unavailable destinations. Preserve the existing row on denial. Check
+again at dispatch. Neither test nor regular delivery can send a lifecycle
+audit document.
+
+`EventFanoutStorage::change_lifecycle_delivery` records gap acknowledgements
+and their canonical audit event in one transaction. Verify the current
+subscription, collection and principal identities, the configuration and gap
+revisions, and the scoped retention generation. An exact retained replay has
+no effect. Later omissions reopen the gap. The acknowledgement event itself
+does not consume capacity or produce an omission. Source purge invalidates
+outstanding reviews in the affected scope.
+
 Sink admission is atomic across workers and subscriptions. Configured spacing
 and provider cooldowns defer work by clearing its claim and setting its next
 attempt time; they consume no failure attempts. A hot sink must not monopolize

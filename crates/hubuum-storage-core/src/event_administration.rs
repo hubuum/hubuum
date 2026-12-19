@@ -1713,7 +1713,8 @@ pub trait EventDeliveryAdministrationStorage: Send + Sync {
     ) -> Result<StorageEventDelivery, StorageError>;
 
     /// Release a failed or dead delivery for immediate retry and notify native
-    /// workers atomically with the state change.
+    /// workers atomically with the state change. Recheck destination authority
+    /// before requeue and at dispatch. Raw lifecycle audits cannot be sent.
     async fn release_event_delivery_for_retry(
         &self,
         delivery_id: EventDeliveryId,
