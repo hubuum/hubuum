@@ -750,10 +750,16 @@ impl MemoryState {
                 .entity_type(event.entity_type())
                 .action(event.action())
                 .actor_kind(event.actor_kind())
+                .actor_user_id(event.actor_user_id())
                 .provenance(Provenance {
                     actor: ProvenanceActor {
                         kind: Some(event.actor_kind().as_str().to_owned()),
-                        principal: None,
+                        principal: event
+                            .actor_user_id()
+                            .map(|principal_id| ProvenancePrincipal {
+                                principal_id,
+                                name: None,
+                            }),
                     },
                     initiator: None,
                     task_id: None,

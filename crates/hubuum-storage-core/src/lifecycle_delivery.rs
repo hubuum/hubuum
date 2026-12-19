@@ -1,14 +1,16 @@
-//! Capacity accounting only. A reservation never authorizes transport.
+//! Delivery capacity and gap evidence. A reservation never authorizes transport.
+mod acknowledgement;
 use crate::{
     StorageError, StorageLifecycleDeliveryLimits, StorageRuntimeSettingsAssignment,
     StorageRuntimeSettingsValue,
 };
+pub use acknowledgement::*;
 use chrono::{DateTime, TimeDelta, Utc};
 use hubuum_domain::ResourceIdentity;
 use hubuum_events_core::{EntityType, EventEnvelope, EventId};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LifecycleDeliveryScope {
     System,
@@ -35,6 +37,15 @@ impl LifecycleDeliveryScope {
             .map(Some)
             .map_err(|_| StorageError::conflict("Missing or invalid original lifecycle scope"))
     }
+
+    /// Gap awareness is audit-only. It cannot generate a recursive gap.
+    pub fn for_dispatch(event: &EventEnvelope) -> Result<Option<Self>, StorageError> {
+        let scope = Self::from_audit(event)?;
+        Ok(
+            scope
+                .filter(|_| event.metadata()["lifecycle"]["name"] != acknowledgement::ACKNOWLEDGED),
+        )
+    }
 }
 
 impl StorageRuntimeSettingsAssignment {
@@ -54,6 +65,7 @@ pub enum LifecycleDeliveryChange {
     Reserve { scope: LifecycleDeliveryScope },
     Retire,
     Complete { event: EventId },
+    Acknowledge(LifecycleGapAcknowledgement),
 }
 
 /// One fixed-size record for all capacity omissions of a subscription.
@@ -115,6 +127,9 @@ pub struct LifecycleDeliverySlot {
     gap_seconds: i32,
     retire_at: Option<DateTime<Utc>>,
     gap: Option<LifecycleGap>,
+    gap_id: ResourceIdentity,
+    source_generation: ResourceIdentity,
+    acknowledged: Option<LifecycleGapReview>,
 }
 
 impl LifecycleDeliverySlot {
@@ -124,6 +139,34 @@ impl LifecycleDeliverySlot {
         retire_at: Option<DateTime<Utc>>,
         gap: Option<LifecycleGap>,
     ) -> Result<Self, StorageError> {
+        Self::from_retained(
+            scope,
+            gap_seconds,
+            retire_at,
+            gap,
+            LifecycleGapHistory::new(
+                ResourceIdentity::generate(),
+                ResourceIdentity::generate(),
+                None,
+            ),
+        )
+    }
+
+    /// Hydrate recorded gap identities without replacing review tokens.
+    pub fn from_retained(
+        scope: LifecycleDeliveryScope,
+        gap_seconds: i32,
+        retire_at: Option<DateTime<Utc>>,
+        gap: Option<LifecycleGap>,
+        history: LifecycleGapHistory,
+    ) -> Result<Self, StorageError> {
+        if let Some(review) = history.acknowledged
+            && gap.is_none_or(|gap| review.revision().get() >= gap.revision)
+        {
+            return Err(StorageError::conflict(
+                "Lifecycle acknowledgement must precede the current revision",
+            ));
+        }
         if gap_seconds < 1
             || retire_at.is_some_and(|deadline| gap.is_some_and(|g| g.until > deadline))
         {
@@ -134,6 +177,9 @@ impl LifecycleDeliverySlot {
             gap_seconds,
             retire_at,
             gap,
+            gap_id: history.gap_id,
+            source_generation: history.source_generation,
+            acknowledged: history.acknowledged,
         })
     }
 
@@ -234,6 +280,9 @@ impl LifecycleDeliverySlot {
         self.gap = Some(LifecycleGap::try_new(
             revision, omitted, first, last, until,
         )?);
+        if current.is_none() {
+            self.acknowledged = None;
+        }
         self.gap_seconds = seconds;
         Ok(())
     }

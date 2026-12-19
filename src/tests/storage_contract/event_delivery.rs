@@ -465,6 +465,20 @@ async fn revoked_or_changed_destination_is_not_dispatched(
             EventDeliveryStatus::Pending
         }
     );
+    if revoke {
+        let Err(denied) = backend.release_event_delivery_for_retry(delivery_id).await else {
+            panic!("a revoked destination accepted a manual retry");
+        };
+        assert_eq!(denied.kind(), StorageErrorKind::PermissionDenied);
+        assert_eq!(
+            backend
+                .get_event_delivery(delivery_id)
+                .await
+                .unwrap()
+                .status(),
+            EventDeliveryStatus::Dead
+        );
+    }
     if let Some(fixture) = memory {
         fixture.cleanup().await.unwrap();
     }

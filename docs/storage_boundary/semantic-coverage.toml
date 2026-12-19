@@ -336,7 +336,7 @@ shared_scenarios = ["src/tests/storage_contract/event_delivery.rs::revoked_or_ch
 source = "crates/hubuum-storage-core/src/event_administration.rs"
 methods = ["list_event_deliveries", "get_event_delivery", "release_event_delivery_for_retry", "mark_event_delivery_dead", "load_event_notification", "enqueue_event_notification_test"]
 effects = { point_read = ["get_event_delivery", "load_event_notification"], page_read = ["list_event_deliveries"], workflow_mutation = ["release_event_delivery_for_retry", "mark_event_delivery_dead"], audited_mutation = ["enqueue_event_notification_test"] }
-shared_scenarios = ["src/tests/storage_contract/operations.rs::every_available_storage_backend_supplies_complete_event_administration", "src/tests/storage_contract/webhook_notifications.rs::system_test_delivery_uses_real_event_but_bypasses_filters_and_enabled_flags", "src/tests/storage_contract/webhook_notifications.rs::notification_selection_rejects_another_sink"]
+shared_scenarios = ["src/tests/storage_contract/event_delivery.rs::revoked_or_changed_destination_is_not_dispatched", "src/tests/storage_contract/operations.rs::every_available_storage_backend_supplies_complete_event_administration", "src/tests/storage_contract/webhook_notifications.rs::system_test_delivery_uses_real_event_but_bypasses_filters_and_enabled_flags", "src/tests/storage_contract/webhook_notifications.rs::notification_selection_rejects_another_sink"]
 
 [traits.EventDeliveryWorkerStorage]
 source = "crates/hubuum-storage-core/src/events.rs"
@@ -350,7 +350,7 @@ source = "crates/hubuum-storage-core/src/events.rs"
 methods = ["change_lifecycle_delivery", "lifecycle_delivery_slot", "process_event_fanout_batch"]
 effects = { point_read = ["lifecycle_delivery_slot"], workflow_mutation = ["change_lifecycle_delivery", "process_event_fanout_batch"] }
 shared_scenarios = ["src/tests/storage_contract/operations.rs::every_available_storage_backend_processes_event_fanout", "src/tests/storage_contract/operations.rs::lifecycle_slots_require_explicit_limits"]
-native_scenarios = ["crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::failed_gap_write_rolls_back_the_dispatch"]
+native_scenarios = ["crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::failed_gap_write_rolls_back_the_dispatch", "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::racing_acknowledgements_commit_one_audit_and_never_acknowledge_a_later_omission", "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::failed_gap_acknowledgement_keeps_previous_evidence", "crates/hubuum-storage-memory/src/events/lifecycle.rs::acknowledgement_emits_one_actor_bound_audit_without_recursive_fanout"]
 
 [traits.EventHealthStorage]
 source = "crates/hubuum-storage-core/src/operational.rs"

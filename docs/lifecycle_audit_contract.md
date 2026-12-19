@@ -344,6 +344,17 @@ The ledger stores source and subscription identities without copying private
 audit payloads. Live subscriptions, transport, status endpoints, test sends
 and catch-up remain disabled. Configuring limits alone creates no slots.
 
+Both adapters now support operator acknowledgement in storage. The caller
+must authorize every attempt. The transaction checks the subscription's
+logical identity and original scope, the operator identity, the slot's gap ID,
+the reviewed configuration and gap revisions, and the source generation.
+It advances the revision without extending visibility or changing the count
+and appends one audit-only event. Each slot retains one receipt for replay.
+A later omission reopens the gap. A matching replay cannot clear that omission.
+Physical source purge rotates affected slots' generation tokens in the same
+transaction. Recovery invalidation and the authorized HTTP routes remain
+activation requirements.
+
 PostgreSQL locks the source rows in ID order and serializes ledger changes
 on the `events` settings row. Retention skips locked source rows. A batch
 pins the terminal visibility window on each successful reservation. Completion
