@@ -1064,6 +1064,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Gated history expiry workers rotate admission between policy scopes when
+  they share one outstanding task slot. Previously the same scope could take
+  every turn. Scheduled hot expiry remains disabled in production (#513).
+
 - PostgreSQL reads a protected task and its submission receipt from the same
   snapshot. Retrying a submission during task completion could previously
   return HTTP 410 while the task details were still available (#561).

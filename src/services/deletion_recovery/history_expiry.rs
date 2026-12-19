@@ -1,6 +1,7 @@
 //! Gated expiry task execution. Admission and exact removal receipts are
 //! independently protected before removal and task completion respectively.
 use std::future::Future;
+use std::iter::once;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -78,12 +79,36 @@ pub(crate) async fn submit_manual_archive(
     .await
 }
 
+const PER_PASS: usize = 16;
+
+/// Application-local polling hints only. The adapters still own admission,
+/// coalescing, and recovery, including across workers and restarts.
+#[derive(Default)]
+pub(crate) struct HistoryExpiryRotation {
+    preferred_root: AtomicUsize,
+    other_roots: AtomicUsize,
+    retained_batches: AtomicUsize,
+}
+
+impl HistoryExpiryRotation {
+    fn policy_pass(&self, count: usize) -> impl Iterator<Item = usize> {
+        // Scheduled roots share one outstanding slot by default. Keep the next
+        // turn across polls that only coalesce or encounter full capacity, while
+        // still checking other scopes if the preferred root is busy.
+        let preferred = self.preferred_root.load(Ordering::Relaxed) % count.max(1);
+        // Rotate the remaining positions separately so the preferred root
+        // neither takes a second turn nor displaces the last item in a pass.
+        let others = bounded_pass(count.saturating_sub(1), &self.other_roots, PER_PASS - 1)
+            .map(move |index| if index < preferred { index } else { index + 1 });
+        once(preferred).take(count).chain(others)
+    }
+}
+
 /// Bounded round-robin admission over retained expiry policy roots. A newer
 /// prospective override does not erase an older closure's governing rule.
 /// The shared adapter path coalesces with manual work and retained cleanup.
 pub(crate) async fn submit_periodic(context: &AppContext) -> Result<(), ApiError> {
     use std::collections::BTreeMap;
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let storage = storage_handle(context);
     let snapshot = crate::tasks::history::run(&storage, async {
         Ok(storage.capture_history_lifecycle().await?)
@@ -130,14 +155,22 @@ pub(crate) async fn submit_periodic(context: &AppContext) -> Result<(), ApiError
         snapshot.fence().deletion_revision().value() as i64,
     )
     .map_err(|error| ApiError::InternalServerError(error.to_string()))?;
-    for root in bounded_pass(&roots, &NEXT) {
+    let rotation = context.history_expiry_rotation();
+    for index in rotation.policy_pass(roots.len()) {
         crate::tasks::control::checkpoint()?;
+        let root = roots[index];
         let scan = HistoryLifecycleScan::new(root.proposal().key(), 1000)
             .map_err(|error| ApiError::InternalServerError(error.to_string()))?;
         let request = HistoryExpiryTaskSubmission::periodic(scan, application, root)
             .map_err(|error| ApiError::InternalServerError(error.to_string()))?;
-        if let Err(error) = storage.submit_history_expiry_task(request).await {
-            tracing::warn!(message = "Periodic history admission remains pending", key = ?root.proposal().key(), error = %error);
+        match storage.submit_history_expiry_task(request).await {
+            Ok(admission) if admission.created() => {
+                rotation.preferred_root.store(index + 1, Ordering::Relaxed);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(message = "Periodic history admission remains pending", key = ?root.proposal().key(), error = %error)
+            }
         }
     }
     Ok(())
@@ -145,30 +178,41 @@ pub(crate) async fn submit_periodic(context: &AppContext) -> Result<(), ApiError
 
 /// Keep producer/recovery maintenance from monopolizing a queue poll. Rotation
 /// advances even when a particular retained owner is busy or capacity is full.
-fn bounded_pass<'a, T>(items: &'a [T], next: &AtomicUsize) -> impl Iterator<Item = &'a T> {
-    const PER_PASS: usize = 16;
-    let start = if items.is_empty() {
+fn bounded_pass(count: usize, next: &AtomicUsize, limit: usize) -> impl Iterator<Item = usize> {
+    let start = if count == 0 {
         0
     } else {
-        next.fetch_add(PER_PASS, Ordering::Relaxed) % items.len()
+        // After visiting a whole sweep, shift its first position by one.
+        // A fixed stride of 16 would give only positions 0 and 16 the first
+        // attempt with 32 entries and a single available slot.
+        next.update(Ordering::Relaxed, Ordering::Relaxed, |cursor| {
+            let start = cursor % count;
+            if count - start > limit {
+                start + limit
+            } else {
+                (start + 1) % limit.min(count)
+            }
+        }) % count
     };
-    items[start..]
-        .iter()
-        .chain(items[..start].iter())
-        .take(PER_PASS)
+    (start..count).chain(0..start).take(limit)
 }
 
 /// Called only by an expiry-capable qualified worker. The retained journal is
 /// bounded (256 batches), and each adapter serializes one batch with its owner.
 pub(crate) async fn recover_pending(context: &AppContext) -> Result<(), ApiError> {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let storage = storage_handle(context);
     let snapshot = crate::tasks::history::run(&storage, async {
         Ok(storage.capture_history_lifecycle().await?)
     })
     .await?;
-    for intent in bounded_pass(snapshot.control().authority().expiry().intents(), &NEXT) {
+    let intents = snapshot.control().authority().expiry().intents();
+    for index in bounded_pass(
+        intents.len(),
+        &context.history_expiry_rotation().retained_batches,
+        PER_PASS,
+    ) {
         crate::tasks::control::checkpoint()?;
+        let intent = &intents[index];
         if let Err(error) = storage
             .recover_history_expiry_task(intent.manifest().identity())
             .await
@@ -651,27 +695,58 @@ mod tests {
     #[case::wrap(17)]
     #[case::full_journal(256)]
     fn maintenance_passes_are_bounded_and_revisit_every_retained_entry(#[case] count: usize) {
-        let items = (0..count).collect::<Vec<_>>();
         let next = AtomicUsize::new(0);
         let mut visited = BTreeSet::new();
         for _ in 0..count.div_ceil(16).max(1) {
-            let pass = bounded_pass(&items, &next).copied().collect::<Vec<_>>();
+            let pass = bounded_pass(count, &next, PER_PASS).collect::<Vec<_>>();
             assert!(pass.len() <= 16);
             assert_eq!(pass.iter().collect::<BTreeSet<_>>().len(), pass.len());
             visited.extend(pass);
         }
-        assert_eq!(visited, items.iter().copied().collect());
+        assert_eq!(visited, (0..count).collect());
+    }
+
+    #[rstest]
+    #[case::two_scopes(2)]
+    #[case::full_pass(16)]
+    #[case::partial_second_pass(18)]
+    #[case::two_full_passes(32)]
+    #[case::full_journal(256)]
+    fn every_entry_gets_first_chance_at_a_single_free_slot(#[case] count: usize) {
+        let next = AtomicUsize::new(0);
+        let leaders = (0..count)
+            .map(|_| bounded_pass(count, &next, PER_PASS).next().unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(leaders.len(), count);
+    }
+
+    #[rstest]
+    #[case::just_over_one_pass(17, 0)]
+    #[case::two_passes(31, 16)]
+    #[case::large_catalog(256, 255)]
+    fn a_busy_preferred_root_still_allows_a_bounded_sweep(
+        #[case] count: usize,
+        #[case] preferred: usize,
+    ) {
+        let rotation = HistoryExpiryRotation::default();
+        rotation.preferred_root.store(preferred, Ordering::Relaxed);
+        let mut visited = BTreeSet::new();
+        for _ in 0..(count - 1).div_ceil(PER_PASS - 1) {
+            let pass: Vec<_> = rotation.policy_pass(count).collect();
+            assert_eq!(pass[0], preferred);
+            assert_eq!(pass.len(), PER_PASS);
+            assert_eq!(pass.iter().collect::<BTreeSet<_>>().len(), PER_PASS);
+            visited.extend(pass);
+        }
+        assert_eq!(visited, (0..count).collect());
     }
 
     #[test]
     fn maintenance_rotation_remains_bounded_when_the_process_cursor_wraps() {
-        let items = (0..17).collect::<Vec<_>>();
         let next = AtomicUsize::new(usize::MAX);
-        let pass = bounded_pass(&items, &next)
-            .copied()
-            .collect::<BTreeSet<_>>();
+        let pass = bounded_pass(17, &next, PER_PASS).collect::<BTreeSet<_>>();
         assert_eq!(pass.len(), 16);
-        assert!(pass.into_iter().all(|index| index < items.len()));
+        assert!(pass.into_iter().all(|index| index < 17));
     }
 
     #[rstest]
