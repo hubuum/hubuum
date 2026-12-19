@@ -292,6 +292,16 @@
       "feature": null
     },
     {
+      "name": "hubuum_control_checkpoint_admission_timeouts_total",
+      "kind": "counter",
+      "unit": null,
+      "labels": [],
+      "histogram_buckets": [],
+      "scope": "process",
+      "description": "Task admission waiters refused after the checkpoint publication lock wait expired",
+      "feature": null
+    },
+    {
       "name": "hubuum_control_checkpoint_gc_bytes_total",
       "kind": "counter",
       "unit": "bytes",

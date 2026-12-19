@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hubuum_scale_core::lifecycle::{
@@ -676,6 +676,12 @@ fn load_sensitivity_spec(path: Option<&Path>) -> Result<SensitivitySpec> {
 
 fn read_load_report(path: &Path) -> Result<LoadReport> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+fn now_ms() -> Result<i64> {
+    Ok(i64::try_from(
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+    )?)
 }
 
 fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {

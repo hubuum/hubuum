@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 
 use hubuum_storage_core::TaskAdmissionTicket;
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use super::{
     CheckpointSession, MAX_WAITING_ADMISSIONS_PER_BATCH, WaitingAdmission, admission_is_captured,
@@ -13,7 +14,13 @@ use super::{
 
 #[derive(Default)]
 pub(super) struct AdmissionQueue {
-    waiting: Mutex<VecDeque<WaitingAdmission>>,
+    waiting: Mutex<VecDeque<(Instant, WaitingAdmission)>>,
+}
+
+pub(super) enum BatchSelection<'a> {
+    Verified(&'a CheckpointSession),
+    TimedOut { wait_started: Instant },
+    Failed,
 }
 
 impl AdmissionQueue {
@@ -21,27 +28,28 @@ impl AdmissionQueue {
         let mut waiting = self.waiting.lock().await;
         // A blocked publisher must not retain an accumulating history of
         // HTTP requests whose callers have already disconnected.
-        waiting.retain(|admission| !admission.result.is_closed());
-        waiting.push_back(admission);
+        waiting.retain(|(_, admission)| !admission.result.is_closed());
+        waiting.push_back((Instant::now(), admission));
     }
 
     pub(super) async fn len(&self) -> usize {
         self.waiting.lock().await.len()
     }
 
-    pub(super) async fn take_batch(
-        &self,
-        session: Option<&CheckpointSession>,
-    ) -> Vec<WaitingAdmission> {
+    pub(super) async fn take_batch(&self, selection: BatchSelection<'_>) -> Vec<WaitingAdmission> {
         let mut batch: Vec<WaitingAdmission> = Vec::new();
-        let captured = |ticket: &TaskAdmissionTicket| {
-            session.is_some_and(|session| admission_is_captured(session, ticket))
-        };
+        let captured = |ticket: &TaskAdmissionTicket| matches!(selection, BatchSelection::Verified(session) if admission_is_captured(session, ticket));
         let mut waiting = self.waiting.lock().await;
-        while let Some(next) = waiting.front() {
+        while let Some((queued_at, next)) = waiting.front() {
             if next.result.is_closed() {
                 waiting.pop_front();
                 continue;
+            }
+            // A late arrival can benefit from a verified session, but it did
+            // not have a full chance to acquire a lock that was never granted.
+            if matches!(selection, BatchSelection::TimedOut { wait_started } if *queued_at > wait_started)
+            {
+                break;
             }
             if batch.len() == MAX_WAITING_ADMISSIONS_PER_BATCH
                 || batch
@@ -58,7 +66,8 @@ impl AdmissionQueue {
             {
                 break;
             }
-            batch.push(waiting.pop_front().expect("nonempty admission queue"));
+            let (_, admission) = waiting.pop_front().expect("nonempty admission queue");
+            batch.push(admission);
         }
         batch
     }

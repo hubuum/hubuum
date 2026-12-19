@@ -223,6 +223,47 @@ async fn admissions_arriving_during_lock_wait_share_the_acquired_session() {
 }
 
 #[actix_web::test]
+async fn a_late_arrival_does_not_inherit_an_earlier_publication_timeout() {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let configuration = fixture.service.configuration().unwrap();
+    let tickets = tickets(&fixture, 2).await;
+    let held = open_session(configuration).await.unwrap();
+    let enqueue = |ticket, result| {
+        configuration.admissions.enqueue(WaitingAdmission {
+            storage: fixture.storage.clone(),
+            ticket,
+            result,
+        })
+    };
+    let (send_first, mut first) = oneshot::channel();
+    enqueue(tickets[0].clone(), send_first).await;
+    let mut publisher = Box::pin(protect_waiting_admissions(configuration));
+    assert!(poll!(&mut publisher).is_pending());
+    // Advance past coalescing, then poll into the lock wait before enqueueing
+    // the second ticket. We hold the session until that wait expires.
+    tokio::time::sleep(ADMISSION_COALESCING_WINDOW + Duration::from_millis(10)).await;
+    assert!(poll!(&mut publisher).is_pending());
+    let (send_late, mut late) = oneshot::channel();
+    enqueue(tickets[1].clone(), send_late).await;
+    timeout(Duration::from_secs(3), publisher).await.unwrap();
+    assert!(matches!(
+        first.try_recv().unwrap(),
+        Err(ApiError::ServiceUnavailable(_))
+    ));
+    assert!(matches!(
+        late.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+
+    drop(held);
+    protect_waiting_admissions(configuration).await;
+    assert!(matches!(
+        late.try_recv().unwrap().unwrap(),
+        TaskActivationOutcome::Activated(_)
+    ));
+}
+
+#[actix_web::test]
 async fn exhausted_admission_lock_wait_leaves_the_exact_ticket_pending() {
     let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
     let ticket = fixture.admit("busy-budget", StorageTaskKind::Import).await;
