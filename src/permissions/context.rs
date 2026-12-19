@@ -10,6 +10,7 @@ use crate::config::{ControlRecoveryOptions, PermissionBackendKind};
 use crate::errors::ApiError;
 use crate::services::archive::HistoryArchiveReaders;
 use crate::services::deletion_recovery::TaskReceiptService;
+use crate::services::deletion_recovery::history_expiry::HistoryExpiryRotation;
 use crate::services::{
     ClassRelationService, ClassService, CollectionService, ObjectRelationService, ObjectService,
     Services,
@@ -304,6 +305,7 @@ pub struct AppContext {
     services: Services,
     task_receipts: TaskReceiptService,
     history_retention: ControlRecoveryOptions,
+    history_expiry_rotation: Arc<HistoryExpiryRotation>,
     history_archive_readers: HistoryArchiveReaders,
     archive_provider: Option<(DestinationId, Arc<dyn ArchiveRetrievalProvider>)>,
 }
@@ -325,6 +327,7 @@ impl AppContext {
             services,
             task_receipts: TaskReceiptService::default(),
             history_retention: ControlRecoveryOptions::default(),
+            history_expiry_rotation: Arc::default(),
             history_archive_readers,
             archive_provider: None,
         }
@@ -384,6 +387,9 @@ impl AppContext {
     }
     pub(crate) fn history_retention(&self) -> &ControlRecoveryOptions {
         &self.history_retention
+    }
+    pub(crate) fn history_expiry_rotation(&self) -> &HistoryExpiryRotation {
+        &self.history_expiry_rotation
     }
     pub(crate) fn task_receipts(&self) -> &TaskReceiptService {
         &self.task_receipts
