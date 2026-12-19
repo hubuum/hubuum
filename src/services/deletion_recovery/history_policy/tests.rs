@@ -109,6 +109,90 @@ async fn both_admission_services_share_the_original_initiation(#[case] manual_fi
 }
 
 #[rstest::rstest]
+#[case::immediate_release(0)]
+#[case::occupied_during_next_poll(1)]
+#[actix_web::test]
+async fn periodic_expiry_shares_a_single_slot_between_collection_policies(
+    #[case] occupied_polls: usize,
+) {
+    use crate::models::search::QueryOptions;
+    use hubuum_events_core::EventContext;
+    use hubuum_storage_core::{
+        DeletionControlStorage, ExecutionStorage, HistoryExpiryTaskPayload, StorageExecutionScope,
+        StorageTaskCancellationRequest, StorageTaskKind, StorageTaskListQuery, StorageTaskStatus,
+        TaskExecutionStorage, TaskQueueStorage,
+    };
+
+    let storage = StorageHandle::memory();
+    let fixture = Fixture::with_storage(storage.clone()).await;
+    let expected = BTreeSet::from([
+        fixture.closed_collection_versions().await,
+        fixture.closed_collection_versions().await,
+    ]);
+    let registration = storage.register_history_runtime(None).await.unwrap();
+    let bound = storage.clone().with_runtime_owner(registration.owner());
+    let context = AppContext::new(
+        bound.clone(),
+        Arc::new(LocalPermissionBackend::new(bound.clone(), "admin".into())),
+    )
+    .with_history_retention(fixture.options.clone());
+    let application = bound
+        .capture_application_execution(Some(registration.owner()))
+        .await
+        .unwrap();
+    let scope = StorageExecutionScope::default().with_application_access(application);
+    let admitted = bound
+        .run_in_scope(scope, async {
+            let mut admitted = BTreeSet::new();
+            for _ in 0..expected.len() {
+                for _ in 0..=occupied_polls {
+                    super::super::history_expiry::submit_periodic(&context)
+                        .await
+                        .unwrap();
+                }
+                let (tasks, _) = crate::tasks::history::run(&bound, async {
+                    Ok(bound
+                        .list_tasks(StorageTaskListQuery::new(
+                            None,
+                            Some(StorageTaskKind::HistoryExpiry),
+                            Some(StorageTaskStatus::Queued),
+                            QueryOptions::new(Vec::new(), Vec::new(), Some(2), None, false)
+                                .unwrap(),
+                        ))
+                        .await?
+                        .into_parts())
+                })
+                .await
+                .unwrap();
+                let [task] = tasks.as_slice() else {
+                    panic!(
+                        "expected one queued task under the shared limit, got {}",
+                        tasks.len()
+                    );
+                };
+                let payload =
+                    HistoryExpiryTaskPayload::decode(task.request_payload().unwrap()).unwrap();
+                admitted.insert(payload.scan().key());
+                crate::tasks::history::run(&bound, async {
+                    bound
+                        .request_task_cancellation(StorageTaskCancellationRequest::new(
+                            task,
+                            EventContext::system(),
+                        ))
+                        .await?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            }
+            admitted
+        })
+        .await;
+    storage.unregister_runtime(registration).await.unwrap();
+    assert_eq!(admitted, expected);
+}
+
+#[rstest::rstest]
 #[case::released("released")]
 #[case::original_deadline("deadline")]
 #[case::cancelled("cancelled")]
@@ -438,7 +522,6 @@ impl Fixture {
             options,
         }
     }
-    #[cfg(feature = "integration-test-support")]
     async fn closed_collection_versions(&self) -> HistoryPolicyKey {
         use hubuum_domain::GroupId;
         use hubuum_events_core::EventContext;

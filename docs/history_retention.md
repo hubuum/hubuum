@@ -761,7 +761,15 @@ a partial index. A busy owner requires retry; an unsupported owner is never
 reinterpreted as permission to create another task.
 
 Periodic admission examines at most 16 retained expiry policy roots per recovery
-pass in round-robin order. It retains the immutable policy revision and original
+pass. Scheduled roots share a single outstanding slot under the default policy.
+After creating an owner, the next poll gives the following scope first chance
+at that slot. A poll that only finds existing owners or full capacity preserves
+that turn. The worker continues checking other scopes within the same bound.
+Retained batch recovery separately rotates which batch it tries first after
+each sweep. These positions are local to the application and reset on restart.
+The storage adapter still enforces shared capacity and unique ownership.
+
+Each scheduled task retains the immutable policy revision and original
 initiator without requiring a new human approval. Later prospective overrides do
 not erase earlier closure obligations; actual selection and removal still recheck
 governing rules and holds. Retained cleanup takes priority over a fresh scan for
