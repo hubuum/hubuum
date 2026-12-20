@@ -732,6 +732,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- A waiting task retention status command can reserve the next checkpoint
+  session ahead of new worker maintenance and task admission attempts. This
+  reduces repeated busy responses during sustained cleanup (#561).
+
 - `hubuum-admin --task-retention status` retries a busy publication lock
   for up to one second and verifies the report against a single checkpoint.
   Workers reuse the initial checkpoint for pending admissions and eligible

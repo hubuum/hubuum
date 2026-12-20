@@ -214,6 +214,108 @@ async fn contended_background_retention_leaves_authority_and_task_details_untouc
     assert!(fixture.storage.get_task_access(task).await.is_ok());
 }
 
+// Complete exactly one unsuccessful poll while the initial publisher still
+// owns LOCK. Parking this request models the interval between two retries.
+async fn waiting_status(configuration: &Arc<Configuration>) -> SessionRequest {
+    let (request, session) = try_requested_session(configuration, SessionRequest::Status)
+        .await
+        .unwrap();
+    assert!(session.is_none());
+    let independent = fs::File::open(&configuration.directory).unwrap();
+    assert!(matches!(
+        independent.try_lock_shared(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    request
+}
+
+#[actix_web::test]
+async fn waiting_status_gets_the_next_session_before_another_worker_sweep() {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let configuration = fixture.service.configuration().unwrap();
+    let mut held = open_session(configuration).await.unwrap();
+    let status = waiting_status(configuration).await;
+    // The current publisher can still finish. Status must authenticate its
+    // new HEAD even though the reservation predates that publication.
+    let capture = fixture.storage.capture_control_checkpoint().await.unwrap();
+    held.publish_control(&capture).unwrap();
+    let identity = held.checkpoint().identity().to_owned();
+    drop(held);
+    // Confirm LOCK itself has actually been released before testing the handoff.
+    assert_eq!(fixture.checkpoint().identity(), identity);
+    assert!(
+        fixture
+            .service
+            .try_sweep_task_retention(&fixture.storage)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let session = wait_for_session(configuration, status)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.checkpoint().identity(), identity);
+}
+
+#[actix_web::test]
+async fn cancelling_a_waiting_status_releases_the_turn() {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let configuration = fixture.service.configuration().unwrap();
+    let held = open_session(configuration).await.unwrap();
+    let status = waiting_status(configuration).await;
+    drop(held);
+    // History maintenance opens this generic path independently of the task service.
+    let next =
+        || CheckpointRepository::open(&configuration.directory, &configuration.key_file).unwrap();
+    after_lock_release(|| next().latest());
+    assert!(next().try_into_session().unwrap().is_none());
+    drop(status);
+    after_lock_release(|| next().into_session());
+}
+
+#[actix_web::test]
+async fn status_timeout_releases_the_turn_without_stealing_publication() {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let configuration = fixture.service.configuration().unwrap();
+    let held = open_session(configuration).await.unwrap();
+    let result = fixture.service.status_session().await;
+    assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
+        if message == "Control repository is busy; retry without bypassing protection"));
+    drop(held);
+    after_repository_release(|| open_session(configuration))
+        .await
+        .unwrap();
+}
+
+#[actix_web::test]
+async fn queued_status_rejects_a_replaced_directory() {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let configuration = fixture.service.configuration().unwrap();
+    let held = open_session(configuration).await.unwrap();
+    let status = waiting_status(configuration).await;
+    fs::rename(&configuration.directory, fixture.root.join("previous")).unwrap();
+    fs::create_dir(&configuration.directory).unwrap();
+    fs::set_permissions(&configuration.directory, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(held);
+    let result = try_requested_session(configuration, status).await;
+    assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
+        if message.contains("repository changed")));
+}
+
+#[actix_web::test]
+async fn queued_status_rechecks_the_key_after_a_publisher_exits() {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let configuration = fixture.service.configuration().unwrap();
+    let held = open_session(configuration).await.unwrap();
+    let status = waiting_status(configuration).await;
+    fs::write(&configuration.key_file, [72; 32]).unwrap();
+    drop(held);
+    let result = try_requested_session(configuration, status).await;
+    assert!(matches!(result, Err(ApiError::ServiceUnavailable(message))
+        if message.contains("authentication key changed")));
+}
+
 #[actix_web::test]
 async fn explicit_retention_sweep_still_rejects_repository_contention() {
     let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;

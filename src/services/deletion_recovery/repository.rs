@@ -1,4 +1,4 @@
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 #[cfg(unix)]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -97,6 +97,37 @@ pub(super) struct DurableCheckpoint {
     payload: Arc<Payload>,
     sha256: String,
     previous_sha256: Option<String>,
+}
+
+/// A status reader may reserve its next attempt while a publisher finishes.
+/// The directory lock coordinates retries only. LOCK is still required for
+/// every session, including read-only status and every recovery operation.
+pub(super) enum SessionRequest {
+    Publisher,
+    Status,
+    WaitingStatus(StatusTurn),
+}
+
+pub(super) struct StatusTurn(File);
+
+impl StatusTurn {
+    fn check_directory(&self, directory: &File) -> Result<(), ApiError> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let identity = |file: &File| {
+                file.metadata()
+                    .map(|meta| (meta.dev(), meta.ino()))
+                    .map_err(|_| unavailable("Cannot inspect the task status repository"))
+            };
+            if identity(&self.0)? != identity(directory)? {
+                return Err(unavailable(
+                    "Control repository changed while waiting for task status",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// An owned publication session keeps cleanup and its completion checkpoint
@@ -325,9 +356,50 @@ impl CheckpointRepository {
     /// Contention is the only deferred outcome. Authentication and filesystem
     /// failures remain errors, and an acquired session still verifies HEAD.
     pub(super) fn try_into_session(self) -> Result<Option<CheckpointSession>, ApiError> {
+        self.try_requested_session(&mut SessionRequest::Publisher)
+    }
+
+    pub(super) fn try_requested_session(
+        self,
+        request: &mut SessionRequest,
+    ) -> Result<Option<CheckpointSession>, ApiError> {
+        // A nonblocking publisher can otherwise take LOCK repeatedly between
+        // status polls. The shared turn lasts only through a single attempt.
+        let started = Instant::now();
+        let turn = match request {
+            SessionRequest::Publisher => self.directory.try_lock_shared(),
+            SessionRequest::Status => self.directory.try_lock(),
+            SessionRequest::WaitingStatus(turn) => {
+                turn.check_directory(&self.directory)?;
+                Ok(())
+            }
+        };
+        match turn {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                checkpoint_lock_finished(CheckpointLockOutcome::Contended, started.elapsed());
+                return Ok(None);
+            }
+            Err(TryLockError::Error(_)) => {
+                checkpoint_lock_finished(CheckpointLockOutcome::Failure, started.elapsed());
+                return Err(unavailable("Cannot coordinate control repository access"));
+            }
+        }
         let Some(lock) = self.try_lock()? else {
+            if matches!(request, SessionRequest::Status) {
+                *request = SessionRequest::WaitingStatus(StatusTurn(self.directory));
+            }
             return Ok(None);
         };
+        // Release the turn before authentication or database work. A queued
+        // status owns a distinct descriptor from the freshly opened directory.
+        if matches!(request, SessionRequest::WaitingStatus(_)) {
+            *request = SessionRequest::Status;
+        } else {
+            self.directory
+                .unlock()
+                .map_err(|_| unavailable("Cannot release control repository turn"))?;
+        }
         let checkpoint = self.latest_locked()?;
         Ok(Some(CheckpointSession {
             repository: self,
