@@ -177,6 +177,18 @@ classes and the lock, verification and publication totals. Counters include
 concurrent process work, so they cannot attribute individual HTTP responses.
 The archived reports omit raw response bodies and metric labels.
 
+To check which process held the publication lock during a gap, align
+`resources.json` → `publication_lock_samples_by_unix_second` with the
+observer timestamps in `cleanup.json` (milliseconds since the Unix epoch).
+Each resource sample checks Linux `/proc/locks` for a granted exclusive
+flock on the fixture's `LOCK` device and inode. Each second counts samples by
+container role and index, `admin` for a process named `hubuum-admin`, and `other` for
+an unidentified owner. `not_observed` means no matching entry was visible.
+`unavailable` means the sampler could not read the lock information.
+Compare counts within the same window. Sampling can miss short acquisitions,
+and repeated observations of one process cannot establish a continuous hold.
+Only the independent checkpoint and primary observations prove expiry.
+
 Administrator setup retries only the exact repository-lock refusal for a bounded
 30-second retry budget, retaining attempt counts and total elapsed time. Native
 cleanup observers retain every refused process attempt and retry within their
