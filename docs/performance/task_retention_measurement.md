@@ -99,25 +99,33 @@ API gracefully with one API/worker process and one execution slot. Shared uses
 two API processes, two workers with two slots each, and a 4 CPU/4 GiB database.
 `--steady-seconds 360` refills up to the initial receipt occupancy for three
 120-second windows, in batches of at most 256 actual submissions by default, then drains.
-One bounded refill producer runs concurrently with expiry observations; a second
-batch cannot start until the first producer has completed. This preserves the
-recipe's submission concurrency while observations continue during a refill.
-The observer joins the producer, including on failure, before the fixture
-can be removed. Its existing 120-second process timeout and 512 MiB resident
-limit still apply, and every admitted identity must appear in the final evidence.
-During steady load, each observer pass records a single PostgreSQL count of
-physical receipts in the isolated fixture database. The count includes arrivals
-even while the producer is running. After the producer returns all its UUIDs,
-the next batch fills at most the deficit in that snapshot. The observer records
-the count, request size and decision time before attempting administrator status.
-The per-UUID scan continues to record deadlines and physical absence. Only a
-verified checkpoint and matching primary evidence can prove cleanup.
+
+One refill producer runs alongside expiry observations. Each process retains
+its 120-second timeout and 512 MiB resident limit. The observer joins it
+before removing the fixture, even on failure. Every admitted UUID must appear
+in the final evidence.
+
+During steady load the observer counts physical receipts in a single PostgreSQL
+snapshot after each UUID scan. When a producer finishes between scans, it wakes
+the observer to register the returned UUIDs and count receipts again. The next
+batch fills at most the deficit in a fresh snapshot taken after that registration.
+If a scan is already due, it takes priority. A scan or synchronous administrator
+command in progress can still delay registration.
+
+Each `physical_occupancy` entry identifies its `trigger`. A `scan` entry records
+`registered_scan_receipts` across `registered_scan_tasks` UUIDs. The latter can
+be smaller than `registered_tasks` if a producer finished during the scan.
+Both scan fields are null for a `producer_completion` entry. Retain all samples
+when reporting minima and use elapsed time to weight occupancy estimates.
+Completion wakes can add several samples between scans. They do not perform
+extra status checks. Only a verified checkpoint and matching primary evidence
+can prove cleanup.
 
 Workers alone perform cleanup. Read-only administrator `status` acquires one
 authenticated publication session for runtime isolation and the database
 coverage check. It retries only publication lock contention for up to one
 second. The observer waits at least five seconds after a successful checkpoint
-read during steady load, with one-second sleeps between physical scans.
+read during steady load, with a one-second pause between UUID scans.
 Refusals and the final drain keep the one-second retry cadence. All elapsed
 time, including contention, verification and polling, counts toward the same
 60-second latency limit.
