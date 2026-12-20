@@ -362,6 +362,34 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 RETENTION.parse_proc_memory(value)
 
+    def test_lock_sample_matches_only_the_granted_publication_lock(self):
+        locks = [
+            "1: FLOCK ADVISORY WRITE 41 08:02:93 0 EOF",
+            "2: FLOCK ADVISORY WRITE 42 08:01:94 0 EOF",
+            "3: POSIX ADVISORY WRITE 43 08:01:93 0 EOF",
+            "4: FLOCK ADVISORY READ 44 08:01:93 0 EOF",
+            "5: -> FLOCK ADVISORY WRITE 45 08:01:93 0 EOF",
+            "6: FLOCK  ADVISORY  WRITE 46 08:01:93 0 EOF",
+        ]
+        self.assertEqual(RETENTION.publication_lock_owner(locks, "08:01:93"), 46)
+
+    def test_lock_samples_keep_only_fixture_roles_and_unix_second_counts(self):
+        monitor = RETENTION.Monitor(SimpleNamespace(name="fixture"), Path("repository"))
+        monitor.processes = {"fixture-api-0": 41, "fixture-worker-1": 42}
+        snapshots = [io.StringIO(f"1: FLOCK ADVISORY WRITE {pid} 00:00:93 0 EOF")
+                     for pid in (41, 42, 42, 43, 44)]
+        snapshots.extend([io.StringIO(""), PermissionError()])
+        with patch.object(Path, "stat", return_value=SimpleNamespace(st_dev=0, st_ino=93)), \
+                patch.object(Path, "open", side_effect=snapshots), \
+                patch.object(Path, "read_bytes", side_effect=[b"hubuum-admin\n", FileNotFoundError()]), \
+                patch.object(RETENTION.time, "time_ns", side_effect=[1_999_000_000] * 3 + [2_000_000_000] * 4):
+            for _ in snapshots:
+                monitor.sample_publication_lock()
+        self.assertEqual(monitor.lock_samples_by_second, {
+            1: {"api-0": 1, "worker-1": 2},
+            2: {"admin": 1, "other": 1, "not_observed": 1, "unavailable": 1},
+        })
+
     def test_exited_container_cannot_be_registered_as_pid_zero(self):
         deployment = MagicMock()
         deployment.docker.return_value.stdout = "0\n"
@@ -408,6 +436,7 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
             monitor.samples = 3
             monitor.repository_peak_bytes = 100
             monitor.repository_peak_files = 2
+            monitor.lock_samples_by_second = {1: {"api-0": 3}}
             monitor.errors = []
             monitor.enforcement = {}
             with patch.object(RETENTION, "RetentionDeployment", return_value=deployment), \
@@ -422,5 +451,6 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
             self.assertFalse(report["p6_acceptance"])
             self.assertEqual(report["refill_max_batch"], 256)
             self.assertEqual(report["samples"], 3)
+            self.assertEqual(report["publication_lock_samples_by_unix_second"], {"1": {"api-0": 3}})
             self.assertFalse((root / "tokens.json").exists())
             self.assertNotIn("sensitive-bearer", (root / "resources.json").read_text(encoding="utf-8"))

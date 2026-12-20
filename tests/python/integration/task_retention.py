@@ -177,6 +177,15 @@ def verify_thread_affinity(pid, expected):
     return checked
 
 
+def publication_lock_owner(locks, identity):
+    """Only a granted exclusive flock on this fixture's LOCK counts."""
+    for line in locks:
+        fields = line.split()
+        if len(fields) >= 6 and fields[1:4] == ["FLOCK", "ADVISORY", "WRITE"] and fields[5] == identity:
+            return int(fields[4])
+    return None
+
+
 class Monitor:
     def __init__(self, deployment, repository):
         self.deployment = deployment
@@ -185,6 +194,7 @@ class Monitor:
         self.peaks = {}
         self.repository_peak_bytes = 0
         self.repository_peak_files = 0
+        self.lock_samples_by_second = {}
         self.samples = 0
         self.errors = []
         self.enforcement = {}
@@ -218,6 +228,31 @@ class Monitor:
         # the already-running sampler thread.
         self.processes[container] = pid
 
+    def sample_publication_lock(self):
+        # A snapshot of ownership cannot distinguish one long hold from
+        # multiple acquisitions or establish that an unseen lock was idle.
+        try:
+            lock = (self.repository / "LOCK").stat()
+            identity = f"{os.major(lock.st_dev):02x}:{os.minor(lock.st_dev):02x}:{lock.st_ino}"
+            with Path("/proc/locks").open(encoding="ascii") as locks:
+                owner = publication_lock_owner(locks, identity)
+        except (OSError, ValueError):
+            role = "unavailable"
+        else:
+            role = "not_observed"
+            if owner is not None:
+                role = next((name.removeprefix(self.deployment.name + "-")
+                             for name, pid in tuple(self.processes.items()) if pid == owner), "other")
+                if role == "other":
+                    try:
+                        if Path(f"/proc/{owner}/comm").read_bytes().strip() == b"hubuum-admin":
+                            role = "admin"
+                    except OSError:
+                        pass  # An unregistered holder can exit between reads.
+        second = time.time_ns() // 1_000_000_000
+        counts = self.lock_samples_by_second.setdefault(second, {})
+        counts[role] = counts.get(role, 0) + 1
+
     def run(self):
         while not self.stop.wait(0.020):
             for name, pid in tuple(self.processes.items()):
@@ -246,6 +281,7 @@ class Monitor:
                 continue
             self.repository_peak_bytes = max(self.repository_peak_bytes, sum(sizes))
             self.repository_peak_files = max(self.repository_peak_files, len(sizes))
+            self.sample_publication_lock()
             self.samples += 1
 
     def __enter__(self):
@@ -765,6 +801,7 @@ def measured_run(arguments, root, run_index):
                 "workload_completed": completed,
                 "repository_peak_sampled_bytes": monitor.repository_peak_bytes,
                 "repository_peak_sampled_files": monitor.repository_peak_files,
+                "publication_lock_samples_by_unix_second": monitor.lock_samples_by_second,
                 "application_limits": {"cpu": 2, "memory_bytes": 536870912, "pool": 8},
                 "database_limits": {"cpu": 4 if arguments.profile == "shared" else 2,
                                     "memory_bytes": 4294967296 if arguments.profile == "shared" else 2147483648},
