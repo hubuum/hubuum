@@ -99,7 +99,11 @@ impl HistoryStorage for MemoryStorage {
             })
             .transpose()?;
         let descending = options.sort()[0].descending;
-        let limit = options.limit().expect("bounded navigation query");
+        let budget = self.current_execution_scope().history_page_budget();
+        let mut limit = options.limit().expect("bounded navigation query");
+        if budget.is_some() {
+            limit = limit.min(ApiRequestExactTotal::MAX_MATCHES as usize + 1);
+        }
         let mut selected = BTreeMap::new();
         let mut total = 0;
         for entry in state.history.iter().filter(|entry| {
@@ -133,19 +137,43 @@ impl HistoryStorage for MemoryStorage {
                 }
             }
         }
-        let mut entries: Vec<_> = selected.into_values().collect();
-        if descending {
-            entries.reverse();
-        }
-        let total = options.include_total().then_some(total);
-        let rows = entries
-            .into_iter()
+        let mut entries: Vec<_> = selected
+            .into_values()
             .map(|entry| {
                 let name = match &entry.value {
                     MemoryHistoryValue::Class(record) => record.name(),
                     MemoryHistoryValue::Object(record) => record.name(),
                     _ => unreachable!("resource matched"),
                 };
+                (entry, name)
+            })
+            .collect();
+        if let Some(budget) = budget {
+            // Measure just the borrowed marker fields before copying any names
+            // or identities. Resource snapshots are never part of navigation.
+            let mut bytes = 0;
+            for (entry, name) in &entries {
+                let marker = (
+                    entry.value.collection_id(),
+                    name,
+                    entry.value.revision(),
+                    entry.history_metadata(),
+                );
+                bytes +=
+                    bounded_encoded_bytes(&marker, StorageHistoryPageBudget::MAX_BYTES - bytes)?
+                        .ok_or_else(|| {
+                            StorageError::api_request(ApiRequestRejection::SourceBytes)
+                        })?;
+            }
+            budget.charge(entries.len() as i64, bytes)?;
+        }
+        if descending {
+            entries.reverse();
+        }
+        let total = options.include_total().then_some(total);
+        let rows = entries
+            .into_iter()
+            .map(|(entry, name)| {
                 Ok(StorageHistoryMarker::new(
                     query.resource(),
                     entry.value.collection_id(),

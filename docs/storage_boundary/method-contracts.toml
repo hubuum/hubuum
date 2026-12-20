@@ -1138,9 +1138,9 @@ filters = ["resource", "historical collection visibility", "from inclusive", "un
 sorts = ["valid_from and history_id, both ascending or both descending"]
 cursor = "opaque keyset over full-precision UTC valid_from and history_id"
 visibility = "historical collection scope before count/page; external policy is applied by the application"
-count = "optional exact count within the selection, before cursor"
-snapshot = "count and page share one read snapshot"
-bounds = "validated QueryOptions limit and cursor-byte bounds; no JSON snapshot projection"
+count = "optional exact count within the selection, before cursor, capped independently at 10,000 matches"
+snapshot = "count, ordered marker measurements and page share one read snapshot"
+bounds = "validated QueryOptions limit and cursor-byte bounds. Charge selected marker fields before transfer or copying under the request history budget (10,000 candidates and 64 MiB), including lookahead and rereads even without totals. Exclude resource snapshots."
 invalid_error = "InvalidInput"
 unsupported_error = "InvalidInput"
 

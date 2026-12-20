@@ -150,7 +150,7 @@ macro_rules! marker_page {
                 } else {
                     None
                 };
-                let mut records = base_query().select((
+                let projection = (
                     h::logical_identity,
                     h::collection_id,
                     h::name,
@@ -163,7 +163,8 @@ macro_rules! marker_page {
                     h::initiator_user_id,
                     h::task_id,
                     h::revision,
-                ));
+                );
+                let mut records = base_query();
                 crate::apply_query_options_with_fields!(
                     records,
                     options,
@@ -178,12 +179,18 @@ macro_rules! marker_page {
                         }
                     )
                 );
-                let rows = records
-                    .load::<MarkerRow>(connection)
-                    .await?
-                    .into_iter()
-                    .map(|row| row.into_marker(query.resource()))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let rows = load_history_page!(
+                    records,
+                    connection,
+                    options,
+                    $table,
+                    MarkerRow,
+                    history_source_bytes!(marker),
+                    projection
+                )
+                .into_iter()
+                .map(|row| row.into_marker(query.resource()))
+                .collect::<Result<Vec<_>, _>>()?;
                 crate::persisted_page(rows, total)
             })
             .await
