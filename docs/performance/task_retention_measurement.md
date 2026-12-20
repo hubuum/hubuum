@@ -17,7 +17,7 @@ with a separate remote-effect recovery probe. Running it does not by itself
 establish that the P6 target in [lifecycle budgets](lifecycle_budgets.md) passed;
 the raw denominators, occupancy, resource ceilings and recovery results matter.
 
-See the [18 December results](#18-december-2026-qualification-review) for the
+See the [19 December results](#19-december-2026-qualification-review) for the
 latest timing, refill and drain measurements.
 
 ## Run the qualification series
@@ -919,3 +919,110 @@ Logical recovery preserved the external counter in 3.809 seconds. Physical
 rollback preserved independent authority and quarantine during interrupted
 reapplication and verified replay in 4.706 seconds overall. These drills were
 within 300 seconds. General orphan cleanup and full P6 acceptance remain open.
+
+## 19 December 2026 qualification review
+
+**P6 remains unqualified.** [Run 50532686833](https://github.com/hubuum/hubuum/actions/runs/50532686833)
+tested [1e9c2b6b](https://github.com/hubuum/hubuum/commit/1e9c2b6b5b9a02f4741503f16f95de2edb82ec13)
+with the new admission timeout counters and producer timings. All 15 cohorts
+drained, accounting for 207,553 tasks. Every verified expiry p95 met the
+60-second target. Every cohort fell below 10,000 physical receipts.
+
+The first shared series exceeded the 2 ms database round-trip limit in run
+four. The full shared repeat stayed within that limit and reached the lowest
+occupancy of any series. Keep both attempts. The minimum and mean occupancy
+below are diagnostics. No tolerance has been adopted.
+
+### Occupancy and expiry by run
+
+![Five local, five shared and five repeated shared receipt traces over 360 seconds](task_retention_refill.svg)
+
+The chart holds each physical count until the next query completes, starting
+at 10,000 and stopping at 360 seconds. The estimated mean is the area under
+that step curve divided by 3,600,000 receipt-seconds. Minimum counts include
+samples taken while a producer was active. The true minimum can occur between
+samples. The three estimated series means were **98.61%, 92.40% and 87.21%**.
+
+The p95 columns give verified expiry lag in milliseconds. For each task whose
+original deadline fell in the steady window, subtract that deadline from the
+verified observation time, clamp to zero and take the nearest rank separately
+for details and receipts. All 30 recalculated distributions matched the raw
+reports. Each eligible denominator had zero unknown deadlines, zero censored
+observations and zero outstanding overdue age. The 503 column counts refill
+retries. RTT is the maximum database round-trip time in milliseconds.
+
+| Run | Admitted | Minimum | Mean | Eligible details | Detail p95 | Eligible receipts | Receipt p95 | 503 | RTT |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Local 1 | 14,639 | 9,569 | 98.58% | 5,966 | 10,777 | 4,664 | 10,801 | 0 | 0.514 |
+| Local 2 | 14,644 | 9,582 | 98.59% | 6,015 | 10,775 | 4,662 | 11,858 | 0 | 0.789 |
+| Local 3 | 14,703 | 9,570 | 98.46% | 6,067 | 10,525 | 4,726 | 11,074 | 0 | 0.215 |
+| Local 4 | 14,588 | 9,583 | 98.62% | 5,912 | 13,123 | 4,600 | 14,029 | 0 | 0.412 |
+| Local 5 | 14,564 | 9,630 | 98.83% | 5,938 | 9,445 | 4,595 | 9,953 | 0 | 0.712 |
+| Shared 1 | 13,504 | 8,383 | 92.82% | 5,029 | 47,384 | 4,120 | 30,477 | 1,837 | 0.795 |
+| Shared 2 | 12,988 | 8,354 | 92.35% | 5,327 | 29,645 | 4,336 | 24,389 | 1,726 | 0.636 |
+| Shared 3 | 13,563 | 8,220 | 91.70% | 5,409 | 47,590 | 4,372 | 26,891 | 2,384 | 0.983 |
+| Shared 4 | 13,549 | 8,309 | 92.07% | 5,341 | 28,235 | 4,300 | 27,563 | 2,000 | 2.793 |
+| Shared 5 | 12,780 | 8,468 | 93.06% | 5,112 | 55,429 | 4,155 | 25,773 | 1,608 | 0.791 |
+| Repeat 1 | 13,957 | 7,129 | 87.97% | 7,955 | 21,913 | 6,279 | 24,863 | 1,754 | 0.934 |
+| Repeat 2 | 13,142 | 6,965 | 87.27% | 7,896 | 19,303 | 6,235 | 21,264 | 1,673 | 0.919 |
+| Repeat 3 | 13,157 | 6,781 | 86.13% | 8,021 | 32,901 | 6,375 | 32,895 | 1,686 | 0.704 |
+| Repeat 4 | 14,071 | 6,987 | 87.54% | 7,675 | 18,342 | 6,153 | 19,487 | 2,095 | 0.240 |
+| Repeat 5 | 13,704 | 6,874 | 87.12% | 7,748 | 16,199 | 6,124 | 17,410 | 2,228 | 0.241 |
+
+### Where the refill time went
+
+**Local.** All 170 refill batches completed without an HTTP 503. Across the
+165 intervals between successive batches, 160.943 of 223.527 seconds (72%)
+elapsed between producer completion and collection. To reproduce the interval,
+subtract the previous launch timestamp and that producer's `elapsed_ms` from
+the next launch timestamp. Pair each interval with the earlier producer's
+`completion_to_join_ms`. Exclude the final producer of each run. A completion
+notification can avoid idle polling, although synchronous work in the observer
+can still delay collection.
+
+**Shared.** Across the two series all 18,991 refill retries came from fresh
+requests. The totals in each run matched the increases in both
+`admission_lock_timeouts` and `service_unavailable` across the two API
+processes. Process start times stayed stable within each before/after pair.
+Compared with 15,330 retries in the previous five shared runs, the two new
+five-run totals fell by 37.7% and 38.4%. Cohort sizes and execution rates
+varied. These counts cannot identify the process holding the lock.
+
+On shared, 5,570 refill tasks needed a retry. On the repeat, 5,779 did,
+including 2,903 with multiple retries. For every retried task the cumulative
+failed response time in `fresh_retries.response_us` was at least one second
+per attempt on average. The short aggregate waits seen on 18 December did
+not recur. These totals cannot resolve individual attempts within a request.
+
+The shared repeat admitted 18,031 refill tasks in 1,325.373 seconds of
+producer workload time (13.60/s). The fastest 1,000-task batch reached 15.96/s using
+its reported `elapsed_ms`. First observations of physical receipt absence
+averaged 25.53/s across the final 240 seconds of each repeated run. That
+comparison uses different windows and indicates a refill bottleneck. Physical
+absence alone cannot prove verified retirement. Reducing producer collection
+time would recover only 18.811 seconds between batches across this repeat.
+Investigate exclusive checkpoint work as well as refill scheduling.
+
+### Resources, recovery and retained evidence
+
+All timing reports recorded valid sampling and the configured CPU and memory
+limits. Peak application kernel high-water marks were 300,965,888 bytes
+locally, 277,221,376 on shared and 271,306,752 on the repeat. Equivalence
+to the reference hosts remains unverified.
+
+The separate one-hour output expired 2,599 ms past its deadline. Safety
+checks included 1,201-child imports and an interrupted external effect.
+Logical restore preserved the external counter. Physical rollback preserved
+the independent head and quarantine during interrupted reapplication and
+verified native replay. The drills took 107.740, 4.000 and 6.042 seconds
+respectively. General orphan cleanup within 300 seconds still needs evidence.
+
+The [machine-readable summary](task_retention_refill.json) retains build
+identities, archive and report hashes, pooled percentiles, per-run counts,
+resource peaks and timing totals. GitHub retains the raw
+[local](https://github.com/hubuum/hubuum/actions/runs/50532686833/artifacts/17333790637),
+[shared](https://github.com/hubuum/hubuum/actions/runs/50532686833/artifacts/17334175763),
+[shared repeat](https://github.com/hubuum/hubuum/actions/runs/50532686833/artifacts/17336951266)
+and [probe](https://github.com/hubuum/hubuum/actions/runs/50532686833/artifacts/17333120082)
+archives for 90 days. All four archive digests matched GitHub. The source,
+container and binary identities agreed across the archives.

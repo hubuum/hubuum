@@ -1,0 +1,1076 @@
+{
+  "source": "1e9c2b6b5b9a02f4741503f16f95de2edb82ec13",
+  "workflow": 50532686833,
+  "accepted": false,
+  "series": {
+    "local": {
+      "artifact": {
+        "id": 17333790637,
+        "digest": "sha256:49e85b13861a98bbaaaf339714e89d62b5d702fcc6cf093bfecc009effc98b39"
+      },
+      "host_sha256": "a9ca0350756505e2e55b193b2d58919b7b8de9c0c1e619da6197ead0e91ca024",
+      "profile": "lifecycle-local-v1",
+      "application_limits": {
+        "cpu": 2,
+        "memory_bytes": 536870912,
+        "pool": 8
+      },
+      "database_limits": {
+        "cpu": 2,
+        "memory_bytes": 2147483648
+      },
+      "workload_sha256": "31364792b0e337bbb04df30c9b5c9e3efe621c6ee09911e1aa40f27c626e22eb",
+      "postgres_image": "postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+      "warmup": {
+        "readiness_probes": true,
+        "authentication": true,
+        "task_executions": 0
+      },
+      "runs": [
+        {
+          "run": 1,
+          "admitted": 14639,
+          "drained": true,
+          "elapsed_ms": 840213,
+          "manifest_rows": 345,
+          "max_rtt_ns": 514130,
+          "resource_samples": 48878,
+          "peak_app_rss_bytes": 294490112,
+          "peak_app_hwm_bytes": 294490112,
+          "detail": {
+            "eligible": 5966,
+            "p95_ms": 10777,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 4664,
+            "p95_ms": 10801,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 9569,
+            "estimated_mean_pct": 98.5827,
+            "samples": 217,
+            "below_target": 139,
+            "below_target_producer_pending": 106
+          },
+          "physical_absences_last_240s": 4639,
+          "refills": {
+            "batches": 33,
+            "initial_workload_ms": 161237,
+            "admitted": 4639,
+            "workload_ms": 192709,
+            "between_ms": 47329,
+            "completion_to_join_ms": 35726,
+            "fresh_request_ms": 5623241,
+            "fresh_503_response_us": 0,
+            "fresh_backoff_us": 0,
+            "http_503": 0,
+            "fresh_503": 0,
+            "retried_fresh_requests": 0,
+            "multiply_retried_fresh_requests": 0,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 4058388,
+            "admission_lock_timeouts": 0,
+            "service_unavailable": 0,
+            "contended_lock_attempts": 1560
+          },
+          "cleanup_sha256": "68eb662d2e977df3e7f4fc39a7c9181a4e0d29c2d3bf5fb73c13f463c7266acb"
+        },
+        {
+          "run": 2,
+          "admitted": 14644,
+          "drained": true,
+          "elapsed_ms": 836099,
+          "manifest_rows": 342,
+          "max_rtt_ns": 788674,
+          "resource_samples": 48475,
+          "peak_app_rss_bytes": 298508288,
+          "peak_app_hwm_bytes": 298508288,
+          "detail": {
+            "eligible": 6015,
+            "p95_ms": 10775,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 4662,
+            "p95_ms": 11858,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 9582,
+            "estimated_mean_pct": 98.5879,
+            "samples": 212,
+            "below_target": 136,
+            "below_target_producer_pending": 101
+          },
+          "physical_absences_last_240s": 4641,
+          "refills": {
+            "batches": 35,
+            "initial_workload_ms": 156980,
+            "admitted": 4644,
+            "workload_ms": 198887,
+            "between_ms": 42179,
+            "completion_to_join_ms": 29850,
+            "fresh_request_ms": 5745254,
+            "fresh_503_response_us": 0,
+            "fresh_backoff_us": 0,
+            "http_503": 0,
+            "fresh_503": 0,
+            "retried_fresh_requests": 0,
+            "multiply_retried_fresh_requests": 0,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 4143131,
+            "admission_lock_timeouts": 0,
+            "service_unavailable": 0,
+            "contended_lock_attempts": 1542
+          },
+          "cleanup_sha256": "68b9b078ff2353a8f3c8477c30c5acb92bea9e6043c0c34f8eecde8723540cf0"
+        },
+        {
+          "run": 3,
+          "admitted": 14703,
+          "drained": true,
+          "elapsed_ms": 841281,
+          "manifest_rows": 344,
+          "max_rtt_ns": 214646,
+          "resource_samples": 48718,
+          "peak_app_rss_bytes": 300965888,
+          "peak_app_hwm_bytes": 300965888,
+          "detail": {
+            "eligible": 6067,
+            "p95_ms": 10525,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 4726,
+            "p95_ms": 11074,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 9570,
+            "estimated_mean_pct": 98.4608,
+            "samples": 218,
+            "below_target": 141,
+            "below_target_producer_pending": 113
+          },
+          "physical_absences_last_240s": 4703,
+          "refills": {
+            "batches": 28,
+            "initial_workload_ms": 156783,
+            "admitted": 4703,
+            "workload_ms": 200136,
+            "between_ms": 39514,
+            "completion_to_join_ms": 29588,
+            "fresh_request_ms": 5793505,
+            "fresh_503_response_us": 0,
+            "fresh_backoff_us": 0,
+            "http_503": 0,
+            "fresh_503": 0,
+            "retried_fresh_requests": 0,
+            "multiply_retried_fresh_requests": 0,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 4237613,
+            "admission_lock_timeouts": 0,
+            "service_unavailable": 0,
+            "contended_lock_attempts": 1747
+          },
+          "cleanup_sha256": "98474c4a8c005a4b1f5be803631181fe0b102fcbabe7603f74a36c77d58accd0"
+        },
+        {
+          "run": 4,
+          "admitted": 14588,
+          "drained": true,
+          "elapsed_ms": 846111,
+          "manifest_rows": 345,
+          "max_rtt_ns": 411733,
+          "resource_samples": 49175,
+          "peak_app_rss_bytes": 294395904,
+          "peak_app_hwm_bytes": 294395904,
+          "detail": {
+            "eligible": 5912,
+            "p95_ms": 13123,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 4600,
+            "p95_ms": 14029,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 9583,
+            "estimated_mean_pct": 98.6157,
+            "samples": 210,
+            "below_target": 131,
+            "below_target_producer_pending": 96
+          },
+          "physical_absences_last_240s": 4584,
+          "refills": {
+            "batches": 35,
+            "initial_workload_ms": 161510,
+            "admitted": 4588,
+            "workload_ms": 194859,
+            "between_ms": 46666,
+            "completion_to_join_ms": 31631,
+            "fresh_request_ms": 5565047,
+            "fresh_503_response_us": 0,
+            "fresh_backoff_us": 0,
+            "http_503": 0,
+            "fresh_503": 0,
+            "retried_fresh_requests": 0,
+            "multiply_retried_fresh_requests": 0,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 4011618,
+            "admission_lock_timeouts": 0,
+            "service_unavailable": 0,
+            "contended_lock_attempts": 1625
+          },
+          "cleanup_sha256": "c7865d5889537c917159f145fddb158423f7e638e1a2e94c684922fd9487d313"
+        },
+        {
+          "run": 5,
+          "admitted": 14564,
+          "drained": true,
+          "elapsed_ms": 841164,
+          "manifest_rows": 342,
+          "max_rtt_ns": 711798,
+          "resource_samples": 48803,
+          "peak_app_rss_bytes": 296431616,
+          "peak_app_hwm_bytes": 296431616,
+          "detail": {
+            "eligible": 5938,
+            "p95_ms": 9445,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 4595,
+            "p95_ms": 9953,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 9630,
+            "estimated_mean_pct": 98.8255,
+            "samples": 219,
+            "below_target": 137,
+            "below_target_producer_pending": 98
+          },
+          "physical_absences_last_240s": 4564,
+          "refills": {
+            "batches": 39,
+            "initial_workload_ms": 158802,
+            "admitted": 4564,
+            "workload_ms": 190022,
+            "between_ms": 47839,
+            "completion_to_join_ms": 34148,
+            "fresh_request_ms": 5469845,
+            "fresh_503_response_us": 0,
+            "fresh_backoff_us": 0,
+            "http_503": 0,
+            "fresh_503": 0,
+            "retried_fresh_requests": 0,
+            "multiply_retried_fresh_requests": 0,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 3945287,
+            "admission_lock_timeouts": 0,
+            "service_unavailable": 0,
+            "contended_lock_attempts": 1622
+          },
+          "cleanup_sha256": "248a20e895aa4cff202038e005dc54f513d762587c42d76e118db360552ddcd7"
+        }
+      ],
+      "pooled": {
+        "detail": {
+          "count": 29898,
+          "p50_ms": 5815,
+          "p95_ms": 10804,
+          "p99_ms": 14422,
+          "max_ms": 18354
+        },
+        "receipt": {
+          "count": 23247,
+          "p50_ms": 5516,
+          "p95_ms": 11637,
+          "p99_ms": 14321,
+          "max_ms": 18179
+        }
+      },
+      "totals": {
+        "batches": 170,
+        "initial_workload_ms": 795312,
+        "admitted": 23138,
+        "workload_ms": 976613,
+        "between_ms": 223527,
+        "completion_to_join_ms": 160943,
+        "fresh_request_ms": 28196892,
+        "fresh_503_response_us": 0,
+        "fresh_backoff_us": 0,
+        "http_503": 0,
+        "fresh_503": 0,
+        "retried_fresh_requests": 0,
+        "multiply_retried_fresh_requests": 0,
+        "below_1s_per_retry_total": 0,
+        "successful_coalescing_ms": 20396037,
+        "admission_lock_timeouts": 0,
+        "service_unavailable": 0,
+        "contended_lock_attempts": 8096,
+        "initial_admitted": 50000,
+        "fastest_full_batch_per_second": null,
+        "physical_absences_last_240s_per_second": 19.276,
+        "estimated_mean_occupancy_pct": 98.61452
+      }
+    },
+    "shared": {
+      "artifact": {
+        "id": 17334175763,
+        "digest": "sha256:218b768e7587fa6681c4815016e578bfee3843d432cdcdd4a18ceca24aa0b634"
+      },
+      "host_sha256": "17baabb16342aa90447680ab711414b746cbdf42e423c67c5c5ca2db4abaa5d4",
+      "profile": "lifecycle-shared-v1",
+      "application_limits": {
+        "cpu": 2,
+        "memory_bytes": 536870912,
+        "pool": 8
+      },
+      "database_limits": {
+        "cpu": 4,
+        "memory_bytes": 4294967296
+      },
+      "workload_sha256": "31364792b0e337bbb04df30c9b5c9e3efe621c6ee09911e1aa40f27c626e22eb",
+      "postgres_image": "postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+      "warmup": {
+        "readiness_probes": true,
+        "authentication": true,
+        "task_executions": 0
+      },
+      "runs": [
+        {
+          "run": 1,
+          "admitted": 13504,
+          "drained": true,
+          "elapsed_ms": 901889,
+          "manifest_rows": 293,
+          "max_rtt_ns": 795072,
+          "resource_samples": 54608,
+          "peak_app_rss_bytes": 277221376,
+          "peak_app_hwm_bytes": 277221376,
+          "detail": {
+            "eligible": 5029,
+            "p95_ms": 47384,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 4120,
+            "p95_ms": 30477,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 8383,
+            "estimated_mean_pct": 92.8238,
+            "samples": 146,
+            "below_target": 98,
+            "below_target_producer_pending": 92
+          },
+          "physical_absences_last_240s": 3960,
+          "refills": {
+            "batches": 6,
+            "initial_workload_ms": 266743,
+            "admitted": 3504,
+            "workload_ms": 294999,
+            "between_ms": 10409,
+            "completion_to_join_ms": 4597,
+            "fresh_request_ms": 9211280,
+            "fresh_503_response_us": 3573872919,
+            "fresh_backoff_us": 39893495,
+            "http_503": 1837,
+            "fresh_503": 1837,
+            "retried_fresh_requests": 1054,
+            "multiply_retried_fresh_requests": 531,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 4367198,
+            "admission_lock_timeouts": 1837,
+            "service_unavailable": 1837,
+            "contended_lock_attempts": 34755
+          },
+          "cleanup_sha256": "55fcfe360659a74f8a1a91f3331eba6e2ca3189ee1ec1a517c961f4b1a51d0cc"
+        },
+        {
+          "run": 2,
+          "admitted": 12988,
+          "drained": true,
+          "elapsed_ms": 817985,
+          "manifest_rows": 278,
+          "max_rtt_ns": 636267,
+          "resource_samples": 50722,
+          "peak_app_rss_bytes": 266653696,
+          "peak_app_hwm_bytes": 267460608,
+          "detail": {
+            "eligible": 5327,
+            "p95_ms": 29645,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 4336,
+            "p95_ms": 24389,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 8354,
+            "estimated_mean_pct": 92.3463,
+            "samples": 149,
+            "below_target": 98,
+            "below_target_producer_pending": 92
+          },
+          "physical_absences_last_240s": 4188,
+          "refills": {
+            "batches": 6,
+            "initial_workload_ms": 262490,
+            "admitted": 2988,
+            "workload_ms": 254495,
+            "between_ms": 8762,
+            "completion_to_join_ms": 4091,
+            "fresh_request_ms": 7939159,
+            "fresh_503_response_us": 3364704710,
+            "fresh_backoff_us": 37538350,
+            "http_503": 1726,
+            "fresh_503": 1726,
+            "retried_fresh_requests": 1027,
+            "multiply_retried_fresh_requests": 508,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 3544490,
+            "admission_lock_timeouts": 1726,
+            "service_unavailable": 1726,
+            "contended_lock_attempts": 31468
+          },
+          "cleanup_sha256": "9265ee91481b608ba6c20bc8ad23d495fbc18ad6bd9853f1d3b0b361dbaeef56"
+        },
+        {
+          "run": 3,
+          "admitted": 13563,
+          "drained": true,
+          "elapsed_ms": 866240,
+          "manifest_rows": 293,
+          "max_rtt_ns": 983454,
+          "resource_samples": 52776,
+          "peak_app_rss_bytes": 271368192,
+          "peak_app_hwm_bytes": 271654912,
+          "detail": {
+            "eligible": 5409,
+            "p95_ms": 47590,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 4372,
+            "p95_ms": 26891,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 8220,
+            "estimated_mean_pct": 91.7038,
+            "samples": 145,
+            "below_target": 99,
+            "below_target_producer_pending": 93
+          },
+          "physical_absences_last_240s": 4300,
+          "refills": {
+            "batches": 6,
+            "initial_workload_ms": 259409,
+            "admitted": 3563,
+            "workload_ms": 321822,
+            "between_ms": 8666,
+            "completion_to_join_ms": 2789,
+            "fresh_request_ms": 9967555,
+            "fresh_503_response_us": 4625827820,
+            "fresh_backoff_us": 51652916,
+            "http_503": 2384,
+            "fresh_503": 2384,
+            "retried_fresh_requests": 1314,
+            "multiply_retried_fresh_requests": 762,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 4105059,
+            "admission_lock_timeouts": 2384,
+            "service_unavailable": 2384,
+            "contended_lock_attempts": 40326
+          },
+          "cleanup_sha256": "3fe51473d64f4942e11af12a1e26fba664ea5f63dbf53da00e7bd5ce80f2301f"
+        },
+        {
+          "run": 4,
+          "admitted": 13549,
+          "drained": true,
+          "elapsed_ms": 869905,
+          "manifest_rows": 289,
+          "max_rtt_ns": 2793418,
+          "resource_samples": 52997,
+          "peak_app_rss_bytes": 262987776,
+          "peak_app_hwm_bytes": 262987776,
+          "detail": {
+            "eligible": 5341,
+            "p95_ms": 28235,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 4300,
+            "p95_ms": 27563,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 8309,
+            "estimated_mean_pct": 92.0689,
+            "samples": 147,
+            "below_target": 100,
+            "below_target_producer_pending": 94
+          },
+          "physical_absences_last_240s": 4223,
+          "refills": {
+            "batches": 6,
+            "initial_workload_ms": 259581,
+            "admitted": 3549,
+            "workload_ms": 303647,
+            "between_ms": 11088,
+            "completion_to_join_ms": 5408,
+            "fresh_request_ms": 9425271,
+            "fresh_503_response_us": 3835183459,
+            "fresh_backoff_us": 43471574,
+            "http_503": 2000,
+            "fresh_503": 2000,
+            "retried_fresh_requests": 1196,
+            "multiply_retried_fresh_requests": 635,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 4343722,
+            "admission_lock_timeouts": 2000,
+            "service_unavailable": 2000,
+            "contended_lock_attempts": 37199
+          },
+          "cleanup_sha256": "61566432962195f9b8bd80f3d5cfee2b02e2c16e46d82419e50808a648a07f49"
+        },
+        {
+          "run": 5,
+          "admitted": 12780,
+          "drained": true,
+          "elapsed_ms": 818473,
+          "manifest_rows": 281,
+          "max_rtt_ns": 790614,
+          "resource_samples": 50704,
+          "peak_app_rss_bytes": 266043392,
+          "peak_app_hwm_bytes": 267403264,
+          "detail": {
+            "eligible": 5112,
+            "p95_ms": 55429,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 4155,
+            "p95_ms": 25773,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 8468,
+            "estimated_mean_pct": 93.0635,
+            "samples": 147,
+            "below_target": 101,
+            "below_target_producer_pending": 95
+          },
+          "physical_absences_last_240s": 4069,
+          "refills": {
+            "batches": 6,
+            "initial_workload_ms": 262082,
+            "admitted": 2780,
+            "workload_ms": 240440,
+            "between_ms": 11279,
+            "completion_to_join_ms": 8096,
+            "fresh_request_ms": 7353107,
+            "fresh_503_response_us": 3108660579,
+            "fresh_backoff_us": 34914308,
+            "http_503": 1608,
+            "fresh_503": 1608,
+            "retried_fresh_requests": 979,
+            "multiply_retried_fresh_requests": 454,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 3278641,
+            "admission_lock_timeouts": 1608,
+            "service_unavailable": 1608,
+            "contended_lock_attempts": 29534
+          },
+          "cleanup_sha256": "eaa0fbf036fcc180f94eac93bd413c17cad0aab89b1540494ad3d624ab3b10ca"
+        }
+      ],
+      "pooled": {
+        "detail": {
+          "count": 26218,
+          "p50_ms": 12266,
+          "p95_ms": 45100,
+          "p99_ms": 58662,
+          "max_ms": 70338
+        },
+        "receipt": {
+          "count": 21283,
+          "p50_ms": 13305,
+          "p95_ms": 26860,
+          "p99_ms": 33359,
+          "max_ms": 44167
+        }
+      },
+      "totals": {
+        "batches": 30,
+        "initial_workload_ms": 1310305,
+        "admitted": 16384,
+        "workload_ms": 1415403,
+        "between_ms": 50204,
+        "completion_to_join_ms": 24981,
+        "fresh_request_ms": 43896372,
+        "fresh_503_response_us": 18508249487,
+        "fresh_backoff_us": 207470643,
+        "http_503": 9555,
+        "fresh_503": 9555,
+        "retried_fresh_requests": 5570,
+        "multiply_retried_fresh_requests": 2890,
+        "below_1s_per_retry_total": 0,
+        "successful_coalescing_ms": 19639110,
+        "admission_lock_timeouts": 9555,
+        "service_unavailable": 9555,
+        "contended_lock_attempts": 173282,
+        "initial_admitted": 50000,
+        "fastest_full_batch_per_second": 13.043,
+        "physical_absences_last_240s_per_second": 17.283,
+        "estimated_mean_occupancy_pct": 92.40126
+      }
+    },
+    "shared-repeat": {
+      "artifact": {
+        "id": 17336951266,
+        "digest": "sha256:d737eb640251ace48346d42af089bd68e8794e58ed848b4022e49428e3359019"
+      },
+      "host_sha256": "902b3fc6f8245a5468a5a3cebb706cfa52f480e5dbf55a7b76f2c779b7e31ca3",
+      "profile": "lifecycle-shared-v1",
+      "application_limits": {
+        "cpu": 2,
+        "memory_bytes": 536870912,
+        "pool": 8
+      },
+      "database_limits": {
+        "cpu": 4,
+        "memory_bytes": 4294967296
+      },
+      "workload_sha256": "31364792b0e337bbb04df30c9b5c9e3efe621c6ee09911e1aa40f27c626e22eb",
+      "postgres_image": "postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+      "warmup": {
+        "readiness_probes": true,
+        "authentication": true,
+        "task_executions": 0
+      },
+      "runs": [
+        {
+          "run": 1,
+          "admitted": 13957,
+          "drained": true,
+          "elapsed_ms": 672518,
+          "manifest_rows": 281,
+          "max_rtt_ns": 933727,
+          "resource_samples": 43442,
+          "peak_app_rss_bytes": 270684160,
+          "peak_app_hwm_bytes": 271306752,
+          "detail": {
+            "eligible": 7955,
+            "p95_ms": 21913,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 6279,
+            "p95_ms": 24863,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 7129,
+            "estimated_mean_pct": 87.9743,
+            "samples": 191,
+            "below_target": 127,
+            "below_target_producer_pending": 121
+          },
+          "physical_absences_last_240s": 6208,
+          "refills": {
+            "batches": 6,
+            "initial_workload_ms": 221451,
+            "admitted": 3957,
+            "workload_ms": 271027,
+            "between_ms": 6364,
+            "completion_to_join_ms": 2050,
+            "fresh_request_ms": 8413293,
+            "fresh_503_response_us": 3254867988,
+            "fresh_backoff_us": 37531744,
+            "http_503": 1754,
+            "fresh_503": 1754,
+            "retried_fresh_requests": 1113,
+            "multiply_retried_fresh_requests": 545,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 4254587,
+            "admission_lock_timeouts": 1754,
+            "service_unavailable": 1754,
+            "contended_lock_attempts": 34034
+          },
+          "cleanup_sha256": "d656b3cd2448ace374c01f592397fe09efeacf6cc613b0c76d927e3282f971b6"
+        },
+        {
+          "run": 2,
+          "admitted": 13142,
+          "drained": true,
+          "elapsed_ms": 632591,
+          "manifest_rows": 273,
+          "max_rtt_ns": 919004,
+          "resource_samples": 41646,
+          "peak_app_rss_bytes": 257241088,
+          "peak_app_hwm_bytes": 258490368,
+          "detail": {
+            "eligible": 7896,
+            "p95_ms": 19303,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 6235,
+            "p95_ms": 21264,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 6965,
+            "estimated_mean_pct": 87.2745,
+            "samples": 192,
+            "below_target": 127,
+            "below_target_producer_pending": 122
+          },
+          "physical_absences_last_240s": 6150,
+          "refills": {
+            "batches": 5,
+            "initial_workload_ms": 224288,
+            "admitted": 3142,
+            "workload_ms": 235248,
+            "between_ms": 4733,
+            "completion_to_join_ms": 2900,
+            "fresh_request_ms": 7218182,
+            "fresh_503_response_us": 3138579813,
+            "fresh_backoff_us": 35989261,
+            "http_503": 1673,
+            "fresh_503": 1673,
+            "retried_fresh_requests": 1036,
+            "multiply_retried_fresh_requests": 513,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 3358084,
+            "admission_lock_timeouts": 1673,
+            "service_unavailable": 1673,
+            "contended_lock_attempts": 30041
+          },
+          "cleanup_sha256": "ceea2497ed136f1771706e35d3da0f04948eab0cfaba6caf2ff6ff9dc5e36b80"
+        },
+        {
+          "run": 3,
+          "admitted": 13157,
+          "drained": true,
+          "elapsed_ms": 627577,
+          "manifest_rows": 264,
+          "max_rtt_ns": 704402,
+          "resource_samples": 41394,
+          "peak_app_rss_bytes": 261799936,
+          "peak_app_hwm_bytes": 261799936,
+          "detail": {
+            "eligible": 8021,
+            "p95_ms": 32901,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 6375,
+            "p95_ms": 32895,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 6781,
+            "estimated_mean_pct": 86.131,
+            "samples": 190,
+            "below_target": 124,
+            "below_target_producer_pending": 119
+          },
+          "physical_absences_last_240s": 6184,
+          "refills": {
+            "batches": 5,
+            "initial_workload_ms": 224238,
+            "admitted": 3157,
+            "workload_ms": 236720,
+            "between_ms": 7488,
+            "completion_to_join_ms": 3536,
+            "fresh_request_ms": 7306278,
+            "fresh_503_response_us": 3159461258,
+            "fresh_backoff_us": 36174220,
+            "http_503": 1686,
+            "fresh_503": 1686,
+            "retried_fresh_requests": 1009,
+            "multiply_retried_fresh_requests": 524,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 3420781,
+            "admission_lock_timeouts": 1686,
+            "service_unavailable": 1686,
+            "contended_lock_attempts": 30148
+          },
+          "cleanup_sha256": "f5479cf86232dda78c3315e16ec57b6be35351ec04961c3e14f76e2f2c73a998"
+        },
+        {
+          "run": 4,
+          "admitted": 14071,
+          "drained": true,
+          "elapsed_ms": 699905,
+          "manifest_rows": 293,
+          "max_rtt_ns": 239845,
+          "resource_samples": 44684,
+          "peak_app_rss_bytes": 262582272,
+          "peak_app_hwm_bytes": 262758400,
+          "detail": {
+            "eligible": 7675,
+            "p95_ms": 18342,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 6153,
+            "p95_ms": 19487,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 6987,
+            "estimated_mean_pct": 87.5446,
+            "samples": 194,
+            "below_target": 131,
+            "below_target_producer_pending": 125
+          },
+          "physical_absences_last_240s": 6084,
+          "refills": {
+            "batches": 6,
+            "initial_workload_ms": 221270,
+            "admitted": 4071,
+            "workload_ms": 296690,
+            "between_ms": 7341,
+            "completion_to_join_ms": 5194,
+            "fresh_request_ms": 9258098,
+            "fresh_503_response_us": 3908721185,
+            "fresh_backoff_us": 45129656,
+            "http_503": 2095,
+            "fresh_503": 2095,
+            "retried_fresh_requests": 1253,
+            "multiply_retried_fresh_requests": 606,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 4386193,
+            "admission_lock_timeouts": 2095,
+            "service_unavailable": 2095,
+            "contended_lock_attempts": 37180
+          },
+          "cleanup_sha256": "a19ca41c6744f02359217a17840ce8f9070a18a7da91b31bab1cd4ed71e20ed3"
+        },
+        {
+          "run": 5,
+          "admitted": 13704,
+          "drained": true,
+          "elapsed_ms": 685669,
+          "manifest_rows": 288,
+          "max_rtt_ns": 240587,
+          "resource_samples": 44226,
+          "peak_app_rss_bytes": 261914624,
+          "peak_app_hwm_bytes": 263512064,
+          "detail": {
+            "eligible": 7748,
+            "p95_ms": 16199,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "receipt": {
+            "eligible": 6124,
+            "p95_ms": 17410,
+            "censored": 0,
+            "unknown": 0,
+            "oldest_pending_ms": 0
+          },
+          "occupancy": {
+            "minimum": 6874,
+            "estimated_mean_pct": 87.123,
+            "samples": 188,
+            "below_target": 125,
+            "below_target_producer_pending": 119
+          },
+          "physical_absences_last_240s": 6007,
+          "refills": {
+            "batches": 6,
+            "initial_workload_ms": 225097,
+            "admitted": 3704,
+            "workload_ms": 285688,
+            "between_ms": 7414,
+            "completion_to_join_ms": 5131,
+            "fresh_request_ms": 8907504,
+            "fresh_503_response_us": 4139528515,
+            "fresh_backoff_us": 47960480,
+            "http_503": 2228,
+            "fresh_503": 2228,
+            "retried_fresh_requests": 1368,
+            "multiply_retried_fresh_requests": 715,
+            "below_1s_per_retry_total": 0,
+            "successful_coalescing_ms": 3921299,
+            "admission_lock_timeouts": 2228,
+            "service_unavailable": 2228,
+            "contended_lock_attempts": 37168
+          },
+          "cleanup_sha256": "de34f9ab8b83855de48ef6f28c2722f8f1b1149b82db7092afac8669c1c2a19a"
+        }
+      ],
+      "pooled": {
+        "detail": {
+          "count": 39295,
+          "p50_ms": 8454,
+          "p95_ms": 21756,
+          "p99_ms": 39214,
+          "max_ms": 67883
+        },
+        "receipt": {
+          "count": 31166,
+          "p50_ms": 10902,
+          "p95_ms": 22623,
+          "p99_ms": 33204,
+          "max_ms": 49879
+        }
+      },
+      "totals": {
+        "batches": 28,
+        "initial_workload_ms": 1116344,
+        "admitted": 18031,
+        "workload_ms": 1325373,
+        "between_ms": 33340,
+        "completion_to_join_ms": 18811,
+        "fresh_request_ms": 41103355,
+        "fresh_503_response_us": 17601158759,
+        "fresh_backoff_us": 202785361,
+        "http_503": 9436,
+        "fresh_503": 9436,
+        "retried_fresh_requests": 5779,
+        "multiply_retried_fresh_requests": 2903,
+        "below_1s_per_retry_total": 0,
+        "successful_coalescing_ms": 19340944,
+        "admission_lock_timeouts": 9436,
+        "service_unavailable": 9436,
+        "contended_lock_attempts": 168571,
+        "initial_admitted": 50000,
+        "fastest_full_batch_per_second": 15.956,
+        "physical_absences_last_240s_per_second": 25.527,
+        "estimated_mean_occupancy_pct": 87.20948
+      }
+    }
+  },
+  "build": [
+    "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "binary: rustc",
+    "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+    "commit-date: 2026-11-25",
+    "host: x86_64-unknown-linux-gnu",
+    "release: 1.100.1",
+    "LLVM version: 23.1.5",
+    "sha256:0169abe0f1310076f4c8b693c38fa9d766442b96e9dc0526d5d136223741e3ac",
+    "c1c2d1f2652fb61049be3d26c9c155ae5ffc760b366a34271c2d3299be75efbc  Cargo.lock"
+  ],
+  "checksums": [
+    "03b355bf8847d820f37f6fa4fc4e43669a2732ab5de265cc5675a8acff29a7c1  image.tar",
+    "8c688276af9e6672f2fee0870827af76ebc4e8c30b922a21e90d61f78f34d71e  hubuum-admin",
+    "88c7eba3e1fa40d53afe4bdd68dabcffb6c5a1a2272e91ca97e9d6f18e4c4a55  hubuum-scale-benchmark"
+  ],
+  "separate_probes": {
+    "artifact": {
+      "id": 17333120082,
+      "digest": "sha256:ebd260c8342031d15838a47dc0b77c08271686a7ce8c20ae1974ab5526e9e665"
+    },
+    "host_sha256": "2b0bb869eabf1afdaf52705aaa3d9bd8f0a6a20990bc22bf5f00d2f48732d8c9",
+    "output_expiry": {
+      "count": 1,
+      "max_ms": 2599,
+      "p50_ms": 2599,
+      "p95_ms": 2599,
+      "p99_ms": 2599
+    },
+    "safety": {
+      "elapsed_ms": 107740.436,
+      "producer_processes_killed": 1,
+      "recover_ms": 64.456,
+      "reapply_ms": 114.381,
+      "remote_running_before_crash_ms": 62157.01,
+      "declared_children_per_import": 1201,
+      "native_assertions_completed": true,
+      "retained_obligation": "schema repair report and its source task remain available"
+    },
+    "logical_recovery": {
+      "elapsed_ms": 3999.558,
+      "external_counter_preserved": true
+    },
+    "physical_recovery": {
+      "backup_format": "postgresql-plain-basebackup-streamed-wal",
+      "backup_sha256": "77db15ccd3c00f93507e7303b59720e1955c2e1e9690268e367a9d7a3246cfad",
+      "system_identifier_preserved": true,
+      "independent_head_preserved_during_rewind": true,
+      "interruption": {
+        "interrupted_stage": "protected task reapplication waiting for child-row lock",
+        "exit_signal": "SIGKILL",
+        "result_rows_after_interruption": 1,
+        "quarantine_retained": true,
+        "elapsed_ms": 671.7783039998722
+      },
+      "recover_ms": 64.101,
+      "reapply_ms": 214.39,
+      "elapsed_ms": 6041.529,
+      "native_probe_verified": true
+    }
+  }
+}
