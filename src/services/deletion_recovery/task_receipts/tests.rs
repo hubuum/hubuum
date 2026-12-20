@@ -49,16 +49,18 @@ struct Fixture {
 
 impl Fixture {
     async fn new(details: Option<Duration>, budget: TaskPurgeBudget) -> Self {
-        Self::with_storage(
-            StorageHandle::memory(),
-            Duration::from_secs(3600),
-            details,
-            budget,
-        )
-        .await
+        Self::with_storage(StorageHandle::memory(), details, budget).await
     }
 
     async fn with_storage(
+        storage: StorageHandle,
+        details: Option<Duration>,
+        budget: TaskPurgeBudget,
+    ) -> Self {
+        Self::with_receipt_lifetime(storage, Duration::from_secs(3600), details, budget).await
+    }
+
+    async fn with_receipt_lifetime(
         storage: StorageHandle,
         receipts: Duration,
         details: Option<Duration>,
@@ -595,13 +597,7 @@ async fn background_maintenance_drains_debt_without_the_idle_poll_delay(
 #[actix_web::test]
 async fn pending_admissions_use_only_the_sweeps_initial_authority_capture() {
     let (storage, observer) = observed_storage();
-    let fixture = Fixture::with_storage(
-        storage,
-        Duration::from_secs(3600),
-        None,
-        TaskPurgeBudget::default(),
-    )
-    .await;
+    let fixture = Fixture::with_storage(storage, None, TaskPurgeBudget::default()).await;
     fixture.admit("one-capture", StorageTaskKind::Import).await;
     let captures = || observer.operation_count("deletion_control", "capture_control_checkpoint");
     let before = captures();
@@ -1102,7 +1098,7 @@ async fn one_sweep_shares_its_physical_budget_across_all_manifests() {
 
 async fn mixed_sweep_fixture(budget: TaskPurgeBudget) -> (Fixture, Arc<RecordingStorageObserver>) {
     let (storage, observer) = observed_storage();
-    let fixture = Fixture::with_storage(
+    let fixture = Fixture::with_receipt_lifetime(
         storage,
         Duration::from_secs(1),
         Some(Duration::ZERO),
@@ -1180,7 +1176,7 @@ async fn interrupted_expiry_acknowledgement_is_repaired_before_key_reuse(
     #[case] details: Option<Duration>,
 ) {
     let budget = TaskPurgeBudget::default();
-    let fixture = Fixture::with_storage(
+    let fixture = Fixture::with_receipt_lifetime(
         StorageHandle::memory(),
         Duration::from_secs(1),
         details,
