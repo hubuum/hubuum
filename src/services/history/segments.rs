@@ -17,7 +17,7 @@ use hubuum_artifacts::{
 use hubuum_budget::{BudgetExceeded, ByteBudget, ByteLimit, LimitedWriter};
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
 use hubuum_storage_core::{
-    HistoryArchiveFrame, StorageBackupHistorySection, StorageRecordIdentity,
+    HistoryArchiveFrame, HistoryArchivePoint, StorageBackupHistorySection, StorageRecordIdentity,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, from_slice, to_writer};
@@ -213,6 +213,31 @@ pub struct RetainedHistorySegment {
     index_bytes: usize,
 }
 
+/// Keep verified boundary blocks tied to the store, manifest and budget of
+/// this open. The first lookup consumes them; the retained index holds none.
+pub(super) struct FirstSegmentRead<'a, S: ?Sized> {
+    segment: RetainedHistorySegment,
+    store: &'a S,
+    budget: &'a mut ByteBudget,
+    boundaries: BTreeMap<u32, Vec<u8>>,
+}
+
+impl<S: ArtifactStore + ?Sized> FirstSegmentRead<'_, S> {
+    pub(super) async fn read(
+        self,
+        format: u16,
+        scope: &SegmentScope,
+        resource: ResourceIdentity,
+        point: HistoryArchivePoint,
+    ) -> ArtifactResult<(RetainedHistorySegment, Option<SegmentRecord>)> {
+        self.segment.require_format_and_scope(format, scope)?;
+        let mut blocks = SegmentBlockReader::new(self.store, &self.segment.manifest, self.budget);
+        blocks.cached = self.boundaries;
+        let row = self.segment.lookup(resource, point, blocks).await?;
+        Ok((self.segment, row))
+    }
+}
+
 fn write_segment<W: Write>(
     output: &mut LimitedWriter<W>,
     scope: &SegmentScope,
@@ -319,8 +344,9 @@ impl HistorySegment {
         proof: VerifiedArtifact,
         budget: &mut ByteBudget,
     ) -> ArtifactResult<Self> {
-        let reader =
-            RetainedHistorySegment::open_manifest(store, proof.manifest().clone(), budget).await?;
+        let reader = RetainedHistorySegment::open_manifest(store, proof.manifest().clone(), budget)
+            .await?
+            .segment;
         Ok(Self { proof, reader })
     }
 
@@ -374,6 +400,16 @@ impl RetainedHistorySegment {
         reference: &ArtifactReference,
         budget: &mut ByteBudget,
     ) -> ArtifactResult<Self> {
+        Ok(Self::open_for_lookup(store, reference, budget)
+            .await?
+            .segment)
+    }
+
+    pub(super) async fn open_for_lookup<'a, S: ArtifactStore + ?Sized>(
+        store: &'a S,
+        reference: &ArtifactReference,
+        budget: &'a mut ByteBudget,
+    ) -> ArtifactResult<FirstSegmentRead<'a, S>> {
         // The adapter contract bounds one manifest call. Require its complete
         // envelope to fit before I/O, then account successful bytes exactly.
         let ceiling = ArtifactLimits::format_ceiling().manifest_bytes() as usize;
@@ -410,11 +446,11 @@ impl RetainedHistorySegment {
         Self::open_manifest(store, manifest, budget).await
     }
 
-    async fn open_manifest<S: ArtifactStore + ?Sized>(
-        store: &S,
+    async fn open_manifest<'a, S: ArtifactStore + ?Sized>(
+        store: &'a S,
         manifest: ArtifactManifest,
-        budget: &mut ByteBudget,
-    ) -> ArtifactResult<Self> {
+        budget: &'a mut ByteBudget,
+    ) -> ArtifactResult<FirstSegmentRead<'a, S>> {
         if manifest.byte_size() > SEGMENT_BYTES as u64
             || manifest.byte_size() < (2 * MARKER_BYTES) as u64
             || manifest.block_bytes() > MAX_BLOCK_BYTES
@@ -453,7 +489,14 @@ impl RetainedHistorySegment {
             .checked_sub(index_bytes as u64)
             .ok_or_else(|| ArtifactError::Corrupt("History index lies outside segment".into()))?;
         let index = blocks.range(index_offset, index_bytes).await?;
-        drop(blocks);
+        // Only the two blocks straddling the record area can help a point
+        // lookup. Discard footer-only blocks before decoding the index.
+        let block_bytes = u64::from(manifest.block_bytes());
+        let mut boundaries = blocks.cached;
+        boundaries.retain(|&ordinal, _| {
+            let start = u64::from(ordinal) * block_bytes;
+            start < index_offset && start + block_bytes > (MARKER_BYTES + header_length) as u64
+        });
         let (key_width, entries) = format.decode_index(&index)?;
         if entries.len() > MAX_RECORDS {
             return Err(ArtifactError::Limit(
@@ -508,7 +551,12 @@ impl RetainedHistorySegment {
         for positions in segment.resources.values_mut() {
             positions.sort_unstable_by_key(|&position| segment.entries[position].from);
         }
-        Ok(segment)
+        Ok(FirstSegmentRead {
+            segment,
+            store,
+            budget,
+            boundaries,
+        })
     }
 
     pub(in crate::services::history) fn require_format_and_scope(
@@ -564,17 +612,12 @@ impl RetainedHistorySegment {
         version: VersionIdentity,
         budget: &mut ByteBudget,
     ) -> ArtifactResult<Option<SegmentRecord>> {
-        let Some(&position) = self.versions.get(&self.key_width.key(version)) else {
-            return Ok(None);
-        };
-        let entry = &self.entries[position];
-        if entry.resource != resource {
-            return Ok(None);
-        }
-        // A shortened key may also match a UUID absent from this segment. The
-        // authenticated record supplies the full identity for the exact query.
-        let record = self.read(store, entry, budget).await?;
-        Ok((record.interval.version == version).then_some(record))
+        self.lookup(
+            resource,
+            HistoryArchivePoint::Exact { version },
+            SegmentBlockReader::new(store, &self.manifest, budget),
+        )
+        .await
     }
 
     /// Half-open validity intervals: valid_from <= instant < valid_to.
@@ -585,33 +628,52 @@ impl RetainedHistorySegment {
         instant: DateTime<Utc>,
         budget: &mut ByteBudget,
     ) -> ArtifactResult<Option<SegmentRecord>> {
-        let Some(positions) = self.resources.get(&resource) else {
-            return Ok(None);
+        self.lookup(
+            resource,
+            HistoryArchivePoint::AsOf { at: instant },
+            SegmentBlockReader::new(store, &self.manifest, budget),
+        )
+        .await
+    }
+
+    async fn lookup<S: ArtifactStore + ?Sized>(
+        &self,
+        resource: ResourceIdentity,
+        point: HistoryArchivePoint,
+        mut blocks: SegmentBlockReader<'_, S>,
+    ) -> ArtifactResult<Option<SegmentRecord>> {
+        let position = match point {
+            HistoryArchivePoint::Exact { version } => {
+                self.versions.get(&self.key_width.key(version))
+            }
+            HistoryArchivePoint::AsOf { at } => {
+                self.resources.get(&resource).and_then(|positions| {
+                    let end =
+                        positions.partition_point(|&position| self.entries[position].from <= at);
+                    positions[..end]
+                        .last()
+                        .filter(|&&position| at < self.entries[position].to)
+                })
+            }
         };
-        let end = positions.partition_point(|&position| self.entries[position].from <= instant);
-        let Some(&position) = end
-            .checked_sub(1)
-            .and_then(|position| positions.get(position))
-        else {
+        let Some(&position) = position else {
             return Ok(None);
         };
         let entry = &self.entries[position];
-        if instant >= entry.to {
+        if entry.resource != resource {
             return Ok(None);
         }
-        self.read(store, entry, budget).await.map(Some)
-    }
-
-    async fn read<S: ArtifactStore + ?Sized>(
-        &self,
-        store: &S,
-        entry: &IndexedEntry,
-        budget: &mut ByteBudget,
-    ) -> ArtifactResult<SegmentRecord> {
-        let bytes = SegmentBlockReader::new(store, &self.manifest, budget)
+        let bytes = blocks
             .range(u64::from(entry.offset), entry.length as usize)
             .await?;
-        self.decode_frame(entry, &bytes)
+        let record = self.decode_frame(entry, &bytes)?;
+        // A shortened key can also match a UUID absent from this segment.
+        if let HistoryArchivePoint::Exact { version } = point
+            && record.interval.version != version
+        {
+            return Ok(None);
+        }
+        Ok(Some(record))
     }
 
     fn decode_frame(&self, entry: &IndexedEntry, bytes: &[u8]) -> ArtifactResult<SegmentRecord> {
@@ -741,6 +803,7 @@ impl<'a, S: ArtifactStore + ?Sized> SegmentBlockReader<'a, S> {
             .filter(|&end| end <= self.manifest.byte_size())
             .ok_or_else(|| ArtifactError::Corrupt("History frame lies outside segment".into()))?;
         let is_marker = length == MARKER_BYTES && (offset == 0 || end == self.manifest.byte_size());
+        let is_index = end + MARKER_BYTES as u64 == self.manifest.byte_size();
         let block_bytes = u64::from(self.manifest.block_bytes());
         let mut output = Vec::with_capacity(length);
         for ordinal in offset / block_bytes..end.div_ceil(block_bytes) {
@@ -766,7 +829,7 @@ impl<'a, S: ArtifactStore + ?Sized> SegmentBlockReader<'a, S> {
             if self.sequential && u64::from(ordinal) == (end - 1) / block_bytes {
                 self.cached.clear();
                 self.cached.insert(ordinal, bytes);
-            } else if is_marker {
+            } else if is_marker || (is_index && start < offset) {
                 self.cached.insert(ordinal, bytes);
             }
         }

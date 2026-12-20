@@ -255,17 +255,40 @@ async fn staging_does_not_publish_without_catalog_fencing() {
     );
 }
 
+#[rstest]
+#[case::staged(false)]
+#[case::after_cold_lookup(true)]
 #[tokio::test]
-async fn missing_block_is_an_error() {
+async fn missing_block_is_an_error(#[case] cold: bool) {
     let scope = scope();
     let resource = ResourceIdentity::generate();
     let row = record(scope.clone(), resource, 10, 20);
     let version = row.interval.version;
-    let (_, segment) = fixture(vec![row], scope).await.unwrap();
+    let (store, segment) = fixture(vec![row], scope.clone()).await.unwrap();
+    let reader = if cold {
+        let reference = store.publish(segment.proof()).await.unwrap();
+        let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
+        let (reader, found) =
+            RetainedHistorySegment::open_for_lookup(&store, &reference, &mut budget)
+                .await
+                .unwrap()
+                .read(
+                    segment.format_version(),
+                    &scope,
+                    resource,
+                    HistoryArchivePoint::Exact { version },
+                )
+                .await
+                .unwrap();
+        assert!(found.is_some());
+        reader
+    } else {
+        segment.reader
+    };
     // A different store cannot resolve the pinned attempt.
     let store = MemoryStorage::new();
     assert!(
-        segment
+        reader
             .exact(
                 &store,
                 resource,
@@ -467,6 +490,7 @@ async fn authentic_artifact_with_invalid_record_is_rejected(
     )]
     format: SegmentFormat,
     #[values(false, true)] as_of: bool,
+    #[values(false, true)] cold: bool,
 ) {
     let scope = scope();
     let mut row = record(scope.clone(), ResourceIdentity::generate(), 10, 20);
@@ -503,17 +527,36 @@ async fn authentic_artifact_with_invalid_record_is_rejected(
     bytes.extend_from_slice(format.footer());
     let (store, proof) = verified_bytes(&bytes, BLOCK_BYTES).await;
     let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
-    let segment = HistorySegment::open_verified(&store, proof, &mut budget)
-        .await
-        .unwrap();
-    let read = if as_of {
-        segment
-            .as_of(&store, expected.resource, expected.valid_from, &mut budget)
+    let read = if cold {
+        let reference = store.publish(&proof).await.unwrap();
+        let point = if as_of {
+            HistoryArchivePoint::AsOf {
+                at: expected.valid_from,
+            }
+        } else {
+            HistoryArchivePoint::Exact {
+                version: expected.version,
+            }
+        };
+        RetainedHistorySegment::open_for_lookup(&store, &reference, &mut budget)
             .await
+            .unwrap()
+            .read(format as u16, &scope, expected.resource, point)
+            .await
+            .map(|(_, row)| row)
     } else {
-        segment
-            .exact(&store, expected.resource, expected.version, &mut budget)
+        let segment = HistorySegment::open_verified(&store, proof, &mut budget)
             .await
+            .unwrap();
+        if as_of {
+            segment
+                .as_of(&store, expected.resource, expected.valid_from, &mut budget)
+                .await
+        } else {
+            segment
+                .exact(&store, expected.resource, expected.version, &mut budget)
+                .await
+        }
     };
     assert!(matches!(read, Err(ArtifactError::Corrupt(_))));
 }
@@ -632,6 +675,61 @@ async fn cold_open_charges_shared_framing_blocks_once_per_open(#[case] block_byt
             .unwrap();
     }
     assert_eq!(budget.used(), 2 * bytes_per_open);
+}
+
+#[rstest]
+#[case::one_block(None)]
+#[case::index_spans_blocks(Some(3 * BLOCK_BYTES as usize - 1))]
+#[tokio::test]
+async fn cold_exact_reads_each_boundary_once_and_retains_no_blocks(
+    #[case] index_start: Option<usize>,
+) {
+    let scope = scope();
+    let resource = ResourceIdentity::generate();
+    let mut row = record(scope.clone(), resource, 10, 20);
+    if let Some(offset) = index_start {
+        // Leave one byte of the index in the last record block. Reading the
+        // footer alone cannot supply this block, and the middle is uncached.
+        row.payload = json!("");
+        let header = segment_header(&scope, SegmentFormat::CompressedIndex).unwrap();
+        let overhead = header.len() + 4 + serde_json::to_vec(&row).unwrap().len();
+        row.payload = json!("x".repeat(offset - overhead));
+    }
+    let version = row.interval.version;
+    let (store, segment) = fixture(vec![row.clone()], scope.clone()).await.unwrap();
+    let reference = store.publish(segment.proof()).await.unwrap();
+    let manifest = segment.proof().manifest();
+    let bytes = manifest.byte_size() as usize;
+    let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
+    let first = RetainedHistorySegment::open_for_lookup(&store, &reference, &mut budget)
+        .await
+        .unwrap();
+    assert!(first.boundaries.len() <= 2);
+    let (reader, found) = first
+        .read(
+            segment.format_version(),
+            &scope,
+            resource,
+            HistoryArchivePoint::Exact { version },
+        )
+        .await
+        .unwrap();
+    assert_eq!(found.as_ref(), Some(&row));
+    // Opening and reading this one-record segment must fetch every block once.
+    assert_eq!(budget.used(), manifest.encoded_len() + bytes);
+
+    let before = budget.used();
+    assert_eq!(
+        reader
+            .exact(&store, resource, version, &mut budget)
+            .await
+            .unwrap(),
+        Some(row)
+    );
+    let expected = index_start.map_or(bytes, |offset| {
+        offset.next_multiple_of(BLOCK_BYTES as usize)
+    });
+    assert_eq!(budget.used() - before, expected);
 }
 
 #[tokio::test]

@@ -992,30 +992,27 @@ impl HistoryArchiveQuery {
                 })?;
                 let mut budget = ByteLimit::new(ATTEMPT_BYTES).start();
                 let read = async {
-                    let segment = RetainedHistorySegment::open(
+                    let (_, record) = RetainedHistorySegment::open_for_lookup(
                         store.as_ref(),
                         descriptor.location(),
                         &mut budget,
                     )
-                    .await?;
-                    segment.require_format_and_scope(
+                    .await?
+                    .read(
                         descriptor.format_version(),
                         &SegmentScope::new(
                             StorageBackupHistorySection::CollectionHistory,
                             self.resource,
                         ),
-                    )?;
-                    let record = segment
-                        .exact(
-                            store.as_ref(),
-                            self.resource,
-                            descriptor.identity().version(),
-                            &mut budget,
-                        )
-                        .await?
-                        .ok_or_else(|| {
-                            ArtifactError::Corrupt("Pinned archive version missing".into())
-                        })?;
+                        self.resource,
+                        HistoryArchivePoint::Exact {
+                            version: descriptor.identity().version(),
+                        },
+                    )
+                    .await?;
+                    let record = record.ok_or_else(|| {
+                        ArtifactError::Corrupt("Pinned archive version missing".into())
+                    })?;
                     let (interval, dependencies, payload) = record.into_parts();
                     capture
                         .resolve_retained_row(

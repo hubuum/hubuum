@@ -751,6 +751,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   take up to 250 ms longer to detect. Once draining or in recovery quarantine,
   and after a failed heartbeat, the coordinator keeps the one-second interval.
 
+- Exact and as-of collection archive queries reuse verified blocks shared by
+  the segment header or index and the selected record. Each query still
+  verifies its pinned version and charges every block fetched (#514).
+
 - **Breaking for large synchronous history lists.** Collection, class, object,
   export-template and remote-target history, including the object population
   of a class at a requested instant and individual as-of versions, can return

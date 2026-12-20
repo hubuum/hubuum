@@ -1,7 +1,6 @@
 //! Offline P2 traffic for a known graph of immutable pins, outside the collection API.
 use std::collections::btree_map::Entry;
 
-use hubuum_storage_core::HistoryArchivePoint;
 use hubuum_storage_core::StorageBackupHistorySection::{
     ClassHistory, ClassSchemaHistory, ObjectHistory, ObjectRelationHistory,
 };
@@ -113,7 +112,7 @@ impl Fixture {
         budget: &mut ByteBudget,
     ) -> ArtifactResult<Traffic> {
         let start = budget.used();
-        let mut readers = BTreeMap::new();
+        let mut readers = BTreeMap::<_, RetainedHistorySegment>::new();
         let mut visited = BTreeSet::new();
         let mut pending = vec![(root, point)];
         let mut root_bytes = 0;
@@ -125,29 +124,35 @@ impl Fixture {
             let expected = self.expected.get(&version).ok_or(ArtifactError::NotFound)?;
             // This fixture publishes exactly one segment per family in one collection.
             let family = expected.scope.family;
-            let reader = match readers.entry(family) {
-                Entry::Occupied(entry) => entry.into_mut(),
+            let resource = expected.interval.resource;
+            let format = SegmentFormat::CompressedIndex as u16;
+            let row = match readers.entry(family) {
+                Entry::Occupied(entry) => {
+                    let reader = entry.into_mut();
+                    reader.require_format_and_scope(format, &expected.scope)?;
+                    match point {
+                        HistoryArchivePoint::Exact { version } => {
+                            reader.exact(&self.store, resource, version, budget).await?
+                        }
+                        HistoryArchivePoint::AsOf { at } => {
+                            reader.as_of(&self.store, resource, at, budget).await?
+                        }
+                    }
+                }
                 Entry::Vacant(entry) => {
                     let reference = self
                         .publications
                         .get(&family)
                         .ok_or(ArtifactError::NotFound)?;
                     let before = budget.used();
-                    let reader =
-                        RetainedHistorySegment::open(&self.store, reference, budget).await?;
-                    open_bytes += budget.used() - before;
-                    entry.insert(reader)
-                }
-            };
-            reader
-                .require_format_and_scope(SegmentFormat::CompressedIndex as u16, &expected.scope)?;
-            let resource = expected.interval.resource;
-            let row = match point {
-                HistoryArchivePoint::Exact { version } => {
-                    reader.exact(&self.store, resource, version, budget).await?
-                }
-                HistoryArchivePoint::AsOf { at } => {
-                    reader.as_of(&self.store, resource, at, budget).await?
+                    let first =
+                        RetainedHistorySegment::open_for_lookup(&self.store, reference, budget)
+                            .await?;
+                    open_bytes += first.budget.used() - before;
+                    let (reader, row) =
+                        first.read(format, &expected.scope, resource, point).await?;
+                    entry.insert(reader);
+                    row
                 }
             }
             .ok_or(ArtifactError::NotFound)?;
