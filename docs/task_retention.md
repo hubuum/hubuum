@@ -399,10 +399,19 @@ bounded wait for those arrivals. The
 `hubuum_control_checkpoint_admission_timeouts_total` counter counts live
 waiters refused for this reason. A single timeout can affect several waiters.
 It excludes administrator probes, failed key checks and individual lock polls.
-When the oldest
-waiting requests are already captured, their contiguous queue prefix activates
-without republishing for newer uncaptured requests. The first uncaptured request
-keeps its queue position; later protected requests cannot overtake it indefinitely.
+
+The publisher selects the group once. It first activates the oldest consecutive
+requests already covered by the verified checkpoint. If the group also has
+unprotected requests, the same session publishes once for the rest. Both
+phases share the 32-request limit. A failed publication leaves the first
+phase's activation results intact. New arrivals wait for the next session.
+
+For each checkpoint, the publisher reads the application fence once for the
+activation group. Worker recovery also reads it once for its bounded group of
+pending admissions. Each task still requires its exact ticket in the verified
+checkpoint. Storage checks the fence and ticket again inside every activation
+transaction.
+
 PostgreSQL builds
 complete snapshots as JSON text for direct decoding into validated domain types;
 stored receipt and authority records remain JSONB. The publisher can reuse the exact

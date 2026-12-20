@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use hubuum_domain::PrincipalIdentity;
 use hubuum_storage_core::{
-    ControlKeyFingerprint, DeletionCheckpointIdentity, DeletionControlStorage,
+    ApplicationFence, ControlKeyFingerprint, DeletionCheckpointIdentity, DeletionControlStorage,
     ProtectedReceiptExpiry, ProtectedTaskAdmission, ProtectedTaskPurge, ReceiptExpiryBatch,
     ReceiptExpirySelection, StorageTaskKind, TaskActivationOutcome, TaskAdmissionTicket,
     TaskControlCheckpoint, TaskControlRevision, TaskLegacyReceiptBinding,
@@ -491,8 +491,8 @@ impl TaskReceiptService {
 
 /// Share a freshly verified, exclusively held repository session, never a
 /// cached activation proof. Each ticket still crosses its own storage CAS with
-/// a current application fence. A bounded batch releases publication ownership
-/// between groups so retention and recovery can make progress.
+/// a current application fence. Release publication ownership between bounded
+/// batches so retention and recovery can make progress.
 async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
     let waiting = configuration.admissions.len().await;
     if waiting == 0 {
@@ -522,46 +522,67 @@ async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
         Err(error) => {
             let batch = configuration
                 .admissions
-                .take_batch(BatchSelection::Failed)
+                .take_batch(BatchSelection::Waiting)
                 .await;
             refuse_admissions(batch, error);
             return;
         }
     };
-    let batch = configuration
+    // Select once. Neither phase may add arrivals or reset the session's
+    // ticket budget while other processes wait for the repository.
+    let mut batch = configuration
         .admissions
-        .take_batch(BatchSelection::Verified(&session))
+        .take_batch(BatchSelection::Waiting)
         .await;
     let Some(first) = batch.first() else {
         return;
     };
-    let captured = batch
+    let storage = first.storage.clone();
+    let covered = batch
         .iter()
-        .all(|admission| admission_is_captured(&session, &admission.ticket));
-    let session = if captured {
-        session
-    } else {
-        match publish_current(&first.storage, session).await {
-            Ok(published) => published,
-            Err(error) => {
-                refuse_admissions(batch, error);
-                return;
-            }
+        .take_while(|admission| admission_is_captured(&session, &admission.ticket))
+        .count();
+    if covered > 0 {
+        // Another publisher already captured the queue prefix. Deliver those
+        // results even if publishing the remaining reservations later fails.
+        let mut remaining = batch.split_off(covered);
+        activate_waiting(&storage, &session, batch).await;
+        remaining.retain(|admission| !admission.result.is_closed());
+        batch = remaining;
+    }
+    if batch.is_empty() {
+        return;
+    }
+    match publish_current(&storage, session).await {
+        Ok(published) => activate_waiting(&storage, &published, batch).await,
+        Err(error) => {
+            refuse_admissions(batch, error);
+        }
+    }
+}
+
+async fn activate_waiting(
+    storage: &StorageHandle,
+    session: &CheckpointSession,
+    batch: Vec<WaitingAdmission>,
+) {
+    let group = match AdmissionGroup::new(storage, session).await {
+        Ok(group) => group,
+        Err(error) => {
+            refuse_admissions(batch, error);
+            return;
         }
     };
-    // The bounded group shares publication ownership, not a database
-    // transaction. Independent exact-ticket CAS operations can overlap;
-    // the session remains locked until every activation finishes.
+    // Every waiter keeps its own transaction and result. Cancellation drops
+    // the senders and leaves durable pending admissions recoverable.
     join_all(batch.into_iter().map(|admission| {
-        let session = &session;
+        let group = &group;
         async move {
-            let result = activate_captured(&admission.storage, session, admission.ticket).await;
+            let result = group.activate(admission.ticket).await;
             let _ = admission.result.send(result);
         }
     }))
     .await;
-    // Cancellation drops these senders and the owned session. Waiters fail
-    // closed; their durable pending receipts remain recoverable by maintenance.
 }
 
 fn refuse_admissions(batch: Vec<WaitingAdmission>, error: ApiError) -> u64 {
@@ -582,29 +603,42 @@ fn admission_is_captured(session: &CheckpointSession, ticket: &TaskAdmissionTick
         .is_some_and(|receipt| receipt.ticket() == ticket)
 }
 
-async fn activate_captured(
-    context: &impl StorageContext,
-    session: &CheckpointSession,
-    ticket: TaskAdmissionTicket,
-) -> Result<TaskActivationOutcome, ApiError> {
-    let captured = session
-        .checkpoint()
-        .task_control()
-        .ok_or_else(|| unavailable("Task admission has no independent receipt checkpoint"))?;
-    if !captured
-        .receipt(ticket.receipt().submission())
-        .is_some_and(|receipt| receipt.ticket() == &ticket)
-    {
-        return Err(unavailable(
-            "Task admission generation changed before protection",
-        ));
+/// A single checkpoint and application fence for one same-storage group.
+/// Borrow the session through every activation. Each adapter still compares
+/// the fence and exact ticket inside its own activation transaction.
+struct AdmissionGroup<'a> {
+    storage: &'a StorageHandle,
+    session: &'a CheckpointSession,
+    checkpoint: TaskControlCheckpoint,
+    fence: ApplicationFence,
+}
+
+impl<'a> AdmissionGroup<'a> {
+    async fn new(
+        storage: &'a StorageHandle,
+        session: &'a CheckpointSession,
+    ) -> Result<Self, ApiError> {
+        Ok(Self {
+            storage,
+            session,
+            checkpoint: checkpoint_identity(session)?,
+            fence: storage.read_application_control().await?.fence(),
+        })
     }
-    let storage = storage_handle(context);
-    let fence = storage.read_application_control().await?.fence();
-    let protected = ProtectedTaskAdmission::new(ticket, checkpoint_identity(session)?, fence)
-        .map_err(invalid_control)?;
-    // Keep independent publication excluded through the exact generation CAS.
-    Ok(storage.activate_task_submission(protected).await?)
+
+    async fn activate(
+        &self,
+        ticket: TaskAdmissionTicket,
+    ) -> Result<TaskActivationOutcome, ApiError> {
+        if !admission_is_captured(self.session, &ticket) {
+            return Err(unavailable(
+                "Task admission generation changed before protection",
+            ));
+        }
+        let protected = ProtectedTaskAdmission::new(ticket, self.checkpoint.clone(), self.fence)
+            .map_err(invalid_control)?;
+        Ok(self.storage.activate_task_submission(protected).await?)
+    }
 }
 
 async fn activate_pending(
@@ -615,9 +649,14 @@ async fn activate_pending(
     // Deadline-expired admissions are excluded by the adapters and settled by
     // the worker's preceding bounded lease recovery. Remaining tickets retain
     // their original admission provenance; this helper cannot invent it.
+    if pending.is_empty() {
+        return Ok(false);
+    }
+    let storage = storage_handle(context);
+    let group = AdmissionGroup::new(&storage, session).await?;
     let mut activated = false;
     for ticket in pending {
-        match activate_captured(context, session, ticket).await {
+        match group.activate(ticket).await {
             Ok(TaskActivationOutcome::Activated(_)) => activated = true,
             Ok(
                 TaskActivationOutcome::AlreadyActive(_) | TaskActivationOutcome::DetailsExpired(_),

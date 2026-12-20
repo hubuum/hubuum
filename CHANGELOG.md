@@ -740,6 +740,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   to conserve the limited number of recovery manifests. Existing purges and
   explicit administrator sweeps remain eligible immediately (#561).
 
+- Protected task submissions already covered by a checkpoint and new
+  submissions in the same batch can finish under one repository lock.
+  The batch still serves at most 32 requests and verifies every task's
+  generation independently (#561).
+
 - **Breaking for storage adapters.** Implement the two lifecycle capacity
   operations on `EventFanoutStorage` and update dispatch and retention together.
   Apply the PostgreSQL migration before deploying the server. Drain retained
