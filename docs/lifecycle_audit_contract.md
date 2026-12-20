@@ -340,6 +340,10 @@ on the `events` settings revision. Administrator discovery reports the field
 schema and the settings API reports the applied values. The storage SDK
 calculates remaining capacity from retained counts. Memory and PostgreSQL
 now reserve delivery capacity and coalesce capacity omissions at dispatch.
+Only the eligible v1 name and action pairs in the catalog above can consume
+capacity or count as omissions. Audit-only events, unknown names and mismatched
+actions still advance the fan-out cursor. The audit record retains its original
+scope for review and source purge.
 The ledger stores source and subscription identities without copying private
 audit payloads. Live subscriptions, transport, status endpoints, test sends
 and catch-up remain disabled. Configuring limits alone creates no slots.

@@ -192,6 +192,15 @@ for unavailable destinations. Preserve the existing row on denial. Check
 again at dispatch. Neither test nor regular delivery can send a lifecycle
 audit document.
 
+When evaluating lifecycle delivery capacity for active slots,
+`EventFanoutStorage::process_event_fanout_batch` must reject an invalid audit
+contract version, projection or original scope before checking eligibility.
+Only a name and action
+pair allowed by the [sink catalog](../lifecycle_audit_contract.md#catalog-and-versioning)
+can reserve lifecycle delivery capacity or advance a gap. Process other
+valid audit records without either effect. Keep audit retention and
+source generation changes independent of sink eligibility.
+
 `EventFanoutStorage::change_lifecycle_delivery` records gap acknowledgements
 and their canonical audit event in one transaction. Verify the current
 subscription, collection and principal identities, the configuration and gap

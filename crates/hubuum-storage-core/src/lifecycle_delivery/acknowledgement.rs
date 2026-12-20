@@ -8,7 +8,7 @@ use hubuum_domain::{
 use hubuum_events_core::{Action, ActorKind, AuditDocument, NewEvent};
 use serde_json::json;
 
-pub(super) const ACKNOWLEDGED: &str = "lifecycle.delivery_gap.acknowledged";
+const ACKNOWLEDGED: &str = "lifecycle.delivery_gap.acknowledged";
 
 /// Durable coordinates of the reviewed state. Integer locators are not identities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

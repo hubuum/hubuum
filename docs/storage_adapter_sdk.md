@@ -11,8 +11,11 @@ generation and latest actor-bound review per slot. Use
 current operator, subscription, revision and original collection under lock.
 Commit the audit returned by `acknowledge` with the slot, skipping writes for
 an identical replay. Use `LifecycleDeliveryScope::for_dispatch` for fan-out.
-Rotate affected slots' source generations with the audit purge. Refuse manual
-retry for an unavailable destination and recheck grants at send admission.
+On `Ok(None)`, advance the cursor without reserving capacity or recording a
+gap. Propagate validation errors. Use `LifecycleDeliveryScope::from_audit`
+to rotate affected slots' source generations on audit purge, including for
+audit-only events. Refuse manual retry for an unavailable destination and
+recheck grants at send admission.
 
 **Breaking event adapter change.** Implement
 `EventFanoutStorage::change_lifecycle_delivery` and

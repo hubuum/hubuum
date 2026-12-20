@@ -18,6 +18,7 @@ const ACKNOWLEDGEMENT: &str =
 const SYSTEM: hubuum_storage_core::LifecycleDeliveryChange = Reserve {
     scope: LifecycleDeliveryScope::System,
 };
+const POLICY_CHANGED: &str = "lifecycle.policy.changed";
 
 async fn fixture(slots: u64) -> Fixture {
     let f = Fixture::new(None).await;
@@ -64,12 +65,20 @@ async fn fixture(slots: u64) -> Fixture {
 }
 
 async fn append(f: &Fixture) -> EventId {
+    append_named(f, POLICY_CHANGED).await
+}
+
+async fn append_named(f: &Fixture, name: &str) -> EventId {
     let event = EventId::new();
-    let metadata =
-        json!({"lifecycle":{"contract_version":1,"projection":"audit","scope":{"kind":"system"}}});
+    let metadata = json!({"lifecycle": {
+        "contract_version": 1,
+        "name": name,
+        "projection": "audit",
+        "scope": {"kind": "system"}
+    }});
     f.owner(&format!(
         "INSERT INTO events (event_id,entity_type,action,actor_kind,summary,metadata)
-        VALUES ('{}','lifecycle','created','system','policy created','{metadata}')",
+        VALUES ('{}','lifecycle','updated','system','policy updated','{metadata}')",
         event.as_uuid()
     ))
     .await
@@ -121,6 +130,58 @@ async fn independent_replicas_share_the_last_slot() {
         StorageErrorKind::RateLimited
     );
     f.cleanup().await;
+}
+
+#[rstest]
+#[case::audit_only("lifecycle.policy.reviewed")]
+#[case::unrecognized("lifecycle.policy.future")]
+#[tokio::test]
+async fn non_sink_events_leave_delivery_capacity_unchanged(
+    #[case] name: &str,
+    #[values(false, true)] saturated: bool,
+) {
+    let f = fixture(1).await;
+    let storage = f.replica();
+    let id = ResourceIdentity::generate();
+    storage.change_lifecycle_delivery(id, SYSTEM).await.unwrap();
+    let dispatch = async |name: &str| {
+        let event = append_named(&f, name).await;
+        let batch = storage
+            .process_event_fanout_batch(settings())
+            .await
+            .unwrap();
+        assert_eq!(batch.processed(), 1);
+        event
+    };
+    let reserved = if saturated {
+        // The first event takes the only payload slot. The second opens a gap.
+        let event = dispatch(POLICY_CHANGED).await;
+        dispatch(POLICY_CHANGED).await;
+        Some(event)
+    } else {
+        None
+    };
+    let before = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    let event = dispatch(name).await;
+    let after = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    let completion = storage
+        .change_lifecycle_delivery(id, Complete { event })
+        .await;
+    let event = match reserved {
+        Some(event) => event,
+        None => dispatch(POLICY_CHANGED).await,
+    };
+    let control = storage
+        .change_lifecycle_delivery(id, Complete { event })
+        .await;
+    f.cleanup().await;
+    assert_eq!(
+        before.gap().map(|gap| gap.revision()),
+        saturated.then_some(1)
+    );
+    assert_eq!(after, before);
+    assert_eq!(completion.unwrap_err().kind(), StorageErrorKind::NotFound);
+    control.unwrap();
 }
 
 #[tokio::test]
