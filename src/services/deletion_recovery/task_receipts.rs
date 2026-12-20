@@ -373,58 +373,20 @@ impl TaskReceiptService {
         let expiry = select_expiry(context).await?;
         let mut session = publish_current(context, session).await?;
         let activated = activate_pending(context, &session, pending_admissions).await?;
+        // Preparation records intents only. The post-expiry publication can
+        // protect those tickets as it acknowledges the exact retired receipts.
+        // Defer any preparation error so it cannot starve receipt expiry.
+        let purges = prepare_purges(&storage, source, &mut schedule).await;
         let expired = expiry.is_some();
         if let Some(batch) = expiry {
             session = expire_batch(context, session, batch).await?;
         }
-        let budget = storage.read_task_retention_policy().await?.cleanup_budget();
-        let selection =
-            TaskPurgeSelection::new(MAX_SELECTED_TASKS, budget).map_err(invalid_control)?;
-        let existing = storage
-            .list_pending_task_purges(MAX_PURGE_BATCHES_PER_PASS)
-            .await?;
-        // Fill the bounded pass before publishing its intents. Still admit new
-        // eligible work behind held manifests, and give output-only work a turn.
-        let preparation_limit = MAX_PURGE_BATCHES_PER_PASS
-            .saturating_sub(existing.len() as u32)
-            .max(2)
-            .min(budget.max_rows().max(2));
-        let mut deferred_details = false;
-        for index in 0..preparation_limit {
-            // Details already cover their owned outputs, so try them first.
-            let scopes = if index == 1 {
-                [TaskPurgeScope::ExpiredOutputs, TaskPurgeScope::TaskDetails]
-            } else {
-                [TaskPurgeScope::TaskDetails, TaskPurgeScope::ExpiredOutputs]
-            };
-            let mut prepared = false;
-            for scope in scopes {
-                let ticket = match scope {
-                    TaskPurgeScope::TaskDetails => {
-                        if schedule.deferred(source, Instant::now()) {
-                            deferred_details = true;
-                            continue;
-                        }
-                        storage.prepare_task_details_purge(selection).await?
-                    }
-                    TaskPurgeScope::ExpiredOutputs => {
-                        storage.prepare_expired_task_outputs(selection).await?
-                    }
-                };
-                if let Some(ticket) = ticket {
-                    schedule.prepared(&ticket, selection, Instant::now());
-                    prepared = true;
-                    break;
-                }
-            }
-            if !prepared {
-                break;
-            }
-        }
-        let pending = storage
-            .list_pending_task_purges(MAX_PURGE_BATCHES_PER_PASS)
-            .await?;
-        if !pending.is_empty() {
+        let PreparedPurges {
+            budget,
+            pending,
+            deferred_details,
+        } = purges?;
+        if !expired && !pending.is_empty() {
             session = publish_current(context, session).await?;
         }
         let mut rows = 0;
@@ -487,6 +449,70 @@ impl TaskReceiptService {
             },
         }))
     }
+}
+
+struct PreparedPurges {
+    budget: TaskPurgeBudget,
+    pending: Vec<TaskPurgeTicket>,
+    deferred_details: bool,
+}
+
+async fn prepare_purges(
+    storage: &StorageHandle,
+    source: SweepSource,
+    schedule: &mut DetailBatchSchedule,
+) -> Result<PreparedPurges, ApiError> {
+    let budget = storage.read_task_retention_policy().await?.cleanup_budget();
+    let selection = TaskPurgeSelection::new(MAX_SELECTED_TASKS, budget).map_err(invalid_control)?;
+    let existing = storage
+        .list_pending_task_purges(MAX_PURGE_BATCHES_PER_PASS)
+        .await?;
+    // Fill the bounded pass before publishing its intents. Still admit new
+    // eligible work behind held manifests, and give output-only work a turn.
+    let preparation_limit = MAX_PURGE_BATCHES_PER_PASS
+        .saturating_sub(existing.len() as u32)
+        .max(2)
+        .min(budget.max_rows().max(2));
+    let mut deferred_details = false;
+    for index in 0..preparation_limit {
+        // Details already cover their owned outputs, so try them first.
+        let scopes = if index == 1 {
+            [TaskPurgeScope::ExpiredOutputs, TaskPurgeScope::TaskDetails]
+        } else {
+            [TaskPurgeScope::TaskDetails, TaskPurgeScope::ExpiredOutputs]
+        };
+        let mut prepared = false;
+        for scope in scopes {
+            let ticket = match scope {
+                TaskPurgeScope::TaskDetails => {
+                    if schedule.deferred(source, Instant::now()) {
+                        deferred_details = true;
+                        continue;
+                    }
+                    storage.prepare_task_details_purge(selection).await?
+                }
+                TaskPurgeScope::ExpiredOutputs => {
+                    storage.prepare_expired_task_outputs(selection).await?
+                }
+            };
+            if let Some(ticket) = ticket {
+                schedule.prepared(&ticket, selection, Instant::now());
+                prepared = true;
+                break;
+            }
+        }
+        if !prepared {
+            break;
+        }
+    }
+    let pending = storage
+        .list_pending_task_purges(MAX_PURGE_BATCHES_PER_PASS)
+        .await?;
+    Ok(PreparedPurges {
+        budget,
+        pending,
+        deferred_details,
+    })
 }
 
 /// Share a freshly verified, exclusively held repository session, never a
