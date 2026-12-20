@@ -25,6 +25,7 @@ use crate::services::deletion_recovery::tests::{after_lock_release, after_reposi
 use crate::storage::StorageHandle;
 
 mod admission_batches;
+mod combined_worker;
 mod erasure;
 mod legacy_restore;
 

@@ -170,6 +170,31 @@ impl TaskReceiptService {
         self.configured.is_some()
     }
 
+    pub(super) async fn sweeps_repository(
+        &self,
+        context: &impl StorageContext,
+        options: &ControlRecoveryOptions,
+    ) -> Result<bool, ApiError> {
+        let Some(configuration) = &self.configured else {
+            return Ok(false);
+        };
+        if options.paths()?
+            != Some((
+                configuration.directory.as_path(),
+                configuration.key_file.as_path(),
+            ))
+        {
+            return Ok(false);
+        }
+        let activation = storage_handle(context)
+            .read_task_receipt_activation()
+            .await?;
+        Ok(
+            matches!(activation, TaskReceiptActivation::Protected { key_fingerprint }
+            if key_fingerprint == configuration.key.fingerprint()?),
+        )
+    }
+
     pub(crate) fn key_fingerprint(&self) -> Result<ControlKeyFingerprint, ApiError> {
         self.configuration()?.key.fingerprint()
     }
