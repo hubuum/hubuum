@@ -24,7 +24,7 @@ use crate::{Result, now_ms, write_json};
 
 mod refill;
 
-use refill::PendingRefill;
+use refill::{PendingRefill, Refills, ScanCounts, Wake};
 
 #[derive(Debug, Args)]
 pub struct ObserveArgs {
@@ -325,6 +325,7 @@ fn require_steady_expiry_targets(details: &Value, receipts: &Value) -> Result<()
 // Cap observer traffic independently of the one-second physical samples.
 // Each verification captures the whole authority under the publication lock.
 const STEADY_STATUS_INTERVAL: Duration = Duration::from_secs(5);
+const SCAN_INTERVAL: Duration = Duration::from_secs(1);
 
 fn refill_size(target: usize, population: usize, max_batch: usize) -> usize {
     target.saturating_sub(population).min(max_batch)
@@ -399,26 +400,32 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
     let steady_until_ms = steady_started_ms + i64::try_from(options.steady_seconds * 1000)?;
     let mut passes = Vec::new();
     let mut occupancy = Vec::new();
-    let mut physical_occupancy = Vec::new();
+    let mut refills = Refills::new(
+        target_receipts,
+        options.refill_max_batch,
+        started + Duration::from_secs(options.steady_seconds),
+        async || backend.task_retention_population().await,
+        |pass, count| PendingRefill::start(&options, pass, count),
+    );
+    let deadline = started + Duration::from_secs(options.timeout_seconds);
+    let mut next_scan = started;
     let mut next_status = started;
-    let mut refill_decisions = Vec::new();
-    let mut refill_timings = Vec::new();
     let mut completed = false;
-    let mut pass = 0;
-    let mut pending_refill: Option<PendingRefill> = None;
-    loop {
-        if pending_refill
-            .as_ref()
-            .is_some_and(PendingRefill::is_finished)
-        {
-            refill_timings.push(
-                pending_refill
-                    .take()
-                    .expect("finished refill exists")
-                    .finish(&mut identities, &mut samples)?,
-            );
+    for pass in 0.. {
+        let wake = refills
+            .wait_until(next_scan.min(deadline), pass, &mut identities, &mut samples)
+            .await?;
+        if Instant::now() >= deadline {
+            break;
         }
+        if wake == Wake::Producer {
+            // Skip the full UUID scan and administrator invocation on an
+            // early wake. Neither the scan nor status deadline moves.
+            continue;
+        }
+        refills.collect_ready(&mut identities, &mut samples)?;
         // Observe original clocks before cleanup can retire the receipt that carries them.
+        let scanned = identities.len();
         let mut observed_receipts = 0;
         for batch in identities.chunks(1000) {
             let query_started_ms = now_ms()?;
@@ -446,31 +453,22 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
             &options.artifact_directory.join("latest-lifetimes.json"),
             &samples,
         )?;
-        let steady = Duration::from_secs(options.steady_seconds);
-        if started.elapsed() < steady {
-            let before = now_ms()?;
-            let population = backend.task_retention_population().await?;
-            let times = ObservationTimes::new(before, now_ms()?)?;
-            physical_occupancy.push(json!({"pass":pass, "started_ms":times.started_ms,
-                "completed_ms":times.completed_ms,"receipts":population,"target":target_receipts,
-                "producer_pending":pending_refill.is_some(),"registered_tasks":identities.len(),
-                "registered_scan_receipts":observed_receipts}));
-            // A single database snapshot includes admissions made by a producer
-            // that has not returned its UUIDs yet. Never overlap producers. Once
-            // joined, occupancy can only decrease between this read and launch.
-            let refill = refill_size(target_receipts, population, options.refill_max_batch);
-            if refill > 0 && pending_refill.is_none() && started.elapsed() < steady {
-                if identities.len() + refill > 60000 {
-                    return Err("Steady workload exhausted its declared 60k admission bound".into());
-                }
-                refill_decisions.push(json!({"pass":pass,"at_ms":now_ms()?,
-                    "registered_tasks":identities.len(),"observed_receipts":population,
-                    "requested":refill,"target":target_receipts}));
-                pending_refill = Some(PendingRefill::start(&options, pass, refill)?);
-            }
+        if refills.steady() {
+            // A producer may have finished during the UUID scan. Join before
+            // counting capacity, keeping the scanned prefix for status proof.
+            refills.collect_ready(&mut identities, &mut samples)?;
+            refills
+                .sample(
+                    pass,
+                    identities.len(),
+                    Some(ScanCounts {
+                        tasks: scanned,
+                        receipts: observed_receipts,
+                    }),
+                )
+                .await?;
             if Instant::now() < next_status {
-                pass += 1;
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                next_scan = Instant::now() + SCAN_INTERVAL;
                 continue;
             }
         }
@@ -504,11 +502,7 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
         if !result.status.success() {
             if lifecycle_process::control_repository_busy(&result.stderr) {
                 passes.push(json!({"started_at_ms":status_started_ms,"observed_at_ms":now_ms()?,"artifact":process_report,"outcome":"control_repository_busy"}));
-                pass += 1;
-                if started.elapsed() >= Duration::from_secs(options.timeout_seconds) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                next_scan = Instant::now() + SCAN_INTERVAL;
                 continue;
             }
             return Err(format!(
@@ -540,7 +534,7 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
             })
             .flat_map(|batch| batch.ticket().manifest().tasks().iter().copied())
             .collect::<BTreeSet<_>>();
-        for batch in identities.chunks(1000) {
+        for batch in identities[..scanned].chunks(1000) {
             let query_started_ms = now_ms()?;
             let observations = backend.observe_task_retention(batch).await?;
             let times = ObservationTimes::new(query_started_ms, now_ms()?)?;
@@ -581,9 +575,8 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
             &samples,
         )?;
         passes.push(json!({"started_at_ms":status_started_ms,"observed_at_ms":now_ms()?,"artifact":process_report}));
-        pass += 1;
-        if started.elapsed() >= Duration::from_secs(options.steady_seconds)
-            && pending_refill.is_none()
+        if !refills.steady()
+            && !refills.pending()
             && samples.values().all(|sample| {
                 if options.output_only {
                     sample.output_removal_observed_ms.is_some()
@@ -597,16 +590,11 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
             completed = true;
             break;
         }
-        if started.elapsed() >= Duration::from_secs(options.timeout_seconds) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        next_scan = Instant::now() + SCAN_INTERVAL;
     }
     // A timed-out observer still accounts for the admitted identities and joins
     // its bounded producer before reporting incomplete evidence.
-    if let Some(refill) = pending_refill {
-        refill_timings.push(refill.finish(&mut identities, &mut samples)?);
-    }
+    refills.finish(&mut identities, &mut samples)?;
     let mut receipt_lags = samples
         .values()
         .filter_map(|sample| {
@@ -671,10 +659,10 @@ pub async fn run(options: ObserveArgs) -> Result<()> {
         "full_drain_note":"A drain timeout is not itself an eligible-expiry percentile breach; inspect each denominator and p95_status",
         "observation_time_bounds":"source clocks and query starts round down to milliseconds; removal observations add a checked one-millisecond margin to query completion for an upper bound",
         "refill_execution":"one bounded producer concurrent with expiry observations",
-        "refill_decisions":refill_decisions,
-        "refill_timings":refill_timings,
+        "refill_decisions":refills.decisions,
+        "refill_timings":refills.timings,
         "refill_source":"single-snapshot physical receipt count in the isolated database with no producer running",
-        "physical_occupancy":physical_occupancy,
+        "physical_occupancy":refills.occupancy,
         "steady_status_interval_ms":STEADY_STATUS_INTERVAL.as_millis(),
         "cleanup_execution":"production workers; observer invokes read-only administrator status",
         "steady_seconds":options.steady_seconds,"steady_started_ms":steady_started_ms,"steady_until_ms":steady_until_ms,"occupancy":occupancy,
