@@ -626,6 +626,104 @@ async fn physical_retrieval_settlement_requires_a_closed_dispatch_and_no_consume
 }
 
 #[actix_web::test]
+async fn a_settled_retrieval_cannot_release_a_new_attempt_for_the_same_block() {
+    with_overflow_backend(async |ctx| {
+        let (source, HistoryArchivePoint::Exact { version }) = published(ctx).await else {
+            panic!("expected an archived version");
+        };
+        let binding = block(&source, b"same-version");
+        let permit = &ctx.archive_permit;
+        let operator = pin_operator(ctx);
+        let inventory = || {
+            operator.history_archive_copy_history(
+                StorageRecordIdentity::new(ctx.resource, version),
+                ctx.permit.fence(),
+            )
+        };
+        let claim = || {
+            ctx.with_archive(ctx.storage.claim_history_archive_retrieval_poll(
+                source.reference().identity().destination(),
+                permit,
+            ))
+        };
+        let confirm = async |receipt: &HistoryArchiveDispatchReceipt| {
+            ctx.with_archive(
+                ctx.storage
+                    .confirm_history_archive_dispatch(receipt, permit),
+            )
+            .await
+        };
+        let observe = async |poll: &HistoryArchiveRetrievalPoll| {
+            ctx.with_archive(ctx.storage.record_history_archive_retrieval_observation(
+                poll,
+                HistoryArchiveRetrievalObservation::Direct,
+                permit,
+            ))
+            .await
+        };
+
+        let mut settled: Option<(HistoryArchiveDispatchReceipt, HistoryArchiveRetrievalPoll)> =
+            None;
+        for _ in 0..2 {
+            let capture = ctx.capture(HistoryArchivePoint::Exact { version }).await;
+            let request =
+                HistoryArchiveRetrievalRequest::for_capture(&capture, binding.clone()).unwrap();
+            let reserve = || {
+                ctx.with_archive(
+                    ctx.storage
+                        .reserve_history_archive_retrieval(&request, permit),
+                )
+            };
+            let HistoryArchiveRetrievalAdmission::New(grant) = reserve().await.unwrap() else {
+                panic!("each settled attempt must free the binding for a new dispatch");
+            };
+            let id = grant.id();
+            assert_eq!(
+                reserve().await.unwrap(),
+                HistoryArchiveRetrievalAdmission::Joined(id)
+            );
+            ctx.with_archive(ctx.storage.withdraw_history_archive_retrieval(
+                capture.id(),
+                ctx.principal,
+                permit,
+            ))
+            .await
+            .unwrap();
+
+            if let Some((receipt, poll)) = &settled {
+                // The producer, version, ticket and physical bytes all match. Only
+                // the attempt changed. Old evidence cannot confirm the new dispatch.
+                assert_ne!(id, receipt.id());
+                assert_eq!(
+                    confirm(receipt).await.unwrap_err().kind(),
+                    StorageErrorKind::Conflict
+                );
+                let pending = claim().await.unwrap().unwrap();
+                assert_eq!(
+                    observe(poll).await.unwrap_err().kind(),
+                    StorageErrorKind::Conflict
+                );
+                observe(&pending).await.unwrap();
+                assert!(claim().await.unwrap().is_none());
+                assert_eq!(inventory().await.unwrap().retrieval_attempts(), &[id]);
+            }
+
+            let receipt = grant
+                .confirm_dispatch(HistoryArchiveRetrievalObservation::Direct)
+                .unwrap();
+            confirm(&receipt).await.unwrap();
+            let poll = claim().await.unwrap().unwrap();
+            assert_eq!(poll.attempt(), id);
+            observe(&poll).await.unwrap();
+            assert!(claim().await.unwrap().is_none());
+            assert!(inventory().await.unwrap().retrieval_attempts().is_empty());
+            settled = Some((receipt, poll));
+        }
+    })
+    .await;
+}
+
+#[actix_web::test]
 async fn a_poll_cannot_rebind_a_temporary_deadline_to_different_bytes() {
     with_overflow_backend(async |ctx| {
         let (source, point) = published(ctx).await;

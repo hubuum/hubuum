@@ -466,4 +466,31 @@ mod tests {
         );
         assert!(reservations.withdrawn.is_empty());
     }
+
+    #[test]
+    fn settlement_counts_each_physical_attempt_once_for_the_same_block() {
+        let now = DateTime::UNIX_EPOCH;
+        let mut attempt = waiting_attempt(now);
+        let destination = attempt.block.reference().identity().destination();
+        let bytes = u64::from(attempt.block.byte_size());
+        let mut reservations = Reservations::default();
+        for count in 1..=2 {
+            attempt.id = Uuid::new_v4();
+            attempt.dispatch = PhysicalDispatch::Confirmed {
+                latest_copy_until: None,
+            };
+            attempt.observe(now, HistoryArchiveRetrievalObservation::Direct);
+            reservations.bytes += bytes;
+            reservations
+                .attempts
+                .insert(*attempt.block.physical_identity(), attempt.clone());
+
+            reservations.reap(destination, attempt.fence).unwrap();
+            reservations.reap(destination, attempt.fence).unwrap();
+            assert!(reservations.attempts.is_empty());
+            assert_eq!(reservations.bytes, 0);
+            assert_eq!(reservations.released_attempts, count);
+            assert_eq!(reservations.released_bytes, count * bytes);
+        }
+    }
 }
