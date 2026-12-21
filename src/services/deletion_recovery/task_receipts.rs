@@ -24,7 +24,7 @@ use admission_queue::{AdmissionQueue, BatchSelection};
 
 use super::repository::{
     AuthenticatedPayloadCache, CheckpointRepository, CheckpointSession, DurableCheckpoint,
-    repository_busy,
+    SessionRequest, repository_busy,
 };
 use super::task_key::{ReceiptInput, TaskReceiptKey};
 use super::{invalid_control, unavailable};
@@ -161,7 +161,7 @@ impl TaskReceiptService {
     }
 
     pub(super) async fn status_session(&self) -> Result<CheckpointSession, ApiError> {
-        wait_for_session(self.configuration()?)
+        wait_for_session(self.configuration()?, SessionRequest::Status)
             .await?
             .ok_or_else(repository_busy)
     }
@@ -535,7 +535,7 @@ async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
     // while this session verifies its checkpoint. Selecting first strands those
     // waiters in another session even when the capture already includes them.
     let wait_started = Instant::now();
-    let session = match wait_for_session(configuration).await {
+    let session = match wait_for_session(configuration, SessionRequest::Publisher).await {
         Ok(Some(session)) => session,
         Ok(None) => {
             let expired = configuration
@@ -720,13 +720,16 @@ async fn open_session(configuration: &Arc<Configuration>) -> Result<CheckpointSe
 
 async fn wait_for_session(
     configuration: &Arc<Configuration>,
+    mut request: SessionRequest,
 ) -> Result<Option<CheckpointSession>, ApiError> {
     // Contention between replicas must not turn one pending admission into a
     // storm of fully authenticated HTTP retries. Only a busy lock is retried;
     // every attempt still opens and verifies the independent repository.
     let deadline = Instant::now() + Duration::from_secs(1);
     while Instant::now() < deadline {
-        if let Some(session) = try_open_session(configuration).await? {
+        let session;
+        (request, session) = try_requested_session(configuration, request).await?;
+        if let Some(session) = session {
             return Ok(Some(session));
         }
         sleep_until(deadline.min(Instant::now() + Duration::from_millis(10))).await;
@@ -737,6 +740,14 @@ async fn wait_for_session(
 async fn try_open_session(
     configuration: &Arc<Configuration>,
 ) -> Result<Option<CheckpointSession>, ApiError> {
+    let (_, session) = try_requested_session(configuration, SessionRequest::Publisher).await?;
+    Ok(session)
+}
+
+async fn try_requested_session(
+    configuration: &Arc<Configuration>,
+    mut request: SessionRequest,
+) -> Result<(SessionRequest, Option<CheckpointSession>), ApiError> {
     let configuration = Arc::clone(configuration);
     tokio::task::spawn_blocking(move || {
         let repository =
@@ -746,9 +757,10 @@ async fn try_open_session(
                 "Control authentication key changed while waiting for task control",
             ));
         }
-        repository
+        let session = repository
             .with_payload_cache(Arc::clone(&configuration.payload_cache))
-            .try_into_session()
+            .try_requested_session(&mut request)?;
+        Ok((request, session))
     })
     .await
     .map_err(|_| unavailable("Task control repository worker failed"))?

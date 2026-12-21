@@ -127,6 +127,15 @@ hubuum-admin --task-retention preview
 hubuum-admin --task-retention enable --task-retention-confirmation '<preview confirmation>'
 ```
 
+`status` waits up to one second for the publication lock. While another
+publisher finishes, a waiting status command can reserve the next session
+by locking the repository directory. Task admission and worker maintenance
+honor that reservation across local processes. The directory lock requires
+local Unix advisory locking and adds no repository files. It releases when
+the wait ends or the process exits. Status must still acquire the exclusive
+publication lock, authenticate the current checkpoint and check the primary
+against it. If the wait expires, retry the busy command.
+
 Review the preview before enabling: the first finite legacy deduplication window
 uses original terminal timestamps, so an old terminal receipt can become eligible
 for retirement immediately. The preview reports a bounded sample, not an exact
