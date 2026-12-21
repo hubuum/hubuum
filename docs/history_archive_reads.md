@@ -201,6 +201,13 @@ block counts and bytes into cumulative counters. A missing publication, an
 unconfirmed dispatch, an expired poll lease or a local timeout keeps the
 charge. Earlier binaries leave their original dispatch owner unknown.
 
+An authorized reservation for the same block and provider ticket joins the
+outstanding attempt. After settlement, a new retrieval of the same block gets
+a new attempt UUID and incurs a new physical charge. A dispatch confirmation
+or poll from the previous attempt cannot release the new charge. Each settlement
+adds one attempt and its block size to the cumulative counters. Repeating
+cleanup for that attempt leaves those counters unchanged.
+
 A database operator can inspect outstanding and released work in one snapshot.
 
 ```sql

@@ -3,6 +3,9 @@ use diesel_async::AsyncConnection;
 
 use super::*;
 
+const ACCOUNT: &str = "SELECT consumers,attempts,reserved_bytes,released_attempts,released_bytes
+                       FROM hubuum_control.archive_retrieval_capacity WHERE id=1";
+
 #[derive(Debug, Eq, PartialEq, QueryableByName)]
 struct Account {
     #[diesel(sql_type = Integer)]
@@ -11,6 +14,10 @@ struct Account {
     attempts: i32,
     #[diesel(sql_type = BigInt)]
     reserved_bytes: i64,
+    #[diesel(sql_type = BigInt)]
+    released_attempts: i64,
+    #[diesel(sql_type = BigInt)]
+    released_bytes: i64,
 }
 
 #[rstest]
@@ -32,8 +39,7 @@ async fn detaching_consumers_retains_physical_charges_and_rolls_back(#[case] det
                 .bind::<Text,_>(integration_test_database_roles().owner().as_str())
                 .execute(connection).await?;
         }
-        let account = "SELECT consumers,attempts,reserved_bytes FROM hubuum_control.archive_retrieval_capacity WHERE id=1";
-        let before = sql_query(format!("{account} FOR UPDATE")).get_result::<Account>(connection).await?;
+        let before = sql_query(format!("{ACCOUNT} FOR UPDATE")).get_result::<Account>(connection).await?;
         let attempt = Uuid::new_v4();
         let captures = [Uuid::new_v4(), Uuid::new_v4()];
         sql_query("INSERT INTO hubuum_control.archive_retrieval_attempts
@@ -53,9 +59,9 @@ async fn detaching_consumers_retains_physical_charges_and_rolls_back(#[case] det
                                   SAVEPOINT original_consumers").await?;
         for (index,capture) in captures.into_iter().enumerate() {
             sql_query(detach).bind::<SqlUuid,_>(capture).execute(connection).await?;
-            let observed = sql_query(account).get_result::<Account>(connection).await?;
+            let observed = sql_query(ACCOUNT).get_result::<Account>(connection).await?;
             assert_eq!(observed, Account { consumers: before.consumers+1-index as i32,
-                attempts: before.attempts+1, reserved_bytes: before.reserved_bytes+8 });
+                attempts: before.attempts+1, reserved_bytes: before.reserved_bytes+8, ..before });
         }
         let remaining = sql_query("SELECT EXISTS(SELECT 1 FROM hubuum_control.archive_retrieval_attempts WHERE id=$1)
                              AND NOT EXISTS(SELECT 1 FROM hubuum_control.archive_retrieval_consumers WHERE attempt_id=$1) AS allowed")
@@ -65,7 +71,59 @@ async fn detaching_consumers_retains_physical_charges_and_rolls_back(#[case] det
         let restored = sql_query("SELECT count(*)=2 AS allowed FROM hubuum_control.archive_retrieval_consumers WHERE attempt_id=$1")
             .bind::<SqlUuid,_>(attempt).get_result::<Allowed>(connection).await?;
         assert!(restored.allowed);
-        assert_eq!(sql_query(account).get_result::<Account>(connection).await?.consumers,before.consumers+2);
+        assert_eq!(sql_query(ACCOUNT).get_result::<Account>(connection).await?.consumers,before.consumers+2);
+        Ok(())
+    }).await;
+}
+
+#[tokio::test]
+async fn settlement_counts_each_physical_attempt_once_for_the_same_block() {
+    let pool = if database_role_tests_enabled() {
+        integration_test_migration_pool(1)
+    } else {
+        integration_test_pool(1)
+    };
+    let mut connection = pool.get().await.unwrap();
+    connection.test_transaction::<_, Error, _>(async |connection| {
+        if database_role_tests_enabled() {
+            sql_query("SELECT set_config('role',$1,true)")
+                .bind::<Text, _>(integration_test_database_roles().owner().as_str())
+                .execute(connection).await?;
+        }
+        let before = sql_query(format!("{ACCOUNT} FOR UPDATE")).get_result::<Account>(connection).await?;
+        let image = Uuid::new_v4();
+        let destination = Uuid::new_v4();
+        let physical = Uuid::new_v4();
+        for count in 1..=2 {
+            let attempt = Uuid::new_v4();
+            sql_query("INSERT INTO hubuum_control.archive_retrieval_attempts
+                       (id,physical_identity,location,ordinal,block_bytes,ticket,incarnation,deletion_revision,dispatch_confirmed)
+                       VALUES($1,uuid_send($2)||uuid_send($2),jsonb_build_object('identity',
+                                jsonb_build_object('destination',$3::uuid)),0,8,'ticket',$4,0,true)")
+                .bind::<SqlUuid, _>(attempt)
+                .bind::<SqlUuid, _>(physical)
+                .bind::<SqlUuid, _>(destination)
+                .bind::<SqlUuid, _>(image)
+                .execute(connection).await?;
+            connection.batch_execute("UPDATE hubuum_control.archive_retrieval_capacity
+                                      SET attempts=attempts+1,reserved_bytes=reserved_bytes+8 WHERE id=1").await?;
+            sql_query("UPDATE hubuum_control.archive_retrieval_attempts
+                       SET observation='direct',observed_at=clock_timestamp(),due_at=NULL WHERE id=$1")
+                .bind::<SqlUuid, _>(attempt)
+                .execute(connection).await?;
+            for _ in 0..2 {
+                sql_query("SELECT hubuum_control.release_confirmed_retrievals($1,0,$2,'infinity'::timestamptz)")
+                    .bind::<SqlUuid, _>(image)
+                    .bind::<SqlUuid, _>(destination)
+                    .execute(connection).await?;
+            }
+            let observed = sql_query(ACCOUNT).get_result::<Account>(connection).await?;
+            assert_eq!(observed, Account {
+                released_attempts: before.released_attempts + count,
+                released_bytes: before.released_bytes + count * 8,
+                ..before
+            });
+        }
         Ok(())
     }).await;
 }
