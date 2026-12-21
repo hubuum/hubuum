@@ -1,6 +1,6 @@
 use crate::artifacts::VerifiedArtifact;
 use hubuum_budget::{ByteLimit, LimitedWriter};
-use hubuum_domain::PrincipalId;
+use hubuum_domain::{PrincipalId, TaskIdentity};
 use hubuum_events_core::EventContext;
 use hubuum_task_core::{TaskCancellationReason, TaskExecutionLimit};
 use std::{fmt, io};
@@ -1391,10 +1391,11 @@ mod tests {
 }
 
 /// Cancellation of the exact task identity/ownership authorized by the service.
-/// Adapters must compare the captured kind and submitter again under their lock.
+/// Adapters must compare the captured identity, kind and submitter under their lock.
 #[derive(Clone, Debug)]
 pub struct StorageTaskCancellationRequest {
     task_id: TaskId,
+    identity: Option<TaskIdentity>,
     kind: StorageTaskKind,
     submitted_by: Option<PrincipalId>,
     context: EventContext,
@@ -1407,6 +1408,7 @@ impl StorageTaskCancellationRequest {
     pub fn new(task: &StorageTask, context: EventContext) -> Self {
         Self {
             task_id: task.id(),
+            identity: task.identity(),
             kind: task.kind(),
             submitted_by: task.submitted_by(),
             context,
@@ -1446,6 +1448,10 @@ impl StorageTaskCancellationRequest {
     #[must_use]
     pub const fn cancellation_reason(&self) -> Option<&TaskCancellationReason> {
         self.reason.as_ref()
+    }
+    #[must_use]
+    pub const fn identity(&self) -> Option<TaskIdentity> {
+        self.identity
     }
     #[must_use]
     pub const fn required_status(&self) -> Option<StorageTaskStatus> {

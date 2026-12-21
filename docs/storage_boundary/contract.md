@@ -469,6 +469,17 @@ Any storage-boundary change must update, as applicable:
 
 If these artifacts disagree, the implementation is not complete.
 
+## Task identity
+
+With a known UUID, compare the authorized task generation and numeric ID in
+the same snapshot as the output or child rows and total. A missing or different
+UUID returns `StorageTaskOutputLookup::Missing` for export and backup output,
+including expiry checks, or `NotFound` for task events and import results.
+Recheck `StorageTaskCancellationRequest::identity()` when present while holding
+the task write lock. On mismatch return `NotFound` before mutation, event
+creation or an idempotent success. Keep checking kind and owner. Acknowledgement
+already checks the entire review target under lock.
+
 ## Task lifecycle search
 
 `StorageTaskListQuery::searching` attaches a validated `StorageTaskSearch`.
@@ -491,6 +502,7 @@ round trips. Validate persisted JSON once with `from_persisted`. Preserve unknow
 historical facts and update output summaries in the fenced finalization
 transaction. Artifact purge must not erase them.
 
+Include archive queries in output state filters.
 Apply `TaskDiscoverySearch` predicates before counting and pagination, using its
 single captured evaluation timestamp. Project `StorageTaskDiscoveryState` from
 retained schema-work kind/status and artifact existence in bounded queries;

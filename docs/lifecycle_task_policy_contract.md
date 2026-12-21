@@ -26,6 +26,7 @@ remote invocation and schema-profile submissions.
 | HTTP 202, existing task reference | Inspect the returned task; this is not proof of another execution. | None for the recognized generation. |
 | HTTP 409, `idempotency_key_conflict` | Preserve the failed outcome. Do not change the key automatically. | None. |
 | HTTP 409, `idempotency_key_reserved` | Keep the original key. The server erased the matching evidence and still reserves the key through its original deadline. | None. |
+| HTTP 409, `legacy_request_unverifiable` | The server cannot verify an earlier submission. Check the original outcome before starting new work. | None. |
 | HTTP 410, `task_details_expired` | Preserve recognition of the original submission. Explain that details are unavailable. | None. |
 | HTTP 202 after protected receipt retirement | Treat the returned reference as a new generation with new effects. | Subject to normal authorization and admission. |
 
@@ -90,6 +91,7 @@ receive the following response.
 ```json
 {
   "task_discovery": "available",
+  "task_identity_precondition": "available",
   "archive_queries": {
     "exact_version": "available",
     "as_of": "available",

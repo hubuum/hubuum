@@ -17,7 +17,7 @@ use std::time::Duration;
 use tracing::{Instrument, field, info_span};
 
 use crate::errors::ApiError;
-use crate::extractors::Authenticated;
+use crate::extractors::{Authenticated, ExpectedTaskIdentity};
 use crate::models::search::QueryOptions;
 use crate::models::{
     BackupOutputLookup, BackupTaskOutput, BackupTaskOutputSummary, ExportOutputLookup,
@@ -870,11 +870,14 @@ async fn list_tasks(
 
 pub(crate) async fn list_task_events(
     backend: &impl StorageContext,
-    task_id: TaskID,
+    task: &TaskRecord,
     options: QueryOptions,
 ) -> Result<(Vec<TaskEventResponse>, i64), ApiError> {
     let (events, total) = storage_handle(backend)
-        .list_task_events(StorageTaskChildListQuery::new(task_id, options))
+        .list_task_events(StorageTaskChildListQuery::for_target(
+            task.read_target()?,
+            options,
+        ))
         .await?
         .into_parts();
     let records = events
@@ -917,9 +920,11 @@ pub(crate) async fn list_import_results(
     options: QueryOptions,
 ) -> Result<(Vec<ImportTaskResultRecord>, i64), ApiError> {
     task.require_artifact_scope(scopes)?;
-    let task_id = TaskID::new(task.id)?;
     let (results, total) = storage_handle(backend)
-        .list_import_task_results(StorageTaskChildListQuery::new(task_id, options))
+        .list_import_task_results(StorageTaskChildListQuery::for_target(
+            task.read_target()?,
+            options,
+        ))
         .await?
         .into_parts();
     Ok((
@@ -997,7 +1002,7 @@ pub(crate) async fn export_output(
     task.require_artifact_scope(scopes)?;
     Ok(map_export_lookup(
         storage_handle(backend)
-            .get_export_output(TaskID::new(task.id)?)
+            .get_export_output(task.read_target()?)
             .await?,
         export_output_from_storage,
     ))
@@ -1005,10 +1010,12 @@ pub(crate) async fn export_output(
 
 pub(crate) async fn backup_output(
     backend: &impl StorageContext,
-    task_id: TaskID,
+    task: &TaskRecord,
 ) -> Result<BackupOutputLookup<BackupTaskOutput>, ApiError> {
     Ok(map_backup_lookup(
-        storage_handle(backend).get_backup_output(task_id).await?,
+        storage_handle(backend)
+            .get_backup_output(task.read_target()?)
+            .await?,
         backup_output_from_storage,
     ))
 }
@@ -1246,6 +1253,7 @@ pub(crate) async fn cancel_task(
     backend: &AppContext,
     requestor: &Authenticated,
     task_id: TaskID,
+    expected: ExpectedTaskIdentity,
     request: crate::models::TaskCancelRequest,
     event: hubuum_events_core::EventContext,
 ) -> Result<TaskRecord, ApiError> {
@@ -1320,6 +1328,7 @@ pub(crate) async fn cancel_task(
             class
         );
     }
+    expected.check(stored.identity())?;
     let outcome = storage_handle(backend)
         .request_task_cancellation(
             StorageTaskCancellationRequest::new(&stored, event)
@@ -1328,7 +1337,9 @@ pub(crate) async fn cancel_task(
         )
         .await?;
     crate::observability::metrics::task_cancellation_requested(&outcome);
-    find_task(backend, outcome.task().id()).await
+    let task = find_task(backend, outcome.task().id()).await?;
+    expected.check(task.identity)?;
+    Ok(task)
 }
 
 #[cfg(test)]

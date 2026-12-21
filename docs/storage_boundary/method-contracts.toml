@@ -309,7 +309,7 @@ unsupported_error = "InvalidInput"
 
 [query_profiles.task]
 shape = "page"
-filters = ["typed carrier submitted_by", "typed carrier kind", "typed carrier status", "typed carrier excluded_kind", "typed search acknowledged", "typed search finished range"]
+filters = ["typed carrier submitted_by", "typed carrier kind", "typed carrier status", "typed carrier excluded_kind", "typed search acknowledged", "typed search finished range", "output_state includes archive queries"]
 sorts = ["id", "kind", "status", "submitted_by", "created_at", "started_at", "finished_at"]
 cursor = "opaque keyset over requested sorts plus id"
 visibility = "carrier submitter/kind/status scope, excluded_kind, shared acknowledgement and half-open finish interval applied before counting or pagination"
@@ -324,7 +324,7 @@ shape = "page"
 filters = []
 sorts = ["id"]
 cursor = "opaque id cursor in requested direction"
-visibility = "children of exactly the carrier task"
+visibility = "children of exactly the carrier task. Match any expected UUID in the page and count snapshot or return NotFound"
 count = "optional exact count for that task"
 snapshot = "count and page share one read snapshot"
 bounds = "validated QueryOptions limit and cursor-byte bounds"

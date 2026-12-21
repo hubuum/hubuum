@@ -511,6 +511,38 @@ async fn later_task_discovery_finds_the_admitted_query_without_its_id() {
     .await;
 }
 
+#[actix_web::test]
+async fn archive_output_state_filters_apply_before_pagination() {
+    use hubuum_storage_core::{
+        StorageTaskSearch, TaskDiscoveryPredicate, TaskDiscoverySearch, TaskOutputState,
+    };
+    with_overflow_backend(async |ctx| {
+        let task = queued(ctx, HistoryArchivePoint::AsOf { at: Utc::now() }).await;
+        let search = StorageTaskSearch::default()
+            .discovering(
+                TaskDiscoverySearch::try_new(
+                    vec![TaskDiscoveryPredicate::OutputState(
+                        TaskOutputState::NotProduced,
+                    )],
+                    Utc::now(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let query = StorageTaskListQuery::new(
+            Some(ctx.user.principal_id),
+            Some(StorageTaskKind::ArchiveQuery),
+            None,
+            QueryOptions::new(vec![], vec![], Some(1), None, true).unwrap(),
+        )
+        .searching(search);
+        let (rows, total) = ctx.storage.list_tasks(query).await.unwrap().into_parts();
+        assert_eq!(total, Some(1));
+        assert_eq!(rows[0].identity(), task.identity());
+    })
+    .await;
+}
+
 async fn queued(ctx: &TestContext, point: HistoryArchivePoint) -> StorageTask {
     let catalog = ctx
         .with_archive(

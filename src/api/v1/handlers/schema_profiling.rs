@@ -26,14 +26,16 @@ use crate::traits::{SelfAccessors, UserPermissions};
 #[utoipa::path(post, path = "/api/v1/classes/{class_id}/schema/profiles", tag = "classes",
     summary = "Queue schema inference from authorized raw object data",
     security(("bearer_auth" = [])), request_body = ProfileRequestWire,
-    params(("class_id" = i32, Path, description = "Class ID")),
-    responses((status = 202, description = "Schema profiling task accepted", body = TaskResponse),
+    params(
+        ("Idempotency-Key" = Option<String>, Header, description = "Supply once, 1–255 bytes. Reuse the same key and payload to recover a submission while its receipt is retained."),
+        ("class_id" = i32, Path, description = "Class ID")),
+    responses((status = 202, description = "Schema profiling task accepted", body = TaskResponse, headers(("Location" = String, description = "Task status URL for the accepted or recognized submission"))),
         (status = 400, description = "Invalid profiling options", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Class access denied", body = ApiErrorResponse),
         (status = 404, description = "Class not found", body = ApiErrorResponse),
         (status = 410, description = "Submission recognized; no new work created and task details expired. Do not resubmit with a new key.", body = TaskDetailsExpiredResponse, headers(("Cache-Control" = String, description = "no-store; no automatic retry is implied"))),
-        (status = 409, description = "Changed protected request (idempotency_key_conflict) or reserved key following receipt erasure (idempotency_key_reserved)", body = ApiErrorResponse, headers(("Cache-Control" = String, description = "no-store for protected request conflicts; no Retry-After"))),
+        (status = 409, description = "A protected request changed (idempotency_key_conflict), evidence was erased (idempotency_key_reserved) or an older submission cannot be verified (legacy_request_unverifiable)", body = ApiErrorResponse, headers(("Cache-Control" = String, description = "no-store for protected request conflicts; no Retry-After"))),
         (status = 429, description = "Shared task admission or byte capacity exhausted", body = ApiErrorResponse),
         (status = 503, description = "Task identity or control reconciliation unavailable", body = ApiErrorResponse))) ]
 #[post("/{class_id}/schema/profiles")]

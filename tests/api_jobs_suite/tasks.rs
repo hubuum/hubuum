@@ -841,6 +841,64 @@ mod tests {
         fixture.cleanup().await.unwrap();
     }
     #[rstest]
+    #[case::cancel("cancel", TaskStatus::Running, StatusCode::ACCEPTED)]
+    #[case::acknowledge("acknowledge", TaskStatus::Failed, StatusCode::NO_CONTENT)]
+    #[actix_web::test]
+    async fn task_control_requires_the_expected_identity(
+        #[case] action: &str,
+        #[case] status: TaskStatus,
+        #[case] success: StatusCode,
+        #[values(true, false)] correct: bool,
+    ) {
+        use crate::tests::api_operations::post_request_with_headers;
+        use actix_web::http::header::HeaderName;
+        use hubuum_domain::TaskIdentity;
+        let context = TestContext::new().await;
+        let id = create_synthetic_task(
+            &context,
+            context.normal_user.id,
+            TaskKind::Export,
+            status,
+            "identity_guard",
+        )
+        .await;
+        let url = format!("{TASKS_ENDPOINT}/{id}");
+        let read = || get_request(&context.pool, &context.normal_token, &url);
+        let before: serde_json::Value = test::read_body_json(read().await).await;
+        let expected = if correct {
+            before["task_identity"].as_str().unwrap().to_owned()
+        } else {
+            TaskIdentity::generate().to_string()
+        };
+        let response = post_request_with_headers(
+            &context.pool,
+            &context.normal_token,
+            &format!("{url}/{action}"),
+            serde_json::json!({}),
+            vec![(
+                HeaderName::from_static("x-hubuum-expected-task-identity"),
+                expected,
+            )],
+        )
+        .await;
+        assert_response_status(
+            response,
+            if correct {
+                success
+            } else {
+                StatusCode::NOT_FOUND
+            },
+        )
+        .await;
+        if !correct {
+            let after: serde_json::Value = test::read_body_json(read().await).await;
+            assert_eq!(after["acknowledged"], before["acknowledged"]);
+            assert_eq!(after["cancel_requested_at"], before["cancel_requested_at"]);
+        }
+        delete_synthetic_tasks(&context, &[id]).await;
+    }
+
+    #[rstest]
     #[case::owner(false)]
     #[case::administrator(true)]
     #[actix_web::test]

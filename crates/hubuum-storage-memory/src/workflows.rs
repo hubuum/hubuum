@@ -1,5 +1,7 @@
 use super::*;
+use hubuum_domain::TaskIdentity;
 use hubuum_storage_core::StorageBackupTaskContent;
+use hubuum_storage_core::StorageTaskReadTarget;
 use hubuum_storage_core::{StorageExportTemplateRun, StorageExportTemplateRunTarget};
 
 #[async_trait]
@@ -362,8 +364,12 @@ impl TaskQueueStorage for MemoryStorage {
         &self,
         query: StorageTaskChildListQuery,
     ) -> Result<StoragePage<StorageTaskEvent>, StorageError> {
-        let (task_id, options) = query.into_parts();
+        let (target, options) = query.into_parts();
+        let task_id = target.id();
         let state = self.state.read().await?;
+        if !state.matches_read_target(target)? {
+            return Err(StorageError::not_found("Task not found"));
+        }
         state.require_task_details(task_id)?;
         if !state.tasks.contains_key(&task_id.id()) {
             return Err(StorageError::not_found(format!(
@@ -393,8 +399,12 @@ impl TaskQueueStorage for MemoryStorage {
         &self,
         query: StorageTaskChildListQuery,
     ) -> Result<StoragePage<StorageImportTaskResult>, StorageError> {
-        let (task_id, options) = query.into_parts();
+        let (target, options) = query.into_parts();
+        let task_id = target.id();
         let state = self.state.read().await?;
+        if !state.matches_read_target(target)? {
+            return Err(StorageError::not_found("Task not found"));
+        }
         state.require_task_details(task_id)?;
         if !state.tasks.contains_key(&task_id.id()) {
             return Err(StorageError::not_found(format!(
@@ -482,10 +492,11 @@ impl TaskQueueStorage for MemoryStorage {
 
     async fn get_export_output(
         &self,
-        task_id: TaskId,
+        target: StorageTaskReadTarget,
     ) -> Result<StorageTaskOutputLookup<StorageExportOutput>, StorageError> {
         let state = self.state.read().await?;
-        if !state.task_outputs_visible(task_id) {
+        let task_id = target.id();
+        if !state.matches_read_target(target)? || !state.task_outputs_visible(task_id) {
             return Ok(StorageTaskOutputLookup::Missing);
         }
         let Some(output) = state.export_outputs.get(&task_id.id()) else {
@@ -501,10 +512,11 @@ impl TaskQueueStorage for MemoryStorage {
 
     async fn get_backup_output(
         &self,
-        task_id: TaskId,
+        target: StorageTaskReadTarget,
     ) -> Result<StorageTaskOutputLookup<StorageBackupOutput>, StorageError> {
         let state = self.state.read().await?;
-        if !state.task_outputs_visible(task_id) {
+        let task_id = target.id();
+        if !state.matches_read_target(target)? || !state.task_outputs_visible(task_id) {
             return Ok(StorageTaskOutputLookup::Missing);
         }
         let Some(output) = state.backup_outputs.get(&task_id.id()) else {
@@ -2071,10 +2083,33 @@ impl MemoryState {
         self.identified_task_projection(task)
     }
 
+    fn matches_read_target(&self, target: StorageTaskReadTarget) -> Result<bool, StorageError> {
+        let Some(expected) = target.identity() else {
+            return Ok(true);
+        };
+        let Some(task) = self
+            .tasks
+            .get(&target.id().id())
+            .filter(|task| task.deleted_at.is_none())
+        else {
+            return Ok(false);
+        };
+        Ok(self.stored_task_identity(task)? == Some(expected))
+    }
+
     pub(super) fn identified_task_projection(
         &self,
         task: &MemoryTaskRecord,
     ) -> Result<StorageTask, StorageError> {
+        Ok(task
+            .projection()?
+            .with_identity(self.stored_task_identity(task)?))
+    }
+
+    pub(super) fn stored_task_identity(
+        &self,
+        task: &MemoryTaskRecord,
+    ) -> Result<Option<TaskIdentity>, StorageError> {
         let evidence = self
             .logical_identities
             .record_ref(StorageIdentityTarget::Task(task.id))?;
@@ -2083,7 +2118,7 @@ impl MemoryState {
                 "Stored task has invalid logical identity evidence",
             ));
         };
-        Ok(task.projection()?.with_identity(identity.known_identity()))
+        Ok(identity.known_identity())
     }
 
     pub(super) fn task_discovery_projection(

@@ -32,6 +32,8 @@ pub(crate) struct ArchiveQueryModes {
 #[derive(Serialize, ToSchema)]
 pub(crate) struct LifecycleCapabilities {
     task_discovery: LifecycleAvailability,
+    /// Supports X-Hubuum-Expected-Task-Identity on task actions and result reads.
+    task_identity_precondition: LifecycleAvailability,
     archive_queries: ArchiveQueryModes,
     /// Present only for unscoped runtime administrators.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,6 +55,7 @@ impl LifecycleCapabilities {
         };
         Self {
             task_discovery: LifecycleAvailability::Available,
+            task_identity_precondition: LifecycleAvailability::Available,
             archive_queries: ArchiveQueryModes {
                 exact_version: archive,
                 as_of: archive,

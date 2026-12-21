@@ -1,4 +1,5 @@
 use crate::api::response::{ApiErrorResponse, ApiResponse};
+use crate::extractors::ExpectedTaskIdentity;
 pub(crate) mod discovery;
 use std::collections::{HashMap, HashSet};
 
@@ -328,10 +329,12 @@ pub async fn get_task(
     tag = "tasks",
     security(("bearer_auth" = [])),
     params(
+        ("X-Hubuum-Expected-Task-Identity" = Option<uuid::Uuid>, Header, description = "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404."),
         ("task_id" = i32, Path, description = "Task ID")
     ),
     responses(
         (status = 200, description = "Task event history", body = [TaskEventResponse]),
+        (status = 400, description = "Invalid or duplicate task identity precondition", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),
         (status = 404, description = "Task not found", body = ApiErrorResponse)
@@ -343,29 +346,33 @@ pub async fn get_task_events(
     requestor: Authenticated,
     req: HttpRequest,
     task_id: web::Path<TaskID>,
+    expected: ExpectedTaskIdentity,
 ) -> Result<impl Responder, ApiError> {
     ensure_task_worker_running(context.clone());
     let task_id = task_id.into_inner();
     let task =
         load_authorized_task(&context, &requestor.principal, task_id, requestor.scopes()).await?;
+    expected.check(task.identity)?;
     if task.kind == TaskKind::SchemaValidation.as_str() && requestor.scopes().is_some() {
         return Err(ApiError::NotFound("Task not found".into()));
     }
     let (params, _) = parse_query_parameter_with_passthrough(req.query_string(), &[])?;
     let search_params = prepare_db_pagination::<TaskEventResponse>(&params)?;
-    let (events, total_count) = list_task_events(&context, task_id, search_params).await?;
+    let (events, total_count) = list_task_events(&context, &task, search_params).await?;
     ApiResponse::paginated(events, total_count, &params)
 }
 
 #[utoipa::path(
     post, path = "/api/v1/tasks/{task_id}/cancel", tag = "tasks",
     security(("bearer_auth" = [])),
-    params(("task_id" = TaskID, Path, description = "Task ID")),
+    params(
+        ("X-Hubuum-Expected-Task-Identity" = Option<uuid::Uuid>, Header, description = "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404."),
+        ("task_id" = TaskID, Path, description = "Task ID")),
     request_body = crate::models::TaskCancelRequest,
     responses(
         (status = 200, description = "Terminal task; repeated requests return the same state", body = TaskResponse),
         (status = 202, description = "Durable cancellation requested; executor cleanup is pending", body = TaskResponse),
-        (status = 400, description = "Invalid cancellation reason or status", body = ApiErrorResponse),
+        (status = 400, description = "Invalid cancellation reason, status or task identity precondition", body = ApiErrorResponse),
         (status = 401, description = "Unauthenticated", body = ApiErrorResponse),
         (status = 403, description = "Cancellation is not authorized", body = ApiErrorResponse),
         (status = 404, description = "Task not found", body = ApiErrorResponse),
@@ -377,6 +384,7 @@ pub async fn cancel_task(
     context: AppContext,
     requestor: Authenticated,
     task_id: web::Path<TaskID>,
+    expected: ExpectedTaskIdentity,
     body: web::Json<crate::models::TaskCancelRequest>,
     request: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -385,6 +393,7 @@ pub async fn cancel_task(
         &context,
         &requestor,
         task_id,
+        expected,
         body.into_inner(),
         requestor.event_context(&request),
     )
@@ -418,9 +427,12 @@ pub async fn cancel_task(
 #[utoipa::path(
     post, path = "/api/v1/tasks/{task_id}/acknowledge", tag = "tasks",
     security(("bearer_auth" = [])),
-    params(("task_id" = TaskID, Path, description = "Visible terminal task")),
+    params(
+        ("X-Hubuum-Expected-Task-Identity" = Option<uuid::Uuid>, Header, description = "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404."),
+        ("task_id" = TaskID, Path, description = "Visible terminal task")),
     responses(
         (status = 204, description = "Acknowledged for all readers, including repeat requests"),
+        (status = 400, description = "Invalid or duplicate task identity precondition", body = ApiErrorResponse),
         (status = 401, description = "Unauthenticated", body = ApiErrorResponse),
         (status = 403, description = "Access denied", body = ApiErrorResponse),
         (status = 404, description = "Task not found", body = ApiErrorResponse),
@@ -432,6 +444,7 @@ pub async fn acknowledge_task(
     context: AppContext,
     requestor: Authenticated,
     task_id: web::Path<TaskID>,
+    expected: ExpectedTaskIdentity,
 ) -> Result<impl Responder, ApiError> {
     let task = load_authorized_task(
         &context,
@@ -440,6 +453,7 @@ pub async fn acknowledge_task(
         requestor.scopes(),
     )
     .await?;
+    expected.check(task.identity)?;
     let target = task
         .review_target
         .ok_or_else(|| ApiError::Conflict("Only terminal tasks can be acknowledged".into()))?;

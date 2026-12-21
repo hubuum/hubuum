@@ -250,9 +250,9 @@ async fn full_pipeline_resource_probe() {
             let completed_ms = slow.millis();
             let verified_ms = slow.verified.load(Ordering::SeqCst);
             let reference = if backup {
-                let StorageTaskOutputLookup::Available(output) = storage.get_backup_output(finished.id()).await.unwrap() else { panic!("missing backup output") }; output.artifact_reference().unwrap().clone()
+                let StorageTaskOutputLookup::Available(output) = storage.get_backup_output(finished.id().into()).await.unwrap() else { panic!("missing backup output") }; output.artifact_reference().unwrap().clone()
             } else {
-                let StorageTaskOutputLookup::Available(output) = storage.get_export_output(finished.id()).await.unwrap() else { panic!("missing export output") }; output.artifact_reference().unwrap().clone()
+                let StorageTaskOutputLookup::Available(output) = storage.get_export_output(finished.id().into()).await.unwrap() else { panic!("missing export output") }; output.artifact_reference().unwrap().clone()
             };
             let manifest = ArtifactManifest::decode(&storage.manifest(reference.identity()).await.unwrap(), reference.identity(), ArtifactLimits::format_ceiling()).unwrap();
             // The production response stream sees a slow consumer without retaining the output.

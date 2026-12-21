@@ -4,6 +4,21 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
+**Breaking for task adapters on the 0.20 project branch.** Update
+`TaskQueueStorage::get_export_output` and `get_backup_output` to take
+`StorageTaskReadTarget`. The first element from
+`StorageTaskChildListQuery::into_parts` now has that type as well. Preserve
+both `id()` and `identity()` through dispatch. Callers with a known UUID use
+`StorageTaskReadTarget::new(id, Some(identity))` and
+`StorageTaskChildListQuery::for_target`. Legacy numeric callers can use
+`id.into()` and `StorageTaskChildListQuery::new`.
+
+Follow the [task identity contract](storage_boundary/contract.md#task-identity)
+for reads and cancellation. The application dispatcher, PostgreSQL and memory
+adapters, and external adapter example migrate together. Run
+`verify_task_output_identity` against a ready export and backup. No migration
+or change to existing HTTP timestamp formats is required.
+
 **Breaking for adapters using the earlier 0.20 project branch.** Handle the
 new `LifecycleDeliveryChange::Acknowledge` variant. Persist the gap ID, source
 generation and latest actor-bound review per slot. Use

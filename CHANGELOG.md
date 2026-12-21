@@ -9,6 +9,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Guard individual task actions, event and result pages, and downloads with
+  `X-Hubuum-Expected-Task-Identity` after checking lifecycle capabilities.
+  OpenAPI documents submission keys, accepted task locations, export warning
+  headers and UTC interpretation of offset-free task times.
+
+- **Breaking for Project 3 storage adapters.** Pass `StorageTaskReadTarget`
+  through output reads and child queries. Match known task UUIDs in the read
+  snapshot and under the cancellation lock. Follow the
+  [0.20 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-019-to-020).
+
 - **Breaking for Project 3 storage adapters.** Handle
   `LifecycleDeliveryChange::Acknowledge` in the 0.20 SDK. Apply
   `2026-12-19-000001_lifecycle_gap_acknowledgement` with writers offline.
@@ -1074,6 +1084,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [adapter migration guide](docs/storage_adapter_sdk.md#shared-task-acknowledgements).
 
 ### Fixed
+
+- Memory storage includes archive queries in task output state filters.
 
 - Lifecycle delivery now reserves capacity and counts missed deliveries
   only for eligible event names with the matching action. Audit-only events

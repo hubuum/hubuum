@@ -12,6 +12,9 @@ impl MemoryStorage {
             .get(&request.task_id().id())
             .filter(|task| task.deleted_at.is_none())
             .ok_or_else(|| StorageError::not_found("Task not found"))?;
+        if request.identity().is_some() && guard.stored_task_identity(task)? != request.identity() {
+            return Err(StorageError::not_found("Task not found"));
+        }
         if task.kind != request.kind() || task.submitted_by != request.submitted_by() {
             return Err(StorageError::conflict(
                 "Task ownership changed; authorize cancellation again",

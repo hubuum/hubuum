@@ -1,4 +1,5 @@
 use crate::api::response::{ApiErrorResponse, ApiResponse};
+use crate::extractors::ExpectedTaskIdentity;
 use crate::models::TaskDetailsExpiredResponse;
 use crate::services::tasks::TaskSubmissionAttempt;
 use crate::services::tasks::TaskSubmissionOperation;
@@ -77,14 +78,15 @@ async fn render_export_task_output(
     path = "/api/v1/exports",
     tag = "exports",
     security(("bearer_auth" = [])),
+    params(("Idempotency-Key" = Option<String>, Header, description = "Supply once, 1–255 bytes. Reuse the same key and payload to recover a submission while its receipt is retained.")),
     request_body = ExportRequest,
     responses(
-        (status = 202, description = "Export task accepted", body = TaskResponse),
+        (status = 202, description = "Export task accepted", body = TaskResponse, headers(("Location" = String, description = "Task status URL for the accepted or recognized submission"))),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),
         (status = 410, description = "Submission recognized; no new work created and task details expired. Do not resubmit with a new key.", body = TaskDetailsExpiredResponse, headers(("Cache-Control" = String, description = "no-store; no automatic retry is implied"))),
-        (status = 409, description = "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased", body = ApiErrorResponse, headers(("Cache-Control" = String, description = "no-store for protected request conflicts; no Retry-After"))),
+        (status = 409, description = "A protected request changed (idempotency_key_conflict), evidence was erased (idempotency_key_reserved) or an older submission cannot be verified (legacy_request_unverifiable)", body = ApiErrorResponse, headers(("Cache-Control" = String, description = "no-store for protected request conflicts; no Retry-After"))),
         (status = 429, description = "Shared task admission or byte capacity exhausted", body = ApiErrorResponse),
         (status = 503, description = "Task identity or control reconciliation unavailable", body = ApiErrorResponse)
     )
@@ -173,6 +175,7 @@ pub async fn get_export(
     tag = "exports",
     security(("bearer_auth" = [])),
     params(
+        ("X-Hubuum-Expected-Task-Identity" = Option<uuid::Uuid>, Header, description = "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404."),
         ("task_id" = i32, Path, description = "Export task ID")
     ),
     responses(
@@ -186,11 +189,14 @@ pub async fn get_export(
                 (String = "text/csv")
             ),
             headers(
+                ("X-Hubuum-Export-Warnings" = i32, description = "Number of export warnings"),
+                ("X-Hubuum-Export-Truncated" = bool, description = "Whether the export was truncated at the configured limit"),
                 ("Content-Length" = u64, description = "Exact byte count of the complete output"),
                 ("Content-Digest" = String, description = "RFC 9530 SHA-256 digest of the complete response content"),
                 ("Cache-Control" = String, description = "no-store")
             )
         ),
+        (status = 400, description = "Invalid or duplicate task identity precondition", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Token scope does not cover the stored export", body = ApiErrorResponse),
         (status = 404, description = "Export output not found", body = ApiErrorResponse),
@@ -202,11 +208,13 @@ pub async fn get_export_output(
     context: AppContext,
     requestor: Authenticated,
     task_id: web::Path<TaskID>,
+    expected: ExpectedTaskIdentity,
 ) -> Result<impl Responder, ApiError> {
     ensure_task_worker_running(context.clone());
     let task_id = task_id.into_inner();
     let mut task =
         load_authorized_export(&context, &requestor.principal, task_id, requestor.scopes()).await?;
+    expected.check(task.identity)?;
     super::tasks::discovery::redact(&context, &requestor, std::slice::from_mut(&mut task)).await?;
     if !task.discovery_authorized {
         return Err(ApiError::NotFound("Export output not found".into()));
