@@ -234,7 +234,7 @@ pub(super) async fn report_sweep(
         TaskRetentionCompletion::Protected {
             rows,
             bytes,
-            more,
+            next,
             checkpoint,
         } => {
             let state = checkpoint
@@ -243,7 +243,7 @@ pub(super) async fn report_sweep(
             let mut output = report(state, &checkpoint);
             output.removed_rows = rows;
             output.removed_bytes = bytes;
-            output.more = more;
+            output.more = next.more();
             Ok(output)
         }
     }

@@ -604,7 +604,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Inspection returns HTTP 409 when authority changes during its scan. An
   initialized independent checkpoint reports pristine history as protected.
   Workers now avoid a duplicate checkpoint capture when protected task
-  cleanup shares the repository and history has no recorded decisions (#561).
+  cleanup shares the repository and history has no recorded decisions.
+  During detail grouping, workers allow up to 300 ms between light sweeps
+  so task claims and completions have more time to proceed (#561).
 
 - **Breaking storage SDK 0.19:** all ten SDK crates advance together. Complete
   adapters must implement `HistoryArchiveStorage` with persisted catalogs,

@@ -637,7 +637,10 @@ async fn abandoned_pending_admissions_activate_in_bounded_passes() {
             .await
             .unwrap()
             .progress(),
-        TaskRetentionSweep::Protected { more: true, .. }
+        TaskRetentionSweep::Protected {
+            next: RetentionPoll::Prompt,
+            ..
+        }
     ));
     assert_eq!(
         fixture
@@ -710,7 +713,7 @@ async fn output_only_cleanup_is_checkpointed_when_detail_retention_is_disabled()
             .progress(),
         TaskRetentionSweep::Protected {
             rows: 1,
-            more: true,
+            next: RetentionPoll::Prompt,
             ..
         }
     ));
@@ -798,6 +801,78 @@ async fn held_old_manifest_does_not_prevent_new_unheld_cleanup() {
     assert_eq!(fixture.checkpoint().task_control(), Some(&state));
 }
 
+async fn sweep_during_grouping(fixture: &Fixture) -> RetentionPoll {
+    fixture
+        .service
+        .configuration()
+        .unwrap()
+        .publication
+        .lock()
+        .await
+        .resume_at = Some(Instant::now() + DETAIL_BATCH_WINDOW);
+    let progress = fixture
+        .service
+        .try_sweep_task_retention(&fixture.storage)
+        .await
+        .unwrap();
+    let Some(TaskRetentionSweep::Protected { next, .. }) = progress else {
+        panic!("expected a protected sweep");
+    };
+    next
+}
+
+#[actix_web::test]
+async fn pending_admission_keeps_prompt_retries_during_detail_grouping() {
+    let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::default()).await;
+    fixture.admit("waiting", StorageTaskKind::Import).await;
+    assert_eq!(sweep_during_grouping(&fixture).await, RetentionPoll::Prompt);
+}
+
+#[rstest::rstest]
+#[case::at_limit(1, RetentionPoll::Prompt)]
+#[case::below_limit(2, RetentionPoll::Grouping)]
+#[actix_web::test]
+async fn only_spare_receipt_capacity_allows_grouping(
+    #[case] limit: u32,
+    #[case] expected: RetentionPoll,
+) {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let revision = fixture
+        .storage
+        .read_task_control()
+        .await
+        .unwrap()
+        .policy()
+        .revision();
+    let policy = TaskRetentionPolicy::new(revision.next().unwrap(), Duration::from_secs(1), None)
+        .unwrap()
+        .with_cleanup_budget(TaskPurgeBudget::new(limit, TaskPurgeBudget::MAX_BYTES).unwrap());
+    fixture
+        .storage
+        .replace_task_retention_policy(TaskRetentionPolicyChange::new(revision, policy))
+        .await
+        .unwrap();
+    fixture
+        .complete("expiry", StorageTaskCompletionPayload::Import)
+        .await;
+    let state = fixture.storage.read_task_control().await.unwrap();
+    let expiry = state.receipts().first().unwrap().expires_at().unwrap();
+    tokio::time::sleep(
+        (expiry - Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(20),
+    )
+    .await;
+    assert_eq!(sweep_during_grouping(&fixture).await, expected);
+    assert!(
+        fixture
+            .storage
+            .read_task_control()
+            .await
+            .unwrap()
+            .receipts()
+            .is_empty()
+    );
+}
+
 #[actix_web::test]
 async fn background_detail_selections_group_arrivals_after_a_partial_manifest() {
     let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::default()).await;
@@ -813,7 +888,10 @@ async fn background_detail_selections_group_arrivals_after_a_partial_manifest() 
     }
     assert!(matches!(
         sweep().await.unwrap(),
-        Some(TaskRetentionSweep::Protected { more: true, .. })
+        Some(TaskRetentionSweep::Protected {
+            next: RetentionPoll::Grouping,
+            ..
+        })
     ));
     assert_eq!(
         fixture
@@ -1073,7 +1151,7 @@ async fn one_sweep_shares_its_physical_budget_across_all_manifests() {
             .unwrap()
             .unwrap();
     }
-    let TaskRetentionSweep::Protected { rows, bytes, more } = fixture
+    let TaskRetentionSweep::Protected { rows, bytes, next } = fixture
         .service
         .sweep_task_retention(&fixture.storage)
         .await
@@ -1084,7 +1162,7 @@ async fn one_sweep_shares_its_physical_budget_across_all_manifests() {
     };
     assert_eq!(rows, 1);
     assert!(bytes <= budget.max_bytes());
-    assert!(more);
+    assert_eq!(next, RetentionPoll::Prompt);
 }
 
 #[actix_web::test]

@@ -180,10 +180,13 @@ maintenance/quarantine checks, execution scope and shutdown handling. Its local
 schedules avoid backend polling between cleanup intervals. A bounded pass can
 continue pending work without making a queue claimant wait for that pass;
 protected admission activation wakes the queue separately. Productive passes and
-repository-busy refusals retry after a 100 ms pause, or the configured worker poll
-interval if shorter. This gives other publishers time to acquire the repository
-without postponing known debt for an entire idle poll. Idle, blocked-only and
-failed passes retain the configured worker poll interval.
+repository-busy refusals normally retry after a 100 ms pause. While grouping
+new detail expirations, a worker pauses for 300 ms if it found no pending
+admissions or purge manifests and selected fewer receipts and reservations
+than the expiry limit. This gives task claims and completions more time to
+use the shared control row. A pending history retry keeps the 100 ms pause.
+The configured worker poll interval caps both pauses. Idle, blocked-only
+and failed passes retain the configured worker poll interval.
 Shutdown interrupts that wait. Artifact cleanup uses the same maintenance loop.
 
 Each detail purge consumes one retained recovery manifest even when it covers
