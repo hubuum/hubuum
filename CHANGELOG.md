@@ -735,7 +735,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - `hubuum-admin --task-retention status` retries a busy publication lock
   for up to one second and verifies the report against a single checkpoint.
   Workers reuse the initial checkpoint for pending admissions and eligible
-  receipts selected at the start of the sweep. After a partial task-detail
+  receipts selected at the start of the sweep. Sweeps that expire receipts
+  and purge task data now save one publication under the repository lock by
+  protecting purge intents in the expiry checkpoint. After a partial task-detail
   purge batch, each worker groups new detail expirations for three seconds
   to conserve the limited number of recovery manifests. Existing purges and
   explicit administrator sweeps remain eligible immediately (#561).

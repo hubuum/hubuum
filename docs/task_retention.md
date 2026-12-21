@@ -201,8 +201,15 @@ Retained decisions therefore do not require a full target scan for each claim. E
 protected cleanup service. Their reports describe the exact verified
 completion checkpoint, even when another publisher subsequently acquires the
 repository. Receipt expiry can reuse an existing checkpoint only if it covers
-the selected revision, exact generations and original terminal anchors; the
-post-expiry floor and removals still require independent publication.
+the selected revision, exact generations and original terminal anchors.
+
+When a sweep has both receipt expirations and pending purges, one checkpoint
+acknowledges the expiry floor and removed generations and protects the exact
+purge intents. This saves one publication under the exclusive repository lock.
+If intent preparation fails, the sweep still attempts to acknowledge receipt
+expiry and returns an error without deleting task data. Physical cleanup
+requires a verified intent for each manifest and a separate checkpoint to
+acknowledge completed removals.
 
 Use stable UUIDs when retrying hold commands:
 

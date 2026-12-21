@@ -6,6 +6,7 @@ use std::time::Duration;
 use chrono::Utc;
 use hubuum_domain::{PrincipalId, TaskId};
 use hubuum_events_core::EventContext;
+use hubuum_storage_conformance::RecordingStorageObserver;
 use hubuum_storage_core::{
     LogicalIdentityStorage, RuntimeIsolationDomain, StorageIdentitySubject, StorageIdentityTarget,
     StorageSchemaProfileArtifact, StorageTaskClaimRequest, StorageTaskCompletion,
@@ -16,6 +17,7 @@ use hubuum_storage_core::{
     TaskPurgeScope, TaskReceiptOutcome, TaskRetentionHold, TaskRetentionPolicy,
     TaskRetentionPolicyChange, TaskWorkerId, TaskWorkerKinds, UserStorage,
 };
+use hubuum_storage_memory::MemoryStorage;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -27,6 +29,15 @@ use crate::storage::StorageHandle;
 mod admission_batches;
 mod erasure;
 mod legacy_restore;
+
+fn observed_storage() -> (StorageHandle, Arc<RecordingStorageObserver>) {
+    let observer = Arc::new(RecordingStorageObserver::default());
+    let storage = StorageHandle::from_registered_backend_with_observer(
+        MemoryStorage::new(),
+        observer.clone(),
+    );
+    (storage, observer)
+}
 
 struct Fixture {
     root: PathBuf,
@@ -43,6 +54,15 @@ impl Fixture {
 
     async fn with_storage(
         storage: StorageHandle,
+        details: Option<Duration>,
+        budget: TaskPurgeBudget,
+    ) -> Self {
+        Self::with_receipt_lifetime(storage, Duration::from_secs(3600), details, budget).await
+    }
+
+    async fn with_receipt_lifetime(
+        storage: StorageHandle,
+        receipts: Duration,
         details: Option<Duration>,
         budget: TaskPurgeBudget,
     ) -> Self {
@@ -82,13 +102,10 @@ impl Fixture {
         let options = serde_json::from_value(json!({"directory":directory,"key":key})).unwrap();
         let service = TaskReceiptService::configured(&options).await.unwrap();
         let mut state = storage.read_task_control().await.unwrap();
-        let policy = TaskRetentionPolicy::new(
-            state.policy().revision().next().unwrap(),
-            Duration::from_secs(3600),
-            details,
-        )
-        .unwrap()
-        .with_cleanup_budget(budget);
+        let policy =
+            TaskRetentionPolicy::new(state.policy().revision().next().unwrap(), receipts, details)
+                .unwrap()
+                .with_cleanup_budget(budget);
         let next = state.with_policy(policy).unwrap();
         state = storage
             .commit_task_control(TaskControlChange::new(state, next).unwrap())
@@ -579,14 +596,7 @@ async fn background_maintenance_drains_debt_without_the_idle_poll_delay(
 
 #[actix_web::test]
 async fn pending_admissions_use_only_the_sweeps_initial_authority_capture() {
-    use hubuum_storage_conformance::RecordingStorageObserver;
-    use hubuum_storage_memory::MemoryStorage;
-
-    let observer = Arc::new(RecordingStorageObserver::default());
-    let storage = StorageHandle::from_registered_backend_with_observer(
-        MemoryStorage::new(),
-        observer.clone(),
-    );
+    let (storage, observer) = observed_storage();
     let fixture = Fixture::with_storage(storage, None, TaskPurgeBudget::default()).await;
     fixture.admit("one-capture", StorageTaskKind::Import).await;
     let captures = || observer.operation_count("deletion_control", "capture_control_checkpoint");
@@ -1086,23 +1096,93 @@ async fn one_sweep_shares_its_physical_budget_across_all_manifests() {
     assert!(more);
 }
 
-#[actix_web::test]
-async fn interrupted_expiry_acknowledgement_is_repaired_before_key_reuse() {
-    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+async fn mixed_sweep_fixture(budget: TaskPurgeBudget) -> (Fixture, Arc<RecordingStorageObserver>) {
+    let (storage, observer) = observed_storage();
+    let fixture = Fixture::with_receipt_lifetime(
+        storage,
+        Duration::from_secs(1),
+        Some(Duration::ZERO),
+        budget,
+    )
+    .await;
+    let (ticket, _) = fixture
+        .complete("mixed-sweep", StorageTaskCompletionPayload::Import)
+        .await;
     let state = fixture.storage.read_task_control().await.unwrap();
-    fixture
-        .storage
-        .replace_task_retention_policy(TaskRetentionPolicyChange::new(
-            state.policy().revision(),
-            TaskRetentionPolicy::new(
-                state.policy().revision().next().unwrap(),
-                Duration::from_secs(1),
-                None,
-            )
-            .unwrap(),
-        ))
-        .await
+    let expiry = state
+        .receipt(ticket.receipt().submission())
+        .unwrap()
+        .expires_at()
         .unwrap();
+    tokio::time::sleep(
+        (expiry - Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(20),
+    )
+    .await;
+    (fixture, observer)
+}
+
+#[rstest::rstest]
+#[case::worker(SweepSource::Worker)]
+#[case::administrator(SweepSource::Administrator)]
+#[actix_web::test]
+async fn mixed_sweep_shares_expiry_publication_with_purge_intents(#[case] source: SweepSource) {
+    let (fixture, observer) = mixed_sweep_fixture(TaskPurgeBudget::default()).await;
+    let captures = || observer.operation_count("deletion_control", "capture_control_checkpoint");
+    let before = captures();
+    fixture
+        .service
+        .try_sweep_with_checkpoint(&fixture.storage, source)
+        .await
+        .unwrap()
+        .unwrap();
+    // Initial repair and terminal anchors, expiry and intent, then completion.
+    assert_eq!(captures() - before, 3);
+    let state = fixture.storage.read_task_control().await.unwrap();
+    assert!(state.receipts().is_empty());
+    assert_eq!(state.purge_batches().len(), 1);
+    assert!(
+        state
+            .purge_batches()
+            .values()
+            .next()
+            .unwrap()
+            .removed()
+            .is_some()
+    );
+    assert_eq!(fixture.checkpoint().task_control(), Some(&state));
+}
+
+#[actix_web::test]
+async fn mixed_sweep_acknowledges_expiry_even_when_the_manifest_exceeds_its_budget() {
+    let (fixture, _) = mixed_sweep_fixture(TaskPurgeBudget::new(1, 1).unwrap()).await;
+    assert!(
+        fixture
+            .service
+            .try_sweep_task_retention(&fixture.storage)
+            .await
+            .is_err()
+    );
+    let state = fixture.storage.read_task_control().await.unwrap();
+    assert!(state.receipts().is_empty());
+    assert!(state.purge_batches().is_empty());
+    assert_eq!(fixture.checkpoint().task_control(), Some(&state));
+}
+
+#[rstest::rstest]
+#[case::expiry_only(None)]
+#[case::unpublished_intent(Some(Duration::ZERO))]
+#[actix_web::test]
+async fn interrupted_expiry_acknowledgement_is_repaired_before_key_reuse(
+    #[case] details: Option<Duration>,
+) {
+    let budget = TaskPurgeBudget::default();
+    let fixture = Fixture::with_receipt_lifetime(
+        StorageHandle::memory(),
+        Duration::from_secs(1),
+        details,
+        budget,
+    )
+    .await;
     let (original, _) = fixture
         .complete("reused-key", StorageTaskCompletionPayload::Import)
         .await;
@@ -1129,6 +1209,12 @@ async fn interrupted_expiry_acknowledgement_is_repaired_before_key_reuse() {
         .unwrap()
         .unwrap();
     assert_eq!(batch.receipts(), &[original.receipt().clone()]);
+    let pending = fixture
+        .storage
+        .prepare_task_details_purge(TaskPurgeSelection::new(MAX_SELECTED_TASKS, budget).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(pending.is_some(), details.is_some());
     let revision = fixture
         .storage
         .expire_task_receipts(
@@ -1159,6 +1245,11 @@ async fn interrupted_expiry_acknowledgement_is_repaired_before_key_reuse() {
             .is_none()
     );
     assert!(acknowledged.receipt_expiry_floor() >= expiry);
+    if let Some(intent) = pending {
+        let decision = &acknowledged.purge_batches()[&intent.manifest().id()];
+        assert_eq!(decision.ticket(), &intent);
+        assert!(decision.removed().is_some());
+    }
     let replacement = fixture.admit("reused-key", StorageTaskKind::Import).await;
     assert_ne!(replacement.receipt().task(), original.receipt().task());
     assert!(matches!(
