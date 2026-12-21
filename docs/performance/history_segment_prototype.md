@@ -148,8 +148,16 @@ Opening a published segment reads its manifest, scope header, footer and index.
 The header and footer each have a nine-byte framing marker. The reader keeps
 the verified blocks containing those markers until it has assembled the index.
 This avoids fetching a block again when it also contains scope or index bytes,
-including when the footer crosses a block boundary. A fresh open starts a new
-set of reads. Each record lookup independently verifies and charges its blocks.
+including when the footer crosses a block boundary.
+
+For a point lookup during the same open, the reader keeps at most two verified
+blocks that overlap the record area. These can contain the end of the header or
+the start of the index. The bound is 128 KiB with current writes and 2 MiB at
+the retained block ceiling. The lookup checks the expected format and scope,
+verifies any additional blocks and validates the complete frame against the
+index. An exact lookup still checks the full version UUID. The reader discards
+the blocks after this first lookup. Later reads with the loaded index and
+fresh opens independently verify and charge the blocks they fetch.
 
 On 2026-11-27 the 10,000-record fixture above produced these physical byte
 counts for the same 4,407-byte result and 512 KiB write blocks.
@@ -817,3 +825,30 @@ These counts exclude catalog resolution, authorization, database traffic,
 worker memory and retries. The [collection archive service](../history_archive_reads.md)
 still treats descriptors with dependencies as incomplete. This fixture uses
 synthetic pins and measures segment I/O only.
+
+### Reusing the blocks shared by the index and the first record lookup
+
+On 20 December 2026 the same diagnostic ran on macOS arm64 with Rust 1.99.1
+in the debug test profile. A warm-up and five fresh processes reproduced the
+earlier table before the change. After the change, a warm-up and five fresh
+processes verified all six lookups each. Exact and as-of reads used the same
+number of bytes in every measured run. The table gives both median and p95
+bytes for each result.
+
+| Root | Payload bytes | Root read | Dependencies | Total read | Bytes saved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Object | 267 | 387,286 | 758,974 | 1,146,260 | 0 |
+| Object | 65,547 | 387,286 | 758,974 | 1,146,260 | 65,536 |
+| Object relation | 267 | 346,076 | 1,211,796 | 1,557,872 | 65,536 |
+
+The large object ends in the block where its segment index starts. The
+relation visits that endpoint first, so both lookups save one 64 KiB fetch.
+The small object sits in the middle of its segment and shares no blocks
+with the header or index. Open traffic remained 949,652 bytes for either
+object and 1,230,192 bytes for the relation. The writer, stored index and
+manifest layout are unchanged.
+
+**P2 remains open.** The small object exceeded its exact allowance by
+95,548 bytes and the relation by 507,160 bytes. The large object's exact
+read and all three as-of reads still fit their segment traffic allowances.
+The relation's four opens alone remain 179,480 bytes over the exact limit.
