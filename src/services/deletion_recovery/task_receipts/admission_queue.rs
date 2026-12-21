@@ -4,23 +4,19 @@
 
 use std::collections::VecDeque;
 
-use hubuum_storage_core::TaskAdmissionTicket;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use super::{
-    CheckpointSession, MAX_WAITING_ADMISSIONS_PER_BATCH, WaitingAdmission, admission_is_captured,
-};
+use super::{MAX_WAITING_ADMISSIONS_PER_BATCH, WaitingAdmission};
 
 #[derive(Default)]
 pub(super) struct AdmissionQueue {
     waiting: Mutex<VecDeque<(Instant, WaitingAdmission)>>,
 }
 
-pub(super) enum BatchSelection<'a> {
-    Verified(&'a CheckpointSession),
+pub(super) enum BatchSelection {
+    Waiting,
     TimedOut { wait_started: Instant },
-    Failed,
 }
 
 impl AdmissionQueue {
@@ -36,9 +32,8 @@ impl AdmissionQueue {
         self.waiting.lock().await.len()
     }
 
-    pub(super) async fn take_batch(&self, selection: BatchSelection<'_>) -> Vec<WaitingAdmission> {
+    pub(super) async fn take_batch(&self, selection: BatchSelection) -> Vec<WaitingAdmission> {
         let mut batch: Vec<WaitingAdmission> = Vec::new();
-        let captured = |ticket: &TaskAdmissionTicket| matches!(selection, BatchSelection::Verified(session) if admission_is_captured(session, ticket));
         let mut waiting = self.waiting.lock().await;
         while let Some((queued_at, next)) = waiting.front() {
             if next.result.is_closed() {
@@ -55,14 +50,6 @@ impl AdmissionQueue {
                 || batch
                     .first()
                     .is_some_and(|first| !first.storage.same_instance(&next.storage))
-            {
-                break;
-            }
-            // Another publisher may already have protected the oldest requests.
-            // Finish that prefix without forcing a new publication for arrivals
-            // behind it. Leave the first uncaptured request at the queue head so
-            // later protected requests cannot continually overtake it.
-            if batch.first().is_some_and(|first| captured(&first.ticket)) && !captured(&next.ticket)
             {
                 break;
             }

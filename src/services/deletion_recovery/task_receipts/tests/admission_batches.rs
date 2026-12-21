@@ -1,4 +1,9 @@
+use std::sync::OnceLock;
+
 use futures_util::poll;
+use hubuum_storage_conformance::RecordingStorageObserver;
+use hubuum_storage_core::{StorageObservation, StorageObserver};
+use hubuum_storage_memory::MemoryStorage;
 use tokio::time::timeout;
 
 use super::*;
@@ -46,18 +51,42 @@ async fn tickets(fixture: &Fixture, count: usize) -> Vec<TaskAdmissionTicket> {
     tickets
 }
 
+async fn observed_fixture(observer: Arc<dyn StorageObserver>) -> Fixture {
+    let storage =
+        StorageHandle::from_registered_backend_with_observer(MemoryStorage::new(), observer);
+    Fixture::with_storage(storage, None, TaskPurgeBudget::default()).await
+}
+
+async fn queue(
+    fixture: &Fixture,
+    ticket: TaskAdmissionTicket,
+) -> oneshot::Receiver<Result<TaskActivationOutcome, ApiError>> {
+    let (result, received) = oneshot::channel();
+    fixture
+        .service
+        .configuration()
+        .unwrap()
+        .admissions
+        .enqueue(WaitingAdmission {
+            storage: fixture.storage.clone(),
+            ticket,
+            result,
+        })
+        .await;
+    received
+}
+
 #[rstest::rstest]
 #[case::captured_prefix(true)]
 #[case::uncaptured_head(false)]
 #[actix_web::test]
-async fn mixed_batches_reuse_only_the_captured_queue_prefix(#[case] captured_first: bool) {
-    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+async fn mixed_batches_finish_with_one_session_and_one_new_capture(#[case] captured_first: bool) {
+    let observer = Arc::new(RecordingStorageObserver::default());
+    let fixture = observed_fixture(observer.clone()).await;
     let captured = fixture.admit("captured", StorageTaskKind::Import).await;
     let configuration = fixture.service.configuration().unwrap();
     let session = open_session(configuration).await.unwrap();
-    let session = publish_current(&fixture.storage, session).await.unwrap();
-    let original = session.checkpoint().identity().to_owned();
-    drop(session);
+    drop(publish_current(&fixture.storage, session).await.unwrap());
     let uncaptured = fixture.admit("uncaptured", StorageTaskKind::Import).await;
     let tickets = if captured_first {
         [captured, uncaptured]
@@ -66,36 +95,169 @@ async fn mixed_batches_reuse_only_the_captured_queue_prefix(#[case] captured_fir
     };
     let mut results = Vec::new();
     for ticket in tickets {
-        let (result, received) = oneshot::channel();
-        configuration
-            .admissions
-            .enqueue(WaitingAdmission {
-                storage: fixture.storage.clone(),
-                ticket,
-                result,
-            })
-            .await;
-        results.push(received);
+        results.push(queue(&fixture, ticket).await);
     }
 
+    let captures = || observer.operation_count("deletion_control", "capture_control_checkpoint");
+    let before = captures();
+    protect_waiting_admissions(configuration).await;
+
+    for result in &mut results {
+        assert!(matches!(
+            result.try_recv().unwrap().unwrap(),
+            TaskActivationOutcome::Activated(_)
+        ));
+    }
+    assert_eq!(captures() - before, 1);
+}
+
+#[actix_web::test]
+async fn failed_suffix_publication_preserves_the_already_protected_prefix() {
+    struct BreakPublication(OnceLock<PathBuf>);
+    impl StorageObserver for BreakPublication {
+        fn operation_finished(&self, observation: &StorageObservation) {
+            if observation.operation() == "capture_control_checkpoint"
+                && let Some(head) = self.0.get()
+            {
+                fs::write(head, b"invalid head").unwrap();
+            }
+        }
+    }
+    let observer = Arc::new(BreakPublication(OnceLock::new()));
+    let fixture = observed_fixture(observer.clone()).await;
+    let configuration = fixture.service.configuration().unwrap();
+    let mut first = queue(
+        &fixture,
+        fixture.admit("protected", StorageTaskKind::Import).await,
+    )
+    .await;
+    let session = open_session(configuration).await.unwrap();
+    drop(publish_current(&fixture.storage, session).await.unwrap());
+
+    let ticket = fixture.admit("unprotected", StorageTaskKind::Import).await;
+    let mut second = queue(&fixture, ticket.clone()).await;
+    // Make read-back of the existing head fail only when a fresh capture
+    // is attempted. Session authentication itself must still succeed.
+    observer
+        .0
+        .set(fixture.root.join("repository/HEAD"))
+        .unwrap();
     protect_waiting_admissions(configuration).await;
 
     assert!(matches!(
-        results[0].try_recv().unwrap().unwrap(),
+        first.try_recv().unwrap().unwrap(),
         TaskActivationOutcome::Activated(_)
     ));
-    if captured_first {
-        assert!(matches!(
-            results[1].try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-        assert_eq!(fixture.checkpoint().identity(), original);
+    assert!(second.try_recv().unwrap().is_err());
+    assert_eq!(
+        fixture
+            .storage
+            .list_pending_task_admissions(8)
+            .await
+            .unwrap(),
+        vec![ticket]
+    );
+}
+
+#[rstest::rstest]
+#[case::api(false, MAX_WAITING_ADMISSIONS_PER_BATCH)]
+#[case::maintenance(true, MAX_PENDING_ADMISSIONS_PER_PASS as usize)]
+#[actix_web::test]
+async fn activation_group_reads_one_fence_but_checks_every_ticket(
+    #[case] maintenance: bool,
+    #[case] count: usize,
+) {
+    let observer = Arc::new(RecordingStorageObserver::default());
+    let fixture = observed_fixture(observer.clone()).await;
+    let mut pending = Vec::new();
+    for ticket in tickets(&fixture, count).await {
+        if !maintenance {
+            pending.push(queue(&fixture, ticket).await);
+        }
+    }
+    let reads = || observer.operation_count("deletion_control", "read_application_control");
+    let before = reads();
+    if maintenance {
+        fixture
+            .service
+            .sweep_task_retention(&fixture.storage)
+            .await
+            .unwrap();
     } else {
-        assert!(matches!(
-            results[1].try_recv().unwrap().unwrap(),
-            TaskActivationOutcome::Activated(_)
-        ));
-        assert_ne!(fixture.checkpoint().identity(), original);
+        protect_waiting_admissions(fixture.service.configuration().unwrap()).await;
+        for received in &mut pending {
+            assert!(matches!(
+                received.try_recv().unwrap().unwrap(),
+                TaskActivationOutcome::Activated(_)
+            ));
+        }
+    }
+    assert_eq!(
+        observer.operation_count("task_queue", "activate_task_submission"),
+        count
+    );
+    assert_eq!(reads() - before, 1);
+}
+
+#[actix_web::test]
+async fn activation_group_cannot_authorize_a_ticket_after_application_recovery() {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let ticket = fixture
+        .admit("before-recovery", StorageTaskKind::Import)
+        .await;
+    let session = open_session(fixture.service.configuration().unwrap())
+        .await
+        .unwrap();
+    let session = publish_current(&fixture.storage, session).await.unwrap();
+    let group = AdmissionGroup::new(&fixture.storage, &session)
+        .await
+        .unwrap();
+
+    // Exercise the storage fence independently of publication exclusion.
+    let authority = fixture.storage.read_deletion_control().await.unwrap();
+    let new_fence = fixture
+        .storage
+        .recover_application_control(
+            authority.recover_from(&authority).unwrap(),
+            RuntimeIsolationDomain::new(Uuid::new_v4(), 1, 2).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_ne!(new_fence, group.fence);
+    assert!(group.activate(ticket.clone()).await.is_err());
+    assert_eq!(
+        fixture
+            .storage
+            .list_pending_task_admissions(1)
+            .await
+            .unwrap(),
+        vec![ticket]
+    );
+}
+
+#[actix_web::test]
+async fn mixed_batches_share_one_limit_across_the_prefix_and_suffix() {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let configuration = fixture.service.configuration().unwrap();
+    let mut covered = queue(
+        &fixture,
+        fixture.admit("covered", StorageTaskKind::Import).await,
+    )
+    .await;
+    let session = open_session(configuration).await.unwrap();
+    drop(publish_current(&fixture.storage, session).await.unwrap());
+    let mut suffix = Vec::new();
+    for ticket in tickets(&fixture, MAX_WAITING_ADMISSIONS_PER_BATCH).await {
+        suffix.push(queue(&fixture, ticket).await);
+    }
+    protect_waiting_admissions(configuration).await;
+    assert!(covered.try_recv().unwrap().is_ok());
+    assert!(matches!(
+        suffix.pop().unwrap().try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    for received in &mut suffix {
+        assert!(received.try_recv().unwrap().is_ok());
     }
 }
 
