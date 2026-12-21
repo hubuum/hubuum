@@ -1,11 +1,13 @@
 use super::*;
 use hubuum_domain::ExternalIdentity;
-use hubuum_storage_core::StorageExternalInteractionAuthentication;
 use hubuum_storage_core::StorageTokenRevocations;
 use hubuum_storage_core::StorageUpstreamClaim;
 use hubuum_storage_core::StorageUpstreamClaimOutcome;
 use hubuum_storage_core::StorageUpstreamRenewal;
 use hubuum_storage_core::{LdapRefreshClaim, StorageExternalSyncFailure};
+use hubuum_storage_core::{
+    StorageAdmittedExternalIdentity, StorageExternalInteractionAuthentication,
+};
 use hubuum_storage_core::{
     StorageInteractionAccess, StorageInteractionAction, StorageInteractionCommand,
     StorageInteractionComplete, StorageInteractionCompletion, StorageInteractionCreate,
@@ -761,13 +763,7 @@ impl ExternalIdentityStorage for MemoryStorage {
         let admitted = authentication
             .admit(Some(original.principal()))
             .map_err(invalid_contract_value)?;
-        let user = state
-            .sync_external_user(
-                admitted.synchronization(),
-                request.proof().memberships().provider_groups().is_none(),
-                Some(request.proof().verified_at()),
-            )?
-            .into_value();
+        let user = state.sync_admitted_user(&admitted)?;
         if user.id().id() != original.principal().id() {
             return Err(StorageError::authentication_required(
                 "Upstream identity changed",
@@ -1186,6 +1182,34 @@ impl MemoryState {
         user.last_sync_success_at = success;
         self.principals.insert(principal_id.id(), updated);
         Ok(())
+    }
+
+    pub(super) fn sync_admitted_user(
+        &mut self,
+        admitted: &StorageAdmittedExternalIdentity,
+    ) -> Result<StorageSyncedHuman, StorageError> {
+        let sync = if let Some(principal) = admitted.previous_apple_principal() {
+            let profile = self
+                .users
+                .get(&principal.id())
+                .ok_or_else(|| StorageError::authentication_required("Upstream principal changed"))?
+                .user
+                .clone()
+                .into_parts();
+            admitted.synchronization_with_previous_profile(
+                profile.proper_name().map(str::to_owned),
+                profile.email().map(str::to_owned),
+            )
+        } else {
+            admitted.synchronization()
+        };
+        let fact = admitted.authentication();
+        self.sync_external_user(
+            sync,
+            fact.memberships().provider_groups().is_none(),
+            Some(fact.verified_at()),
+        )
+        .map(StorageMutationOutcome::into_value)
     }
 
     pub(super) fn sync_external_user(

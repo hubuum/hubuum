@@ -7,6 +7,12 @@
 # backend-neutral errors named by the profile; adapters must not silently
 # ignore either case.
 
+# Workflow mutations are classified separately in semantic-coverage.toml.
+# complete_auth_interaction and finish_upstream_renewal must preserve the
+# first display name and last signed email of an existing Apple identity
+# when later claims omit them. Only a signed email can replace the stored
+# address. Use the admitted principal for the same provider, scope and subject.
+
 [query_profiles.group]
 shape = "page"
 filters = ["id", "name/groupname", "identity_scope", "description", "created_at", "updated_at", "revision"]

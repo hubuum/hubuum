@@ -617,6 +617,13 @@ identities and the complete retained upstream credential lifecycle. Implement
 `fail_upstream_renewal`, `upstream_logout_credentials` and
 `upstream_approval_session` on every backend.
 
+For the experimental Apple profile, check
+`StorageAdmittedExternalIdentity::previous_apple_principal` during both login
+and renewal. If present, load that principal's display name and email within
+the same transaction and pass them to `synchronization_with_previous_profile`.
+This preserves the first name supplied at authorization and the last signed
+email when Apple omits them. Never use either field to identify the principal.
+
 Implement `claim_ldap_refresh` and `finish_ldap_refresh` on every backend as
 well. Grant one bounded lookup per principal after checking the provider
 revision and observed identity state. Release the transaction before the

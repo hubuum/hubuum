@@ -363,6 +363,89 @@ async fn concurrent_replicas_claim_one_refresh_token() {
     f.database.cleanup().await;
 }
 
+#[rstest::rstest]
+#[case::repeat_login(false)]
+#[case::renewal(true)]
+#[tokio::test]
+async fn apple_preserves_first_profile_when_later_claims_are_absent(#[case] renew: bool) {
+    use hubuum_domain::OidcProfile;
+
+    let definition = serde_json::from_value(json!({
+        "issuer": OidcProfile::APPLE_ISSUER, "client_id": "hubuum",
+        "client_authentication": "client_secret_post", "scopes": ["openid", "email", "name"],
+        "signing_algorithms": ["RS256"], "retain_refresh_tokens": true,
+        "admission": {"mode":"provision_without_grants"},
+        "membership": {"mode":"local_only", "refresh_interval_seconds":300, "max_stale_seconds":900}
+    }))
+    .unwrap();
+    let f = ExternalFixture::with_definition(definition).await;
+    let proof = |binding, first: bool| {
+        ExternalAuthenticationContext::oidc(
+            binding,
+            IdentityScopeName::new(f.provider.name()).unwrap(),
+            &f.definition,
+        )
+        .unwrap()
+        .verified_oidc(
+            OidcProfile::APPLE_ISSUER,
+            ExternalIdentityProfile::new(
+                ExternalSubject::new("alice").unwrap(),
+                first.then(|| "Alice Example".to_owned()),
+                first.then(|| "first@privaterelay.appleid.com".to_owned()),
+            )
+            .unwrap(),
+            MembershipClaims::Complete {
+                source: MembershipClaimSource::IdToken,
+                document: &json!({}),
+            },
+            Utc::now(),
+        )
+        .unwrap()
+    };
+    let (interaction, claim) = f.start(&f.backend).await;
+    let first = proof(claim.binding().clone(), true);
+    let (completion, _, _) = f.retained_completion(interaction, claim, first).await;
+    let StorageInteractionCompletion::Session(issued) = f
+        .backend
+        .complete_auth_interaction(completion)
+        .await
+        .unwrap()
+    else {
+        panic!("first login");
+    };
+    let principal = issued.into_value().principal_id();
+    if renew {
+        let claim = f.upstream_claim(principal).await;
+        let renewed = proof(claim.session().binding().clone(), false);
+        f.backend
+            .finish_upstream_renewal(StorageUpstreamRenewal::new(claim, renewed, None).unwrap())
+            .await
+            .unwrap();
+    } else {
+        let (interaction, claim) = f.start(&f.backend).await;
+        let repeated = proof(claim.binding().clone(), false);
+        let (completion, _, _) = f.retained_completion(interaction, claim, repeated).await;
+        f.backend
+            .complete_auth_interaction(completion)
+            .await
+            .unwrap();
+    }
+    let profile = f
+        .backend
+        .get_user(UserId::new(principal.id()).unwrap())
+        .await
+        .unwrap()
+        .into_parts();
+    assert_eq!(
+        (profile.proper_name(), profile.email()),
+        (
+            Some("Alice Example"),
+            Some("first@privaterelay.appleid.com")
+        )
+    );
+    f.database.cleanup().await;
+}
+
 #[tokio::test]
 async fn renewal_atomically_rotates_credentials_and_removes_provider_membership() {
     let f = ExternalFixture::new(json!({"mode":"provision_without_grants"})).await;
