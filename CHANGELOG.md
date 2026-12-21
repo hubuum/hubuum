@@ -1071,6 +1071,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Lifecycle delivery now reserves capacity and counts missed deliveries
+  only for eligible event names with the matching action. Audit-only events
+  such as policy reviews no longer use delivery capacity or inflate gap counts
+  (#550).
+
 - Gated history expiry workers rotate admission between policy scopes when
   they share one outstanding task slot. Previously the same scope could take
   every turn. Scheduled hot expiry remains disabled in production (#513).

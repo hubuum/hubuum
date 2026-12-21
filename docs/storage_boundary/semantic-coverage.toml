@@ -349,8 +349,21 @@ native_scenarios = ["src/tests/storage_contract/postgres_faults.rs::postgres_del
 source = "crates/hubuum-storage-core/src/events.rs"
 methods = ["change_lifecycle_delivery", "lifecycle_delivery_slot", "process_event_fanout_batch"]
 effects = { point_read = ["lifecycle_delivery_slot"], workflow_mutation = ["change_lifecycle_delivery", "process_event_fanout_batch"] }
-shared_scenarios = ["src/tests/storage_contract/operations.rs::every_available_storage_backend_processes_event_fanout", "src/tests/storage_contract/operations.rs::lifecycle_slots_require_explicit_limits"]
-native_scenarios = ["crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::failed_gap_write_rolls_back_the_dispatch", "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::racing_acknowledgements_commit_one_audit_and_never_acknowledge_a_later_omission", "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::failed_gap_acknowledgement_keeps_previous_evidence", "crates/hubuum-storage-memory/src/events/lifecycle.rs::acknowledgement_emits_one_actor_bound_audit_without_recursive_fanout"]
+shared_scenarios = [
+    "src/tests/storage_contract/operations.rs::every_available_storage_backend_processes_event_fanout",
+    "src/tests/storage_contract/operations.rs::lifecycle_slots_require_explicit_limits",
+    "tests/lifecycle_audit_contract.rs::dispatch_reservations_match_the_sink_catalog",
+    "tests/lifecycle_audit_contract.rs::a_missing_or_malformed_name_does_not_reserve_delivery",
+    "tests/lifecycle_audit_contract.rs::audit_only_dispatch_still_rejects_invalid_original_scope",
+]
+native_scenarios = [
+    "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::non_sink_events_leave_delivery_capacity_unchanged",
+    "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::failed_gap_write_rolls_back_the_dispatch",
+    "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::racing_acknowledgements_commit_one_audit_and_never_acknowledge_a_later_omission",
+    "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::failed_gap_acknowledgement_keeps_previous_evidence",
+    "crates/hubuum-storage-memory/src/events/lifecycle.rs::only_sink_eligible_events_consume_capacity_or_advance_gaps",
+    "crates/hubuum-storage-memory/src/events/lifecycle.rs::acknowledgement_emits_one_actor_bound_audit_without_recursive_fanout",
+]
 
 [traits.EventHealthStorage]
 source = "crates/hubuum-storage-core/src/operational.rs"

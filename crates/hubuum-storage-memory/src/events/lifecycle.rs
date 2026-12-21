@@ -212,6 +212,15 @@ mod tests {
     }
 
     async fn append(storage: &MemoryStorage, scope: Value) -> hubuum_events_core::EventId {
+        append_transition(storage, scope, "lifecycle.policy.created", Action::Created).await
+    }
+
+    async fn append_transition(
+        storage: &MemoryStorage,
+        scope: Value,
+        name: &str,
+        action: Action,
+    ) -> hubuum_events_core::EventId {
         storage
             .state
             .write()
@@ -222,14 +231,14 @@ mod tests {
                 entity_id: 1,
                 entity_name: None,
                 collection_id: None,
-                action: Action::Created,
+                action,
                 context: &EventContext::system(),
                 document: AuditDocument::try_new(
-                    "policy created",
+                    name,
                     None,
                     None,
                     json!({
-                        "lifecycle":{"contract_version":1,"projection":"audit","scope":scope}
+                        "lifecycle":{"contract_version":1,"projection":"audit","scope":scope,"name":name}
                     }),
                 )
                 .unwrap(),
@@ -238,6 +247,53 @@ mod tests {
             })
             .unwrap()
             .event_id()
+    }
+
+    #[rstest::rstest]
+    #[case::audit_only("lifecycle.policy.reviewed")]
+    #[case::unknown("lifecycle.policy.future")]
+    #[tokio::test]
+    async fn only_sink_eligible_events_consume_capacity_or_advance_gaps(#[case] name: &str) {
+        let storage = configured().await;
+        let id = ResourceIdentity::generate();
+        storage
+            .change_lifecycle_delivery(
+                id,
+                Reserve {
+                    scope: LifecycleDeliveryScope::System,
+                },
+            )
+            .await
+            .unwrap();
+        let batch = EventFanoutSettings::new(10, 30_000).unwrap();
+        let excluded =
+            || append_transition(&storage, json!({"kind":"system"}), name, Action::Updated);
+
+        // Only the eligible event can take the single row for this scope.
+        excluded().await;
+        let event = append(&storage, json!({"kind":"system"})).await;
+        excluded().await;
+        storage.process_event_fanout_batch(batch).await.unwrap();
+        storage
+            .change_lifecycle_delivery(id, Complete { event })
+            .await
+            .unwrap();
+        let slot = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+        assert!(slot.gap().is_none());
+
+        // The completed row stays charged until purge. Only a second eligible
+        // event creates a gap, and excluded events must leave it unchanged.
+        append(&storage, json!({"kind":"system"})).await;
+        storage.process_event_fanout_batch(batch).await.unwrap();
+        let before = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+        assert_eq!(before.gap().unwrap().omitted(), Some(1));
+        excluded().await;
+        let outcome = storage.process_event_fanout_batch(batch).await.unwrap();
+        assert_eq!(outcome.processed(), 1);
+        assert_eq!(
+            storage.lifecycle_delivery_slot(id).await.unwrap(),
+            Some(before)
+        );
     }
 
     #[tokio::test]

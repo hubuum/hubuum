@@ -1,11 +1,16 @@
 //! Validate #550's proposed interchange examples, not unimplemented lifecycle
 //! transitions. Backend/provider qualification remains in the scenario ledger.
 
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use hubuum_domain::{EventSinkId, JsonSchemaErrorKind, validate_json_schema, validate_json_value};
-use hubuum_events_core::{EventContext, EventEnvelope, EventSubscriptionScope};
-use hubuum_storage_core::{StorageErrorKind, StorageEventSubscriptionCreate};
+use hubuum_events_core::{
+    EntityType, EventContext, EventEnvelope, EventSubscriptionScope, valid_actions,
+};
+use hubuum_storage_core::{
+    LifecycleAuditFilter, LifecycleDeliveryScope, StorageErrorKind, StorageEventSubscriptionCreate,
+};
 use rstest::rstest;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -267,6 +272,74 @@ fn audit_only_transition_cannot_be_delivered_as_a_sink_view(#[case] name: &str) 
     let mut value = example("published_sink");
     value["metadata"]["lifecycle"]["name"] = json!(name);
     assert_invalid("sink", &value);
+}
+
+#[test]
+fn dispatch_reservations_match_the_sink_catalog() {
+    let sink = schema("sink");
+    let names = "/properties/metadata/properties/lifecycle/properties/name/enum";
+    let eligible = sink.pointer(names).unwrap().as_array().unwrap();
+    let mut expected = BTreeSet::new();
+    // The action rules also cover audit-only names. Only the sink enum opts in.
+    for rule in sink["allOf"].as_array().unwrap() {
+        let Some(action) = rule
+            .pointer("/then/properties/action/const")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        for name in rule["if"].pointer(names).unwrap().as_array().unwrap() {
+            if eligible.contains(name) {
+                expected.insert((name.as_str().unwrap(), action));
+            }
+        }
+    }
+    assert_eq!(expected.len(), eligible.len());
+
+    let mut actual = BTreeSet::new();
+    let mut audit = example("published_audit");
+    for &name in LifecycleAuditFilter::NAMES {
+        audit["metadata"]["lifecycle"]["name"] = json!(name);
+        for &action in valid_actions(EntityType::Lifecycle) {
+            audit["action"] = json!(action);
+            let event = serde_json::from_value(audit.clone()).unwrap();
+            if LifecycleDeliveryScope::for_dispatch(&event)
+                .unwrap()
+                .is_some()
+            {
+                actual.insert((name, action.as_str()));
+            }
+        }
+    }
+    assert_eq!(actual, expected);
+}
+
+#[rstest]
+#[case::missing(None)]
+#[case::non_string(Some(json!(42)))]
+fn a_missing_or_malformed_name_does_not_reserve_delivery(#[case] name: Option<Value>) {
+    let mut audit = example("published_audit");
+    let fact = audit["metadata"]["lifecycle"].as_object_mut().unwrap();
+    fact.remove("name");
+    if let Some(name) = name {
+        fact.insert("name".into(), name);
+    }
+    let event = serde_json::from_value(audit).unwrap();
+    assert!(
+        LifecycleDeliveryScope::from_audit(&event)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(LifecycleDeliveryScope::for_dispatch(&event).unwrap(), None);
+}
+
+#[test]
+fn audit_only_dispatch_still_rejects_invalid_original_scope() {
+    let mut audit = example("verified_audit_only");
+    audit["metadata"]["lifecycle"]["scope"] = json!({"kind":"collection"});
+    let event = serde_json::from_value(audit).unwrap();
+    let err = LifecycleDeliveryScope::for_dispatch(&event).unwrap_err();
+    assert_eq!(err.kind(), StorageErrorKind::Conflict);
 }
 
 #[rstest]

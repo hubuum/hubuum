@@ -7,7 +7,7 @@ use crate::{
 pub use acknowledgement::*;
 use chrono::{DateTime, TimeDelta, Utc};
 use hubuum_domain::ResourceIdentity;
-use hubuum_events_core::{EntityType, EventEnvelope, EventId};
+use hubuum_events_core::{Action, EntityType, EventEnvelope, EventId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord, Deserialize, Serialize)]
@@ -38,13 +38,46 @@ impl LifecycleDeliveryScope {
             .map_err(|_| StorageError::conflict("Missing or invalid original lifecycle scope"))
     }
 
-    /// Gap awareness is audit-only. It cannot generate a recursive gap.
+    /// Only sink-eligible transitions can reserve capacity or record a gap.
+    /// Eligibility alone never authorizes sending the audit document.
     pub fn for_dispatch(event: &EventEnvelope) -> Result<Option<Self>, StorageError> {
-        let scope = Self::from_audit(event)?;
-        Ok(
-            scope
-                .filter(|_| event.metadata()["lifecycle"]["name"] != acknowledgement::ACKNOWLEDGED),
-        )
+        Ok(Self::from_audit(event)?.filter(|_| {
+            event.metadata()["lifecycle"]["name"]
+                .as_str()
+                .and_then(sink_action)
+                == Some(event.action())
+        }))
+    }
+}
+
+// The v1 sink catalog is a strict subset of the audit catalog. New audit
+// names require an explicit decision before they can affect delivery.
+fn sink_action(name: &str) -> Option<Action> {
+    match name {
+        "lifecycle.policy.created" | "lifecycle.hold.created" => Some(Action::Created),
+        "lifecycle.run.requested"
+        | "lifecycle.data_request.requested"
+        | "lifecycle.erasure.requested" => Some(Action::Queued),
+        "lifecycle.run.started" => Some(Action::Started),
+        "lifecycle.policy.changed"
+        | "lifecycle.hold.released"
+        | "lifecycle.hold.expired"
+        | "lifecycle.archive.published"
+        | "lifecycle.archive.source_retired"
+        | "lifecycle.archive.blocked"
+        | "lifecycle.data_request.result_expired"
+        | "lifecycle.erasure.access_restricted"
+        | "lifecycle.erasure.blocked" => Some(Action::Updated),
+        "lifecycle.run.completed"
+        | "lifecycle.archive.cleanup_completed"
+        | "lifecycle.data_request.ready"
+        | "lifecycle.erasure.completed" => Some(Action::Succeeded),
+        "lifecycle.run.failed"
+        | "lifecycle.archive.failed"
+        | "lifecycle.archive.integrity_failed"
+        | "lifecycle.data_request.failed" => Some(Action::Failed),
+        "lifecycle.run.cancelled" | "lifecycle.data_request.cancelled" => Some(Action::Cancelled),
+        _ => None,
     }
 }
 
