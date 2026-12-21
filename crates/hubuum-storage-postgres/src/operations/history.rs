@@ -1,5 +1,4 @@
 pub(crate) mod computed;
-pub(crate) mod navigation;
 pub(crate) mod relations;
 
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -571,12 +570,17 @@ fn visible_collection_ids(scope: &StorageHistoryCollectionScope) -> Option<Vec<i
     }
 }
 
-// The scalar and field allowance is common to these ordinary history tables.
+// Markers omit descriptions and resource snapshots, but retain the same
+// scalar allowance, text labels and identity evidence as ordinary pages.
 macro_rules! history_source_bytes {
+    (marker) => {
+        "256::bigint + octet_length(name) + octet_length(op)
+         + coalesce(octet_length(actor_kind),0) + coalesce(octet_length(logical_identity::text),0)"
+    };
     ($extra:literal) => {
         concat!(
-            "256::bigint + octet_length(name) + octet_length(description) + octet_length(op)
-             + coalesce(octet_length(actor_kind),0) + coalesce(octet_length(logical_identity::text),0)",
+            history_source_bytes!(marker),
+            " + octet_length(description)",
             $extra
         )
     };
@@ -588,7 +592,18 @@ const OBJECT_HISTORY_SOURCE_BYTES: &str = history_source_bytes!(" + octet_length
 // payload fetch. Fetching by ID avoids buffering a large page in the driver
 // before checking the allowance. Reconstruct the exact original order.
 macro_rules! load_history_page {
-    ($records:ident, $connection:ident, $options:expr, $table:ident, $row:ty, $size:expr) => {{
+    ($records:ident, $connection:ident, $options:expr, $table:ident, $row:ty, $size:expr) => {
+        load_history_page!(
+            $records,
+            $connection,
+            $options,
+            $table,
+            $row,
+            $size,
+            <$row>::as_select()
+        )
+    };
+    ($records:ident, $connection:ident, $options:expr, $table:ident, $row:ty, $size:expr, $projection:expr) => {{
         if let Some(budget) = crate::runtime::current_execution_scope().history_page_budget() {
             use crate::schema::$table::dsl as source;
             let maximum = ApiRequestExactTotal::MAX_MATCHES as usize + 1;
@@ -614,7 +629,7 @@ macro_rules! load_history_page {
             if !ids.is_empty() {
                 let rows = source::$table
                     .filter(source::history_id.eq_any(&ids))
-                    .select(<$row>::as_select())
+                    .select($projection)
                     .limit(ids.len() as i64)
                     .load::<$row>($connection)
                     .await?;
@@ -631,12 +646,14 @@ macro_rules! load_history_page {
                 .collect::<Result<Vec<_>, _>>()?
         } else {
             $records
-                .select(<$row>::as_select())
+                .select($projection)
                 .load::<$row>($connection)
                 .await?
         }
     }};
 }
+
+pub(crate) mod navigation;
 
 // Preserve the distinction between an absent, invisible and visible version.
 // Measure variable fields only after the original visibility check succeeds.

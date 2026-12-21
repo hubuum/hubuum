@@ -758,6 +758,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Reduce the page size or narrow the history filter. An individual version
   larger than the allowance exceeds it even when selected on its own.
 
+- **Breaking for large history navigation requests.** Class and object timeline
+  markers now share the per-request history budget of 10,000 fetched rows and
+  64 MiB of source. Lookahead and repeated authorization reads count even
+  without totals. If a request returns HTTP 413, narrow the time window or
+  reduce the page size. Storage adapters must charge only the projected marker
+  fields before loading them (#521).
+
 - Large imports reuse their prepared JSON when matching protected task receipts.
   Requests issued before an upgrade keep their original idempotency fingerprints.
 

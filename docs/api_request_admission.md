@@ -108,17 +108,23 @@ activity, query-planner scans and intermediate memory are measured separately.
 ## Ordinary history pages
 
 Collection, class, object, named-object, export-template and remote-target
-history lists and the as-of object population of a class admit at most
-10,000 selected rows and 64 MiB of logical source
+history lists, class and object timeline markers and the as-of object population
+of a class share a limit of 10,000 selected rows and 64 MiB of logical source
 per authenticated request. The page includes any lookahead row. Cursor fetches
 and delegated authorization batches inside the same request share the allowance.
 Point-in-time lookups for collections, classes, objects, export templates and remote targets charge each selected version to the same allowance. This includes the class version read before its population is listed. An exact count independently retains its 10,000-match ceiling.
+
+Timeline reads charge the historical name, identity evidence and other marker
+fields before loading the page. They omit descriptions, object data and class
+schemas. Repeated marker lookups, including anchor checks, count again even
+with `include_total=false`. Exceeding the row limit returns HTTP 413 with
+`api_capacity_candidates`.
 
 PostgreSQL selects the ordered history IDs and their sizes under the same
 repeatable-read snapshot used to fetch the selected records. Each row counts
 256 bytes for scalars and framing, the UTF-8 bytes of the selected text, and the
 uncompressed text representation of its JSONB fields. The memory adapter measures
-the stored resource and its current history metadata before cloning it. An
+the requested fields and their current history metadata before cloning them. An
 oversized page returns HTTP 413 with `api_capacity_source_bytes`. Reduce the
 page size or narrow the history filter. A single oversized version can exceed
 the allowance on its own. Database predicate work and query-plan memory still
@@ -286,7 +292,7 @@ Scanned-byte qualification is still open.
 | --- | --- | --- | --- |
 | Aggregates | Shared occupancy/time; up to 10,000 scoped source objects before item filters; 500-candidate, 8 MiB intermediate batches | PostgreSQL aggregate state, one decoded batch and serialized values | 64 MiB cumulative adapter captures or conservative SQL input per source pass; qualify physical work and intermediate memory against H5 |
 | Ordinary history lists | Shared occupancy/time, up to 10,000 fetched rows and 64 MiB across authorization batches | Ordered source measurements precede payload transfer or cloning | Qualify database predicate scans and query-plan memory |
-| History population and navigation | Shared occupancy/time and bounded exact totals | As-of population pages charge object versions before projection. Navigation assembles its own projections. | Qualify expiry evidence, as-of selection, predicate scans and navigation allocations |
+| History population and navigation | Shared history row and byte allowance for as-of object versions and timeline markers, with separate exact totals | Adapters measure selected versions or marker fields before copying them | Qualify expiry evidence, as-of selection, predicate scans and remaining navigation allocations |
 | Audit | Shared occupancy/time, 10,000 visible matches for exact totals, 64 MiB of authorized source per page including lookahead | PostgreSQL measures projected fields before fetching them and omits hidden snapshots | Qualify predicate scan cost and visibility work under load |
 | Import submission | Actual ingress chunks, shared time allowance and 10,000 graph preparation candidates per attempt | JSON decoding precedes the candidate check | Measure and bound scanned bytes and intermediate allocations, including duplicate preparation |
 | Export submission | Direct and template submissions share ingress, time and occupancy limits | Saved export submission authorizes the template name and collection before reading stored settings. The actual body and saved settings share a 64 MiB allowance. The worker loads rendering text | Qualify cumulative preparation bytes across repeated physical attempts |

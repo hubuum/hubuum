@@ -82,6 +82,11 @@ including as-of lookups, class population, lookahead and repeated authorization
 batches. A lookup used to establish the historical class shares the subsequent
 object population's allowance. Retain the original visibility outcome for an
 expired or mismatched version. Measure and load each version in one snapshot.
+For `HistoryStorage::list_history_markers`, charge each selected marker to
+that same budget before transferring or copying the projected fields. Include
+the historical name and identity evidence. Exclude descriptions, schemas and
+object data. A repeated seek or authorization pass consumes the allowance again
+even when totals are disabled. This requires no signature or schema change.
 
 When loading a webhook preview for a lifecycle event, verify the sink grant
 and the direct collection's stable UUID against the protected movement
