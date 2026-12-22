@@ -114,6 +114,15 @@ the historical name and identity evidence. Exclude descriptions, schemas and
 object data. A repeated seek or authorization pass consumes the allowance again
 even when totals are disabled. This requires no signature or schema change.
 
+**Breaking behavior for exact history reads.** The server's `HistoryReader`
+checks a marker before calling `HistoryStorage::get_history_entry`. Charge the
+full class or object version, including its metadata, to the same request
+budget before copying or transferring it. Apply the resource, history ID and
+visibility checks before measuring. A missing or invisible entry still returns
+`None`. Adapters can reuse their ordinary history projection and measurement
+in one snapshot. No method signature or database migration changes. Clients
+receiving HTTP 413 can retrieve markers alone with the timeline route.
+
 When loading a webhook preview for a lifecycle event, verify the sink grant
 and the direct collection's stable UUID against the protected movement
 membership. Use `StorageEventNotificationInput::for_movement_preview` to build

@@ -1214,3 +1214,19 @@ fn admission_adds_bounded_schema_to_new_responses() {
             .contains(&serde_json::json!("retryable"))
     );
 }
+
+#[rstest]
+#[case("/api/v1/classes/{class_id}/history/entries/{history_id}")]
+#[case("/api/v1/classes/{class_id}/{object_id}/history/entries/{history_id}")]
+#[case("/api/v1/classes/{class_id}/history/timeline")]
+#[case("/api/v1/classes/{class_id}/{object_id}/history/timeline")]
+fn history_navigation_documents_source_rejections(#[case] path: &str) {
+    let json = openapi_json();
+    let description = &json["paths"][path]["get"]["responses"]["413"]["description"];
+    assert!(
+        description
+            .as_str()
+            .unwrap()
+            .contains("api_capacity_source_bytes")
+    );
+}

@@ -586,31 +586,36 @@ macro_rules! history_source_bytes {
     };
 }
 
+const CLASS_HISTORY_SOURCE_BYTES: &str =
+    history_source_bytes!(" + coalesce(octet_length(json_schema::text),0)");
 const OBJECT_HISTORY_SOURCE_BYTES: &str = history_source_bytes!(" + octet_length(data::text)");
+
+fn history_measurement_limit(limit: Option<usize>) -> i64 {
+    let maximum = ApiRequestExactTotal::MAX_MATCHES as usize + 1;
+    limit.unwrap_or(maximum).min(maximum) as i64
+}
 
 // First select ordered IDs and logical byte counts in the same snapshot as the
 // payload fetch. Fetching by ID avoids buffering a large page in the driver
 // before checking the allowance. Reconstruct the exact original order.
 macro_rules! load_history_page {
-    ($records:ident, $connection:ident, $options:expr, $table:ident, $row:ty, $size:expr) => {
+    ($records:ident, $connection:ident, $limit:expr, $table:ident, $row:ty, $size:expr) => {
         load_history_page!(
             $records,
             $connection,
-            $options,
+            $limit,
             $table,
             $row,
             $size,
             <$row>::as_select()
         )
     };
-    ($records:ident, $connection:ident, $options:expr, $table:ident, $row:ty, $size:expr, $projection:expr) => {{
+    ($records:ident, $connection:ident, $limit:expr, $table:ident, $row:ty, $size:expr, $projection:expr) => {{
         if let Some(budget) = crate::runtime::current_execution_scope().history_page_budget() {
             use crate::schema::$table::dsl as source;
-            let maximum = ApiRequestExactTotal::MAX_MATCHES as usize + 1;
-            let limit = $options.limit().unwrap_or(maximum).min(maximum) as i64;
             let candidates = $records
                 .select((source::history_id, sql::<BigInt>($size)))
-                .limit(limit)
+                .limit(history_measurement_limit($limit))
                 .load::<(i64, i64)>($connection)
                 .await?;
             let mut ids = Vec::with_capacity(candidates.len());
@@ -762,7 +767,7 @@ macro_rules! history_operations {
                     let rows = load_history_page!(
                         records,
                         connection,
-                        options,
+                        options.limit(),
                         $table,
                         $row,
                         $source_size
@@ -851,7 +856,7 @@ history_operations!(
     ClassHistoryRow,
     StorageClassHistoryRecord,
     collection_id,
-    history_source_bytes!(" + coalesce(octet_length(json_schema::text),0)")
+    CLASS_HISTORY_SOURCE_BYTES
 );
 
 history_operations!(
@@ -935,7 +940,7 @@ pub async fn list_object_history(
             let rows = load_history_page!(
                 records,
                 connection,
-                options,
+                options.limit(),
                 hubuumobject_history,
                 ObjectHistoryRow,
                 OBJECT_HISTORY_SOURCE_BYTES
@@ -1015,7 +1020,7 @@ pub async fn list_object_history_by_name(
             let rows = load_history_page!(
                 records,
                 connection,
-                options,
+                options.limit(),
                 hubuumobject_history,
                 ObjectHistoryRow,
                 OBJECT_HISTORY_SOURCE_BYTES
@@ -1347,7 +1352,7 @@ pub async fn list_class_objects_as_of(
             let rows = load_history_page!(
                 records,
                 connection,
-                options,
+                options.limit(),
                 hubuumobject_history,
                 ObjectHistoryRow,
                 OBJECT_HISTORY_SOURCE_BYTES

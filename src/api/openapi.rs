@@ -834,9 +834,19 @@ impl Modify for OperationDefaults {
                                 "The selected version exceeds the remaining 64 MiB history source allowance (api_capacity_source_bytes), or input or output exceeds its byte allowance. Cache-Control: no-store. No Retry-After."
                             } else if matches!(
                                 path.as_str(),
+                                "/api/v1/classes/{class_id}/history/entries/{history_id}"
+                                    | "/api/v1/classes/{class_id}/{object_id}/history/entries/{history_id}"
+                            ) {
+                                "The authorization marker and full entry share the 64 MiB history source allowance (api_capacity_source_bytes). Input and output byte limits also apply. Request the timeline for metadata only. Cache-Control: no-store. No Retry-After."
+                            } else if matches!(
+                                path.as_str(),
                                 "/api/v1/classes/{class_id}/history/timeline"
                                     | "/api/v1/classes/{class_id}/{object_id}/history/timeline"
-                                    | "/api/v1/classes/{class_id}/relations/history"
+                            ) {
+                                "The timeline exceeds 10,000 fetched markers or exact matches (api_capacity_candidates), 64 MiB of marker source (api_capacity_source_bytes), or its input or output byte limit. Reduce the page size, narrow the time window or omit the exact total. Cache-Control: no-store. No Retry-After."
+                            } else if matches!(
+                                path.as_str(),
+                                "/api/v1/classes/{class_id}/relations/history"
                                     | "/api/v1/classes/{class_id}/relations/history/as-of"
                                     | "/api/v1/classes/{class_id}/{object_id}/relations/history"
                                     | "/api/v1/classes/{class_id}/{object_id}/relations/history/as-of"

@@ -182,7 +182,7 @@ macro_rules! marker_page {
                 let rows = load_history_page!(
                     records,
                     connection,
-                    options,
+                    options.limit(),
                     $table,
                     MarkerRow,
                     history_source_bytes!(marker),
@@ -231,41 +231,51 @@ pub(crate) async fn get_history_entry(
     query: StorageHistoryEntryQuery,
 ) -> Result<Option<StorageHistoryEntry>, PostgresStorageError> {
     runtime
-        .with_connection(async |connection| match query.resource() {
+        .with_read_only_snapshot(async |connection| match query.resource() {
             StorageHistoryResource::Class(id) => {
                 use crate::schema::hubuumclass_history::dsl as h;
-                h::hubuumclass_history
+                let records = h::hubuumclass_history
                     .filter(h::id.eq(id.id()))
                     .filter(h::history_id.eq(query.history_id().id()))
-                    .filter(super::history_version_visible("class", h::logical_identity))
-                    .select(ClassHistoryRow::as_select())
-                    .first::<ClassHistoryRow>(connection)
-                    .await
-                    .optional()?
-                    .map(StorageClassHistoryRecord::try_from)
-                    .transpose()
-                    .map(|row| row.map(StorageHistoryEntry::Class))
+                    .filter(super::history_version_visible("class", h::logical_identity));
+                load_history_page!(
+                    records,
+                    connection,
+                    Some(1),
+                    hubuumclass_history,
+                    ClassHistoryRow,
+                    CLASS_HISTORY_SOURCE_BYTES
+                )
+                .pop()
+                .map(StorageClassHistoryRecord::try_from)
+                .transpose()
+                .map(|row| row.map(StorageHistoryEntry::Class))
             }
             StorageHistoryResource::Object {
                 class_id,
                 object_id,
             } => {
                 use crate::schema::hubuumobject_history::dsl as h;
-                h::hubuumobject_history
+                let records = h::hubuumobject_history
                     .filter(h::id.eq(object_id.id()))
                     .filter(h::hubuum_class_id.eq(class_id.id()))
                     .filter(h::history_id.eq(query.history_id().id()))
                     .filter(super::history_version_visible(
                         "object",
                         h::logical_identity,
-                    ))
-                    .select(ObjectHistoryRow::as_select())
-                    .first::<ObjectHistoryRow>(connection)
-                    .await
-                    .optional()?
-                    .map(StorageObjectHistoryRecord::try_from)
-                    .transpose()
-                    .map(|row| row.map(StorageHistoryEntry::Object))
+                    ));
+                load_history_page!(
+                    records,
+                    connection,
+                    Some(1),
+                    hubuumobject_history,
+                    ObjectHistoryRow,
+                    OBJECT_HISTORY_SOURCE_BYTES
+                )
+                .pop()
+                .map(StorageObjectHistoryRecord::try_from)
+                .transpose()
+                .map(|row| row.map(StorageHistoryEntry::Object))
             }
         })
         .await

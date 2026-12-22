@@ -209,10 +209,12 @@ async fn deleted_history_requires_an_unscoped_administrator(
 #[rstest]
 #[actix_web::test]
 async fn exact_history_entry_restores_full_snapshot(#[values(false, true)] object: bool) {
+    use hubuum_storage_postgres::capture_queries;
+
     let fixture = Fixture::new().await;
     fixture.change(object, "later").await;
     let rows = fixture.timeline(object, "direction=newer").await;
-    let response = get_request(
+    let (response, queries) = capture_queries(get_request(
         &fixture.context.pool,
         &fixture.context.normal_token,
         &format!(
@@ -220,16 +222,18 @@ async fn exact_history_entry_restores_full_snapshot(#[values(false, true)] objec
             fixture.resource_path(object),
             rows[0]["history_id"]
         ),
-    )
+    ))
     .await;
     let row: Value =
         test::read_body_json(assert_response_status(response, StatusCode::OK).await).await;
+    let payload = if object { "data" } else { "json_schema" };
+    assert_eq!(
+        queries.queries_matching(&format!("octet_length({payload}::text)")),
+        1
+    );
     assert_eq!(row["history_id"], rows[0]["history_id"]);
     assert_eq!(row["description"], "initial");
-    assert!(
-        row.get(if object { "data" } else { "json_schema" })
-            .is_some()
-    );
+    assert!(row.get(payload).is_some());
     fixture.cleanup().await;
 }
 
@@ -603,8 +607,11 @@ async fn history_navigation_hides_inaccessible_historical_collections(
     .await;
     for sql in queries.query_counts().keys() {
         assert!(
-            !sql.contains("\"data\"") && !sql.contains("\"json_schema\""),
-            "unauthorized snapshots must not be loaded: {sql}"
+            !sql.contains("\"data\"")
+                && !sql.contains("\"json_schema\"")
+                && !sql.contains("octet_length(data::text)")
+                && !sql.contains("octet_length(json_schema::text)"),
+            "unauthorized snapshots must not be loaded or measured: {sql}"
         );
     }
     if endpoint.starts_with("timeline") {
