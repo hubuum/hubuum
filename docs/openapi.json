@@ -9361,7 +9361,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The authorization marker and full entry share the 64 MiB history source allowance (api_capacity_source_bytes). Input and output byte limits also apply. Request the timeline for metadata only. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9607,7 +9607,7 @@
             }
           },
           "413": {
-            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
+            "description": "The timeline exceeds 10,000 fetched markers or exact matches (api_capacity_candidates), 64 MiB of marker source (api_capacity_source_bytes), or its input or output byte limit. Reduce the page size, narrow the time window or omit the exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15357,7 +15357,7 @@
             }
           },
           "413": {
-            "description": "Request input or output exceeds its admitted byte allowance (api_capacity_input_bytes or api_capacity_output_bytes); terminal until the request is reduced. Cache-Control: no-store; no Retry-After.",
+            "description": "The authorization marker and full entry share the 64 MiB history source allowance (api_capacity_source_bytes). Input and output byte limits also apply. Request the timeline for metadata only. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15613,7 +15613,7 @@
             }
           },
           "413": {
-            "description": "The exact history total exceeds 10,000 visible matches (api_capacity_candidates), or the input or output exceeds its byte allowance. Page with include_total=false or narrow the filter. Cache-Control: no-store. No Retry-After.",
+            "description": "The timeline exceeds 10,000 fetched markers or exact matches (api_capacity_candidates), 64 MiB of marker source (api_capacity_source_bytes), or its input or output byte limit. Reduce the page size, narrow the time window or omit the exact total. Cache-Control: no-store. No Retry-After.",
             "content": {
               "application/json": {
                 "schema": {

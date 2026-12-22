@@ -794,6 +794,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   reduce the page size. Storage adapters must charge only the projected marker
   fields before loading them (#521).
 
+- **Breaking for oversized exact history reads.** A class or object history
+  entry now charges the authorization marker and the full version against
+  the same request budget. If the entry returns HTTP 413, use the timeline
+  for metadata alone. Adapters must measure the visible version before
+  loading its payload (#521).
+
 - Large imports reuse their prepared JSON when matching protected task receipts.
   Requests issued before an upgrade keep their original idempotency fingerprints.
 

@@ -190,27 +190,35 @@ impl HistoryStorage for MemoryStorage {
         query: StorageHistoryEntryQuery,
     ) -> Result<Option<StorageHistoryEntry>, StorageError> {
         let state = self.state.read().await?;
-        state
+        let Some(entry) = state
             .history
             .iter()
             .filter(|entry| state.history_entry_visible(entry))
             .find(|entry| {
                 entry.id == query.history_id() && history_matches_resource(entry, query.resource())
             })
-            .map(|entry| match &entry.value {
-                MemoryHistoryValue::Class(record) => {
-                    StorageClassHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                        .map(StorageHistoryEntry::Class)
-                        .map_err(invalid_contract_value)
-                }
-                MemoryHistoryValue::Object(record) => {
-                    StorageObjectHistoryRecord::try_new(record.clone(), entry.metadata()?)
-                        .map(StorageHistoryEntry::Object)
-                        .map_err(invalid_contract_value)
-                }
-                _ => unreachable!("resource matched"),
-            })
-            .transpose()
+        else {
+            return Ok(None);
+        };
+        charge_history_entry(
+            self.current_execution_scope()
+                .history_page_budget()
+                .as_ref(),
+            entry,
+        )?;
+        match &entry.value {
+            MemoryHistoryValue::Class(record) => {
+                StorageClassHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                    .map(StorageHistoryEntry::Class)
+            }
+            MemoryHistoryValue::Object(record) => {
+                StorageObjectHistoryRecord::try_new(record.clone(), entry.metadata()?)
+                    .map(StorageHistoryEntry::Object)
+            }
+            _ => unreachable!("resource matched"),
+        }
+        .map(Some)
+        .map_err(invalid_contract_value)
     }
 
     async fn resolve_history_principal_names(

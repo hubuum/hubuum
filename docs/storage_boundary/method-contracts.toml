@@ -1140,7 +1140,7 @@ cursor = "opaque keyset over full-precision UTC valid_from and history_id"
 visibility = "historical collection scope before count/page; external policy is applied by the application"
 count = "optional exact count within the selection, before cursor, capped independently at 10,000 matches"
 snapshot = "count, ordered marker measurements and page share one read snapshot"
-bounds = "validated QueryOptions limit and cursor-byte bounds. Charge selected marker fields before transfer or copying under the request history budget (10,000 candidates and 64 MiB), including lookahead and rereads even without totals. Exclude resource snapshots."
+bounds = "validated QueryOptions limit and cursor-byte bounds. Charge selected marker fields before transfer or copying under the request history budget (10,000 candidates and 64 MiB), including lookahead and rereads even without totals. Exclude resource snapshots from the marker projection. A subsequent get_history_entry charges the full visible version separately against the same budget before copying or transferring it."
 invalid_error = "InvalidInput"
 unsupported_error = "InvalidInput"
 
