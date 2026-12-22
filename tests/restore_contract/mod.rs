@@ -1,4 +1,5 @@
 mod artifacts;
+mod event_authority;
 #[cfg(unix)]
 mod history_remapping;
 

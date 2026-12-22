@@ -356,8 +356,12 @@ It advances the revision without extending visibility or changing the count
 and appends one audit-only event. Each slot retains one receipt for replay.
 A later omission reopens the gap. A matching replay cannot clear that omission.
 Physical source purge rotates affected slots' generation tokens in the same
-transaction. Recovery invalidation and the authorized HTTP routes remain
-activation requirements.
+transaction. PostgreSQL checks every expected token and the completion
+receipt before commit. A failed write leaves the original claim retryable.
+Logical restore discards claims, completion receipts, delivery reservations
+and review tokens from the replaced event stream. New slots start with fresh
+identities. Earlier notification coverage remains unknown. Physical recovery
+invalidation and the authorized HTTP routes remain activation requirements.
 
 PostgreSQL locks the source rows in ID order and serializes ledger changes
 on the `events` settings row. Retention skips locked source rows. A batch

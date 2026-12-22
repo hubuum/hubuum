@@ -209,6 +209,11 @@ no effect. Later omissions reopen the gap. The acknowledgement event itself
 does not consume capacity or produce an omission. Source purge invalidates
 outstanding reviews in the affected scope.
 
+Logical restore invalidates retained delivery slots, acknowledgements and
+reservations together with the old event stream. New reservations for the
+same subscription UUID receive fresh gap IDs and source generations.
+Notification coverage before that restore is unknown.
+
 Sink admission is atomic across workers and subscriptions. Configured spacing
 and provider cooldowns defer work by clearing its claim and setting its next
 attempt time; they consume no failure attempts. A hot sink must not monopolize
@@ -357,6 +362,14 @@ Retention separates durable database coordination from external archival:
 The core `execute_event_retention_batch` helper owns this sequence. Adapters
 implement only claim and completion and cannot replace the archive-before-purge
 ordering.
+
+For lifecycle sources, verify the retained audit scope and rotate the source
+generation of every matching slot, including tombstones. Use the original
+collection UUID or system scope even for audit-only events. The purge, token
+changes and completion receipt must all commit or all roll back. On failure
+the original claim remains available for retry. A successful logical restore
+discards pending claims and completion receipts with the replaced event
+stream. Reused numeric IDs cannot authorize a purge in the restored stream.
 
 An archive failure leaves the claim and events intact. Retrying must return the
 same batch ID and documents. Completion is idempotent, but it is valid only

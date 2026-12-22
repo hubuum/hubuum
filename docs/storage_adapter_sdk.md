@@ -32,6 +32,14 @@ to rotate affected slots' source generations on audit purge, including for
 audit-only events. Refuse manual retry for an unavailable destination and
 recheck grants at send admission.
 
+PostgreSQL now uses the additive `LifecycleDeliveryScope::from_audit_metadata`
+helper for retained lifecycle documents. Adapters with full envelopes can
+continue to use `from_audit`. Both validate the same original scope. Roll back
+the entire purge if a generation or completion receipt fails to persist.
+During logical restore, clear prior event retention claims, their receipts
+and lifecycle delivery state atomically with replacement of the event stream.
+There is no new required trait method or database migration.
+
 **Breaking event adapter change.** Implement
 `EventFanoutStorage::change_lifecycle_delivery` and
 `EventFanoutStorage::lifecycle_delivery_slot`. Serialize slot allocation,

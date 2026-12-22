@@ -7,6 +7,7 @@ use crate::schema::{lifecycle_delivery_reservations as rows, lifecycle_delivery_
 use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError, validate_persisted};
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
+use diesel::sql_types::{Array, Bool, Uuid as SqlUuid};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{CollectionId, PrincipalIdentity, ResourceIdentity, ResourceRevision};
 use hubuum_events_core::{EntityType, EventEnvelope};
@@ -15,6 +16,7 @@ use hubuum_storage_core::{
     LifecycleDeliverySlot, LifecycleGap, LifecycleGapAcknowledgement, LifecycleGapHistory,
     LifecycleGapReview, LifecycleGapTarget, lifecycle_visibility_deadline,
 };
+use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -317,7 +319,6 @@ async fn lock_target(
     request: LifecycleGapAcknowledgement,
 ) -> Result<LifecycleGapTarget, PostgresStorageError> {
     use crate::schema::{collections, event_subscriptions as sub, principals};
-    use serde_json::Value;
     let (revision, identity, collection) = sub::table
         .find(request.subscription().id())
         .for_share()
@@ -382,26 +383,64 @@ async fn persist_gap(
     Ok(())
 }
 
+#[derive(QueryableByName)]
+struct SourceRotation {
+    #[diesel(sql_type = Bool)]
+    complete: bool,
+}
+
 /// The caller still owns the archive claim and has just purged its source rows.
-/// Compare the immutable audit scope, never the current integer collection ID.
+/// Use the same validated scope as fan-out, including for audit-only events.
 pub(super) async fn advance_sources(
     conn: &mut PostgresConnection,
-    claim: Uuid,
+    documents: &[Value],
 ) -> Result<(), PostgresStorageError> {
+    let mut system = false;
+    let mut collections = Vec::new();
+    for event in documents {
+        if event["entity_type"] != "lifecycle" {
+            continue;
+        }
+        match LifecycleDeliveryScope::from_audit_metadata(&event["metadata"])? {
+            LifecycleDeliveryScope::System => system = true,
+            LifecycleDeliveryScope::Collection { collection_uuid } => {
+                collections.push(uuid(collection_uuid));
+            }
+        }
+    }
+    if !system && collections.is_empty() {
+        return Ok(());
+    }
+    collections.sort_unstable();
+    collections.dedup();
     lock_event_settings(conn).await?;
-    diesel::sql_query(
-        "WITH scopes AS (
-            SELECT DISTINCT fact #> '{metadata,lifecycle,scope}' AS scope
-            FROM event_retention_batches b, LATERAL jsonb_array_elements(b.event_documents) fact
-            WHERE b.claim_id=$1 AND fact->>'entity_type'='lifecycle'
+    // A trigger can skip a row or return the old generation while still
+    // reporting an update. Check the actual tokens for the entire target set.
+    let rotation = diesel::sql_query(
+        "WITH targets AS MATERIALIZED (
+            SELECT subscription_uuid, gen_random_uuid() AS generation
+            FROM lifecycle_delivery_slots
+            WHERE ($1 AND collection_uuid IS NULL) OR collection_uuid = ANY($2)
+        ), rotated AS (
+            UPDATE lifecycle_delivery_slots s SET source_generation=t.generation
+            FROM targets t WHERE s.subscription_uuid=t.subscription_uuid
+            RETURNING s.subscription_uuid, s.source_generation
         )
-        UPDATE lifecycle_delivery_slots s SET source_generation=gen_random_uuid()
-        FROM scopes WHERE (scope->>'kind'='system' AND s.collection_uuid IS NULL)
-            OR (scope->>'kind'='collection' AND scope->>'collection_uuid'=s.collection_uuid::text)",
+        SELECT NOT EXISTS (
+            SELECT subscription_uuid, generation FROM targets
+            EXCEPT
+            SELECT subscription_uuid, source_generation FROM rotated
+        ) AS complete",
     )
-    .bind::<diesel::sql_types::Uuid, _>(claim)
-    .execute(conn)
+    .bind::<Bool, _>(system)
+    .bind::<Array<SqlUuid>, _>(collections)
+    .get_result::<SourceRotation>(conn)
     .await?;
+    if !rotation.complete {
+        return Err(PostgresStorageError::conflict(
+            "Incomplete lifecycle source generation update",
+        ));
+    }
     Ok(())
 }
 

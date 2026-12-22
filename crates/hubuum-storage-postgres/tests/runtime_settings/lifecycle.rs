@@ -7,8 +7,8 @@ use hubuum_events_core::EventId;
 use hubuum_storage_core::{
     EventFanoutStorage, EventRetentionStorage, LifecycleDeliveryChange,
     LifecycleDeliveryChange::{Complete, Reserve, Retire},
-    LifecycleDeliveryScope, LifecycleGapAcknowledgement, LifecycleGapReview,
-    StorageEventRetentionBatch,
+    LifecycleDeliveryScope, LifecycleGapAcknowledgement, LifecycleGapReview, StorageError,
+    StorageEventRetentionBatch, StorageEventRetentionSummary,
 };
 
 const CAPACITY: &str =
@@ -460,25 +460,7 @@ async fn failed_gap_acknowledgement_keeps_previous_evidence(#[case] change: &str
     f.cleanup().await;
 }
 
-#[tokio::test]
-async fn source_purge_invalidates_acknowledgement_only_in_the_original_scope() {
-    let f = fixture(2).await;
-    let (id, request) = review(&f).await;
-    let storage = f.replica();
-    let other = ResourceIdentity::generate();
-    storage
-        .change_lifecycle_delivery(
-            other,
-            Reserve {
-                scope: LifecycleDeliveryScope::Collection {
-                    collection_uuid: ResourceIdentity::generate(),
-                },
-            },
-        )
-        .await
-        .unwrap();
-    let system = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
-    let collection = storage.lifecycle_delivery_slot(other).await.unwrap();
+async fn install_purge(f: &Fixture) {
     // The production purge function explicitly qualifies its tables. Install
     // its actual definition with only those names redirected to our fixture.
     f.owner(&format!(
@@ -500,21 +482,50 @@ async fn source_purge_invalidates_acknowledgement_only_in_the_original_scope() {
         .await
         .unwrap();
     }
-    let batch = purge(&storage).await;
-    // The first source is still reserved. Only the omitted source is eligible.
-    assert_eq!(batch.events().len(), 1);
-    let summary = tokio::time::timeout(Duration::from_secs(10), async {
+}
+
+async fn complete_purge(
+    storage: &PostgresStorage,
+    batch: &StorageEventRetentionBatch,
+) -> Result<StorageEventRetentionSummary, StorageError> {
+    tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match storage.complete_event_retention_batch(batch.id()).await {
                 Err(error) if error.kind() == StorageErrorKind::Unavailable => {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                result => return result.unwrap(),
+                result => return result,
             }
         }
     })
     .await
-    .unwrap();
+    .expect("completion must eventually acquire the database lock")
+}
+
+#[tokio::test]
+async fn source_purge_invalidates_acknowledgement_only_in_the_original_scope() {
+    let f = fixture(2).await;
+    let (id, request) = review(&f).await;
+    let storage = f.replica();
+    let other = ResourceIdentity::generate();
+    storage
+        .change_lifecycle_delivery(
+            other,
+            Reserve {
+                scope: LifecycleDeliveryScope::Collection {
+                    collection_uuid: ResourceIdentity::generate(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    let system = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    let collection = storage.lifecycle_delivery_slot(other).await.unwrap();
+    install_purge(&f).await;
+    let batch = purge(&storage).await;
+    // The first source is still reserved. Only the omitted source is eligible.
+    assert_eq!(batch.events().len(), 1);
+    let summary = complete_purge(&storage, &batch).await.unwrap();
     assert_eq!(summary.purged_events(), 1);
     assert_eq!(
         storage.lifecycle_delivery_slot(other).await.unwrap(),
@@ -529,6 +540,151 @@ async fn source_purge_invalidates_acknowledgement_only_in_the_original_scope() {
             .unwrap_err()
             .kind(),
         StorageErrorKind::Conflict
+    );
+    f.cleanup().await;
+}
+
+#[rstest]
+#[case::skipped_slot("lifecycle_delivery_slots", "RETURN NULL")]
+#[case::unchanged_generation("lifecycle_delivery_slots", "RETURN OLD")]
+#[case::skipped_receipt("event_retention_batches", "RETURN NULL")]
+#[case::unchanged_receipt("event_retention_batches", "RETURN OLD")]
+#[tokio::test]
+async fn incomplete_source_rotation_rolls_back_the_whole_purge(
+    #[case] table: &str,
+    #[case] action: &str,
+) {
+    let f = fixture(2).await;
+    let (id, request) = review(&f).await;
+    let storage = f.replica();
+    let other = ResourceIdentity::generate();
+    storage
+        .change_lifecycle_delivery(other, SYSTEM)
+        .await
+        .unwrap();
+    let before = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    let sibling = storage
+        .lifecycle_delivery_slot(other)
+        .await
+        .unwrap()
+        .unwrap();
+    install_purge(&f).await;
+    let batch = purge(&storage).await;
+    assert_eq!(batch.events().len(), 1);
+    // Fault only the reviewed slot, leaving another rotation to roll back.
+    let condition = if table == "lifecycle_delivery_slots" {
+        format!("WHEN (OLD.subscription_uuid = '{id}')")
+    } else {
+        String::new()
+    };
+    f.owner(&format!(
+        "CREATE FUNCTION suppress_update() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN {action}; END $$;
+         CREATE TRIGGER reject_update BEFORE UPDATE ON {table}
+             FOR EACH ROW {condition} EXECUTE FUNCTION suppress_update()"
+    ))
+    .await
+    .unwrap();
+    let failure = complete_purge(&storage, &batch).await.unwrap_err();
+    assert_eq!(failure.kind(), StorageErrorKind::Conflict);
+    let replica = f.replica();
+    assert_eq!(
+        replica.lifecycle_delivery_slot(id).await.unwrap(),
+        Some(before)
+    );
+    assert_eq!(
+        replica.lifecycle_delivery_slot(other).await.unwrap(),
+        Some(sibling)
+    );
+    assert_eq!(purge(&replica).await, batch);
+
+    f.owner(&format!("DROP TRIGGER reject_update ON {table}"))
+        .await
+        .unwrap();
+    // The production purge function requires every claimed event to still exist.
+    let summary = complete_purge(&replica, &batch).await.unwrap();
+    assert_eq!(summary.purged_events(), 1);
+    let rotated = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    assert_ne!(rotated.source_generation(), before.source_generation());
+    assert_ne!(
+        storage
+            .lifecycle_delivery_slot(other)
+            .await
+            .unwrap()
+            .unwrap()
+            .source_generation(),
+        sibling.source_generation()
+    );
+    assert_eq!(complete_purge(&storage, &batch).await.unwrap(), summary);
+    assert_eq!(
+        replica.lifecycle_delivery_slot(id).await.unwrap(),
+        Some(rotated)
+    );
+    assert_eq!(
+        storage
+            .change_lifecycle_delivery(id, request)
+            .await
+            .unwrap_err()
+            .kind(),
+        StorageErrorKind::Conflict
+    );
+    f.cleanup().await;
+}
+
+#[tokio::test]
+async fn audit_only_purge_matches_the_original_collection_as_a_uuid() {
+    let f = fixture(2).await;
+    let storage = f.replica();
+    let system = ResourceIdentity::generate();
+    let id = ResourceIdentity::generate();
+    let collection_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        .parse::<ResourceIdentity>()
+        .unwrap();
+    storage
+        .change_lifecycle_delivery(system, SYSTEM)
+        .await
+        .unwrap();
+    storage
+        .change_lifecycle_delivery(
+            id,
+            Reserve {
+                scope: LifecycleDeliveryScope::Collection { collection_uuid },
+            },
+        )
+        .await
+        .unwrap();
+    let before = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    let unrelated = storage.lifecycle_delivery_slot(system).await.unwrap();
+    let metadata = json!({"lifecycle": {
+        "contract_version": 1,
+        "name": "lifecycle.delivery_gap.acknowledged",
+        "projection": "audit",
+        "scope": {"kind":"collection", "collection_uuid": collection_uuid.to_string().to_uppercase()}
+    }});
+    f.owner(&format!(
+        "INSERT INTO events (event_id,entity_type,action,actor_kind,summary,metadata)
+         VALUES (gen_random_uuid(),'lifecycle','updated','system','gap reviewed','{metadata}')"
+    ))
+    .await
+    .unwrap();
+    storage
+        .process_event_fanout_batch(settings())
+        .await
+        .unwrap();
+    install_purge(&f).await;
+    let batch = purge(&storage).await;
+    assert_eq!(
+        complete_purge(&storage, &batch)
+            .await
+            .unwrap()
+            .purged_events(),
+        1
+    );
+    let after = storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+    assert_ne!(after.source_generation(), before.source_generation());
+    assert_eq!(
+        storage.lifecycle_delivery_slot(system).await.unwrap(),
+        unrelated
     );
     f.cleanup().await;
 }

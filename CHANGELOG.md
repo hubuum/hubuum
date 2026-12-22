@@ -1102,6 +1102,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Memory storage includes archive queries in task output state filters.
 
+- Logical restore discards pending audit purge claims and delivery review
+  tokens. A pre-restore worker can no longer purge a different audit event
+  that reused the same numeric ID. PostgreSQL rolls back a purge if any
+  affected review token or the completion receipt fails to update (#550).
+
 - Lifecycle delivery now reserves capacity and counts missed deliveries
   only for eligible event names with the matching action. Audit-only events
   such as policy reviews no longer use delivery capacity or inflate gap counts

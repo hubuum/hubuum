@@ -82,6 +82,15 @@ event defaults and sink grants where needed. Collection sink ownership, explicit
 use grants, delivery policy, system subscriptions and terminal test deliveries
 are preserved. Transient sink admission schedules reset on restore.
 
+Logical restore discards pending event retention claims and their completion
+receipts in the same transaction that replaces audit events. A worker must
+claim eligible events again before purging them, even when a restored row
+has the same numeric ID as an earlier claim. Restore also clears lifecycle
+delivery reservations, gap slots and acknowledgement tokens. A new slot gets
+a fresh gap ID and source generation. Treat earlier notification coverage as
+unknown. Restoring audit events neither resends them nor proves delivery.
+If replacement rolls back, the original claims and slots remain valid.
+
 The format preserves
 authoritative resource revisions, collection authorization-set revisions,
 temporal-history revisions, and event before/after
