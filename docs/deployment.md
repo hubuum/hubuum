@@ -31,20 +31,22 @@ Podman support is intended for rootful installs only.
 
 ## All-In-One
 
-Download the installer from the server release you are deploying. This example
-pairs server **v0.0.20** with frontend **v0.0.22** and pins the management scripts
-to the same server release:
+Download the installer from the server release you are deploying. These
+examples pin the server and management scripts to **v0.0.27**. Set
+`FRONTEND_TAG` to a published tag from the
+[frontend compatibility matrix](https://hubuum.github.io/hubuum-frontend/compatibility/)
+before running an all-in-one example.
 
 ```bash
 curl --fail --location --output install-single-host.sh \
-  https://raw.githubusercontent.com/hubuum/hubuum/v0.0.20/scripts/install-single-host.sh
+  https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh
 sudo bash ./install-single-host.sh \
   --web hubuum.example.com \
   --api hubuum-api.example.com \
   --email admin@example.com \
-  --script-ref v0.0.20 \
-  --server-tag v0.0.20 \
-  --frontend-tag v0.0.22
+  --script-ref v0.0.27 \
+  --server-tag v0.0.27 \
+  --frontend-tag "$FRONTEND_TAG"
 ```
 
 Use the same downloaded installer for the variations below. For an existing
@@ -85,9 +87,10 @@ compatible with the old application version for the duration of the rolling
 update; a migration that blocks application queries can still cause request
 latency even though an HTTP replica remains online.
 
-Whether an upgrade can roll depends on its pending migrations. The v0.0.19 to
-v0.0.20 transition requires downtime. Follow [Updates](#updates); historical
-rolling-upgrade evidence does not make an offline migration safe to roll.
+Whether an upgrade can roll depends on its pending migrations. The
+v0.0.26 ownership change, the v0.0.27 restoration of
+[independent object collections](#independent-object-collections) and
+[shared task acknowledgements](#shared-task-acknowledgements) require downtime.
 
 The standby owns its own database pool and application memory. Capacity-plan
 external PostgreSQL servers for both API pools, the primary's task-lease
@@ -117,8 +120,12 @@ existing external-auth TOML file instead.
 
 By default, the installer starts the stack directly with Compose. Pass `--systemd` to also write `/etc/systemd/system/hubuum.service`, enable it, and start the stack through that unit.
 
-Without explicit image options, the installer defaults to development `main`
-images. Use the release pins above for a released installation.
+New image-based installs require `--server-tag`, `--tag` or `--backend-image`.
+Specify both component tags for a released deployment. An unspecified frontend
+still defaults to `main`. Use `--tag main` for development. The installer and
+updater reject both `latest` and untagged server images, which implicitly select
+`latest`. Supply an explicit tag or digest. To repair a saved untagged image,
+pass `--server-tag` with the target release when updating.
 
 ### Optional monitoring
 
@@ -157,8 +164,8 @@ sudo bash ./install-single-host.sh \
   --web hubuum.example.com \
   --api hubuum-api.example.com \
   --email admin@example.com \
-  --server-tag v0.0.20 \
-  --frontend-tag v0.0.22
+  --server-tag v0.0.27 \
+  --frontend-tag "$FRONTEND_TAG"
 ```
 
 Per-application tags override `--tag` regardless of argument order. Explicit
@@ -169,19 +176,14 @@ image repository, including a custom registry, and replace its tag or digest.
 The resulting image references are saved as `BACKEND_IMAGE` and
 `FRONTEND_IMAGE` in `.env`. Re-running either script without tag options keeps
 those choices, including installations previously configured to follow `main`.
-The server's `latest` tag follows stable releases; the frontend does not publish
-that tag. Both applications publish `main` for development builds. A version tag
-such as `v0.0.20` stays on that version; the scripts
-still pull the tag, so an image republished under the same tag can change. Use a
-full image reference with `@sha256:...` when you need immutable image contents.
-Each selected tag must exist in its image repository. Server and frontend
-versions are independent; check their compatibility records before pairing them.
-Use a version tag or digest when reproducibility matters. `latest` and `main`
-are moving choices, not compatibility declarations.
+Both applications publish `main` for development builds. Use a version tag
+for a release or an image reference with `@sha256:...` for immutable contents.
+The installer and updater reject the server tag `latest`.
 
-Image tag options do not change management-script refs (`--script-ref`) and
-cannot be used for source builds, which select code through `--backend-ref`
-and `--frontend-ref` when installing.
+For a versioned server tag, the installer defaults to management scripts from
+that release. An explicit `--script-ref` or `--script-base-url` overrides the
+installer default. The [updater](#updates) uses the selected server release.
+For source builds, select code with `--backend-ref` and `--frontend-ref`.
 
 ## Frontend BFF And Public API
 
@@ -206,6 +208,7 @@ You can use the same DNS name and public `80`/`443` ports for both frontend and 
 
 ```bash
 sudo bash ./install-single-host.sh \
+  --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG" \
   --web hubuum.example.com \
   --api hubuum.example.com \
   --shared-host-routing direct \
@@ -225,9 +228,9 @@ The frontend makes shared-host deployments easier by keeping internal/BFF routes
 The installer is self-contained enough to run directly from the repository:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.20/scripts/install-single-host.sh \
+curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh \
   | sudo bash -s -- \
-      --script-ref v0.0.20 --server-tag v0.0.20 --frontend-tag v0.0.22 \
+      --script-ref v0.0.27 --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG" \
       --web hubuum.example.com \
       --api hubuum-api.example.com \
       --email admin@example.com
@@ -236,10 +239,10 @@ curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.20/scripts/insta
 Use a branch, tag, commit SHA, or PR ref by changing the raw GitHub URL. Pass the same ref with `--script-ref` so the installed management helpers come from the same source:
 
 ```bash
-REF=v0.0.20
+REF=v0.0.27
 curl -fsSL "https://raw.githubusercontent.com/hubuum/hubuum/${REF}/scripts/install-single-host.sh" \
   | sudo bash -s -- \
-      --script-ref "${REF}" --server-tag v0.0.20 --frontend-tag v0.0.22 \
+      --script-ref "${REF}" --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG" \
       --web hubuum.example.com \
       --api hubuum-api.example.com \
       --email admin@example.com
@@ -266,6 +269,7 @@ The script installs management helpers into the install directory:
 
 ```bash
 sudo ./scripts/install-backend.sh \
+  --server-tag v0.0.27 \
   --api hubuum-api.example.com \
   --email admin@example.com
 ```
@@ -274,6 +278,7 @@ Equivalent explicit form:
 
 ```bash
 sudo bash ./install-single-host.sh \
+  --server-tag v0.0.27 \
   --mode backend \
   --api hubuum-api.example.com \
   --email admin@example.com
@@ -281,27 +286,38 @@ sudo bash ./install-single-host.sh \
 
 ## Existing Postgres
 
-Pass `--database-url` to skip the managed Postgres container:
+Pass `--database-url` to skip the managed Postgres container. These examples
+use `sslmode=verify-full`, supported from v0.0.26. Set `FRONTEND_TAG` to
+a compatible frontend release and use the matching server installer.
+
+```bash
+SERVER_TAG=v0.0.27
+curl --fail --location --output install-single-host.sh \
+  "https://raw.githubusercontent.com/hubuum/hubuum/$SERVER_TAG/scripts/install-single-host.sh"
+```
+
+For the default single-role topology, use one database URL.
 
 ```bash
 sudo bash ./install-single-host.sh \
+  --server-tag "$SERVER_TAG" --frontend-tag "$FRONTEND_TAG" \
   --web hubuum.example.com \
   --api hubuum-api.example.com \
   --email admin@example.com \
-  --database-url 'postgres://hubuum:secret@postgres.example.com:5432/hubuum?sslmode=require'
+  --database-url 'postgres://hubuum:secret@postgres.example.com:5432/hubuum?sslmode=verify-full'
 ```
 
-This uses the default single-role topology. To isolate the runtime credential,
-opt into split roles and provide both URLs:
+To isolate the runtime credential, opt into split roles and provide both URLs.
 
 ```bash
 sudo bash ./install-single-host.sh \
+  --server-tag "$SERVER_TAG" --frontend-tag "$FRONTEND_TAG" \
   --web hubuum.example.com \
   --api hubuum-api.example.com \
   --email admin@example.com \
   --database-role-mode split \
-  --database-url 'postgres://hubuum_runtime:runtime-secret@postgres.example.com:5432/hubuum?sslmode=require' \
-  --migration-database-url 'postgres://hubuum_migrator:migration-secret@postgres.example.com:5432/hubuum?sslmode=require'
+  --database-url 'postgres://hubuum_runtime:runtime-secret@postgres.example.com:5432/hubuum?sslmode=verify-full' \
+  --migration-database-url 'postgres://hubuum_migrator:migration-secret@postgres.example.com:5432/hubuum?sslmode=verify-full'
 ```
 
 For split mode, the runtime and migration identities must be provisioned before
@@ -311,20 +327,20 @@ only the runtime URL. See
 [PostgreSQL Database Roles](database_roles.md) for the required grants,
 managed-service workflow, and upgrade diagnostics.
 
-Database TLS behavior follows the URL's `sslmode`:
+For remote databases, the runtime, migration and restore connections require
+TLS and verify both the server certificate and hostname. This applies to
+`sslmode=verify-full`, `require`, `prefer` and URLs without an explicit mode.
+There is no fallback to plaintext. For `localhost` and loopback IPs an omitted
+mode selects plaintext. `sslmode=disable` explicitly selects plaintext, including
+for the managed PostgreSQL container on the private single-host network.
+A configuration refresh updates matching legacy managed URLs automatically.
+Review any custom database URLs before upgrading.
 
-- `sslmode=disable` uses an unencrypted connection.
-- `sslmode=prefer` verifies the server certificate and hostname when the server
-  offers TLS, but permits plaintext when the server does not support TLS.
-- `sslmode=require` requires TLS and verifies the server certificate and
-  hostname.
-- URLs without `sslmode` disable TLS for `localhost` and IP loopback addresses.
-  Other hosts use the verified `prefer` behavior.
-
-The platform trust store is used by default. Set `PGSSLROOTCERT` to a PEM CA
-bundle for private certificate authorities, or to `system` to explicitly use
-the platform trust store. Custom CA bundles must be regular files no larger than
-4 MiB.
+The runtime uses the platform trust store. Migrations and restores use libpq
+with `verify-full` and default to `sslrootcert=system` (libpq 16 or newer).
+For a private CA, mount a PEM bundle and set `PGSSLROOTCERT` to its path in
+every database client container, including the migrator and restore executor.
+Runtime bundles must be regular files no larger than 4 MiB.
 
 The database must already exist and be reachable from containers on the host. Avoid `localhost` in the URL unless Postgres is inside the same container; from a container, `localhost` means the API container itself.
 
@@ -336,6 +352,7 @@ For runtime-managed LDAP, OIDC, OAuth and hosted browser routing, follow
 
 ```bash
 sudo bash ./install-single-host.sh \
+  --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG" \
   --web hubuum.example.com \
   --api hubuum-api.example.com \
   --email admin@example.com \
@@ -413,11 +430,141 @@ Use `--service-name NAME` to install the unit under a different name. Without `-
 
 ## Updates
 
-The installer copies `install-single-host.sh`, `update-single-host.sh`,
-`single-host-rollout.sh`, `stop-single-host.sh`, and
-`uninstall-single-host.sh` into the install directory. Before pulling or
-building application images, the updater refreshes those management scripts
-and regenerates `compose.yml` and `Caddyfile` from the current installer:
+For a versioned server image, `update-single-host.sh` downloads and runs
+`scripts/install-single-host.sh --refresh-config` from the **server release
+tag**, even for a frontend-only change. The installer checks the helper
+digests before replacing scripts and regenerating the deployment. A failed
+download or checksum stops the update before it pulls images or runs migrations.
+For independent verification of the installer itself, pass
+`--installer-sha256 HEX` with a digest obtained through a trusted channel.
+A tag alone does not guarantee immutable contents.
+
+**First upgrade from an older updater.** Stop all writers and back up the
+database before [upgrading to v0.0.27](#independent-object-collections).
+Keep the previous deployment files, image references, keys and configuration
+in a secure location. Download and inspect the
+updater from the exact target server tag. This updater runs the matching
+installer in refresh mode and preserves operator settings. Set `FRONTEND_TAG`
+to a compatible published tag. For a backend-only
+installation, omit `--frontend-tag`.
+
+```bash
+SERVER_TAG=v0.0.27
+curl --fail --location --output update-single-host.sh \
+  "https://raw.githubusercontent.com/hubuum/hubuum/$SERVER_TAG/scripts/update-single-host.sh"
+sudo bash ./update-single-host.sh --dir /opt/hubuum \
+  --server-tag "$SERVER_TAG" --frontend-tag "$FRONTEND_TAG"
+```
+
+This also replaces the legacy updater. Older updaters may reuse a saved
+script ref even when you change the server tag. For subsequent upgrades run
+the installed updater with the target tags. Running it without arguments
+refreshes the saved versions.
+
+### Shared task acknowledgements
+
+Migration `2026-12-16-000001_task_acknowledgements` requires an **offline
+upgrade** from v0.0.27. The previous API and worker refuse to start when
+they find the new migration version. Plan a maintenance window.
+
+1. Stop all writers, including API replicas, workers and restore executors.
+2. Take a PostgreSQL snapshot and retain the previous binaries, credentials
+   and configuration. The updater does not take the snapshot for you.
+3. Run the new `hubuum-admin --migrate` and restart only matching binaries.
+   Existing tasks start unacknowledged.
+
+To return to v0.0.27, stop all writers and restore the pre-upgrade snapshot
+before restarting the previous release. **Restoring the snapshot discards
+all writes made after it was taken.**
+
+### Independent object collections
+
+For v0.0.27, stop all writers, including workers and restore executors.
+Back up the database and configuration. Run `hubuum-admin --migrate` from
+v0.0.27 and restart only matching binaries. Upgrading from v0.0.26 removes
+the constraint that forced objects into the class collection. Both original
+deletion cascades remain.
+
+A direct upgrade from v0.0.25 or earlier preserves existing objects even
+when their owners differ from the class owner. The embedded runner installs
+and removes the temporary v0.0.26 constraint in one transaction, omitting
+validation of that superseded rule. A standalone Diesel migration run or
+an intermediate v0.0.26 installation would still validate it. Leave the
+objects in their original collections.
+
+To return to v0.0.26, stop writers and restore the pre-upgrade database and
+matching configuration. This discards subsequent writes. The older
+`--revert-class-ownership` command is only for the v0.0.26 to v0.0.25
+transition and rejects the newer migration history.
+
+### Check class ownership before upgrading
+
+This check applies only when **targeting v0.0.26**. For newer builds follow
+[independent object collections](#independent-object-collections) instead.
+
+The `2026-12-12-000001_class_ownership` migration is **offline**. Plan for
+downtime. The updater checks the target server’s migration mode and stops
+the managed API replicas, workers and restore executor before migrating.
+Stop any additional writers and migration jobs yourself. This change adds a
+unique index and a foreign key. It leaves stored rows in place. The upgrade
+from v0.0.25 and its reversal require no PostgreSQL snapshot or restore.
+Keep routine backups and observe the recovery instructions for any earlier
+offline migrations you have yet to apply.
+
+Before migration, run this read-only query as a database owner. The expected
+result is zero rows.
+
+```sql
+SELECT c.id AS class_id, c.collection_id AS class_collection,
+       o.collection_id AS object_collection, count(*) AS object_count
+FROM hubuumobject o
+JOIN hubuumclass c ON c.id = o.hubuum_class_id
+WHERE o.collection_id <> c.collection_id
+GROUP BY c.id, c.collection_id, o.collection_id;
+```
+
+If rows appear, pause the upgrade. Review ownership and permissions with the
+affected collection owners and reconcile the records under maintenance
+before retrying. The migration refuses inconsistent data and never transfers
+objects automatically. Allow time for an index build and constraint validation.
+
+### Revert class ownership for v0.0.25
+
+Use this only to return to v0.0.25 after the class ownership migration
+committed. v0.0.25 refuses to start while that migration is recorded.
+A failed ownership check rolls back the whole migration. If the migration
+never committed, skip the revert and verify the previous schema before
+starting the old release.
+
+1. Stop all writers, including other deployments, restore executors and
+   migration jobs. Leave PostgreSQL running. Keep the **new** deployment
+   configuration and image selected until the command succeeds.
+2. Run `hubuum-admin --revert-class-ownership` from the release that added
+   the migration with the normal migration credentials. On a single host
+   using Docker Compose, run the following from the installation directory.
+
+   ```bash
+   sudo docker compose --env-file .env -f compose.yml stop --timeout 75 \
+     hubuum-api hubuum-api-standby hubuum-restore-executor
+   sudo docker compose --env-file .env -f compose.yml --profile administration \
+     run --rm --no-deps -T hubuum-migrate --revert-class-ownership
+   ```
+
+3. On success, select the saved v0.0.25 deployment files, keys and images,
+   start the previous release, and verify API readiness and worker operation.
+   Restrict class moves until you upgrade again. The older software lacks
+   the ownership safeguards.
+4. If the command fails, keep writers stopped. Check the migration history
+   and use a matching release. Never edit the migration table manually.
+
+The command requires the exact migration history through
+`20261212000001`. Diesel removes only the ownership foreign key, its
+supporting index and that migration’s record in one transaction. This
+preserves application writes made after the upgrade. The command refuses
+an incomplete history, a repeat invocation or a database with later
+migrations. It does not reverse earlier offline changes.
+
+### Run an update
 
 ```bash
 cd /opt/hubuum
@@ -429,13 +576,13 @@ future updates:
 
 ```bash
 # Select the compatible server and frontend releases explicitly.
-sudo ./update-single-host.sh --server-tag v0.0.20 --frontend-tag v0.0.22
+sudo ./update-single-host.sh --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG"
 
 # Pin only the server; keep the saved frontend choice.
-sudo ./update-single-host.sh --server-tag v0.0.20
+sudo ./update-single-host.sh --server-tag v0.0.27
 
 # Follow server development builds while keeping the frontend on stable releases.
-sudo ./update-single-host.sh --tag main --frontend-tag v0.0.22
+sudo ./update-single-host.sh --tag main --frontend-tag "$FRONTEND_TAG"
 ```
 
 For image-based installs, the update command pulls the latest configured
@@ -559,20 +706,19 @@ If the installed updater predates these options or automatic configuration
 refresh, use the pinned installer to refresh the scripts and saved configuration:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.20/scripts/install-single-host.sh \
-  | sudo bash -s -- --dir /opt/hubuum --script-ref v0.0.20
+curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh \
+  | sudo bash -s -- --dir /opt/hubuum --script-ref v0.0.27
 ```
 
 Add per-application tag options to change saved image choices after reviewing
 the upgrade requirements. The refreshed updater reads management scripts from
-the saved ref; changing image tags does not change that ref. Use the installer
-with `--script-ref` when changing the management-script version. The updater
+the selected server release for versioned tags, including when the saved
+script ref points at another release. The updater
 stops if configuration refresh fails to provide the required services.
 
 See [rollout verification](contributing/deployment-verification.md) for the
 historical adoption scenarios and adjacent-release checks. Those checks are
-scoped to each release's migration mode and do not promise rollback after an
-offline migration.
+scoped to each release's migration mode and documented recovery procedure.
 
 ### Re-running The Installer To Update
 
@@ -580,11 +726,11 @@ The installer is idempotent and doubles as an in-place updater. Re-running it ag
 
 ```bash
 # Pull the latest configured images and apply any changed configuration in place.
-curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.20/scripts/install-single-host.sh \
-  | sudo bash -s -- --dir /opt/hubuum --script-ref v0.0.20
+curl -fsSL https://raw.githubusercontent.com/hubuum/hubuum/v0.0.27/scripts/install-single-host.sh \
+  | sudo bash -s -- --dir /opt/hubuum --script-ref v0.0.27
 
 # Change a single setting (for example, pin a new backend image) and reuse the rest.
-sudo ./install-single-host.sh --server-tag v0.0.20 --frontend-tag v0.0.22
+sudo ./install-single-host.sh --server-tag v0.0.27 --frontend-tag "$FRONTEND_TAG"
 ```
 
 Any value passed explicitly on the command line overrides the stored one;
@@ -645,7 +791,7 @@ Common optional parameters:
 - `--tag`: shared application image tag. Fresh install default: `main`; existing installs reuse saved images.
 - `--server-tag` / `--backend-tag`: backend tag, overriding `--tag`.
 - `--frontend-tag`: frontend tag, overriding `--tag`.
-- `--backend-image`: full backend image reference, overriding tag options. Default: `ghcr.io/hubuum/hubuum-server:main`.
+- `--backend-image` selects a full backend image reference with an explicit tag or digest and overrides tag options.
 - `--frontend-image`: full frontend image reference, overriding tag options. Default: `ghcr.io/hubuum/hubuum-frontend:main`.
 - `--postgres-image`: managed PostgreSQL image. Fresh installations use digest-pinned PostgreSQL 18.7 on Alpine 3.24.
 - `--valkey-image`: frontend session/cache image. Fresh installations use digest-pinned Valkey 9.2.0 on Alpine.

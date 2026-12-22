@@ -78,28 +78,19 @@ fn string_filter_matches(actual: &str, operator: &SearchOperator, expected: &str
 pub(super) struct ResourceFilters<'a>(Vec<(&'a FilterField, StringFilter<'a>)>);
 
 impl<'a> ResourceFilters<'a> {
-    pub(super) fn new(options: &'a QueryOptions) -> Result<Self, StorageError> {
-        Self::with_name_alias(options, FilterField::Name)
-    }
-
     pub(super) fn for_groups(options: &'a QueryOptions) -> Result<Self, StorageError> {
-        Self::with_name_alias(options, FilterField::Groupname)
-    }
-
-    fn with_name_alias(
-        options: &'a QueryOptions,
-        name_alias: FilterField,
-    ) -> Result<Self, StorageError> {
         options
             .filters()
             .iter()
             .filter(|filter| {
                 matches!(
                     *filter.field(),
-                    FilterField::Id | FilterField::Name | FilterField::Description
-                ) || *filter.field() == name_alias
-                    || (name_alias == FilterField::Groupname
-                        && *filter.field() == FilterField::IdentityScope)
+                    FilterField::Id
+                        | FilterField::Name
+                        | FilterField::Description
+                        | FilterField::Groupname
+                        | FilterField::IdentityScope
+                )
             })
             .map(|filter| Ok((filter.field(), StringFilter::new(filter)?)))
             .collect::<Result<_, _>>()
@@ -192,12 +183,22 @@ pub(super) fn principal_has_collection_permissions(
     permissions: &[StorageAuthorizationPermission],
 ) -> bool {
     let group_ids = principal_group_ids(state, principal_id);
-    group_ids.iter().any(|group_id| {
-        state
-            .authorization_grants
-            .get(&(collection_id.id(), group_id.id()))
-            .is_some_and(|grant| permissions_include(grant.permissions(), permissions))
-    })
+    let mut current = Some(collection_id);
+    while let Some(collection) = current {
+        if group_ids.iter().any(|group_id| {
+            state
+                .authorization_grants
+                .get(&(collection.id(), group_id.id()))
+                .is_some_and(|grant| permissions_include(grant.permissions(), permissions))
+        }) {
+            return true;
+        }
+        current = state
+            .collections
+            .get(&collection.id())
+            .and_then(StorageCollection::parent_collection_id);
+    }
+    false
 }
 
 pub(super) fn authorization_group_grant(

@@ -862,7 +862,7 @@ pub struct AppConfig {
     /// work sharing the pool. This lets operators cap export queries aggressively
     /// without capping legitimately long-running work. When set it should
     /// typically be `<= export_stage_timeout_ms` (the post-completion wall-clock
-    /// budget). Disabled by default to preserve existing behavior.
+    /// budget). Defaults to ten seconds. Set zero to disable this limit.
     #[clap(
         long,
         env = "HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS",

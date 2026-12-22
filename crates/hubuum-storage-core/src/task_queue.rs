@@ -352,7 +352,50 @@ pub struct StorageTask {
     control: StorageTaskControl,
 }
 
+/// Identity and authorization facts of a completed task selected for review.
+/// Adapters must match these facts again when committing the acknowledgement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorageTaskReview {
+    id: TaskId,
+    submitted_by: Option<PrincipalId>,
+    kind: StorageTaskKind,
+    finished_at: DateTime<Utc>,
+}
+
+impl StorageTaskReview {
+    #[must_use]
+    pub const fn id(&self) -> TaskId {
+        self.id
+    }
+
+    #[must_use]
+    pub const fn submitted_by(&self) -> Option<PrincipalId> {
+        self.submitted_by
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> StorageTaskKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn finished_at(&self) -> DateTime<Utc> {
+        self.finished_at
+    }
+}
+
 impl StorageTask {
+    /// Only a validated terminal projection has a finish time.
+    #[must_use]
+    pub fn review_target(&self) -> Option<StorageTaskReview> {
+        Some(StorageTaskReview {
+            id: self.id,
+            submitted_by: self.submitted_by,
+            kind: self.kind,
+            finished_at: self.finished_at?,
+        })
+    }
+
     #[must_use]
     pub const fn discovery_state(&self) -> &crate::StorageTaskDiscoveryState {
         &self.discovery_state
@@ -668,6 +711,11 @@ impl StorageTaskBuilder {
         if self.task.control.kind() != self.task.kind {
             return Err(StorageValidationError::invalid(
                 "Task control kind must match the task",
+            ));
+        }
+        if self.task.control.acknowledged_at().is_some() && !self.task.status.is_terminal() {
+            return Err(StorageValidationError::invalid(
+                "Only terminal tasks can be acknowledged",
             ));
         }
         if self.task.control.terminal_reason().is_some()

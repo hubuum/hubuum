@@ -5,7 +5,7 @@ use actix_web::{
     post, web,
 };
 use cookie::{Cookie, SameSite, time::Duration};
-use hubuum_domain::InteractionId;
+use hubuum_domain::{InteractionId, OidcProfile};
 use hubuum_storage_core::StorageInteractionView;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -17,7 +17,10 @@ use crate::errors::{ApiError, InteractionError};
 use crate::middlewares::rate_limit::client_ip_for_request;
 use crate::models::auth_interaction::browser::{BrowserSession, BrowserUserCode};
 use crate::permissions::AppContext;
-use crate::services::auth_interactions::browser as service;
+use crate::services::auth_interactions::{
+    browser as service,
+    oidc::{self, Callback, CallbackMode, ProviderRedirect},
+};
 
 const ENTRY: &str = "/api/v1/auth/interactions/browser";
 
@@ -53,6 +56,18 @@ pub struct OidcCallbackQuery {
     code: Option<String>,
     iss: Option<String>,
     error: Option<String>,
+}
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AppleCallbackForm {
+    #[schema(write_only)]
+    state: String,
+    #[schema(write_only)]
+    code: Option<String>,
+    iss: Option<String>,
+    error: Option<String>,
+    #[schema(write_only)]
+    user: Option<String>,
 }
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -350,11 +365,14 @@ pub async fn provider_start(
         let id = InteractionId::new(*id).map_err(|_| InteractionError::Invalid)?;
         let session = session(&req, &settings, Some(id))?;
         session.validate_csrf(&form.csrf)?;
-        let url = crate::services::auth_interactions::oidc::start(&context, id, &session).await?;
-        Ok::<_, ApiError>(response(
-            StatusCode::OK,
-            BrowserPage::ProviderRedirect { url: &url },
-        ))
+        let redirect = oidc::start(&context, id, &session).await?;
+        let page = |url: &str| response(StatusCode::OK, BrowserPage::ProviderRedirect { url });
+        match redirect {
+            ProviderRedirect::Query(url) => Ok(page(&url)),
+            ProviderRedirect::AppleForm(url) => {
+                with_cookie(page(&url), apple_cookie(&settings, id, &session)?)
+            }
+        }
     }
     .await
     .unwrap_or_else(failure))
@@ -381,11 +399,12 @@ pub async fn oidc_callback(
         if req.query_string().len() > 8192 {
             return Err(InteractionError::Invalid.into());
         }
-        let id = crate::services::auth_interactions::oidc::callback_id(&query.state)?;
+        let id = oidc::callback_id(&query.state)?;
         let session = session(&req, &settings, Some(id))?;
-        let (id, rotated) = crate::services::auth_interactions::oidc::callback(
+        let (id, rotated) = oidc::callback(
             &context,
-            crate::services::auth_interactions::oidc::Callback {
+            Callback {
+                mode: CallbackMode::Query,
                 provider: *provider_id,
                 state: &query.state,
                 issuer: query.iss.as_deref(),
@@ -399,6 +418,82 @@ pub async fn oidc_callback(
             redirect(format!("{ENTRY}/{}", id.value())),
             cookie(&settings, Some(id), &rotated),
         )
+    }
+    .await
+    .unwrap_or_else(failure))
+}
+
+// Cross-site POST excludes Lax cookies. This separate, per-interaction
+// cookie is accepted only on the Apple callback. Keep ordinary sessions Lax.
+fn apple_cookie_name(id: InteractionId) -> String {
+    format!("__Host-hubuum.apple.{}", id.value())
+}
+
+fn apple_cookie(
+    settings: &BrowserSettings,
+    id: InteractionId,
+    session: &BrowserSession,
+) -> Result<Cookie<'static>, ApiError> {
+    if !settings.secure() {
+        return Err(InteractionError::Invalid.into());
+    }
+    let mut value = cookie(settings, Some(id), session);
+    value.set_name(apple_cookie_name(id));
+    value.set_same_site(SameSite::None);
+    Ok(value)
+}
+
+fn check_apple_form(req: &HttpRequest, settings: &BrowserSettings) -> Result<(), ApiError> {
+    check_host(req, settings)?;
+    let mut origins = req.headers().get_all(header::ORIGIN);
+    if !settings.secure()
+        || !req.query_string().is_empty()
+        || origins.next().and_then(|v| v.to_str().ok()) != Some(OidcProfile::APPLE_ISSUER)
+        || origins.next().is_some()
+    {
+        return Err(InteractionError::Invalid.into());
+    }
+    Ok(())
+}
+
+#[utoipa::path(post, path="/api/v1/auth/callbacks/{provider_id}", tag="auth",
+    params(("provider_id"=Uuid, Path)),
+    request_body(content=AppleCallbackForm, content_type="application/x-www-form-urlencoded"),
+    responses((status=303, description="Apple identity verified. Explicit Hubuum approval required."),
+        (status=401, description="Invalid, expired or replayed callback")))]
+#[post("/callbacks/{provider_id}")]
+pub async fn apple_callback(
+    context: AppContext,
+    req: HttpRequest,
+    provider_id: web::Path<Uuid>,
+    form: web::Form<AppleCallbackForm>,
+) -> Result<impl Responder, ApiError> {
+    Ok(async {
+        let settings = service::settings(&context)?;
+        check_apple_form(&req, &settings)?;
+        super::admission::admit(client_ip_for_request(&req), true)?;
+        let id = oidc::callback_id(&form.state)?;
+        let session =
+            named_session(&req, &apple_cookie_name(id))?.ok_or(InteractionError::Invalid)?;
+        let (_, rotated) = oidc::callback(
+            &context,
+            Callback {
+                provider: *provider_id,
+                mode: CallbackMode::AppleForm {
+                    user: form.user.as_deref(),
+                },
+                state: &form.state,
+                issuer: form.iss.as_deref(),
+                code: form.code.as_deref(),
+                error: form.error.as_deref(),
+            },
+            &session,
+        )
+        .await?;
+        let mut expired = apple_cookie(&settings, id, &session)?;
+        expired.make_removal();
+        let result = with_cookie(redirect(format!("{ENTRY}/{}", id.value())), expired)?;
+        with_cookie(result, cookie(&settings, Some(id), &rotated))
     }
     .await
     .unwrap_or_else(failure))
@@ -472,6 +567,7 @@ pub fn config(cfg: &mut web::ServiceConfig) {
         .service(resume)
         .service(provider_start)
         .service(oidc_callback)
+        .service(apple_callback)
         .service(credentials)
         .service(decide);
 }

@@ -9,39 +9,193 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Direct Google OIDC and Sign in with Apple are **experimental and unqualified
+  for production**. Use disposable installations for [live qualification](docs/authentication/direct-oidc.md).
+  Browser simulations cover both profiles. Real provider sign-in, renewal and
+  revocation remain unverified (#579, #580).
+- Review completed tasks once for everyone with access. Filter task history
+  by `acknowledged` and dismiss matching failures across pages with a
+  server-provided finish cutoff. Later failures remain outstanding (#747).
+
+### Upgrade
+
+- **Breaking for experimental Google and Apple configurations.** Review
+  configurations using the exact provider issuers before upgrading. Use RS256,
+  local memberships, identity scopes and a stable subject as the principal name.
+  Disable delegated access and use a separate qualified method for credential
+  approvals. Apple requires a Services ID and a signing key. Recreate incompatible
+  candidates and verify them before activation. Keycloak settings are unchanged.
+- **Breaking deployment change.** The
+  [task acknowledgement migration](docs/deployment.md#shared-task-acknowledgements)
+  requires downtime. Stop all writers, take a PostgreSQL snapshot, run
+  `hubuum-admin --migrate` and restart with matching binaries. Existing tasks
+  start unacknowledged. Returning to v0.0.27 requires restoring the snapshot
+  and discards later writes.
+- **Breaking storage SDK change.** External adapters must implement
+  `TaskQueueStorage::task_review_cutoff` and `acknowledge_tasks`, persist the
+  shared review timestamp and filter before counting and paging. See the
+  [adapter migration guide](docs/storage_adapter_sdk.md#shared-task-acknowledgements).
+
+### Security
+
+- Upgraded OIDC public-key validation and signature verification to `rsa` 0.10
+  to resolve [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html).
+  Hubuum used only public keys in production. Source builds temporarily fetch
+  a pinned [OpenID Connect revision](https://github.com/ramosbugs/openidconnect-rs/pull/259)
+  from GitHub.
+
+### Fixed
+
+- OIDC discovery now reports a missing UserInfo endpoint when the group
+  mapping requires it. Sign-in and renewal reject malformed access and
+  refresh tokens. **Compatibility change for OIDC providers.** Return nonblank
+  printable ASCII tokens and use RFC 6750 syntax for bearer access tokens.
+  Providers that keep the same refresh token must omit `refresh_token` or
+  return a valid token instead of `null` or an empty string.
+- OIDC debug logs distinguish discovery and token verification failures
+  without recording credentials, claims or provider responses.
+
+## [0.0.27] - 2026-12-15
+
+### Fixed
+
+- A shared class such as `Host` can once again have objects owned by different
+  organizations. When creating an object by class ID or name, omit
+  `collection_id` to use the class collection or specify another collection
+  with `CreateObject` on both the class and the destination. Object names
+  remain unique within the class.
+- Moving a populated class keeps each object's collection and revision intact.
+  Transfers still require `UpdateClass` and `DeleteClass` on the source and
+  `CreateClass` on the destination. The new class owner can delete the class
+  and all its objects, including those in other collections.
+- Object aggregates respect each object's visibility. Imports and backups
+  preserve independent collections.
+
+### Upgrade
+
+- **Breaking deployment change.** [Stop all writers, take a snapshot and migrate offline](https://hubuum.github.io/hubuum/v0.0.27/deployment/#independent-object-collections).
+  Save the configuration and keys. Run v0.0.27 `hubuum-admin --migrate` and
+  start matching binaries. Returning to v0.0.26 requires restoring the
+  pre-upgrade snapshot and discards later writes.
+- From v0.0.25, use the v0.0.27 administrator directly. Installing v0.0.26
+  first or running standalone Diesel migrations can reject existing objects.
+  Review the [other v0.0.26 upgrade requirements](https://github.com/hubuum/hubuum/releases/tag/v0.0.26),
+  including remote PostgreSQL verification. Use the [v0.0.27 updater](https://hubuum.github.io/hubuum/v0.0.27/deployment/#updates)
+  for single-host deployments.
+- **Breaking storage adapter change.** Validate the class and collection
+  references independently. Preserve object ownership during class moves and
+  backup replay, filter aggregates by object visibility and retain the class
+  deletion cascade. See the [adapter guidance](https://hubuum.github.io/hubuum/v0.0.27/storage_adapter_sdk/#independent-object-collections).
+
+## [0.0.26] - 2026-12-15
+
+### Security
+
+- **Breaking change for class moves.** Only empty classes can change
+  collections. Moving a nonempty class returns HTTP 409. Grant
+  `DeleteClass` and `UpdateClass` together on the source and `CreateClass`
+  on the destination. **This migration requires downtime.**
+  Stop all writers and
+  [check existing ownership](https://hubuum.github.io/hubuum/v0.0.26/deployment/#check-class-ownership-before-upgrading).
+  Resolve mismatches before retrying the upgrade. For a return to v0.0.25,
+  run [`hubuum-admin --revert-class-ownership`](https://hubuum.github.io/hubuum/v0.0.26/deployment/#revert-class-ownership-for-v0025)
+  from v0.0.26 while writers are stopped. This reverses only the ownership
+  migration in place and preserves subsequent writes without a database
+  snapshot or restore.
+- **Breaking database connection change.** Remote runtime, restore and
+  migration connections require verified TLS, including when `sslmode` is
+  omitted or set to `prefer` or `require`. Configure a trusted CA and matching
+  hostname for [remote PostgreSQL](https://hubuum.github.io/hubuum/v0.0.26/deployment/#existing-postgres).
+  Use `sslmode=disable` only on intentionally unencrypted networks. Refresh
+  managed single-host configuration before starting new containers.
+- **Breaking export changes.** Reduce oversized export pages or includes to
+  fit the 16 MiB capture budget and total hydration limit. Repeated metadata
+  and path objects count toward the byte limit. Export queries
+  now default to a 10-second timeout, configurable with
+  `HUBUUM_EXPORT_DB_STATEMENT_TIMEOUT_MS`. CSV templates escape cells
+  automatically, including inside macros and captured blocks. Remove manual
+  cell quoting and use one expression per cell.
+  All export downloads disable caching and content sniffing.
+- **Breaking import access change.** Scoped credentials must cover the
+  original import scope to read retained details and item results. This also
+  applies to import detail filters and idempotent retries. Use an unscoped
+  credential for unscoped imports.
+- **Breaking Treetop change.** Configure an HTTPS endpoint outside loopback
+  and ensure direct connectivity. Startup requests no longer use proxies or
+  follow redirects.
+- Protect archive directory permission changes, redact sensitive outbound
+  headers and event sink URLs, restrict the template worker override in
+  production, and update `lettre` and `ecdsa`.
+
+### Changed
+
+- Container builds and static binaries built with Docker use ThinLTO and
+  serialize the final builds to lower peak memory. Native builds retain fat LTO.
+  Docker build contexts now exclude local `.env` files and `.worktrees/`.
+- Account-wide login lockouts use the configured base duration on every
+  occurrence. Network-specific throttles retain exponential backoff.
+- **Breaking installation change.** Select a server tag or image explicitly
+  for new single-host installs. Replace `latest` or untagged server images
+  with a version tag or digest. For the first upgrade, download and run
+  `scripts/update-single-host.sh` from the v0.0.26 server tag. Subsequent
+  updates use the saved or requested server tag for the installer and check
+  helper digests before rollout. See [Updates](https://hubuum.github.io/hubuum/v0.0.26/deployment/#updates).
+- **Breaking filter limit.** Split oversized JSON list filters into requests
+  of at most 1,024 entries each.
+
+### Fixed
+
+- Collection lists now apply explicit permission filters to both results and
+  totals, including when a token restricts the caller's permissions.
+- The memory storage adapter now grants collection owners access on creation
+  and applies catalog and relation filters before counting and paging.
+  Related classes and objects honor traversal depth, visibility and cursors.
+  Related-object includes and template hydration respect per-root limits and
+  path selection.
+- Rust SDK cursor values now compare equivalent decimal and nested JSON
+  numbers consistently. Encoding rejects invalid or out-of-range decimals.
+  Graph capture reports serialization failures separately from size limits.
+  See the [adapter checks](https://hubuum.github.io/hubuum/v0.0.26/storage_adapter_sdk/#catalog-and-relation-query-checks).
+- Apply inherited collection permissions consistently to resource checks and
+  preserve literal question marks in relation pagination cursors.
+
+## [0.0.25] - 2026-12-09
+
+### Added
+
 - People can sign in with Keycloak OIDC, a GitHub.com OAuth App, or an OAuth
   provider with a compatible JSON user profile. The server handles the browser
   exchange for the CLI and frontend. Local and LDAP password login remain
-  available. [Choose and configure a login method](docs/authentication/index.md).
+  available. [Choose and configure a login method](https://hubuum.github.io/hubuum/v0.0.25/authentication/).
 
 - Clients can discover login methods, complete a browser sign-in by polling or
   through a registered frontend return target, and revoke the issued session
   after a lost response. Local, LDAP and Keycloak users can approve a specific
   credential operation after fresh authentication. GitHub and generic OAuth
   return `capability_unsupported` for this operation.
-  [Authentication interactions](docs/authentication_interactions.md).
+  [Authentication interactions](https://hubuum.github.io/hubuum/v0.0.25/authentication_interactions/).
 
 - Local administrators can test a provider with a real sign-in, inspect the
   identity and group preview, then activate the verified configuration. Treetop
   connection changes use the same candidate workflow. Offline recovery can
   restore local login and authorization.
-  [Administer security settings](docs/security_candidates.md).
+  [Administer security settings](https://hubuum.github.io/hubuum/v0.0.25/security_candidates/).
 
 - Keycloak webapps can present user access tokens to supported catalog
   operations. Configure the audience and allowed calling clients, then have
   each user sign in to Hubuum through that provider first.
-  [Delegated access](docs/authentication/keycloak.md#delegated-access-for-a-webapp).
+  [Delegated access](https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#delegated-access-for-a-webapp).
 
 - OIDC providers can use ML-DSA-44, ML-DSA-65 or ML-DSA-87 signatures for
   login and refresh. The tested stock Keycloak configuration uses RS256.
-  [Signing algorithms and key rotation](docs/authentication/keycloak.md#signing-algorithms-and-transport).
+  [Signing algorithms and key rotation](https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#signing-algorithms-and-transport).
 
 - The development Compose stack and single-host installer pass hosted login and
   runtime provider policy settings to the server. Single-host frontend deployments
   can also set the public browser origin and BFF return target. Development
   Compose sets PostgreSQL 18’s data directory to the existing volume mount so
   a fresh installation starts successfully. See the
-  [authentication setup guide](docs/authentication/index.md).
+  [authentication setup guide](https://hubuum.github.io/hubuum/v0.0.25/authentication/).
 
 ### Changed
 
@@ -51,15 +205,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   migrate and reconcile role grants, then start matching binaries. Rollback
   requires the pre-upgrade snapshot. Rebuild development databases that ran
   preliminary authentication migrations or restore a snapshot taken before
-  those migrations. [Upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
+  those migrations. [Upgrade and recovery](https://hubuum.github.io/hubuum/v0.0.25/security_candidates/#upgrade-and-recovery).
 
 - **Breaking (deployment and administrator clients):** authentication preflight
   writes and direct authorization/security-group edits now require the candidate
-  workflow. Stop all older replicas before the security-candidates migration,
+  workflow. Legacy writes return HTTP 409.
+  Stop all older replicas before the security-candidates migration,
   upgrade OpenAPI clients and complete Rust storage adapters, and explicitly allow
   private authentication targets when needed. Provider changes revoke affected
   external credentials while retaining manual grants. See
-  [upgrade and recovery](docs/security_candidates.md#upgrade-and-recovery).
+  [upgrade and recovery](https://hubuum.github.io/hubuum/v0.0.25/security_candidates/#upgrade-and-recovery).
 
 - **Breaking for storage adapter authors.** Upgrade all ten SDK crates together
   from `0.7.0` to `0.11.0`. Implement candidate activation and recovery, durable
@@ -67,13 +222,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   LDAP refresh, and the encrypted upstream credential lifecycle on every
   backend. Handle client-bound refresh and replay, capture grants during local
   revocation, and update exhaustive signing-algorithm matches. The
-  [adapter upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-07-to-011)
+  [adapter upgrade guide](https://hubuum.github.io/hubuum/v0.0.25/storage_adapter_sdk/#upgrading-from-07-to-011)
   covers the required operations, result variants and transaction boundaries.
 
 - **Breaking for deployments restoring OIDC or OAuth users.** Configure matching
   scope names, provider kinds and identity namespaces at the destination.
   If a backup contains browser scopes without namespace evidence, take a new
-  backup after upgrading the source. [Backup and restore](docs/backup-restore.md).
+  backup after upgrading the source. [Backup and restore](https://hubuum.github.io/hubuum/v0.0.25/backup-restore/).
 
 ### Fixed
 
@@ -90,7 +245,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Local logout, bulk revocation and cleanup of an orphaned session commit
   during a provider outage. Explicit revocation uses the captured credentials
   and original provider settings. Keycloak renewal discards unused grants
-  locally to preserve shared upstream sessions. [Keycloak session behavior](docs/authentication/keycloak.md#freshness-refresh-and-logout).
+  locally to preserve shared upstream sessions. [Keycloak session behavior](https://hubuum.github.io/hubuum/v0.0.25/authentication/keycloak/#freshness-refresh-and-logout).
 
 - LDAP metadata edits preserve a saved bind credential when both password
   fields are omitted. Candidate verification supports multiple browser
@@ -129,7 +284,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Breaking for GitHub OAuth callbacks.** The callback must include the
   issuer `https://github.com/login/oauth`. Upgrade all replicas and start a
   fresh sign-in for expired or failed interactions. OAuth token and profile
-  responses require one JSON media type. [OAuth provider requirements](docs/authentication/oauth.md).
+  responses require one JSON media type. [OAuth provider requirements](https://hubuum.github.io/hubuum/v0.0.25/authentication/oauth/).
 
 - Hosted approval pages identify polling clients as unverified and display the
   registered return origin for frontend sign-in. Users should enter only a code
@@ -138,7 +293,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Runtime Treetop connections can trust only the deployment CA bundle. Default
   outbound screening blocks local-use NAT64 and IPv6 site-local destinations.
-  [Authentication upgrade and security](docs/authentication/security_review.md).
+  [Authentication upgrade and security](https://hubuum.github.io/hubuum/v0.0.25/authentication/security_review/).
 
 - Update `curve25519-dalek` to 5.1.0 to fix incorrect scalar multiplication
   in its x86-64 AVX-512 backend.

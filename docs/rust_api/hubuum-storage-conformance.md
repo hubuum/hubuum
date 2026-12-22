@@ -13,6 +13,15 @@ The supported entrypoints are the public fixture traits, probe types, recording
 observer and sink helpers, and `verify_*` functions exported by the crate.
 Application-owned HTTP fixture implementations remain outside this crate.
 
+`verify_task_acknowledgement` accepts a `TaskQueueStorage` adapter and an
+unreviewed terminal task. It checks that acknowledging the task twice
+preserves its result and the first review timestamp.
+
+`verify_related_object_limits` accepts a `RelationQueryStorage` implementation
+and fixture values. Give each of two roots the same two neighbors, with the
+later neighbor first in name order. The verifier checks that each root gets
+its own top-ranked target and the results arrive in root ID order.
+
 ## Compatibility
 
 The crate follows the lockstep versioning, exact dependency, MSRV, deprecation,
@@ -27,9 +36,10 @@ release when an already conforming adapter needs source or behavior changes.
 
 ## Errors, Runtime, and Cancellation
 
-Fixture setup and verification return crate-owned `ConformanceError` values;
-invalid adapter results are reported rather than panicking. Panics are reserved
-for defects in the conformance harness itself.
+Fixture setup and the backup and related-object verifiers return
+`FixtureError`. Verifiers with a classified set of failures return
+`ContractViolation`. Invalid adapter results are reported as errors. Panics
+are reserved for defects in the conformance harness itself.
 
 The asynchronous fixture traits require Send-capable futures but do not select
 an executor. Dropping a verifier future requests cancellation. Fixtures own

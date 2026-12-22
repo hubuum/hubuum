@@ -136,6 +136,7 @@ use utoipa::{Modify, OpenApi};
         auth_interactions::browser::resume,
         auth_interactions::browser::provider_start,
         auth_interactions::browser::oidc_callback,
+        auth_interactions::browser::apple_callback,
         auth_interactions::browser::credentials,
         auth_interactions::browser::decide,
         auth_interactions::begin,
@@ -247,6 +248,8 @@ use utoipa::{Modify, OpenApi};
         tasks::get_task,
         tasks::get_task_events,
         tasks::cancel_task,
+        tasks::acknowledge_task,
+        tasks::acknowledge_tasks,
         events::get_events,
         events::get_collection_events,
         events::get_class_events,
@@ -762,6 +765,32 @@ impl Modify for OperationDefaults {
                 }
             });
         }
+        add_task_review_filters(openapi);
+    }
+}
+
+// Bulk review uses the list parser with stricter status, cutoff and scope rules.
+fn add_task_review_filters(openapi: &mut OpenApiDoc) {
+    let filters = openapi.paths.paths["/api/v1/tasks"]
+        .get
+        .as_ref()
+        .and_then(|list| list.parameters.as_ref())
+        .into_iter()
+        .flatten()
+        .filter(|param| {
+            matches!(param, RefOr::T(p) if matches!(p.parameter_in, ParameterIn::Query)
+            && !matches!(p.name.as_str(), "limit" | "cursor" | "sort" | "include_total"
+                | "status" | "finished_before" | "acknowledged" | "submitted_by"))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if let Some(review) = openapi
+        .paths
+        .paths
+        .get_mut("/api/v1/tasks/acknowledge")
+        .and_then(|path| path.post.as_mut())
+    {
+        review.parameters.get_or_insert_default().extend(filters);
     }
 }
 

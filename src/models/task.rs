@@ -12,7 +12,7 @@ use crate::events::{
 };
 use crate::models::search::{FilterField, SortParam};
 use crate::models::{
-    BackupOutputLookup, REDACTED_DEBUG_VALUE, ResourceRevision, redacted_debug_option,
+    BackupOutputLookup, REDACTED_DEBUG_VALUE, ResourceRevision, TokenScope, redacted_debug_option,
 };
 use crate::permissions::{AuthzTarget, ResourceRef};
 use crate::traits::SelfAccessors;
@@ -174,6 +174,7 @@ pub use hubuum_domain::TaskId as TaskID;
 
 #[derive(Clone)]
 pub struct TaskRecord {
+    pub(crate) review_target: Option<hubuum_storage_core::StorageTaskReview>,
     pub(crate) discovery_metadata: Option<hubuum_storage_core::StorageTaskMetadata>,
     pub(crate) discovery_state: hubuum_storage_core::StorageTaskDiscoveryState,
     pub(crate) discovery_authorized: bool,
@@ -250,6 +251,25 @@ impl fmt::Debug for TaskRecord {
 }
 
 impl TaskRecord {
+    // Retained results can include identifiers and errors from multiple collections.
+    // Check the original boundary before even looking up the result page or its totals.
+    pub(crate) fn require_artifact_scope(
+        &self,
+        scopes: Option<&TokenScope>,
+    ) -> Result<(), ApiError> {
+        if let Some(reader) = scopes
+            && (!self.submitted_token_scoped
+                || !reader.covers(&TokenScope::from_snapshot_json(
+                    &self.submitted_token_scopes,
+                )?))
+        {
+            return Err(ApiError::Forbidden(
+                "Stored results require a token covering the submitting token's scope".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn worker_provenance(&self) -> MutationProvenance {
         MutationProvenance::worker(
             self.initiator_user_id.map(|initiator_user_id| {
@@ -1090,6 +1110,9 @@ pub enum TaskRemoteSideEffectState {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub struct TaskResponse {
+    /// Shared review state. Reading a task never acknowledges it.
+    #[serde(default)]
+    pub acknowledged: bool,
     pub remote_side_effect_state: Option<TaskRemoteSideEffectState>,
     pub cancel_requested_at: Option<NaiveDateTime>,
     pub cancel_requested_by: Option<i32>,
@@ -1283,6 +1306,7 @@ impl TaskRecord {
             }
         });
         Ok(TaskResponse {
+            acknowledged: self.control.acknowledged_at().is_some(),
             remote_side_effect_state,
             cancel_requested_at: self
                 .control

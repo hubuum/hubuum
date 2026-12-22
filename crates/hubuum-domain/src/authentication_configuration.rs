@@ -201,6 +201,31 @@ impl DelegatedBearerPolicy {
     }
 }
 
+/// Only canonical issuers select provider-specific protocol behavior.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OidcProfile {
+    Standard,
+    Google,
+    Apple,
+}
+
+impl OidcProfile {
+    pub const GOOGLE_ISSUER: &str = "https://accounts.google.com";
+    pub const APPLE_ISSUER: &str = "https://appleid.apple.com";
+
+    pub fn for_issuer(issuer: &str) -> Self {
+        match issuer {
+            Self::GOOGLE_ISSUER => Self::Google,
+            Self::APPLE_ISSUER => Self::Apple,
+            _ => Self::Standard,
+        }
+    }
+
+    pub fn supports_fresh_authentication(self) -> bool {
+        self == Self::Standard
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "OidcDefinitionInput")]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -238,8 +263,36 @@ impl TryFrom<OidcDefinitionInput> for OidcProviderDefinition {
     fn try_from(value: OidcDefinitionInput) -> Result<Self, Self::Error> {
         validate_text(&value.client_id, 255)?;
         validate_strings(&value.scopes, 32, 128)?;
-        if value.client_authentication != ProviderClientAuthentication::ClientSecretBasic
-            || !value.scopes.iter().any(|scope| scope == "openid")
+        let profile = OidcProfile::for_issuer(value.issuer.as_str());
+        let authentication = match profile {
+            OidcProfile::Apple => ProviderClientAuthentication::ClientSecretPost,
+            _ => ProviderClientAuthentication::ClientSecretBasic,
+        };
+        if value.client_authentication != authentication {
+            return Err(AuthenticationConfigurationError(
+                "OIDC requires client_secret_basic except for Apple, which requires client_secret_post",
+            ));
+        }
+        if profile != OidcProfile::Standard {
+            let profile_scope = if profile == OidcProfile::Apple {
+                "name"
+            } else {
+                "profile"
+            };
+            if !matches!(value.membership, ProviderMembership::LocalOnly { .. })
+                || value.delegated_bearer.is_some()
+                || value.signing_algorithms != [OidcSigningAlgorithm::RS256]
+                || value
+                    .scopes
+                    .iter()
+                    .any(|scope| !["openid", "email", profile_scope].contains(&scope.as_str()))
+            {
+                return Err(AuthenticationConfigurationError(
+                    "Direct Google and Apple login requires local_only, RS256, identity scopes and no delegated access",
+                ));
+            }
+        }
+        if !value.scopes.iter().any(|scope| scope == "openid")
             || value.signing_algorithms.is_empty()
             || value.signing_algorithms.len() > 5
             || value
@@ -249,7 +302,7 @@ impl TryFrom<OidcDefinitionInput> for OidcProviderDefinition {
                 .any(|(i, algorithm)| value.signing_algorithms[..i].contains(algorithm))
         {
             return Err(AuthenticationConfigurationError(
-                "OIDC requires openid, client_secret_basic and unique supported signing algorithms",
+                "OIDC requires openid and unique supported signing algorithms",
             ));
         }
         if let Some(policy) = &value.delegated_bearer {
@@ -279,6 +332,9 @@ impl TryFrom<OidcDefinitionInput> for OidcProviderDefinition {
     }
 }
 impl OidcProviderDefinition {
+    pub fn profile(&self) -> OidcProfile {
+        OidcProfile::for_issuer(self.issuer.as_str())
+    }
     pub fn delegated_bearer(&self) -> Option<&DelegatedBearerPolicy> {
         self.delegated_bearer.as_ref()
     }

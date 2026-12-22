@@ -13,32 +13,74 @@ use hubuum_auth_core::{
     FreshExternalAuthentication, FreshExternalAuthenticationRequest, MembershipClaims,
     VerifiedExternalAuthentication,
 };
-use hubuum_domain::{MembershipClaimSource, OidcProviderDefinition, ProviderMembership};
+use hubuum_domain::{
+    MembershipClaimSource, OidcProfile, OidcProviderDefinition, ProviderMembership,
+};
 use hubuum_secrets::SecretValue;
-use oauth2::{RevocationUrl, StandardRevocableToken, basic::BasicClient};
+use oauth2::{AuthType, RevocationUrl, StandardRevocableToken, basic::BasicClient};
 use openidconnect::{
-    AccessTokenHash, AuthorizationCode, ClientId, ClientSecret, CsrfToken, HttpRequest,
-    HttpResponse, Nonce, NonceVerifier, OAuth2TokenResponse, PkceCodeVerifier, RedirectUrl,
-    RefreshToken, Scope, SignatureVerificationError, TokenResponse, core::CoreAuthenticationFlow,
+    AccessTokenHash, AuthorizationCode, ClaimsVerificationError, ClientId, ClientSecret, CsrfToken,
+    HttpRequest, HttpResponse, Nonce, NonceVerifier, OAuth2TokenResponse, PkceCodeVerifier,
+    RedirectUrl, RefreshToken, Scope, SignatureVerificationError, TokenResponse,
+    core::CoreAuthenticationFlow,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tracing::debug;
 use url::Url;
 
 pub use hubuum_auth_core::protocol::ProtocolError as OidcError;
 use hubuum_auth_core::protocol::{CodeState, Transport, profile};
 
+mod apple;
 pub mod delegated;
 mod documents;
 mod signing;
 use signing::{Client, Metadata, ProviderTokenResponse, SigningAlgorithm};
 
+// Protocol errors control renewal and stale-authority policy. Only log fixed
+// categories here. SDK errors may contain claims, URLs or entire grants.
+fn diagnosed(error: OidcError, reason: &'static str) -> OidcError {
+    debug!(reason, "OIDC provider check failed");
+    error
+}
+
+fn claims_error(error: ClaimsVerificationError) -> OidcError {
+    let reason = match error {
+        ClaimsVerificationError::InvalidNonce(_) => "invalid_nonce",
+        ClaimsVerificationError::Expired(_) => "expired_id_token",
+        ClaimsVerificationError::InvalidAudience(_) => "invalid_audience",
+        ClaimsVerificationError::InvalidIssuer(_) => "invalid_issuer",
+        ClaimsVerificationError::SignatureVerification(
+            SignatureVerificationError::NoMatchingKey,
+        ) => "no_matching_key",
+        ClaimsVerificationError::SignatureVerification(_) => "invalid_signature",
+        _ => "invalid_id_token_claims",
+    };
+    diagnosed(OidcError::InvalidResponse, reason)
+}
+
+fn needs_userinfo(definition: &OidcProviderDefinition) -> bool {
+    matches!(
+        definition.membership(),
+        ProviderMembership::ProviderGroups {
+            claim_source: MembershipClaimSource::Userinfo,
+            ..
+        }
+    )
+}
+
 /// Selected by trusted server configuration, never from callback parameters.
 pub struct OidcAdapter {
     definition: OidcProviderDefinition,
-    secret: SecretValue,
+    credential: Credential,
     callback: RedirectUrl,
     transport: Transport,
+}
+
+enum Credential {
+    Shared(SecretValue),
+    Apple(Box<apple::AppleKey>),
 }
 
 struct Discovered {
@@ -57,9 +99,30 @@ impl OidcAdapter {
         if secret.len() > 16 * 1024 || secret.expose_utf8().is_err() {
             return Err(OidcError::Configuration);
         }
+        let credential = if definition.profile() == OidcProfile::Apple {
+            let url = Url::parse(callback.as_str()).map_err(|_| OidcError::Configuration)?;
+            if url.scheme() != "https"
+                || url
+                    .domain()
+                    .is_none_or(|host| !host.contains('.') || host.ends_with(".localhost"))
+            {
+                return Err(OidcError::Configuration);
+            }
+            Credential::Apple(Box::new(apple::AppleKey::parse(secret.expose())?))
+        } else {
+            // A misassigned signing-key alias must never become a shared secret.
+            if secret
+                .expose_utf8()
+                .map_err(|_| OidcError::Configuration)?
+                .contains("-----BEGIN PRIVATE KEY-----")
+            {
+                return Err(OidcError::Configuration);
+            }
+            Credential::Shared(secret)
+        };
         Ok(Self {
             definition,
-            secret,
+            credential,
             callback: RedirectUrl::new(callback.as_str().to_owned())
                 .map_err(|_| OidcError::Configuration)?,
             transport: Transport::new(allow_private_targets),
@@ -77,7 +140,7 @@ impl OidcAdapter {
     ) -> Result<Discovered, OidcError> {
         tokio::time::timeout(Duration::from_secs(15), self.discover_inner(purpose))
             .await
-            .map_err(|_| OidcError::Unavailable)?
+            .map_err(|_| diagnosed(OidcError::Unavailable, "discovery_timeout"))?
             .map_err(discovery_error)
     }
 
@@ -88,15 +151,35 @@ impl OidcAdapter {
         );
         documents::fetch(self.transport, &url, documents::Purpose::Interactive, None)
             .await
+            .map_err(|error| {
+                let reason = match error {
+                    OidcError::InvalidResponse => "invalid_metadata_response",
+                    _ => "metadata_fetch_failed",
+                };
+                diagnosed(error, reason)
+            })
             .map_err(discovery_error)
     }
 
     fn client_secret(&self) -> Result<ClientSecret, OidcError> {
-        let secret = self
-            .secret
-            .expose_utf8()
-            .map_err(|_| OidcError::Configuration)?;
-        Ok(ClientSecret::new(secret.to_owned()))
+        match &self.credential {
+            Credential::Shared(value) => Ok(ClientSecret::new(
+                value
+                    .expose_utf8()
+                    .map_err(|_| OidcError::Configuration)?
+                    .to_owned(),
+            )),
+            Credential::Apple(key) => {
+                key.assertion(self.definition.client_id(), Utc::now().timestamp())
+            }
+        }
+    }
+
+    fn auth_type(&self) -> AuthType {
+        match self.credential {
+            Credential::Apple(_) => AuthType::RequestBody,
+            Credential::Shared(_) => AuthType::BasicAuth,
+        }
     }
 
     async fn discover_inner(
@@ -125,33 +208,36 @@ impl OidcAdapter {
                 .await
                 .map_err(|error| {
                     if error.is_dns_failure() {
-                        OidcError::Unavailable
+                        diagnosed(OidcError::Unavailable, "endpoint_dns_failure")
                     } else {
-                        OidcError::Configuration
+                        diagnosed(OidcError::Configuration, "endpoint_disallowed")
                     }
                 })?;
             }
         }
         let metadata: Metadata = serde_json::from_value(document.as_ref().clone())
-            .map_err(|_| OidcError::InvalidResponse)?;
+            .map_err(|_| diagnosed(OidcError::InvalidResponse, "invalid_metadata"))?;
         let keys = documents::fetch(
             self.transport,
             metadata.jwks_uri().as_str(),
             key_purpose,
             None,
         )
-        .await?;
+        .await
+        .map_err(|error| diagnosed(error, "jwks_fetch_failed"))?;
         let jwks = signing::verification_keys(
             keys.as_ref().clone(),
             metadata.id_token_signing_alg_values_supported(),
             self.definition.signing_algorithms(),
-        )?;
+        )
+        .map_err(|error| diagnosed(error, "unusable_jwks"))?;
         Ok(Discovered {
             client: Client::from_provider_metadata(
                 metadata.set_jwks(jwks),
                 ClientId::new(self.definition.client_id().to_owned()),
                 Some(self.client_secret()?),
             )
+            .set_auth_type(self.auth_type())
             .set_redirect_uri(self.callback.clone()),
             userinfo: document
                 .get("userinfo_endpoint")
@@ -173,6 +259,19 @@ impl OidcAdapter {
         fresh: bool,
     ) -> Result<Authorization, OidcError> {
         let discovered = self.discover().await?;
+        self.authorize(&discovered, interaction, fresh)
+    }
+
+    fn authorize(
+        &self,
+        discovered: &Discovered,
+        interaction: hubuum_domain::InteractionId,
+        fresh: bool,
+    ) -> Result<Authorization, OidcError> {
+        let profile = self.definition.profile();
+        if fresh && !profile.supports_fresh_authentication() {
+            return Err(OidcError::Configuration);
+        }
         let code_state = CodeState::new(interaction);
         let challenge = code_state.challenge();
         let state = code_state.state().to_owned();
@@ -184,7 +283,19 @@ impl OidcAdapter {
                 Nonce::new_random,
             )
             .set_pkce_challenge(challenge)
-            .add_extra_param("response_mode", "query");
+            .add_extra_param(
+                "response_mode",
+                if profile == OidcProfile::Apple {
+                    "form_post"
+                } else {
+                    "query"
+                },
+            );
+        if profile == OidcProfile::Google && self.definition.retain_refresh_tokens() {
+            request = request
+                .add_extra_param("access_type", "offline")
+                .add_extra_param("prompt", "consent");
+        }
         for scope in self
             .definition
             .scopes()
@@ -242,12 +353,13 @@ impl OidcAdapter {
             .await;
         let response = grant.decode(response)?;
         let rotated = self.rotated_keys(&discovered, &response).await?;
-        self.verify(
+        self.verify_with_name(
             rotated.as_ref().unwrap_or(&discovered),
             response,
             &accepted.pending.nonce,
             context,
             None,
+            accepted.apple_name,
         )
         .await
     }
@@ -286,7 +398,7 @@ impl OidcAdapter {
         let grant = GrantResponse::default();
         let response = discovered
             .client
-            .exchange_refresh_token(&RefreshToken::new(retained.refresh.clone()))
+            .exchange_refresh_token(&retained.refresh.0)
             .map_err(|_| OidcError::Configuration)?
             .request_async(&|request| grant.clone().inspect(send(request)))
             .await;
@@ -308,10 +420,12 @@ impl OidcAdapter {
         discovered: &Discovered,
         response: &ProviderTokenResponse,
     ) -> Result<Option<Discovered>, OidcError> {
-        let token = response.id_token().ok_or(OidcError::InvalidResponse)?;
+        let token = response
+            .id_token()
+            .ok_or_else(|| diagnosed(OidcError::InvalidResponse, "missing_id_token"))?;
         let algorithm = token
             .signing_alg()
-            .map_err(|_| OidcError::InvalidResponse)?;
+            .map_err(|_| diagnosed(OidcError::InvalidResponse, "invalid_signing_algorithm"))?;
         if self
             .definition
             .signing_algorithms()
@@ -358,6 +472,40 @@ impl OidcAdapter {
         context: &ExternalAuthenticationContext,
         expected: Option<(&str, Option<DateTime<Utc>>)>,
     ) -> Result<Authentication, OidcError> {
+        self.verify_with_name(discovered, response, nonce, context, expected, None)
+            .await
+    }
+
+    async fn verify_with_name(
+        &self,
+        discovered: &Discovered,
+        response: ProviderTokenResponse,
+        nonce: &str,
+        context: &ExternalAuthenticationContext,
+        expected: Option<(&str, Option<DateTime<Utc>>)>,
+        apple_name: Option<String>,
+    ) -> Result<Authentication, OidcError> {
+        let bearer = response
+            .token_type()
+            .as_ref()
+            .eq_ignore_ascii_case("bearer");
+        let access = response.access_token().secret();
+        let valid_access = if bearer {
+            valid_bearer(access)
+        } else {
+            valid_token(access)
+        };
+        if !valid_access {
+            return Err(diagnosed(
+                OidcError::InvalidResponse,
+                "invalid_access_token",
+            ));
+        }
+        let refresh = response
+            .refresh_token()
+            .cloned()
+            .map(RetainedRefreshToken::try_from)
+            .transpose()?;
         let token = response.id_token().ok_or(OidcError::InvalidResponse)?;
         let algorithm = token
             .signing_alg()
@@ -368,7 +516,10 @@ impl OidcAdapter {
             .iter()
             .any(|configured| &SigningAlgorithm::from(configured) == algorithm)
         {
-            return Err(OidcError::InvalidResponse);
+            return Err(diagnosed(
+                OidcError::InvalidResponse,
+                "disallowed_signing_algorithm",
+            ));
         }
         let now = Utc::now();
         // The verifier also enforces the issuer's advertised signing algorithms.
@@ -393,7 +544,7 @@ impl OidcAdapter {
                     (&nonce).verify(received)
                 }
             })
-            .map_err(|_| OidcError::InvalidResponse)?;
+            .map_err(claims_error)?;
         if claims.issuer().as_str() != self.definition.issuer().as_str()
             || claims.audiences().len() != 1
             || claims.audiences()[0].as_str() != self.definition.client_id()
@@ -408,7 +559,7 @@ impl OidcAdapter {
                         .is_some_and(|supplied| Some(supplied) != auth_time)
             })
         {
-            return Err(OidcError::Denied);
+            return Err(diagnosed(OidcError::Denied, "inconsistent_id_token_claims"));
         }
         if let Some(expected_hash) = claims.access_token_hash() {
             let hash = AccessTokenHash::from_token(
@@ -422,7 +573,10 @@ impl OidcAdapter {
             )
             .map_err(|_| OidcError::InvalidResponse)?;
             if &hash != expected_hash {
-                return Err(OidcError::InvalidResponse);
+                return Err(diagnosed(
+                    OidcError::InvalidResponse,
+                    "access_token_hash_mismatch",
+                ));
             }
         }
         // CoreIdToken retains the original signing input. Decoding that payload
@@ -436,22 +590,26 @@ impl OidcAdapter {
             .decode(payload)
             .map_err(|_| OidcError::InvalidResponse)?;
         let id_document = profile::parse(&bytes)?;
+        // Apple's verified-email flag can be a string. Keep strict decoding
+        // for the standard boolean claims on all other issuers.
+        if ["email_verified", "phone_number_verified"]
+            .iter()
+            .any(|field| {
+                id_document.get(field).is_some_and(|value| {
+                    value.is_string()
+                        && !(self.definition.profile() == OidcProfile::Apple
+                            && *field == "email_verified")
+                })
+            })
+        {
+            return Err(OidcError::InvalidResponse);
+        }
         let id_memberships =
             self.membership_claims(&id_document, MembershipClaimSource::IdToken, now, false)?;
         // UserInfo is requested only when the configured membership source needs
         // it; its subject must match the signed ID token exactly.
-        let userinfo = if matches!(
-            self.definition.membership(),
-            ProviderMembership::ProviderGroups {
-                claim_source: MembershipClaimSource::Userinfo,
-                ..
-            }
-        ) {
-            if !response
-                .token_type()
-                .as_ref()
-                .eq_ignore_ascii_case("bearer")
-            {
+        let userinfo = if needs_userinfo(&self.definition) {
+            if !bearer {
                 return Err(OidcError::Configuration);
             }
             let endpoint = discovered
@@ -461,10 +619,7 @@ impl OidcAdapter {
             let request = openidconnect::http::Request::builder()
                 .uri(endpoint)
                 .header("accept", "application/json")
-                .header(
-                    "authorization",
-                    format!("Bearer {}", response.access_token().secret()),
-                )
+                .header("authorization", format!("Bearer {access}"))
                 .body(Vec::new())
                 .map_err(|_| OidcError::InvalidResponse)?;
             let reply = self.transport.send_userinfo(request).await?;
@@ -475,11 +630,15 @@ impl OidcAdapter {
         let profile = ExternalIdentityProfile::new(
             ExternalSubject::new(claims.subject().as_str())
                 .map_err(|_| OidcError::InvalidResponse)?,
-            id_document
-                .get("preferred_username")
-                .or_else(|| id_document.get("name"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned),
+            if self.definition.profile() == OidcProfile::Apple {
+                apple_name
+            } else {
+                id_document
+                    .get("preferred_username")
+                    .or_else(|| id_document.get("name"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+            },
             claims.email().map(|value| value.as_str().to_owned()),
         )
         .map_err(|_| OidcError::InvalidResponse)?;
@@ -492,8 +651,8 @@ impl OidcAdapter {
         let authentication = context
             .verified_oidc(self.definition.issuer().as_str(), profile, memberships, now)
             .map_err(OidcError::from)?;
-        let credentials = response.refresh_token().map(|refresh| RetainedCredentials {
-            refresh: refresh.secret().to_owned(),
+        let credentials = refresh.map(|refresh| RetainedCredentials {
+            refresh,
             nonce: nonce.secret().to_owned(),
             subject: claims.subject().as_str().to_owned(),
             issuer: self.definition.issuer().as_str().to_owned(),
@@ -557,7 +716,7 @@ impl OidcAdapter {
             return Err(OidcError::Denied);
         }
         let document = self.metadata_document().await?;
-        self.revoke_from_metadata(&document, credentials.refresh, |request| {
+        self.revoke_from_metadata(&document, credentials.refresh.0, |request| {
             self.transport.send(request)
         })
         .await
@@ -566,7 +725,7 @@ impl OidcAdapter {
     async fn revoke_from_metadata<F: Future<Output = Result<HttpResponse, OidcError>>>(
         &self,
         document: &Value,
-        refresh: String,
+        refresh: RefreshToken,
         send: impl Fn(HttpRequest) -> F + Sync,
     ) -> Result<bool, OidcError> {
         validate_issuer(document, &self.definition).map_err(discovery_error)?;
@@ -574,13 +733,13 @@ impl OidcAdapter {
             return Ok(false);
         };
         let url = value.as_str().ok_or(OidcError::Configuration)?;
+        check_destination(self.definition.profile(), "revocation_endpoint", url)?;
         let url = RevocationUrl::from_url(endpoint(url)?);
         BasicClient::new(ClientId::new(self.definition.client_id().to_owned()))
             .set_client_secret(self.client_secret()?)
+            .set_auth_type(self.auth_type())
             .set_revocation_url(url)
-            .revoke_token(StandardRevocableToken::RefreshToken(RefreshToken::new(
-                refresh,
-            )))
+            .revoke_token(StandardRevocableToken::RefreshToken(refresh))
             .map_err(|_| OidcError::Configuration)?
             .request_async(&send)
             .await
@@ -628,6 +787,35 @@ impl PendingLogin {
         code: Option<&str>,
         error: Option<&str>,
     ) -> Result<AcceptedCallback, OidcError> {
+        if self.issuer == OidcProfile::APPLE_ISSUER {
+            return Err(OidcError::Denied);
+        }
+        self.correlate(state, issuer, code, error)
+    }
+
+    pub fn accept_apple_form(
+        self,
+        state: &str,
+        issuer: Option<&str>,
+        code: Option<&str>,
+        error: Option<&str>,
+        user: Option<&str>,
+    ) -> Result<AcceptedCallback, OidcError> {
+        if self.issuer != OidcProfile::APPLE_ISSUER {
+            return Err(OidcError::Denied);
+        }
+        let mut accepted = self.correlate(state, issuer, code, error)?;
+        accepted.apple_name = user.map(apple::display_name).transpose()?.flatten();
+        Ok(accepted)
+    }
+
+    fn correlate(
+        self,
+        state: &str,
+        issuer: Option<&str>,
+        code: Option<&str>,
+        error: Option<&str>,
+    ) -> Result<AcceptedCallback, OidcError> {
         let code = self.code_state.accept(state, code, error)?;
         if issuer.is_some_and(|issuer| issuer != self.issuer)
             || self.response_issuer && issuer.is_none()
@@ -637,18 +825,52 @@ impl PendingLogin {
         Ok(AcceptedCallback {
             pending: self,
             code,
+            apple_name: None,
         })
     }
 }
 pub struct AcceptedCallback {
     pending: PendingLogin,
     code: String,
+    apple_name: Option<String>,
+}
+
+// RFC 6749, Appendix A.12 and A.17. Opaque tokens may include ASCII spaces.
+fn valid_token(value: &str) -> bool {
+    !value.trim().is_empty() && value.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+}
+
+// RFC 6750 §2.1 permits padding only at the end of a bearer credential.
+fn valid_bearer(value: &str) -> bool {
+    let token = value.trim_end_matches('=');
+    !token.is_empty()
+        && token.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
+        })
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(try_from = "RefreshToken")]
+struct RetainedRefreshToken(RefreshToken);
+
+impl TryFrom<RefreshToken> for RetainedRefreshToken {
+    type Error = OidcError;
+
+    fn try_from(token: RefreshToken) -> Result<Self, Self::Error> {
+        if !valid_token(token.secret()) {
+            return Err(diagnosed(
+                OidcError::InvalidResponse,
+                "invalid_refresh_token",
+            ));
+        }
+        Ok(Self(token))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RetainedCredentials {
-    refresh: String,
+    refresh: RetainedRefreshToken,
     nonce: String,
     subject: String,
     issuer: String,
@@ -731,7 +953,33 @@ fn userinfo_profile(
 
 fn validate_issuer(value: &Value, definition: &OidcProviderDefinition) -> Result<(), OidcError> {
     if value.get("issuer").and_then(Value::as_str) != Some(definition.issuer().as_str()) {
-        return Err(OidcError::InvalidResponse);
+        return Err(diagnosed(OidcError::InvalidResponse, "issuer_mismatch"));
+    }
+    Ok(())
+}
+
+fn check_destination(profile: OidcProfile, name: &str, endpoint: &str) -> Result<(), OidcError> {
+    let pinned = match (profile, name) {
+        (OidcProfile::Standard, _) => return Ok(()),
+        (OidcProfile::Apple, "authorization_endpoint") => {
+            "https://appleid.apple.com/auth/authorize"
+        }
+        (OidcProfile::Apple, "token_endpoint") => "https://appleid.apple.com/auth/token",
+        (OidcProfile::Apple, "jwks_uri") => "https://appleid.apple.com/auth/keys",
+        (OidcProfile::Apple, "revocation_endpoint") => "https://appleid.apple.com/auth/revoke",
+        (OidcProfile::Google, "authorization_endpoint") => {
+            "https://accounts.google.com/o/oauth2/v2/auth"
+        }
+        (OidcProfile::Google, "token_endpoint") => "https://oauth2.googleapis.com/token",
+        (OidcProfile::Google, "jwks_uri") => "https://www.googleapis.com/oauth2/v3/certs",
+        (OidcProfile::Google, "revocation_endpoint") => "https://oauth2.googleapis.com/revoke",
+        (OidcProfile::Google, "userinfo_endpoint") => {
+            "https://openidconnect.googleapis.com/v1/userinfo"
+        }
+        _ => return Err(OidcError::Configuration),
+    };
+    if endpoint != pinned {
+        return Err(OidcError::Configuration);
     }
     Ok(())
 }
@@ -742,33 +990,51 @@ fn validate_metadata(value: &Value, definition: &OidcProviderDefinition) -> Resu
         .get("authorization_response_iss_parameter_supported")
         .is_some_and(|supported| !supported.is_boolean())
     {
-        return Err(OidcError::InvalidResponse);
+        return Err(diagnosed(
+            OidcError::InvalidResponse,
+            "invalid_issuer_capability",
+        ));
     }
-    for name in ["authorization_endpoint", "token_endpoint", "jwks_uri"] {
-        endpoint(
+    for (name, required) in [
+        ("authorization_endpoint", true),
+        ("token_endpoint", true),
+        ("jwks_uri", true),
+        ("userinfo_endpoint", needs_userinfo(definition)),
+        ("revocation_endpoint", false),
+        ("end_session_endpoint", false),
+    ] {
+        if required || value.get(name).is_some() {
             value
                 .get(name)
                 .and_then(Value::as_str)
-                .ok_or(OidcError::Configuration)?,
-        )?;
-    }
-    for name in [
-        "userinfo_endpoint",
-        "revocation_endpoint",
-        "end_session_endpoint",
-    ] {
-        if let Some(value) = value.get(name) {
-            endpoint(value.as_str().ok_or(OidcError::Configuration)?)?;
+                .ok_or(OidcError::Configuration)
+                .and_then(|target| {
+                    endpoint(target)?;
+                    check_destination(definition.profile(), name, target)
+                })
+                .inspect_err(|_| debug!(field = name, "Missing or invalid OIDC endpoint"))?;
         }
     }
+    // Apple omits challenge metadata. Still send S256 and the verifier,
+    // and require a matching signed nonce on every authorization exchange.
+    // An explicit list excluding S256 is never accepted.
+    let apple = definition.profile() == OidcProfile::Apple;
     for (name, required, supported_by_default) in [
-        ("code_challenge_methods_supported", "S256", false),
+        ("code_challenge_methods_supported", "S256", apple),
         ("response_types_supported", "code", false),
-        ("response_modes_supported", "query", true),
+        (
+            "response_modes_supported",
+            if apple { "form_post" } else { "query" },
+            !apple,
+        ),
         (
             "token_endpoint_auth_methods_supported",
-            "client_secret_basic",
-            true,
+            if apple {
+                "client_secret_post"
+            } else {
+                "client_secret_basic"
+            },
+            !apple,
         ),
     ] {
         let supported = match value.get(name) {
@@ -780,18 +1046,22 @@ fn validate_metadata(value: &Value, definition: &OidcProviderDefinition) -> Resu
             _ => false,
         };
         if !supported {
+            debug!(field = name, "Unsupported OIDC capability");
             return Err(OidcError::Configuration);
         }
     }
     let advertised = value
         .get("id_token_signing_alg_values_supported")
         .and_then(Value::as_array)
-        .ok_or(OidcError::Configuration)?;
+        .ok_or_else(|| diagnosed(OidcError::Configuration, "invalid_signing_algorithms"))?;
     if !definition.signing_algorithms().iter().any(|algorithm| {
         let name = algorithm.as_str();
         advertised.iter().any(|value| value.as_str() == Some(name))
     }) {
-        return Err(OidcError::Configuration);
+        return Err(diagnosed(
+            OidcError::Configuration,
+            "no_common_signing_algorithm",
+        ));
     }
     Ok(())
 }
@@ -830,10 +1100,7 @@ impl GrantResponse {
                     if !success {
                         return Err(OidcError::InvalidResponse);
                     }
-                    validate_grant_envelope(reply.body())?;
-                    profile::has_json_content_type(reply.headers())
-                        .then_some(())
-                        .ok_or(OidcError::Unavailable)
+                    validate_grant_envelope(&reply)
                 })
                 .clone()?;
         }
@@ -846,7 +1113,9 @@ impl GrantResponse {
     ) -> Result<ProviderTokenResponse, OidcError> {
         match self.envelope.get() {
             Some(Ok(())) => response.map_err(|error| match error {
-                openidconnect::RequestTokenError::Parse(..) => OidcError::InvalidResponse,
+                openidconnect::RequestTokenError::Parse(..) => {
+                    diagnosed(OidcError::InvalidResponse, "invalid_grant_response")
+                }
                 other => token_error(other),
             }),
             Some(Err(error)) => Err(error.clone()),
@@ -861,7 +1130,8 @@ fn has_grant_field(document: &Value) -> bool {
         .any(|key| document.get(key).is_some())
 }
 
-fn validate_grant_envelope(body: &[u8]) -> Result<(), OidcError> {
+fn validate_grant_envelope(reply: &HttpResponse) -> Result<(), OidcError> {
+    let body = reply.body();
     let document = profile::parse(body).map_err(|_| {
         // An unreadable response provides no identity decision. Use the lenient
         // parser only to distinguish a malformed grant from a gateway error.
@@ -875,7 +1145,17 @@ fn validate_grant_envelope(body: &[u8]) -> Result<(), OidcError> {
         return Err(OidcError::Unavailable);
     }
     if document.get("error").is_some() {
-        return Err(OidcError::InvalidResponse);
+        return Err(diagnosed(OidcError::InvalidResponse, "contradictory_grant"));
+    }
+    if !profile::has_json_content_type(reply.headers()) {
+        return Err(diagnosed(
+            OidcError::Unavailable,
+            "invalid_grant_media_type",
+        ));
+    }
+    // The SDK decodes null and omission as None. Only omission permits reuse.
+    if document.get("refresh_token") == Some(&Value::Null) {
+        return Err(diagnosed(OidcError::InvalidResponse, "null_refresh_token"));
     }
     Ok(())
 }

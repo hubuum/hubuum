@@ -705,6 +705,16 @@ mod test {
             )
             .await
             .unwrap();
+        assert_not_contains!(&collection_list, &collection_fixture);
+
+        let collection_list = test_user_2
+            .search_collections(
+                &context.pool,
+                make_query_options_from_query_param(&read_collection_param),
+                None,
+            )
+            .await
+            .unwrap();
         assert_contains!(&collection_list, &collection_fixture);
 
         collection_fixture

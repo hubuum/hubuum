@@ -151,25 +151,9 @@ pub async fn authorize_local_collection(
     runtime: &PostgresRuntime,
     query: StorageAuthorizationCollectionAccessQuery,
 ) -> Result<bool, PostgresStorageError> {
-    use crate::schema::{group_memberships, permissions};
-
-    let group_ids = group_memberships::table
-        .filter(group_memberships::principal_id.eq(query.principal_id().id()))
-        .select(group_memberships::group_id);
-    let mut permission_query = permissions::table
-        .filter(permissions::collection_id.eq(query.collection_id().id()))
-        .filter(permissions::group_id.eq_any(group_ids))
-        .into_boxed();
-    for permission in query.permissions().iter().copied() {
-        apply_permission_filter!(permission_query, permission, true);
-    }
-    runtime
-        .with_read_connection(async |connection| {
-            select(exists(permission_query))
-                .get_result(connection)
-                .await
-        })
-        .await
+    let decisions =
+        super::resources::authorize_local_collection_batch(runtime, vec![query]).await?;
+    Ok(decisions.into_iter().next().unwrap_or(false))
 }
 
 pub async fn authorize_local_collections(

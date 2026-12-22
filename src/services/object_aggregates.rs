@@ -1,6 +1,6 @@
 use crate::permissions::ClassResourceEndpoint;
 use async_trait::async_trait;
-use hubuum_domain::PrincipalId;
+use hubuum_domain::{CollectionId, PrincipalId};
 
 use crate::errors::ApiError;
 use crate::models::object_aggregate::{
@@ -98,6 +98,7 @@ pub(crate) async fn aggregate_objects(
                 let authorizer = DelegatedObjectAggregateAuthorizer {
                     backend: permission_backend,
                     principal,
+                    class_collection: collection_id,
                 };
                 storage_handle(backend)
                     .aggregate_objects(
@@ -176,6 +177,7 @@ const fn scalar_field_to_storage(
 struct DelegatedObjectAggregateAuthorizer<'a> {
     backend: &'a dyn PermissionBackend,
     principal: PrincipalRef,
+    class_collection: CollectionId,
 }
 
 #[async_trait]
@@ -243,30 +245,48 @@ impl ObjectAggregateAuthorizer for DelegatedObjectAggregateAuthorizer<'_> {
                 "Object aggregate authorization requires an object permission",
             ));
         }
-        let requests = candidates
-            .into_iter()
-            .map(|candidate| {
-                let (id, name, collection_id, class_id) = candidate.into_parts();
-                PermissionRequest {
-                    resource: ResourceRef::object(
-                        id.id(),
-                        ClassResourceEndpoint::new(collection_id.id(), class_id.id()),
-                        Some(name),
-                    ),
-                    permissions: object_permissions.clone(),
-                }
-            })
-            .collect::<Vec<_>>();
-        self.backend
+        let mut requests = Vec::with_capacity(candidates.len());
+        let mut checks = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            let (id, name, collection_id, class_id) = candidate.into_parts();
+            let start = requests.len();
+            // The target check covers only the class collection. An object
+            // owned elsewhere also requires access to its own collection.
+            if collection_id != self.class_collection {
+                requests.push(PermissionRequest {
+                    resource: ResourceRef::collection(collection_id.id()),
+                    permissions: vec![Permissions::ReadCollection],
+                });
+            }
+            requests.push(PermissionRequest {
+                resource: ResourceRef::object(
+                    id.id(),
+                    ClassResourceEndpoint::new(collection_id.id(), class_id.id()),
+                    Some(name),
+                ),
+                permissions: object_permissions.clone(),
+            });
+            checks.push(start..requests.len());
+        }
+        let expected = requests.len();
+        let decisions = self
+            .backend
             .authorize_many(&self.principal, requests)
             .await
-            .map(|decisions| {
-                decisions
-                    .into_iter()
-                    .map(|decision| decision == PermissionDecision::Allow)
-                    .collect()
+            .map_err(authorization_error_to_storage)?;
+        if decisions.len() != expected {
+            return Err(StorageError::internal(
+                "Unexpected aggregate authorization decision count",
+            ));
+        }
+        Ok(checks
+            .into_iter()
+            .map(|range| {
+                decisions[range]
+                    .iter()
+                    .all(|decision| *decision == PermissionDecision::Allow)
             })
-            .map_err(authorization_error_to_storage)
+            .collect())
     }
 }
 

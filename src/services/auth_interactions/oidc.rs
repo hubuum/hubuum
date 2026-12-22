@@ -9,7 +9,7 @@ use adapters::{BrowserAdapter, PendingLogin, RetainedCredentials};
 use hubuum_domain::{
     IdentityScopeName, InteractionBinding, InteractionDigest, InteractionId, InteractionPurpose,
 };
-use hubuum_domain::{PrincipalId, ResourceRevision};
+use hubuum_domain::{OidcProfile, PrincipalId, ResourceRevision};
 use hubuum_secrets::SecretValue;
 use hubuum_storage_core::ExternalIdentityStorage;
 use hubuum_storage_core::StorageEncryptedUpstreamCredential;
@@ -207,15 +207,30 @@ pub async fn available(
     ))
 }
 
+pub enum ProviderRedirect {
+    Query(String),
+    AppleForm(String),
+}
+
+fn uses_apple_form(provider: &StorageAuthenticationProvider) -> bool {
+    matches!(provider.browser_definition(), Some(StorageBrowserProviderDefinition::Oidc(definition))
+        if definition.profile() == OidcProfile::Apple)
+}
+
 pub async fn start(
     context: &AppContext,
     id: InteractionId,
     session: &BrowserSession,
-) -> Result<String, ApiError> {
+) -> Result<ProviderRedirect, ApiError> {
     let view = super::browser::inspect(context, id, session).await?;
     let provider = provider(context, view.binding()).await?;
-    if let Some(redirect) = view.encrypted_redirect() {
-        return recover_redirect(view.binding(), redirect).await;
+    let redirect = if uses_apple_form(&provider) {
+        ProviderRedirect::AppleForm
+    } else {
+        ProviderRedirect::Query
+    };
+    if let Some(saved) = view.encrypted_redirect() {
+        return recover_redirect(view.binding(), saved).await.map(redirect);
     }
     let (url, pending) = adapter(context, &provider)
         .await?
@@ -225,7 +240,7 @@ pub async fn start(
         )
         .await
         .map_err(error)?;
-    let redirect = protect(
+    let encrypted_redirect = protect(
         view.binding(),
         "redirect",
         SecretValue::new(url.into_bytes()).map_err(|_| InteractionError::Invalid)?,
@@ -240,7 +255,7 @@ pub async fn start(
         )
         .await?,
     )
-    .and_then(|state| state.with_encrypted_redirect(redirect))
+    .and_then(|state| state.with_encrypted_redirect(encrypted_redirect))
     .map_err(|_| InteractionError::Invalid)?;
     let prepared = super::view(
         super::advance(
@@ -260,6 +275,7 @@ pub async fn start(
             .ok_or(InteractionError::Invalid)?,
     )
     .await
+    .map(redirect)
 }
 
 async fn recover_redirect(
@@ -282,7 +298,13 @@ pub fn callback_id(state: &str) -> Result<InteractionId, ApiError> {
         .map_err(|_| InteractionError::Invalid.into())
 }
 
+pub enum CallbackMode<'a> {
+    Query,
+    AppleForm { user: Option<&'a str> },
+}
+
 pub struct Callback<'a> {
+    pub mode: CallbackMode<'a>,
     pub provider: Uuid,
     pub state: &'a str,
     pub issuer: Option<&'a str>,
@@ -301,6 +323,9 @@ pub async fn callback(
         return Err(InteractionError::Invalid.into());
     }
     let selected = provider(context, view.binding()).await?;
+    if uses_apple_form(&selected) != matches!(input.mode, CallbackMode::AppleForm { .. }) {
+        return Err(InteractionError::Invalid.into());
+    }
     let outcome = super::advance(
         context,
         StorageInteractionAuthorization::Browser {
@@ -329,9 +354,7 @@ pub async fn callback(
         )
         .map_err(error)?;
         let adapter = adapter(context, &selected).await?;
-        let accepted = adapter
-            .accept(pending, input.state, input.issuer, input.code, input.error)
-            .map_err(error)?;
+        let accepted = adapter.accept(pending, &input).map_err(error)?;
         let scope =
             IdentityScopeName::new(selected.name()).map_err(|_| InteractionError::Invalid)?;
         let provider_context = match selected.browser_definition() {

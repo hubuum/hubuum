@@ -40,6 +40,13 @@ impl CollectionStorage for MemoryStorage {
                 parent_id.id()
             )));
         }
+        let owner = command.owner_group_id();
+        if !state.groups.contains_key(&owner.id()) {
+            return Err(StorageError::not_found(format!(
+                "Group {} was not found",
+                owner.id()
+            )));
+        }
         state.ensure_audited_history_capacity(1)?;
         let id = state.collection_ids.allocate()?;
         let now = Utc::now();
@@ -58,10 +65,20 @@ impl CollectionStorage for MemoryStorage {
             Some(parent_id),
         )
         .map_err(|error| StorageError::backend_failure(error.to_string()))?;
+        let grant = StorageAuthorizationGrant::try_new(
+            AuthorizationGrantId::new(state.authorization_grant_ids.allocate()?)
+                .expect("allocated id is positive"),
+            collection.id(),
+            owner,
+            StorageAuthorizationPermission::ALL,
+            now,
+            now,
+        )
+        .map_err(invalid_contract_value)?;
         let document =
             AuditDocument::builder(format!("Created collection '{}'", collection.name()))
                 .after(collection.audit_snapshot())
-                .metadata(serde_json::json!({"owner_group_id": command.owner_group_id().id()}))
+                .metadata(serde_json::json!({"owner_group_id": owner.id()}))
                 .try_build()
                 .map_err(|error| StorageError::backend_failure(error.to_string()))?;
         let receipt = append_memory_event!(
@@ -77,6 +94,8 @@ impl CollectionStorage for MemoryStorage {
             Some(collection.revision()),
         )?;
         state.collections.insert(id, collection.clone());
+        // Creation and the initial grant share the initial authorization revision.
+        state.authorization_grants.insert((id, owner.id()), grant);
         state.append_history(
             MemoryHistoryValue::Collection(collection.clone()),
             StorageHistoryOperation::Create,
@@ -211,6 +230,9 @@ impl CollectionStorage for MemoryStorage {
                 .map_err(invalid_contract_value)?;
             delete_class_in_state(&mut state, &target, context)?.into_value();
         }
+        // Objects can outlive their class's original collection, and a collection
+        // can own objects of classes that survive its deletion.
+        cascade_objects(&mut state, |object| object.collection_id() == id, context)?;
         let owned_sinks = state
             .event_sinks
             .values()
@@ -241,6 +263,10 @@ impl CollectionStorage for MemoryStorage {
         state
             .event_deliveries
             .remove_where(|delivery| subscriptions.contains(&delivery.subscription_id().id()));
+        state
+            .authorization_grants
+            .retain(|(collection, _), _| *collection != id.id());
+        state.authorization_revisions.remove(&id.id());
         state.collections.remove(&id.id());
         *committed = state;
         Ok(StorageMutationOutcome::committed((), receipt))
@@ -620,6 +646,15 @@ impl ClassStorage for MemoryStorage {
     }
 }
 
+fn require_object_collection(state: &MemoryState, id: CollectionId) -> Result<(), StorageError> {
+    if !state.collections.contains_key(&id.id()) {
+        return Err(StorageError::not_found(format!(
+            "Collection {id} was not found"
+        )));
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl ObjectStorage for MemoryStorage {
     async fn get_object(&self, object_id: ObjectId) -> Result<StorageResolvedObject, StorageError> {
@@ -696,11 +731,9 @@ impl ObjectStorage for MemoryStorage {
         command: StorageObjectCreate,
         context: &EventContext,
     ) -> Result<StorageMutationOutcome<StorageObject>, StorageError> {
-        if class.class().id() != command.class_id()
-            || class.class().collection_id() != command.collection_id()
-        {
+        if class.class().id() != command.class_id() {
             return Err(StorageError::invalid_input(
-                "Object class and collection must match the resolved class",
+                "Object class must match the resolved class",
             ));
         }
         if class.class().validates_schema()
@@ -711,6 +744,7 @@ impl ObjectStorage for MemoryStorage {
                 .map_err(|error| StorageError::invalid_input(error.to_string()))?;
         }
         let mut state = self.state.write().await;
+        require_object_collection(&state, command.collection_id())?;
         if state.classes.get(&command.class_id().id()) != Some(class.class()) {
             return Err(StorageError::not_found(
                 "Class no longer matches the resolved route target",
@@ -808,11 +842,7 @@ impl ObjectStorage for MemoryStorage {
             .classes
             .get(&class_id.id())
             .ok_or_else(|| StorageError::not_found("Object class was not found"))?;
-        if class.collection_id() != collection_id {
-            return Err(StorageError::invalid_input(
-                "Object collection must match its class collection",
-            ));
-        }
+        require_object_collection(&state, collection_id)?;
         if class.validates_schema()
             && let Some(schema) = class.json_schema()
         {
@@ -941,11 +971,7 @@ impl ObjectStorage for MemoryStorage {
             .classes
             .get(&object.class_id().id())
             .ok_or_else(|| StorageError::not_found("Object class was not found"))?;
-        if class.collection_id() != object.collection_id() {
-            return Err(StorageError::invalid_input(
-                "Object collection must match its class collection",
-            ));
-        }
+        require_object_collection(&state, object.collection_id())?;
         if class.validates_schema()
             && let Some(schema) = class.json_schema()
         {
@@ -965,11 +991,7 @@ impl ObjectStorage for MemoryStorage {
             .classes
             .get(&command.class_id().id())
             .ok_or_else(|| StorageError::not_found("Object class was not found"))?;
-        if class.collection_id() != command.collection_id() {
-            return Err(StorageError::invalid_input(
-                "Object collection must match its class collection",
-            ));
-        }
+        require_object_collection(&state, command.collection_id())?;
         if class.validates_schema()
             && let Some(schema) = class.json_schema()
         {
@@ -997,11 +1019,7 @@ impl ObjectStorage for MemoryStorage {
             .classes
             .get(&class_id.id())
             .ok_or_else(|| StorageError::not_found("Object class was not found"))?;
-        if class.collection_id() != collection_id {
-            return Err(StorageError::invalid_input(
-                "Object collection must match its class collection",
-            ));
-        }
+        require_object_collection(&state, collection_id)?;
         if class.validates_schema()
             && let Some(schema) = class.json_schema()
         {
@@ -1608,6 +1626,35 @@ fn delete_object_relations(
 }
 
 // Shared by direct deletion and the collection foreign-key cascade.
+fn cascade_objects(
+    state: &mut MemoryState,
+    matches: impl Fn(&StorageObject) -> bool,
+    context: &EventContext,
+) -> Result<(), StorageError> {
+    let objects = state
+        .objects
+        .values()
+        .filter(|object| matches(object))
+        .cloned()
+        .collect::<Vec<_>>();
+    for object in objects {
+        delete_object_relations(
+            state,
+            |relation| {
+                relation.from_object_id() == object.id() || relation.to_object_id() == object.id()
+            },
+            context,
+        )?;
+        state.append_history(
+            MemoryHistoryValue::Object(object.clone()),
+            StorageHistoryOperation::Delete,
+            context,
+        )?;
+        state.objects.remove(&object.id().id());
+    }
+    Ok(())
+}
+
 fn delete_class_in_state(
     state: &mut MemoryState,
     target: &StorageResolvedClass,
@@ -1652,33 +1699,13 @@ fn delete_class_in_state(
         .retain(|_, definition| definition.class_id() != id);
     state.computation_states.remove(&id.id());
     state.record_computed_history(id)?;
-    let objects = state
-        .objects
-        .values()
-        .filter(|object| object.class_id() == id)
-        .cloned()
-        .collect::<Vec<_>>();
+    cascade_objects(state, |object| object.class_id() == id, context)?;
     let relations = state
         .class_relations
         .values()
         .filter(|relation| relation.from_class_id() == id || relation.to_class_id() == id)
         .cloned()
         .collect::<Vec<_>>();
-    for object in objects {
-        delete_object_relations(
-            state,
-            |relation| {
-                relation.from_object_id() == object.id() || relation.to_object_id() == object.id()
-            },
-            context,
-        )?;
-        state.append_history(
-            MemoryHistoryValue::Object(object.clone()),
-            StorageHistoryOperation::Delete,
-            context,
-        )?;
-        state.objects.remove(&object.id().id());
-    }
     for relation in relations {
         let relation_id = ClassRelationId::from(relation.metadata().id());
         delete_object_relations(

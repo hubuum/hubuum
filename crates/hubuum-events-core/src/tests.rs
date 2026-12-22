@@ -723,6 +723,14 @@ fn sink_redaction_preserves_the_url_secret_alias() {
 }
 
 #[test]
+fn sink_redaction_hides_transport_query_and_fragment() {
+    let redacted = redact_event_sink_config(
+        &serde_json::json!({"uri":"https://example.invalid/hook?token=private#credential"}),
+    );
+    assert_eq!(redacted["uri"], "https://example.invalid/hook?[redacted]");
+}
+
+#[test]
 fn sink_redaction_covers_nested_keys_and_uri_userinfo() {
     let redacted = redact_event_sink_config(&serde_json::json!({
         "url": "https://user:password@example.invalid/events",

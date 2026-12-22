@@ -710,10 +710,7 @@ impl StorageResolvedObject {
                 object_name,
             } => class_name == class.name() && object_name == object.name(),
         };
-        if !selector_matches
-            || class.id() != object.class_id()
-            || class.collection_id() != object.collection_id()
-        {
+        if !selector_matches || class.id() != object.class_id() {
             return Err(StorageValidationError::invalid(
                 "resolved object, class, and selector must describe the same resource",
             ));

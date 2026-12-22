@@ -93,6 +93,10 @@ selection and visibility; zero requests no rows. `new` and `into_parts` retain
 their signatures, so read the bound before consuming the query. External
 adapters must implement the added bound before serving delegated traversal.
 
+The next incompatible SDK minor adds shared terminal task review to
+`TaskQueueStorage`. Implement the [review operations and search predicate](../storage_adapter_sdk.md#shared-task-acknowledgements)
+before upgrading.
+
 Task queries now optionally carry `StorageTaskSearch` through `searching` and
 `search`. The constructor and `into_parts` signatures remain compatible, but
 external adapters must read and apply the search before consuming the query.
@@ -127,6 +131,12 @@ methods accept validated `hubuum-query` values, and errors use storage-domain
 classifications rather than HTTP status or database-driver names. Native table,
 row, connection, query, and ETag representations are adapter or application
 concerns.
+
+Use the named accessors on `StorageRelationIdsQuery` and
+`StorageBidirectionalRelatedObjectsQuery` to retain the complete request.
+Their compatibility tuples omit the result limit and combined capture limit
+respectively. The [adapter query checks](../storage_adapter_sdk.md#catalog-and-relation-query-checks)
+describe when to apply each limit.
 
 Computed-field create and import operations accept validated
 `hubuum-computed-fields::Definition` values. Adapters flatten a definition only

@@ -1016,6 +1016,25 @@ impl ParsedQueryParam {
         value: impl Into<String>,
     ) -> Result<Self, QueryError> {
         let value = value.into();
+        if matches!(
+            operator,
+            SearchOperator::In { .. } | SearchOperator::All { .. }
+        ) && field_has_json_operand(&field)
+        {
+            let (_, values) = value.split_once('=').ok_or_else(|| {
+                QueryError::BadRequest("Expected exactly two parts of key=value".into())
+            })?;
+            if values.is_empty() {
+                return Err(QueryError::BadRequest(format!(
+                    "'{operator}' requires at least one value"
+                )));
+            }
+            if values.split(',').nth(MAX_INTEGER_FILTER_VALUES).is_some() {
+                return Err(QueryError::BadRequest(format!(
+                    "'{operator}' accepts at most {MAX_INTEGER_FILTER_VALUES} values"
+                )));
+            }
+        }
         let operand = if matches!(operator, SearchOperator::Regex { .. }) {
             QueryOperand::Regex(Box::new(RegexOperand::new(&field, value)?))
         } else {
@@ -1058,12 +1077,14 @@ impl ParsedQueryParam {
     /// Changing between plain and JSON regex operands would change the source
     /// expression and therefore requires constructing a new parameter instead.
     pub fn with_field(mut self, field: FilterField) -> Result<Self, QueryError> {
-        if self.regex_pattern().is_some()
-            && field_has_json_operand(&self.field) != field_has_json_operand(&field)
-        {
-            return Err(QueryError::BadRequest(
-                "Cannot remap between text and JSON regex operands".into(),
-            ));
+        if field_has_json_operand(&self.field) != field_has_json_operand(&field) {
+            if self.regex_pattern().is_some() {
+                return Err(QueryError::BadRequest(
+                    "Cannot remap between text and JSON regex operands".into(),
+                ));
+            }
+            let (_, operator, value) = self.into_parts();
+            return Self::from_parts(field, operator, value);
         }
         self.field = field;
         Ok(self)

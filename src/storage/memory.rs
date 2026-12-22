@@ -765,9 +765,9 @@ impl CollectionStorage for MemoryStorageModel {
         state
             .classes
             .retain(|_, class| class.collection_id != id.id());
-        state
-            .objects
-            .retain(|_, object| object.collection_id != id.id());
+        state.objects.retain(|_, object| {
+            object.collection_id != id.id() && !deleted_class_ids.contains(&object.hubuum_class_id)
+        });
         state.class_relations.retain(|_, relation| {
             !deleted_class_ids.contains(&relation.from_hubuum_class_id.id())
                 && !deleted_class_ids.contains(&relation.to_hubuum_class_id.id())
@@ -1546,6 +1546,7 @@ impl ObjectStorage for MemoryStorageModel {
         };
         let mut state = self.state.write().await;
         let current_class = state.class_target(&class)?.clone();
+        state.collection(CollectionID::new(command.collection_id).map_err(map_memory_error)?)?;
         command
             .validate_for_class(&current_class)
             .map_err(map_memory_error)?;
@@ -1601,6 +1602,9 @@ impl ObjectStorage for MemoryStorageModel {
         let (class, current) = state.object_target(&target)?;
         let class = class.clone();
         let current = current.clone();
+        if let Some(id) = changes.collection_id {
+            state.collection(CollectionID::new(id).map_err(map_memory_error)?)?;
+        }
         changes
             .validate_for_class(&current, &class)
             .map_err(map_memory_error)?;

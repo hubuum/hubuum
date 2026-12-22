@@ -17,8 +17,8 @@ The website opens the latest released documentation. Select a release version
 or explicitly choose `main` for development documentation, and check
 [client compatibility](docs/integrations/clients.md#choose-compatible-versions).
 
-The latest release is [Hubuum `0.0.24`](https://github.com/hubuum/hubuum/releases/tag/v0.0.24),
-dated December 8, 2026. Hubuum is suitable for evaluation and early deployments,
+The latest release is [Hubuum `0.0.27`](https://github.com/hubuum/hubuum/releases/tag/v0.0.27),
+dated December 15, 2026. Hubuum is suitable for evaluation and early deployments,
 but its API and configuration may change before `1.0.0`. Pin deployments to an explicit
 version instead of using the moving `main` image tag. See [Releases](#releases) for recent
 changes and upgrade guidance.
@@ -39,8 +39,13 @@ Install matching versions of all three together; template rendering and validati
 require the worker executable beside the server and administrator binaries.
 
 ```sh
-docker pull ghcr.io/hubuum/hubuum-server:v0.0.24
+docker pull ghcr.io/hubuum/hubuum-server:v0.0.27
 ```
+
+**Upgrading to v0.0.27 requires downtime.** Stop all writers, back up the
+database and configuration, and use the [v0.0.27 migrator](docs/deployment.md#independent-object-collections).
+If you run v0.0.25 with objects in different collections from their classes,
+upgrade directly to v0.0.27. Keep each object in its own collection.
 
 Run `hubuum-admin --migrate` as a one-shot workload before starting or upgrading the
 server. Container server entrypoints do not apply migrations. The default `single`
@@ -228,14 +233,14 @@ propagation, sampling, TLS, security, and failure behavior.
 
 ### Login Rate Limiting
 
-Login throttling is layered across three scopes - per `(username, IP)`, per IP, and per
-subnet - so that single-account brute force, password spraying across many usernames from
-one host, and distributed spraying from one network are all throttled. When a scope crosses
-its threshold within the window it is locked out, and repeated lockouts back off
-exponentially (doubling from the backoff base up to the backoff maximum).
+Login throttling tracks an account across networks, the username and IP pair,
+the IP address, and the subnet. Repeated network-specific lockouts double in
+duration up to the configured maximum. Each account-wide lockout lasts the
+base duration. Use shared Valkey state for deployments with multiple replicas.
 
 - `HUBUUM_LOGIN_RATE_LIMIT_ENABLED` master switch for login throttling; defaults to `true`.
 - `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS` max failed attempts per `(username, IP)` per window; defaults to `5`.
+- `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_ACCOUNT` defaults to `20` across all networks (`0` disables this scope).
 - `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_IP` max failed attempts per client IP per window; defaults to `20` (`0` disables this scope).
 - `HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_SUBNET` max failed attempts per client subnet per window; defaults to `100` (`0` disables this scope).
 - `HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS` sliding window in seconds; defaults to `300`.
@@ -320,6 +325,9 @@ Recent published releases:
 
 | Release | Date | Highlights |
 | --- | --- | --- |
+| [0.0.27](https://github.com/hubuum/hubuum/releases/tag/v0.0.27) | 2026-12-15 | Restores independent object collections. Populated classes can move without transferring their objects. Requires an offline migration. |
+| [0.0.26](https://github.com/hubuum/hubuum/releases/tag/v0.0.26) | 2026-12-15 | Enforces class ownership, verifies remote PostgreSQL connections, limits exports and fixes permission filters and relation paging. Requires an offline migration. |
+| [0.0.25](https://github.com/hubuum/hubuum/releases/tag/v0.0.25) | 2026-12-09 | Adds Keycloak and OAuth sign-in, delegated Keycloak access, and verified provider and authorization changes. Requires an offline migration and upgrades to administrator clients and external storage adapters. |
 | [0.0.24](https://github.com/hubuum/hubuum/releases/tag/v0.0.24) | 2026-12-08 | Encrypts queued import credentials, isolates template rendering, adds startup validation and enables TLS 1.3 on OpenSSL listeners. Tightens task, group and import permissions. |
 | [0.0.23](https://github.com/hubuum/hubuum/releases/tag/v0.0.23) | 2026-11-21 | Updates HTTP and SMTP dependencies and the single-host container images. Adds runtime controls for operational policies and requires an offline database migration. |
 | [0.0.22](https://github.com/hubuum/hubuum/releases/tag/v0.0.22) | 2026-11-09 | Adds audited, revision-checked runtime settings for pagination, query observations, authentication providers, and authorization. Clients discover editable fields, types, limits, explanations, and enum help from the server. Requires a migration, coordinated process upgrades, and migration away from the legacy query-observation endpoints; advances the storage SDK source contract to 0.7. |
@@ -335,7 +343,43 @@ Recent published releases:
 | [0.0.12](https://github.com/hubuum/hubuum/releases/tag/v0.0.12) | 2026-09-08 | Adds OpenTelemetry tracing, mounted-file secrets, token hash key rotation, backup verification, optional split database roles, and isolated template and restore execution. Includes breaking deployment and resource-limit changes. |
 | [0.0.11](https://github.com/hubuum/hubuum/releases/tag/v0.0.11) | 2026-08-30 | Adds the experimental memory storage backend and a coordinated public storage adapter SDK, with bounded authorization queries. |
 
-### Upgrading from 0.0.24 to the external authentication release
+### Upgrading to 0.0.27
+
+- Stop all writers, including workers and restore executors. Take a database
+  snapshot and save the configuration and keys. Follow the
+  [offline upgrade](docs/deployment.md#independent-object-collections) with
+  v0.0.27 `hubuum-admin --migrate` and start matching binaries. On a single
+  host, use the [v0.0.27 updater](docs/deployment.md#updates).
+- If you are starting from v0.0.25, use the v0.0.27 administrator
+  directly without installing v0.0.26. Review the
+  [other v0.0.26 changes](https://github.com/hubuum/hubuum/releases/tag/v0.0.26),
+  including remote PostgreSQL certificate verification.
+- To create an object outside its class collection, grant `CreateObject` on
+  the class and the destination. Moving the class does not transfer objects.
+  Deleting the class still deletes all its objects across collections.
+- To return to v0.0.26, restore the pre-upgrade snapshot and configuration.
+  This loses writes made after the snapshot.
+
+### Upgrading from 0.0.25 to 0.0.26
+
+- Schedule downtime and save the deployment files, keys and image references.
+  Stop all writers, including restore executors. Run the
+  [ownership check](docs/deployment.md#check-class-ownership-before-upgrading)
+  and reconcile any mismatches. In v0.0.26 only empty classes can move.
+- Configure trusted certificates and matching hostnames for remote PostgreSQL
+  connections, including migrations and restores. Use direct HTTPS for
+  Treetop outside loopback.
+- Pin single-host installs to an explicit server tag or image digest. For
+  the first upgrade, [run the updater from v0.0.26](https://hubuum.github.io/hubuum/v0.0.26/deployment/#updates)
+  to refresh the configuration. For other deployments, migrate once and
+  start matching API and worker binaries.
+- Review the [release notes](https://github.com/hubuum/hubuum/releases/tag/v0.0.26)
+  for export limits, automatic CSV escaping, import scopes and JSON filter limits.
+- To [return to v0.0.25](docs/deployment.md#revert-class-ownership-for-v0025),
+  stop all writers and run `hubuum-admin --revert-class-ownership` from v0.0.26
+  before starting the old binaries. This preserves writes made since the upgrade.
+
+### Upgrading from 0.0.24 to 0.0.25
 
 Schedule downtime for the external authentication migration. Back up the
 database and deployment configuration, stop the API and workers, migrate and

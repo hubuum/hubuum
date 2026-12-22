@@ -43,7 +43,22 @@ and [backup and restore](backup-restore.md) guidance. A client using only normal
 object reads can have different upgrade needs from an administrator automating
 credential management or restores.
 
-For the external authentication upgrade from v0.0.24, schedule the offline authentication
+For v0.0.27, stop all writers and back up the database and configuration.
+Use the [v0.0.27 embedded migrator](deployment.md#independent-object-collections)
+to restore independent class and object ownership. From v0.0.25, go directly
+to v0.0.27 to preserve existing cross-collection objects. Review the
+[other v0.0.26 requirements](https://github.com/hubuum/hubuum/releases/tag/v0.0.26)
+and use the [v0.0.27 updater](deployment.md#updates) for a single host.
+Returning to v0.0.26 requires restoring the pre-upgrade snapshot.
+
+For v0.0.25 to v0.0.26, plan downtime, stop writers and
+[check class ownership](deployment.md#check-class-ownership-before-upgrading).
+Review [remote PostgreSQL verification](deployment.md#existing-postgres) and
+use the [v0.0.26 updater](https://hubuum.github.io/hubuum/v0.0.26/deployment/#updates) on a single host. To return
+to v0.0.25, [reverse the ownership migration](deployment.md#revert-class-ownership-for-v0025)
+with the v0.0.26 administrator before restarting the previous release.
+
+When upgrading from v0.0.24 to v0.0.25, schedule downtime for the authentication
 migration and update administrator clients before changing providers. External
 storage adapters need the complete SDK 0.11 contract.
 [Operator upgrade steps](authentication/security_review.md#upgrade-an-existing-installation) ·

@@ -1,76 +1,8 @@
 use super::*;
 use crate::object_filters::ObjectFilters;
-
-#[async_trait]
-impl CatalogStorage for MemoryStorage {
-    async fn list_collections(
-        &self,
-        query: StorageCatalogListQuery,
-    ) -> Result<StoragePage<StorageCollection>, StorageError> {
-        let (options, visibility) = query.into_parts();
-        let filters = ResourceFilters::new(&options)?;
-        let state = self.state.read().await;
-        let rows = state
-            .collections
-            .values()
-            .filter(|collection| {
-                visibility
-                    .resources()
-                    .is_none_or(|scope| scope.collection_ids().contains(&collection.id()))
-                    && filters.matches(
-                        collection.id().id(),
-                        collection.name(),
-                        collection.description(),
-                    )
-            })
-            .cloned()
-            .collect();
-        page(rows, &options)
-    }
-
-    async fn list_classes(
-        &self,
-        query: StorageCatalogListQuery,
-    ) -> Result<StoragePage<StorageClassWithCollection>, StorageError> {
-        let (options, visibility) = query.into_parts();
-        let filters = ResourceFilters::new(&options)?;
-        let state = self.state.read().await;
-        let rows = state
-            .classes
-            .values()
-            .filter(|class| {
-                visibility.resources().is_none_or(|scope| {
-                    scope.class_ids().contains(&class.id())
-                        || scope.collection_ids().contains(&class.collection_id())
-                }) && filters.matches(class.id().id(), class.name(), class.description())
-            })
-            .map(|class| class_with_collection(&state, class))
-            .collect::<Result<Vec<_>, StorageError>>()?;
-        page(rows, &options)
-    }
-
-    async fn list_objects(
-        &self,
-        query: StorageCatalogListQuery,
-    ) -> Result<StoragePage<StorageObject>, StorageError> {
-        let (options, visibility) = query.into_parts();
-        let filters = ObjectFilters::new(options.filters())?;
-        let state = self.state.read().await;
-        let rows = state
-            .objects
-            .values()
-            .filter(|object| {
-                visibility.resources().is_none_or(|scope| {
-                    scope.object_ids().contains(&object.id())
-                        || scope.class_ids().contains(&object.class_id())
-                        || scope.collection_ids().contains(&object.collection_id())
-                }) && filters.matches(object)
-            })
-            .cloned()
-            .collect();
-        page(rows, &options)
-    }
-}
+use crate::visibility::{VisibleResources, required_permissions};
+use crate::{graph_page, graph_walk};
+use hubuum_storage_core::StorageAuthorizationPermission as Permission;
 
 #[async_trait]
 impl ComputedFieldStorage for MemoryStorage {
@@ -606,14 +538,24 @@ impl ComputedObjectStorage for MemoryStorage {
             .map(|(computed, filter)| Ok((computed, StringFilter::new(filter)?)))
             .collect::<Result<Vec<_>, StorageError>>()?;
         let state = self.state.read().await;
+        let local = match &visibility {
+            StorageComputedObjectVisibility::Storage(scope) => {
+                let required = required_permissions(
+                    requested.filters(),
+                    &[Permission::ReadCollection, Permission::ReadObject],
+                )?;
+                Some(VisibleResources::new(&state, scope, &required))
+            }
+            StorageComputedObjectVisibility::AuthorizedObjectIds { .. } => None,
+        };
         let mut rows = state
             .objects
             .values()
             .filter(|object| object.class_id() == class_id)
             .filter(|object| match &visibility {
-                StorageComputedObjectVisibility::Storage(visibility) => visibility
-                    .resources()
-                    .is_none_or(|scope| scope.object_ids().contains(&object.id())),
+                StorageComputedObjectVisibility::Storage(_) => {
+                    local.as_ref().is_some_and(|scope| scope.object(object))
+                }
                 StorageComputedObjectVisibility::AuthorizedObjectIds { object_ids, .. } => {
                     object_ids.contains(&object.id())
                 }
@@ -697,10 +639,22 @@ impl ObjectAggregateStorage for MemoryStorage {
                 .collections
                 .get(&query.target().collection_id().id())
                 .ok_or_else(|| StorageError::not_found("Aggregate collection was not found"))?;
+            let visible = match authorization {
+                StorageObjectAggregateAuthorization::Storage => {
+                    VisibleResources::new(&state, query.visibility(), query.required_permissions())
+                }
+                StorageObjectAggregateAuthorization::Delegated(_) => {
+                    VisibleResources::delegated_candidates(
+                        query.visibility(),
+                        query.required_permissions(),
+                    )
+                }
+            };
             let objects = state
                 .objects
                 .values()
                 .filter(|object| object.class_id() == query.target().class_id())
+                .filter(|object| visible.object(object))
                 .filter(|object| filters.matches(object))
                 .cloned()
                 .collect::<Vec<_>>();
@@ -956,144 +910,65 @@ impl ObjectAggregateStorage for MemoryStorage {
     }
 }
 
-struct GraphRegexOptions {
-    from: QueryOptions,
-    to: QueryOptions,
-}
-
-impl GraphRegexOptions {
-    fn new(options: &QueryOptions, objects: bool) -> Result<Self, StorageError> {
-        let mut from = Vec::new();
-        let mut to = Vec::new();
-        for parameter in options
-            .filters()
-            .iter()
-            .filter(|filter| filter.regex_pattern().is_some())
-        {
-            let (target, field) = match parameter.field() {
-                FilterField::NameFrom => (&mut from, FilterField::Name),
-                FilterField::Name | FilterField::NameTo => (&mut to, FilterField::Name),
-                FilterField::DescriptionFrom => (&mut from, FilterField::Description),
-                FilterField::Description | FilterField::DescriptionTo => {
-                    (&mut to, FilterField::Description)
-                }
-                FilterField::JsonDataFrom if objects => (&mut from, FilterField::JsonData),
-                FilterField::JsonDataTo if objects => (&mut to, FilterField::JsonData),
-                field => {
-                    return Err(StorageError::invalid_input(format!(
-                        "Regex is not supported for graph field '{field}'"
-                    )));
-                }
-            };
-            target.push(
-                parameter
-                    .clone()
-                    .with_field(field)
-                    .map_err(|error| StorageError::invalid_input(error.to_string()))?,
-            );
-        }
-        Ok(Self {
-            from: QueryOptions::new(from, vec![], None, None, false)
-                .map_err(|error| StorageError::invalid_input(error.to_string()))?,
-            to: QueryOptions::new(to, vec![], None, None, false)
-                .map_err(|error| StorageError::invalid_input(error.to_string()))?,
-        })
-    }
-}
-
 #[async_trait]
 impl RelationQueryStorage for MemoryStorage {
     async fn list_class_relations(
         &self,
         query: StorageRelationListQuery,
     ) -> Result<StoragePage<StorageClassRelation>, StorageError> {
-        let (options, _) = query.into_parts();
-        let filters = ResourceFilters::new(&options)?;
-        let rows = self
-            .state
-            .read()
-            .await
-            .class_relations
-            .values()
-            .filter(|relation| filters.matches(relation.metadata().id().id(), "", ""))
-            .cloned()
-            .collect();
-        page(rows, &options)
+        let (options, visibility) = query.into_parts();
+        let state = self.state.read().await;
+        state.class_relation_page(None, options, &visibility)
     }
 
     async fn list_object_relations(
         &self,
         query: StorageRelationListQuery,
     ) -> Result<StoragePage<StorageObjectRelation>, StorageError> {
-        let (options, _) = query.into_parts();
-        let rows = self
-            .state
-            .read()
-            .await
-            .object_relations
-            .values()
-            .cloned()
-            .collect();
-        page(rows, &options)
+        let (options, visibility) = query.into_parts();
+        let state = self.state.read().await;
+        state.object_relation_page(None, &options, &visibility)
     }
 
     async fn list_class_relations_touching(
         &self,
         query: StorageRelationTouchingQuery,
     ) -> Result<StoragePage<StorageClassRelation>, StorageError> {
-        let (anchor_id, options, _) = query.into_parts();
-        let anchor = ClassId::from(anchor_id);
-        let rows = self
-            .state
-            .read()
-            .await
-            .class_relations
-            .values()
-            .filter(|relation| {
-                relation.from_class_id() == anchor || relation.to_class_id() == anchor
-            })
-            .cloned()
-            .collect();
-        page(rows, &options)
+        let (anchor, options, visibility) = query.into_parts();
+        let state = self.state.read().await;
+        state.class_relation_page(Some(anchor.into()), options, &visibility)
     }
 
     async fn list_object_relations_touching(
         &self,
         query: StorageRelationTouchingQuery,
     ) -> Result<StoragePage<StorageObjectRelation>, StorageError> {
-        let (anchor_id, options, _) = query.into_parts();
-        let anchor = ObjectId::from(anchor_id);
-        let rows = self
-            .state
-            .read()
-            .await
-            .object_relations
-            .values()
-            .filter(|relation| {
-                relation.from_object_id() == anchor || relation.to_object_id() == anchor
-            })
-            .cloned()
-            .collect();
-        page(rows, &options)
+        let (anchor, options, visibility) = query.into_parts();
+        let state = self.state.read().await;
+        state.object_relation_page(Some(anchor.into()), &options, &visibility)
     }
 
     async fn list_class_relations_touching_ids(
         &self,
         query: StorageRelationIdsQuery,
     ) -> Result<Vec<StorageClassRelation>, StorageError> {
-        let max_results = query.max_results();
-        let (ids, _) = query.into_parts();
-        let ids = ids.into_iter().map(ClassId::from).collect::<BTreeSet<_>>();
-        Ok(self
-            .state
-            .read()
-            .await
-            .class_relations
-            .values()
+        let ids = query
+            .ids()
+            .iter()
+            .copied()
+            .map(ClassId::from)
+            .collect::<BTreeSet<_>>();
+        let state = self.state.read().await;
+        Ok(state
+            .visible_class_relations(query.visibility(), &[])?
             .filter(|relation| {
                 ids.contains(&relation.from_class_id()) || ids.contains(&relation.to_class_id())
             })
-            .take(max_results.map_or(usize::MAX, |limit| limit as usize))
+            .take(
+                query
+                    .max_results()
+                    .map_or(usize::MAX, |limit| limit as usize),
+            )
             .cloned()
             .collect())
     }
@@ -1102,19 +977,23 @@ impl RelationQueryStorage for MemoryStorage {
         &self,
         query: StorageRelationIdsQuery,
     ) -> Result<Vec<StorageClassRelation>, StorageError> {
-        let max_results = query.max_results();
-        let (ids, _) = query.into_parts();
-        let ids = ids.into_iter().map(ClassId::from).collect::<BTreeSet<_>>();
-        Ok(self
-            .state
-            .read()
-            .await
-            .class_relations
-            .values()
+        let ids = query
+            .ids()
+            .iter()
+            .copied()
+            .map(ClassId::from)
+            .collect::<BTreeSet<_>>();
+        let state = self.state.read().await;
+        Ok(state
+            .visible_class_relations(query.visibility(), &[])?
             .filter(|relation| {
                 ids.contains(&relation.from_class_id()) && ids.contains(&relation.to_class_id())
             })
-            .take(max_results.map_or(usize::MAX, |limit| limit as usize))
+            .take(
+                query
+                    .max_results()
+                    .map_or(usize::MAX, |limit| limit as usize),
+            )
             .cloned()
             .collect())
     }
@@ -1123,15 +1002,12 @@ impl RelationQueryStorage for MemoryStorage {
         &self,
         query: StorageObjectRelationsTouchingIdsQuery,
     ) -> Result<Vec<StorageObjectRelation>, StorageError> {
-        let (object_ids, excluded_relation_ids, max_results, _) = query.into_parts();
+        let (object_ids, excluded_relation_ids, max_results, visibility) = query.into_parts();
         let object_ids = object_ids.into_iter().collect::<BTreeSet<_>>();
         let excluded_relation_ids = excluded_relation_ids.into_iter().collect::<BTreeSet<_>>();
-        Ok(self
-            .state
-            .read()
-            .await
-            .object_relations
-            .values()
+        let state = self.state.read().await;
+        Ok(state
+            .visible_object_relations(&visibility, &[])?
             .filter(|relation| {
                 let relation_id = ObjectRelationId::from(relation.metadata().id());
                 !excluded_relation_ids.contains(&relation_id)
@@ -1147,19 +1023,23 @@ impl RelationQueryStorage for MemoryStorage {
         &self,
         query: StorageRelationIdsQuery,
     ) -> Result<Vec<StorageObjectRelation>, StorageError> {
-        let max_results = query.max_results();
-        let (ids, _) = query.into_parts();
-        let ids = ids.into_iter().map(ObjectId::from).collect::<BTreeSet<_>>();
-        Ok(self
-            .state
-            .read()
-            .await
-            .object_relations
-            .values()
+        let ids = query
+            .ids()
+            .iter()
+            .copied()
+            .map(ObjectId::from)
+            .collect::<BTreeSet<_>>();
+        let state = self.state.read().await;
+        Ok(state
+            .visible_object_relations(query.visibility(), &[])?
             .filter(|relation| {
                 ids.contains(&relation.from_object_id()) && ids.contains(&relation.to_object_id())
             })
-            .take(max_results.map_or(usize::MAX, |limit| limit as usize))
+            .take(
+                query
+                    .max_results()
+                    .map_or(usize::MAX, |limit| limit as usize),
+            )
             .cloned()
             .collect())
     }
@@ -1168,221 +1048,35 @@ impl RelationQueryStorage for MemoryStorage {
         &self,
         query: StorageRelationGraphQuery,
     ) -> Result<StoragePage<StorageClassGraphRow>, StorageError> {
-        let (root_id, traversal, options, _) = query.into_parts();
-        let regex_options = GraphRegexOptions::new(&options, false)?;
-        let from_filters = ResourceFilters::new(&regex_options.from)?;
-        let to_filters = ResourceFilters::new(&regex_options.to)?;
-        let root_id = ClassId::from(root_id);
         let state = self.state.read().await;
-        let root = state
-            .classes
-            .get(&root_id.id())
-            .ok_or_else(|| StorageError::not_found("Relation graph root class was not found"))?;
-        let mut rows = Vec::new();
-        for (visited, relation) in state
-            .class_relations
-            .values()
-            .filter(|relation| {
-                relation.from_class_id() == root_id || relation.to_class_id() == root_id
-            })
-            .enumerate()
-        {
-            let descendant_id = if relation.from_class_id() == root_id {
-                relation.to_class_id()
-            } else {
-                relation.from_class_id()
-            };
-            let descendant = state
-                .classes
-                .get(&descendant_id.id())
-                .ok_or_else(|| StorageError::internal("related class is missing"))?;
-            if visited >= traversal.max_work_rows() as usize {
-                return Err(StorageError::invalid_input(
-                    "Graph traversal exceeded the work budget",
-                ));
-            }
-            if !from_filters.matches(root.id().id(), root.name(), root.description())
-                || !to_filters.matches(
-                    descendant.id().id(),
-                    descendant.name(),
-                    descendant.description(),
-                )
-            {
-                continue;
-            }
-            rows.push(
-                StorageClassGraphRow::try_new(
-                    graph_class(root)?,
-                    graph_class(descendant)?,
-                    1,
-                    vec![root_id, descendant_id],
-                )
-                .map_err(invalid_contract_value)?,
-            );
-        }
-        page(rows, &options)
+        graph_page::classes(&state, query)
     }
 
     async fn list_related_objects(
         &self,
         query: StorageRelationGraphQuery,
     ) -> Result<StoragePage<StorageObjectGraphRow>, StorageError> {
-        let (root_id, traversal, options, _) = query.into_parts();
-        let regex_options = GraphRegexOptions::new(&options, true)?;
-        let from_filters = ObjectFilters::new(regex_options.from.filters())?;
-        let to_filters = ObjectFilters::new(regex_options.to.filters())?;
-        let root_id = ObjectId::from(root_id);
         let state = self.state.read().await;
-        let root = state
-            .objects
-            .get(&root_id.id())
-            .ok_or_else(|| StorageError::not_found("Relation graph root object was not found"))?;
-        let mut rows = Vec::new();
-        for (visited, relation) in state
-            .object_relations
-            .values()
-            .filter(|relation| {
-                relation.from_object_id() == root_id || relation.to_object_id() == root_id
-            })
-            .enumerate()
-        {
-            let descendant_id = if relation.from_object_id() == root_id {
-                relation.to_object_id()
-            } else {
-                relation.from_object_id()
-            };
-            let descendant = state
-                .objects
-                .get(&descendant_id.id())
-                .ok_or_else(|| StorageError::internal("related object is missing"))?;
-            if visited >= traversal.max_work_rows() as usize {
-                return Err(StorageError::invalid_input(
-                    "Graph traversal exceeded the work budget",
-                ));
-            }
-            if !from_filters.matches(root) || !to_filters.matches(descendant) {
-                continue;
-            }
-            rows.push(
-                StorageObjectGraphRow::try_new(
-                    graph_object(root)?,
-                    graph_object(descendant)?,
-                    1,
-                    vec![root_id, descendant_id],
-                )
-                .map_err(invalid_contract_value)?,
-            );
-        }
-        page(rows, &options)
+        graph_page::objects(&state, query)
     }
 
     async fn list_related_objects_for_roots(
         &self,
         query: StorageRelatedObjectsForRootsQuery,
     ) -> Result<Vec<StorageRelatedObjectIncludeRow>, StorageError> {
-        let (root_ids, class_id, class_relation_id, direction, _, traversal, limit, _, _) =
-            query.into_parts();
-        if limit <= 0 {
-            return Ok(Vec::new());
-        }
         let state = self.state.read().await;
-        let mut rows = Vec::new();
-        for root_id in root_ids {
-            let Some(root) = state.objects.get(&root_id.id()) else {
-                continue;
-            };
-            for relation in state.object_relations.values().filter(|relation| {
-                class_relation_id.is_none_or(|id| relation.class_relation_id() == id)
-                    && match direction {
-                        StorageRelatedDirection::Any => {
-                            relation.from_object_id() == root_id
-                                || relation.to_object_id() == root_id
-                        }
-                        StorageRelatedDirection::Outgoing => relation.from_object_id() == root_id,
-                        StorageRelatedDirection::Incoming => relation.to_object_id() == root_id,
-                    }
-            }) {
-                let descendant_id = if relation.from_object_id() == root_id {
-                    relation.to_object_id()
-                } else {
-                    relation.from_object_id()
-                };
-                let Some(descendant) = state.objects.get(&descendant_id.id()) else {
-                    continue;
-                };
-                if descendant.class_id() != class_id {
-                    continue;
-                }
-                let graph_row = StorageObjectGraphRow::try_new(
-                    graph_object(root)?,
-                    graph_object(descendant)?,
-                    1,
-                    vec![root_id, descendant_id],
-                )
-                .map_err(invalid_contract_value)?;
-                if rows.len() >= traversal.max_work_rows() as usize {
-                    return Err(StorageError::invalid_input(
-                        "Graph traversal exceeded the work budget",
-                    ));
-                }
-                rows.push(
-                    StorageRelatedObjectIncludeRow::try_new(root_id, graph_row)
-                        .map_err(invalid_contract_value)?,
-                );
-                if rows.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
-                    return Ok(rows);
-                }
-            }
-        }
-        Ok(rows)
+        graph_walk::includes(&state, query)
     }
 
     async fn list_bidirectionally_related_objects_for_roots(
         &self,
         query: StorageBidirectionalRelatedObjectsQuery,
     ) -> Result<Vec<StorageRelatedObjectForRootRow>, StorageError> {
-        let (root_ids, traversal, per_root_cap, _, _) = query.into_parts();
-        if per_root_cap <= 0 {
-            return Ok(Vec::new());
-        }
         let state = self.state.read().await;
-        let mut rows = Vec::new();
-        for root_id in root_ids {
-            let mut root_count = 0_i32;
-            for relation in state.object_relations.values().filter(|relation| {
-                relation.from_object_id() == root_id || relation.to_object_id() == root_id
-            }) {
-                if root_count >= per_root_cap {
-                    break;
-                }
-                let descendant_id = if relation.from_object_id() == root_id {
-                    relation.to_object_id()
-                } else {
-                    relation.from_object_id()
-                };
-                let Some(descendant) = state.objects.get(&descendant_id.id()) else {
-                    continue;
-                };
-                if rows.len() >= traversal.max_work_rows() as usize {
-                    return Err(StorageError::invalid_input(
-                        "Graph traversal exceeded the work budget",
-                    ));
-                }
-                rows.push(
-                    StorageRelatedObjectForRootRow::try_new(
-                        root_id,
-                        graph_object(descendant)?,
-                        1,
-                        vec![root_id, descendant_id],
-                    )
-                    .map_err(invalid_contract_value)?,
-                );
-                root_count += 1;
-            }
-        }
-        Ok(rows)
+        graph_walk::hydrate(&state, query)
     }
 }
+
 #[async_trait]
 impl UnifiedSearchStorage for MemoryStorage {
     async fn search_collections(
@@ -1496,16 +1190,15 @@ impl UnifiedSearchStorage for MemoryStorage {
     ) -> Result<StorageCandidatePage<StorageUnifiedSearchCandidate<StorageObject>>, StorageError>
     {
         let state = self.state.read().await;
+        let visible = VisibleResources::new(
+            &state,
+            query.visibility(),
+            &[Permission::ReadCollection, Permission::ReadObject],
+        );
         let mut ranked = state
             .objects
             .values()
-            .filter(|object| {
-                query.visibility().resources().is_none_or(|scope| {
-                    scope.object_ids().contains(&object.id())
-                        || scope.class_ids().contains(&object.class_id())
-                        || scope.collection_ids().contains(&object.collection_id())
-                })
-            })
+            .filter(|object| visible.object(object))
             .filter_map(|object| {
                 let extended = query
                     .searches_extended_document()

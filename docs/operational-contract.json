@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "release": "0.0.24",
+  "release": "0.0.27",
   "metrics": [
     {
       "name": "hubuum_api_errors_total",
@@ -1844,6 +1844,7 @@
           "values": [
             "abandon_schema_revision",
             "acknowledge_task_stop",
+            "acknowledge_tasks",
             "activate_schema_revision",
             "activate_security_candidate",
             "add_group_member",
@@ -2147,6 +2148,7 @@
             "stage_schema_revision",
             "start_restore_draining",
             "sync_external_user",
+            "task_review_cutoff",
             "tick_restore_coordinator",
             "token_key_usage",
             "update_class",
@@ -2290,6 +2292,7 @@
           "values": [
             "abandon_schema_revision",
             "acknowledge_task_stop",
+            "acknowledge_tasks",
             "activate_schema_revision",
             "activate_security_candidate",
             "add_group_member",
@@ -2593,6 +2596,7 @@
             "stage_schema_revision",
             "start_restore_draining",
             "sync_external_user",
+            "task_review_cutoff",
             "tick_restore_coordinator",
             "token_key_usage",
             "update_class",
@@ -4707,7 +4711,7 @@
       "value_kind": "integer",
       "default_is_set": true,
       "default": [
-        "0"
+        "10000"
       ],
       "dynamic_default": null,
       "allowed_values": [],
@@ -9960,7 +9964,7 @@
             "maximum": 1
           },
           "default": [
-            "0"
+            "10000"
           ],
           "dynamic_default": null,
           "allowed_values": [],
@@ -11621,6 +11625,42 @@
           "required": false,
           "conflicts_with": [
             "migrate"
+          ],
+          "requires": []
+        },
+        {
+          "id": "revert_class_ownership",
+          "long": "revert-class-ownership",
+          "short": null,
+          "environment": null,
+          "value_kind": "boolean",
+          "value_count": {
+            "minimum": 0,
+            "maximum": 0
+          },
+          "default": [
+            "false"
+          ],
+          "dynamic_default": null,
+          "allowed_values": [],
+          "required": false,
+          "conflicts_with": [
+            "audit_templates",
+            "backup",
+            "check_database_privileges",
+            "database_ready",
+            "database_role_grants_sql",
+            "database_role_setup_sql",
+            "export_template_health",
+            "migrate",
+            "migration_mode",
+            "reconcile_query_usage",
+            "recover_security",
+            "reset_password",
+            "restore",
+            "restore_executor",
+            "token_key_status",
+            "verify_backup"
           ],
           "requires": []
         },

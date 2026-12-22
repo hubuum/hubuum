@@ -7,6 +7,12 @@
 # backend-neutral errors named by the profile; adapters must not silently
 # ignore either case.
 
+# Workflow mutations are classified separately in semantic-coverage.toml.
+# complete_auth_interaction and finish_upstream_renewal must preserve the
+# first display name and last signed email of an existing Apple identity
+# when later claims omit them. Only a signed email can replace the stored
+# address. Use the admitted principal for the same provider, scope and subject.
+
 [query_profiles.group]
 shape = "page"
 filters = ["id", "name/groupname", "identity_scope", "description", "created_at", "updated_at", "revision"]
@@ -132,7 +138,7 @@ shape = "page"
 filters = ["id", "name", "description", "collections/collection_id", "classes/class_id", "json_data", "related", "computed", "created_at", "updated_at", "revision", "permissions", "structured"]
 sorts = ["id", "name", "description", "collections/collection_id", "classes/class_id", "created_at", "updated_at", "revision", "computed"]
 cursor = "opaque keyset over normalized requested sorts plus id"
-visibility = "StorageVisibility collection/resource scope and required permissions are applied first"
+visibility = "Apply StorageVisibility and required permissions to the object's own collection and resource ID. Selecting a class or moving it never transfers its objects or grants access to them."
 count = "optional exact count after visibility and filters"
 snapshot = "count, page, and computed projections share one read snapshot"
 bounds = "validated QueryOptions limit and cursor-byte bounds; computed execution fetches one look-ahead row"
@@ -153,10 +159,10 @@ unsupported_error = "InvalidInput"
 
 [query_profiles.object_aggregate]
 shape = "page"
-filters = ["target collection/class", "id", "name", "description", "collections/collection_id", "classes/class_id", "json_data", "related", "computed", "created_at", "updated_at", "revision", "structured", "group_by name/description/collection_id/created_at/updated_at/json_data/computed", "aggregate count/sum/min/max/avg"]
+filters = ["target class", "id", "name", "description", "collections/collection_id", "classes/class_id", "json_data", "related", "computed", "created_at", "updated_at", "revision", "structured", "group_by name/description/collection_id/created_at/updated_at/json_data/computed", "aggregate count/sum/min/max/avg"]
 sorts = ["dimensions_asc", "dimensions_desc", "object_count_asc", "object_count_desc"]
 cursor = "opaque aggregate keyset bounded by cursor_max_encoded_bytes"
-visibility = "StorageVisibility and required permissions are applied before aggregation"
+visibility = "Restrict candidates to the target class and apply StorageVisibility and required permissions to each object in its own collection before aggregation"
 count = "optional exact number of aggregate groups"
 snapshot = "count and aggregate page share one read snapshot"
 bounds = "explicit page limit; at most 3 dimensions and 4 measures"
@@ -309,10 +315,10 @@ unsupported_error = "InvalidInput"
 
 [query_profiles.task]
 shape = "page"
-filters = ["typed carrier submitted_by", "typed carrier kind", "typed carrier status", "typed carrier excluded_kind"]
+filters = ["typed carrier submitted_by", "typed carrier kind", "typed carrier status", "typed carrier excluded_kind", "typed search acknowledged", "typed search finished range"]
 sorts = ["id", "kind", "status", "submitted_by", "created_at", "started_at", "finished_at"]
 cursor = "opaque keyset over requested sorts plus id"
-visibility = "carrier submitter/kind/status scope and excluded_kind applied before counting or pagination"
+visibility = "carrier submitter/kind/status scope, excluded_kind, shared acknowledgement and half-open finish interval applied before counting or pagination"
 count = "optional exact count from the same scope"
 snapshot = "count and page share one read snapshot"
 bounds = "validated QueryOptions limit and cursor-byte bounds"
@@ -493,8 +499,8 @@ duplicate_inputs = "coalesced when alternative paths are not preserved; otherwis
 missing_inputs = "missing or invisible roots contribute no rows"
 multiplicity = "one row per root/object/path according to preserve_alternative_paths"
 completeness = "all visible matches within the explicit per-root depth and limit"
-bounds = "explicit positive max_depth and per-root limit; oversized requests return InputTooLarge"
-visibility = "root and related objects must pass StorageVisibility"
+bounds = "charge every generated path against the shared traversal budget before deduplication and ranking; apply a nonnegative limit per root; charge both endpoints of each retained row against a combined 16 MiB capture; negative limit or exceeded budget returns InvalidInput"
+visibility = "root, intermediate and target objects must pass StorageVisibility, ReadObject and ReadObjectRelation"
 snapshot = "one native recursive read"
 invalid_error = "InvalidInput"
 unsupported_error = "InvalidInput"
@@ -506,8 +512,8 @@ duplicate_inputs = "coalesced when alternative paths are not preserved; otherwis
 missing_inputs = "missing or invisible roots contribute no rows"
 multiplicity = "one row per root/object/path according to preserve_alternative_paths"
 completeness = "all visible matches within the explicit per-root depth and cap"
-bounds = "explicit positive max_depth and per-root cap; oversized requests return InputTooLarge"
-visibility = "root and related objects must pass StorageVisibility"
+bounds = "charge every generated path against the shared traversal budget before deduplication and ranking; apply a nonnegative cap per root, then optional combined capture_limit; charge each retained descendant against a combined 16 MiB capture; negative cap or exceeded budget returns InvalidInput without partial results"
+visibility = "root, intermediate and target objects must pass StorageVisibility, ReadObject and ReadObjectRelation"
 snapshot = "one native recursive read"
 invalid_error = "InvalidInput"
 unsupported_error = "InvalidInput"

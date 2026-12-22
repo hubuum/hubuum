@@ -972,6 +972,7 @@ mod tests {
 
     use super::test_support::{CapturingExporter, TraceCapture};
     use super::*;
+    use crate::tls::default_crypto_provider;
 
     // Pinned, test-only localhost CA/server certificate, valid 2026-09-03 to
     // 2036-08-31. The private key is not used outside this loopback fixture.
@@ -980,7 +981,7 @@ mod tests {
     const LOCALHOST_SERVER_KEY_DER_B64: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC+RbJPkCTAvfJKQ3IPaAWCSyNCBxxIATXOrnChBZ2Tut6+t9tIcj3+dQEfddo1UdHPBaAY+jSGV0POfGIEo4SeH4FloWxhWPZfKx1FklWYvBNnrfAG6f4/3dyW/aHKJ+HtRemab4jubQLEUTnb/azkP5lHxDCOP4YV+qDILFkKJ6Rb/WXa0PZuGVcvWFvEvBkz2B/wXoQ6TgA7Ht6Bi8ArS8ONuCCRsndIWEp7jbSETZAB0vUw4rhRCujm8SWWtNFzDpk2GEFAtLMGNbHxD37Q46uoQP0E/1bbYbfItoTOKJ6vM65UscXsih3g5sRwTJwfynKPGjebFXy350iAA9gzAgMBAAECggEAEBC3cQNVLxb6pa2TLFzWlj084V7TUvsTLXvKE7ZzKx2MoCLK9495z4nWie77+SOK6QVrEqDRnYQxu/YBmq2pzWYQmWGrUn7d8oQj6RNlectrggYMLbFFH+ReMzuAFR8P8uZDxp/jOmpm4OeQ0JPXLMB38zjL9r7DVgi+2Zfw/qvb579xnpZ99mXh7MRO3WoXsNBipsEI2ZWMYqygSUba1nUGt53NW7020szFYIu7sRX5cPIYRfNs8tyKmp1rbx3TVwdnMajyMJBK+E/ayX7UdM1qEtRAwULWqDj3C/a+AFVScuLj74ouDjCfzGKAbQM63gQL549MYOiHNAvU0lEMjQKBgQDk/FCthf9JSXlygud04a2QWAufUKbFaa1pB2z/E1ArQNYiK6vsgrR6oPZwStotpQcDIRslKT9NKlhwHom+76ORZ6Qq4HfxD8PuBsJZ3PczEiA6nS4Lw7dxYeG8fLNNoe2taf0zCww3fXerZ/Vpza5G0eMcSdbEnU4SoXHvsNiXvQKBgQDUuC8ezcsaxRjncUg65DcgSK1GrBWtzrw2IWWhz9excjQRFHxY/4lmS9hfIyn/QjPnoK/74rvfoToYaItkUIrVRlgrby4wD4QMYLpgmRMMFIrSEe3VxhONhklDK7r0Cmtv1o683qIsuyT0AqH5b0I0ZkP15f9IU6Ahoqio0L92rwKBgGnw9p6hvS+6B69cMxvXgcajhZUK6m2xa+KI5fvJgrDQSYH7tIozGq8Vo47mgrTVgj4HZhi2Uaww6EPPTSmCk6mlSsXvnm5wPdT1WZvb6J6/Rxv3NqOIxGl3wMnE4+wJ+/3caKHh/Z/6s5AhA+EUoQnw92NSIkRLByEFgsJDjqH9AoGAOHUR/Ij+KQK602KbmxXLE8R2SNWPg2vlRDCk+sdhJfV7oDThs/VOkFn8+XMpyFfX0tgxHRdWacou0x+cL2m5D1X2PMDrb1IO6AIcNVsrVP92wL6Fc0F5GwzTEQLgQbkqPqqhg7tLK7gX3LN+Lee7mJCz5OXAVX/sdkDnpraQun0CgYEA5O6IoAIdjgZbmw0NfC1CfK20ddCvrvqc2fbx4kEjoBlgmqoNeX560eqN/KvDpmkMOo9+u8TeFaqj1A9pDtSCZKXuitAf2oNlCvUYNr4b6GJ0O0lKJgqPunAA37lS/NEO3rk2C/bEubP9x79T3MEMILrXdVdEdMaqyKPiVUP8wgc=";
 
     async fn spawn_otlp_https_endpoint() -> (u16, oneshot::Receiver<Vec<u8>>, Vec<u8>) {
-        let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let provider = default_crypto_provider().unwrap();
         let ca_certificate = base64::engine::general_purpose::STANDARD
             .decode(LOCALHOST_CA_DER_B64)
             .unwrap();
@@ -990,7 +991,9 @@ mod tests {
         let private_key = base64::engine::general_purpose::STANDARD
             .decode(LOCALHOST_SERVER_KEY_DER_B64)
             .unwrap();
-        let config = ServerConfig::builder()
+        let config = ServerConfig::builder_with_provider(Arc::clone(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(
                 vec![

@@ -5,7 +5,6 @@ use futures_util::TryStreamExt;
 use serde::Serialize;
 
 use super::bounded_json::ObjectAggregateJsonBound;
-use hubuum_domain::CollectionId;
 use hubuum_query::{CursorValue, FilterField, QueryOptions, SortParam, encode_cursor_values};
 use hubuum_storage_core::{StorageObjectAggregateSpec, StorageResourceScope};
 
@@ -37,7 +36,8 @@ pub(super) struct ObjectAggregateCandidateBatch {
 
 pub(super) struct ObjectAggregateCandidateQuery<'a> {
     query_options: &'a QueryOptions,
-    collection_id: i32,
+    class_id: i32,
+    collections: &'a CollectionVisibility,
     resource_scope: Option<&'a StorageResourceScope>,
     include_object_data: bool,
     computed_filter_snapshot: Option<&'a ComputedQuerySnapshot>,
@@ -46,12 +46,14 @@ pub(super) struct ObjectAggregateCandidateQuery<'a> {
 impl<'a> ObjectAggregateCandidateQuery<'a> {
     pub(super) fn new(
         query_options: &'a QueryOptions,
-        collection_id: i32,
+        class_id: i32,
+        collections: &'a CollectionVisibility,
         spec: &StorageObjectAggregateSpec,
     ) -> Self {
         Self {
             query_options,
-            collection_id,
+            class_id,
+            collections,
             resource_scope: None,
             include_object_data: spec.requires_object_data(),
             computed_filter_snapshot: None,
@@ -129,14 +131,14 @@ pub(super) async fn load_aggregate_candidate_batch(
 
     let ObjectAggregateCandidateQuery {
         query_options,
-        collection_id,
+        class_id,
+        collections,
         resource_scope,
         include_object_data,
         computed_filter_snapshot,
     } = candidate_query;
-    let collection_ids = CollectionVisibility::for_collection(CollectionId::new(collection_id)?);
     let mut query = apply_object_filters(
-        object_query(&collection_ids, resource_scope),
+        object_query(collections, resource_scope).filter(hubuum_class_id.eq(class_id)),
         query_options,
         None,
         None,

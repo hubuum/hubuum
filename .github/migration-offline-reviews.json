@@ -47,6 +47,31 @@
           "credential_approvals_operation_check"
         ]
       }
+    },
+    {
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-12-000001_class_ownership/up.sql",
+      "sha256": "d31edbffb2836632b3ddcbac3f5b0e230bccdeec2df1517167a0f678d1a56b97",
+      "reason": "Older writers allow unsafe class moves. The previous API and worker reject unknown migration versions on restart.",
+      "upgrade_action": "Stop writers and check class ownership before migration. To return to v0.0.25, stop writers and run the new hubuum-admin --revert-class-ownership before restarting older binaries. See docs/deployment.md#revert-class-ownership-for-v0025.",
+      "drop_constraints": {}
+    },
+    {
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-15-000001_independent_object_collections/up.sql",
+      "sha256": "73145915dadb26add5fc7c265416e478e99ae5fcf0e14283d3ab605807dae37d",
+      "reason": "Older binaries reject objects whose class belongs to another collection and cannot read the new migration history.",
+      "upgrade_action": "Back up the database and stop all writers. Run the new hubuum-admin --migrate, then start matching binaries. Restore the pre-upgrade snapshot for rollback to v0.0.26. See docs/deployment.md#independent-object-collections.",
+      "drop_constraints": {
+        "hubuumobject": [
+          "hubuumobject_class_collection_fk"
+        ]
+      }
+    },
+    {
+      "migration": "crates/hubuum-storage-postgres/migrations/2026-12-16-000001_task_acknowledgements/up.sql",
+      "sha256": "a67c96eeb8b086a5ec3893f7bd2a5f083743ab072bbe88c2e16ad4565c8a0fb6",
+      "reason": "The v0.0.27 API and worker reject the new migration version on startup. Restarting those binaries against the migrated database would leave the deployment unavailable.",
+      "upgrade_action": "Stop all writers and take a PostgreSQL snapshot. Run the new hubuum-admin --migrate and start matching binaries. Restore the snapshot before returning to v0.0.27. See docs/deployment.md#shared-task-acknowledgements.",
+      "drop_constraints": {}
     }
   ]
 }

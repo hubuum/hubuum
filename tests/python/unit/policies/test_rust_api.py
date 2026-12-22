@@ -258,6 +258,48 @@ class RustApiPolicyTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must not depend on internal workspace package", result.stderr)
 
+    def add_inherited_dependency(self, section: str, version: str) -> None:
+        with (self.root / "Cargo.toml").open("a", encoding="utf-8") as manifest:
+            manifest.write(
+                "\n[workspace.dependencies]\n"
+                'renamed = { package = "dependency", path = "crates/dependency", '
+                f'version = "{version}" }}\n'
+            )
+        member = self.root / "crates" / "member" / "Cargo.toml"
+        with member.open("a", encoding="utf-8") as manifest:
+            manifest.write(f"\n[{section}]\nrenamed.workspace = true\n")
+
+    def test_inherited_internal_dependencies_are_rejected(self) -> None:
+        self.write_dependency_package(status="workspace-internal", publish="false")
+        for section in (
+            "dependencies",
+            "build-dependencies",
+            "dev-dependencies",
+            "target.'cfg(windows)'.dependencies",
+        ):
+            with self.subTest(section=section):
+                self.write_public_member()
+                self.add_inherited_dependency(section, "=0.1.0")
+
+                result = self.run_checker()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("must not depend on internal workspace package dependency", result.stderr)
+
+    def test_inherited_release_train_dependency_needs_an_exact_version(self) -> None:
+        self.write_public_member(version="0.1.0", release_train="storage-sdk")
+        self.write_dependency_package(
+            status="experimental-public",
+            publish="true",
+            release_train="storage-sdk",
+        )
+        self.add_inherited_dependency("dependencies", "0.1.0")
+
+        result = self.run_checker()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must use exact requirement =0.1.0", result.stderr)
+
     def test_release_train_requires_exact_in_graph_versions(self) -> None:
         self.write_public_member(version="0.1.0", release_train="storage-sdk")
         self.write_dependency_package(

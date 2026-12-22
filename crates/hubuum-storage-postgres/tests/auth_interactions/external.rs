@@ -15,12 +15,15 @@ struct ExternalFixture {
 }
 impl ExternalFixture {
     async fn new(admission: Value) -> Self {
-        let database = Fixture::new().await;
         let definition:OidcProviderDefinition=serde_json::from_value(json!({
             "issuer":"https://id.example/realm", "client_id":"hubuum", "client_authentication":"client_secret_basic",
             "scopes":["openid"], "signing_algorithms":["RS256"],"admission":admission,
             "membership":{"mode":"provider_groups", "refresh_interval_seconds":300, "max_stale_seconds":900, "claim_source":"id_token", "claim_pointer":"/groups", "key_mode":"full_path"}
         })).unwrap();
+        Self::with_definition(definition).await
+    }
+    async fn with_definition(definition: OidcProviderDefinition) -> Self {
+        let database = Fixture::new().await;
         let provider = StorageProviderIdentityBinding::try_new(
             "company".into(),
             Uuid::new_v4(),
@@ -28,7 +31,7 @@ impl ExternalFixture {
             definition.issuer().as_str().into(),
         )
         .unwrap();
-        database.owner(&format!("INSERT INTO authentication_provider_bindings(name,provider_id,kind,namespace) VALUES('company','{}','oidc','https://id.example/realm')",provider.id())).await.unwrap();
+        database.owner(&format!("INSERT INTO authentication_provider_bindings(name,provider_id,kind,namespace) VALUES('company','{}','oidc','{}')",provider.id(),provider.namespace().replace('\'', "''"))).await.unwrap();
         let backend = database.replica();
         Self {
             database,

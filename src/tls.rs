@@ -3,6 +3,9 @@ use actix_service::{IntoServiceFactory, ServiceFactory};
 use actix_web::{Error, HttpServer, body::MessageBody, dev::AppConfig};
 #[cfg(any(feature = "tls-rustls", feature = "tls-openssl"))]
 use std::path::Path;
+use std::sync::Arc;
+
+use rustls::crypto::{CryptoProvider, aws_lc_rs};
 
 use crate::config::TlsBackend;
 #[cfg(any(feature = "tls-rustls", feature = "tls-openssl"))]
@@ -13,17 +16,17 @@ use crate::utilities::bounded_file::{
 type ServerResult<F, I, S, B> = std::io::Result<HttpServer<F, I, S, B>>;
 
 pub fn install_default_crypto_provider() -> std::io::Result<()> {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    default_crypto_provider().map(|_| ())
+}
+
+pub(crate) fn default_crypto_provider() -> std::io::Result<&'static Arc<CryptoProvider>> {
+    if CryptoProvider::get_default().is_none() {
+        let _ = aws_lc_rs::default_provider().install_default();
     }
 
-    if rustls::crypto::CryptoProvider::get_default().is_some() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(
-            "Failed to install the process-wide rustls crypto provider",
-        ))
-    }
+    CryptoProvider::get_default().ok_or_else(|| {
+        std::io::Error::other("Failed to install the process-wide rustls crypto provider")
+    })
 }
 
 #[cfg(not(any(feature = "tls-rustls", feature = "tls-openssl")))]
@@ -203,9 +206,13 @@ mod tls_rustls {
             )
         })?;
 
-        ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(cert_chain, key_der)
+        ServerConfig::builder_with_provider(Arc::clone(default_crypto_provider()?))
+            .with_safe_default_protocol_versions()
+            .and_then(|builder| {
+                builder
+                    .with_no_client_auth()
+                    .with_single_cert(cert_chain, key_der)
+            })
             .map_err(|e| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -334,13 +341,18 @@ mod tls_openssl {
 
 #[cfg(test)]
 mod tests {
-    use super::{install_default_crypto_provider, resolve_backend};
+    use std::sync::Arc;
+
+    use rustls::crypto::CryptoProvider;
+
+    use super::{default_crypto_provider, install_default_crypto_provider, resolve_backend};
     use crate::config::TlsBackend;
 
     #[test]
-    fn installs_a_process_wide_crypto_provider() {
+    fn reuses_the_installed_process_wide_crypto_provider() {
         install_default_crypto_provider().unwrap();
-        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        let installed = CryptoProvider::get_default().unwrap();
+        assert!(Arc::ptr_eq(installed, default_crypto_provider().unwrap()));
     }
 
     #[cfg(all(feature = "tls-rustls", feature = "tls-openssl"))]

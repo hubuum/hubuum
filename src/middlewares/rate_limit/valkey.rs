@@ -169,6 +169,8 @@ for i = 0, scope_count - 1 do
       redis.call('ZADD', attempts, now, reservation)
       if redis.call('ZCARD', attempts) >= threshold then
         local level = tonumber(redis.call('HGET', state, 'level') or '0') + 1
+        -- Account-wide lockouts stay at the base duration, as in the memory store.
+        if string.sub(raw, 1, 2) == 'p:' then level = 1 end
         local exponent = math.min(level - 1, 62)
         local duration = math.min(backoff_base * (2 ^ exponent), backoff_max)
         locked_until = now + duration

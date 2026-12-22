@@ -183,7 +183,7 @@ impl fmt::Display for PostgresPoolBuildError {
             Self::UnsupportedDatabaseType => formatter.write_str("Unsupported database type"),
             Self::UnsupportedTlsMode(mode) => write!(
                 formatter,
-                "unsupported PostgreSQL sslmode '{mode}'; expected disable, prefer, or require"
+                "unsupported PostgreSQL sslmode '{mode}'; expected disable, prefer, require, or verify-full"
             ),
             Self::Tls(message) => {
                 write!(formatter, "PostgreSQL TLS configuration failed: {message}")
@@ -205,6 +205,7 @@ pub fn build_postgres_pool(
     settings: &PostgresPoolSettings,
 ) -> Result<PostgresPool, PostgresPoolBuildError> {
     let tls_mode = postgres_tls_mode(&settings.database_url, settings.endpoint.host())?;
+    let runtime_url = tls_mode.connection_url(&settings.database_url, PostgresDriver::Runtime);
     let mut manager_config = ManagerConfig::<PostgresConnection>::default();
     let tls_config = match tls_mode {
         PostgresTlsMode::Disable => None,
@@ -230,7 +231,7 @@ pub fn build_postgres_pool(
         .boxed()
     });
     let manager = AsyncDieselConnectionManager::<PostgresConnection>::new_with_config(
-        &settings.database_url,
+        runtime_url,
         manager_config,
     );
 
@@ -259,6 +260,55 @@ fn parse_postgres_endpoint(database_url: &str) -> Result<PostgresEndpoint, Postg
     })
 }
 
+#[derive(Clone, Copy)]
+enum PostgresDriver {
+    Runtime,
+    #[cfg(feature = "embedded-migrations")]
+    Libpq,
+}
+
+impl PostgresTlsMode {
+    // Rustls verifies the chain and hostname, but tokio-postgres still needs
+    // Require to forbid plaintext. libpq needs verify-full for both checks.
+    fn connection_url(self, url: &str, driver: PostgresDriver) -> String {
+        let (base, query) = url.split_once('?').unwrap_or((url, ""));
+        let mode = match (self, driver) {
+            (Self::Disable, _) => "disable",
+            (Self::Verify, PostgresDriver::Runtime) => "require",
+            #[cfg(feature = "embedded-migrations")]
+            (Self::Verify, PostgresDriver::Libpq) => "verify-full",
+        };
+        let mut result = format!("{base}?sslmode={mode}");
+        for parameter in query.split('&').filter(|value| !value.is_empty()) {
+            if !parameter
+                .split_once('=')
+                .is_some_and(|(key, _)| key.eq_ignore_ascii_case("sslmode"))
+            {
+                result.push('&');
+                result.push_str(parameter);
+            }
+        }
+        result
+    }
+}
+
+#[cfg(feature = "embedded-migrations")]
+pub(crate) fn migration_url(url: &str) -> Result<String, PostgresPoolBuildError> {
+    let endpoint = parse_postgres_endpoint(url)?;
+    let mode = postgres_tls_mode(url, endpoint.host())?;
+    let mut connection = mode.connection_url(url, PostgresDriver::Libpq);
+    // libpq otherwise looks for a per-user root.crt, absent from the image.
+    if matches!(mode, PostgresTlsMode::Verify)
+        && std::env::var_os("PGSSLROOTCERT").is_none()
+        && !connection
+            .split('&')
+            .any(|option| option.starts_with("sslrootcert="))
+    {
+        connection.push_str("&sslrootcert=system");
+    }
+    Ok(connection)
+}
+
 fn postgres_tls_mode(
     database_url: &str,
     host: &str,
@@ -269,6 +319,19 @@ fn postgres_tls_mode(
             .split('&')
             .filter_map(|parameter| parameter.split_once('='))
         {
+            // An alternate host or encoded option name would let the drivers
+            // interpret a different endpoint or policy than the one validated.
+            if !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                || ["host", "hostaddr", "service", "ssl"]
+                    .iter()
+                    .any(|name| key.eq_ignore_ascii_case(name))
+            {
+                return Err(PostgresPoolBuildError::InvalidUrl(
+                    "Invalid PostgreSQL connection option or host override",
+                ));
+            }
             if key.eq_ignore_ascii_case("sslmode") && explicit_mode.replace(value).is_some() {
                 return Err(PostgresPoolBuildError::InvalidUrl(
                     "PostgreSQL sslmode must not be repeated",
@@ -279,7 +342,7 @@ fn postgres_tls_mode(
 
     match explicit_mode {
         Some("disable") => Ok(PostgresTlsMode::Disable),
-        Some("prefer" | "require") => Ok(PostgresTlsMode::Verify),
+        Some("prefer" | "require" | "verify-full") => Ok(PostgresTlsMode::Verify),
         Some(mode) => Err(PostgresPoolBuildError::UnsupportedTlsMode(mode.to_string())),
         None if is_loopback_postgres_host(host) => Ok(PostgresTlsMode::Disable),
         None => Ok(PostgresTlsMode::Verify),
@@ -435,6 +498,46 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case("", "require")]
+    #[case("&sslmode=prefer", "require")]
+    #[case("&sslmode=verify-full", "require")]
+    #[case("&sslmode=require", "require")]
+    #[case("&sslmode=disable", "disable")]
+    fn runtime_url_enforces_policy(#[case] option: &str, #[case] expected: &str) {
+        let url = format!("postgres://db.example/hubuum?application_name=test{option}");
+        let mode = postgres_tls_mode(&url, "db.example").expect("valid mode");
+        assert_eq!(
+            mode.connection_url(&url, PostgresDriver::Runtime),
+            format!("postgres://db.example/hubuum?sslmode={expected}&application_name=test")
+        );
+    }
+
+    #[cfg(feature = "embedded-migrations")]
+    #[rstest]
+    #[case("db.example/hubuum", "verify-full")]
+    #[case("db.example/hubuum?sslmode=require", "verify-full")]
+    #[case("db.example/hubuum?sslmode=prefer", "verify-full")]
+    #[case("localhost/hubuum", "disable")]
+    #[case("db.example/hubuum?sslmode=disable", "disable")]
+    fn migration_url_enforces_policy(#[case] target: &str, #[case] expected: &str) {
+        let url = format!("postgres://{target}");
+        let connection = migration_url(&url).expect("validated URL");
+        let base = url.split('?').next().expect("base");
+        let expected = format!("{base}?sslmode={expected}");
+        assert_eq!(connection.split('&').next(), Some(expected.as_str()));
+    }
+
+    #[rstest]
+    #[case("sslmode=disable&sslmode=require")]
+    #[case("host=external")]
+    #[case("%73slmode=disable")]
+    fn conflicting_tls_options_are_rejected(#[case] query: &str) {
+        assert!(
+            postgres_tls_mode(&format!("postgres://localhost/db?{query}"), "localhost").is_err()
+        );
+    }
+
     #[test]
     fn endpoint_metadata_excludes_credentials() {
         let settings = settings("postgres://admin:secret@db.example.com:55432/hubuum").unwrap();
@@ -459,12 +562,12 @@ mod tests {
     #[test]
     fn unsupported_sslmode_is_rejected_without_exposing_the_url() {
         let settings =
-            settings("postgres://admin:secret@db.example.com/hubuum?sslmode=verify-full").unwrap();
+            settings("postgres://admin:secret@db.example.com/hubuum?sslmode=unknown").unwrap();
         let error = build_postgres_pool(&settings).unwrap_err();
 
         assert_eq!(
             error.to_string(),
-            "unsupported PostgreSQL sslmode 'verify-full'; expected disable, prefer, or require"
+            "unsupported PostgreSQL sslmode 'unknown'; expected disable, prefer, require, or verify-full"
         );
         assert!(!error.to_string().contains("secret"));
     }

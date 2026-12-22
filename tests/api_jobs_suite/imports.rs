@@ -2053,6 +2053,102 @@ mod tests {
         assert_eq!(created, 0);
     }
 
+    async fn import_reader(context: &TestContext) -> String {
+        scoped_token(
+            &context.pool,
+            context.admin_user.id,
+            &[Permissions::ReadCollection],
+        )
+        .await
+    }
+
+    async fn submit_empty_import(context: &TestContext, token: &str, key: &str) -> TaskResponse {
+        let body = ImportRequest {
+            version: CURRENT_IMPORT_VERSION,
+            dry_run: Some(true),
+            mode: None,
+            graph: ImportGraph::default(),
+        };
+        let response = post_request_with_headers(
+            &context.pool,
+            token,
+            IMPORTS_ENDPOINT,
+            &body,
+            vec![(
+                actix_web::http::header::HeaderName::from_static("idempotency-key"),
+                key.to_owned(),
+            )],
+        )
+        .await;
+        let response = assert_response_status(response, StatusCode::ACCEPTED).await;
+        test::read_body_json(response).await
+    }
+
+    #[rstest]
+    #[actix_web::test]
+    async fn import_replay_redacts_details_outside_the_reader_scope(
+        #[future(awt)] test_context: TestContext,
+    ) {
+        let context = test_context;
+        let reader = import_reader(&context).await;
+        let key = context.scoped_name("import_replay");
+        let original = submit_empty_import(&context, &context.admin_token, &key).await;
+        assert!(original.details.is_some());
+        let replay = submit_empty_import(&context, &reader, &key).await;
+        assert_eq!(replay.id, original.id);
+        assert!(replay.details.is_none());
+    }
+
+    #[rstest]
+    #[actix_web::test]
+    async fn import_filters_page_and_count_only_scope_visible_details(
+        #[future(awt)] test_context: TestContext,
+    ) {
+        let context = test_context;
+        let reader = import_reader(&context).await;
+        let visible = submit_empty_import(&context, &reader, "visible").await;
+        submit_empty_import(&context, &context.admin_token, "hidden").await;
+        let response = get_request(
+            &context.pool,
+            &reader,
+            "/api/v1/tasks?kind=import&import_dry_run=true&sort=id.desc&limit=1&include_total=true",
+        )
+        .await;
+        let response = assert_response_status(response, StatusCode::OK).await;
+        assert_eq!(
+            header_value(&response, TOTAL_COUNT_HEADER).as_deref(),
+            Some("1")
+        );
+        assert!(header_value(&response, NEXT_CURSOR_HEADER).is_none());
+        let page: Vec<TaskResponse> = test::read_body_json(response).await;
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, visible.id);
+        assert!(page[0].details.is_some());
+    }
+
+    #[rstest]
+    #[case::unscoped_submission(false, StatusCode::FORBIDDEN)]
+    #[case::matching_scope(true, StatusCode::OK)]
+    #[actix_web::test]
+    async fn retained_import_results_check_the_submitting_scope(
+        #[future(awt)] test_context: TestContext,
+        #[case] submitted_scoped: bool,
+        #[case] expected: StatusCode,
+    ) {
+        let context = test_context;
+        let reader = import_reader(&context).await;
+        let submitter = if submitted_scoped {
+            &reader
+        } else {
+            &context.admin_token
+        };
+        let task = submit_empty_import(&context, submitter, "retained").await;
+        wait_for_task_with_token(&context.pool, submitter, task.id, &[TaskStatus::Succeeded]).await;
+        let url = format!("{IMPORTS_ENDPOINT}/{}/results", task.id);
+        let response = get_request(&context.pool, &reader, &url).await;
+        let _ = assert_response_status(response, expected).await;
+    }
+
     #[rstest]
     #[actix_web::test]
     async fn test_task_and_import_endpoints_forbid_non_owner_access(

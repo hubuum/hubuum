@@ -514,14 +514,6 @@ async fn apply_resolved_class_update(
     target: ResolvedClassTarget,
     update: UpdateHubuumClass,
 ) -> Result<HubuumClass, ApiError> {
-    can!(
-        context,
-        &requestor.principal,
-        requestor.scopes(),
-        [Permissions::UpdateClass],
-        target.class()
-    );
-
     if let Some(target_collection_id) = update.collection_id
         && target_collection_id != target.class().collection_id
     {
@@ -529,8 +521,23 @@ async fn apply_resolved_class_update(
             context,
             &requestor.principal,
             requestor.scopes(),
+            [Permissions::UpdateClass, Permissions::DeleteClass],
+            target.class()
+        );
+        can!(
+            context,
+            &requestor.principal,
+            requestor.scopes(),
             [Permissions::CreateClass],
             CollectionID::new(target_collection_id)?
+        );
+    } else {
+        can!(
+            context,
+            &requestor.principal,
+            requestor.scopes(),
+            [Permissions::UpdateClass],
+            target.class()
         );
     }
 
@@ -557,6 +564,7 @@ async fn apply_resolved_class_update(
     request_body = UpdateHubuumClass,
     responses(
         (status = 200, description = "Updated class", body = HubuumClassExpanded),
+        (status = 409, description = "Conflicting class name or schema change", body = ApiErrorResponse),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 404, description = "Class not found", body = ApiErrorResponse)
@@ -600,6 +608,7 @@ async fn update_class(
     request_body = UpdateHubuumClass,
     responses(
         (status = 200, description = "Updated class", body = HubuumClassExpanded),
+        (status = 409, description = "Conflicting class name or schema change", body = ApiErrorResponse),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),

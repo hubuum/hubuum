@@ -286,8 +286,8 @@ pub use relation_lifecycle::{
 };
 pub use relation_query::{
     RelationQueryStorage, StorageBidirectionalRelatedObjectsQuery, StorageClassGraphRow,
-    StorageClassRelation, StorageClassRelationParts, StorageGraphClass, StorageGraphObject,
-    StorageGraphResource, StorageObjectGraphRow, StorageObjectRelation,
+    StorageClassRelation, StorageClassRelationParts, StorageGraphCapture, StorageGraphClass,
+    StorageGraphObject, StorageGraphResource, StorageObjectGraphRow, StorageObjectRelation,
     StorageObjectRelationsTouchingIdsQuery, StorageRelatedDirection,
     StorageRelatedObjectForRootRow, StorageRelatedObjectIncludeRow,
     StorageRelatedObjectsForRootsQuery, StorageRelatedSort, StorageRelationGraphQuery,
@@ -338,7 +338,7 @@ pub use task_queue::{
     StorageImportTaskResultBuilder, StorageTask, StorageTaskAccess, StorageTaskBuilder,
     StorageTaskChildListQuery, StorageTaskCreateRequest, StorageTaskCreateRequestBuilder,
     StorageTaskDurations, StorageTaskEvent, StorageTaskEventBuilder, StorageTaskOutputLookup,
-    StorageTaskProgress, StorageTaskScopeSnapshot,
+    StorageTaskProgress, StorageTaskReview, StorageTaskScopeSnapshot,
 };
 pub use task_search::StorageTaskListQuery;
 pub use task_search::{StorageTaskSearch, TaskTimeRange};

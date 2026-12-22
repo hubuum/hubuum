@@ -123,7 +123,7 @@ class Fixture(BaseFixture):
         (mount / "outbound-ca.pem").write_text(command("docker", "run", "--rm", "--entrypoint", "cat", self.image,
             "/etc/ssl/certs/ca-certificates.crt") + "\n" + (mount / "ca.pem").read_text())
         server_env = self.env("server", {
-            "HUBUUM_DATABASE_URL": f"postgres://postgres:{password}@postgres/hubuum",
+            "HUBUUM_DATABASE_URL": f"postgres://postgres:{password}@postgres/hubuum?sslmode=disable",
             "HUBUUM_BIND_IP": "0.0.0.0", "HUBUUM_BIND_PORT": self.server_port,
             "HUBUUM_CLIENT_ALLOWLIST": "*", "HUBUUM_TLS_CERT_PATH": "/fixture/server.pem",
             "HUBUUM_TLS_KEY_PATH": "/fixture/server.key", "SSL_CERT_FILE": "/fixture/outbound-ca.pem",

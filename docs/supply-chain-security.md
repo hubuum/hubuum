@@ -23,10 +23,10 @@ vulnerability exception must be present in both the tool-specific policy and
 `.github/supply-chain-exceptions.json`. Each metadata entry requires a reason,
 owner, and ISO 8601 expiry date. CI rejects expired or unmatched entries.
 
-The main workspace audit also rejects unused advisory exceptions. The separate
-fuzz workspace shares this policy, but reports the `advisory-not-detected` lint as a warning
-because root-only exceptions can fall outside its workspace dependency scope.
-Matching advisory errors remain blocking in both audits.
+The main workspace audit rejects unused advisory exceptions and unused source
+allowances. The separate fuzz workspace omits application dependencies, so its
+audit reports `advisory-not-detected` and `unmatched-source` as warnings.
+Both audits reject unknown sources and unapproved advisories.
 
 An exception has this shape:
 
@@ -40,26 +40,23 @@ An exception has this shape:
 }
 ```
 
-### OIDC public-key verification exception
+### OIDC dependency pin
 
-The OIDC adapter's `openidconnect` 4.1 dependency requires `rsa` 0.9, which is
-covered by [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071/).
-The advisory concerns timing leakage during RSA private-key operations.
-Production OIDC code only verifies provider signatures using public keys; it
-does not sign or decrypt with RSA private keys. Test-only signing uses a public,
-disposable fixture under `cfg(test)`.
+Hubuum validates provider public keys and verifies signatures with `rsa` 0.10,
+which fixes [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html).
+The crates.io release of `openidconnect` 4.1.0 still requires `rsa` 0.9.
+The OIDC adapter therefore pins the [upstream fix](https://github.com/ramosbugs/openidconnect-rs/commit/b2ed575efc89cce89a7e6dfc8a51362d9fa98fd4)
+by full commit ID. Source builds need access to that Git repository on the
+first fetch.
 
-The matching policy exception is owned by `@terjekv` and expires on 2027-02-12.
-It must be removed when `openidconnect` supports the fixed `rsa` 0.10 series,
-or reassessed before adding any production RSA private-key operation. The
-exception does not suppress other RSA advisories or dependency checks.
-The root dependency audit rejects unused exceptions. The standalone fuzz graph
-omits OIDC and reports unused root exceptions as warnings while retaining all
-other advisory, license, source and ban checks.
+When a crates.io release includes the fix, switch the adapter back to the
+registry, remove the corresponding `allow-git` entry in `deny.toml` and refresh
+`Cargo.lock`. Check both dependency paths with
+`cargo tree --workspace --all-features --locked -i rsa` and rerun both audits.
 
 ### Temporary Chrono maintenance exception
 
-Until **2026-12-17**, owner **@terjekv** accepts
+On 2026-12-18, **@terjekv** renewed the exception through **2027-01-16** for
 [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543), which
 reports Chrono as unmaintained across all versions. The advisory identifies no
 specific vulnerability and offers no patched version.
@@ -69,7 +66,7 @@ SDK types while a maintained replacement is evaluated. Review `time` and `jiff`
 against timestamp precision, existing API/event formats and SDK compatibility,
 then remove or explicitly reassess this exception before expiry. CI rejects the
 exception after its expiry date. The registry entry in
-`.github/supply-chain-exceptions.json` records the accepted rationale and owner;
+`.github/supply-chain-exceptions.json` records the accepted rationale and owner.
 `deny.toml` ignores only this advisory. Other Chrono advisories and unrelated
 dependency vulnerabilities remain subject to the existing blocking policy.
 

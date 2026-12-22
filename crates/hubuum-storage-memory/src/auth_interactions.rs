@@ -295,13 +295,7 @@ impl MemoryState {
                 record
                     .retain_upstream(authentication)
                     .map_err(|_| invalid())?;
-                let user = self
-                    .sync_external_user(
-                        admitted.synchronization(),
-                        fact.memberships().provider_groups().is_none(),
-                        Some(fact.verified_at()),
-                    )?
-                    .into_value();
+                let user = self.sync_admitted_user(&admitted)?;
                 if let StorageExternalInteractionAuthentication::ApprovalWithCredential {
                     approval,
                     credential,

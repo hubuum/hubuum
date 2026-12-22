@@ -666,6 +666,27 @@ pub(crate) fn inspect_storage_migration_mode(
 }
 
 #[cfg(feature = "embedded-migrations")]
+pub(crate) fn revert_storage_class_ownership(
+    settings: &StorageSettings,
+    roles: Option<&StorageDatabaseRoleNames>,
+) -> Result<(), StorageError> {
+    match &settings.adapter {
+        StorageAdapterSettings::Postgres(settings) => {
+            let roles = roles
+                .map(StorageDatabaseRoleNames::postgres_names)
+                .transpose()?;
+            hubuum_storage_postgres::revert_class_ownership(
+                settings.connection_url(),
+                roles.as_ref(),
+            )
+        }
+        StorageAdapterSettings::Memory => Err(StorageError::invalid_input(
+            "Class ownership rollback requires PostgreSQL",
+        )),
+    }
+}
+
+#[cfg(feature = "embedded-migrations")]
 pub(crate) fn run_storage_migrations(
     settings: &StorageSettings,
     roles: Option<&StorageDatabaseRoleNames>,

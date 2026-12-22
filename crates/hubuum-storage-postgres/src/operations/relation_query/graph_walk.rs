@@ -6,11 +6,13 @@ use crate::operations::dynamic_sql::SqlValue;
 use crate::operations::visibility::authorized_collection_ids;
 use crate::{PostgresRuntime, PostgresStorageError};
 use diesel_async::RunQueryDsl;
+use futures_util::{TryStreamExt, pin_mut};
 use hubuum_query::TraversalBudget;
 use hubuum_storage_core::{
-    StorageAuthorizationPermission, StorageBidirectionalRelatedObjectsQuery,
-    StorageRelatedDirection, StorageRelatedObjectForRootRow, StorageRelatedObjectIncludeRow,
-    StorageRelatedObjectsForRootsQuery, StorageRelatedSort, StorageVisibility,
+    StorageAuthorizationPermission, StorageBidirectionalRelatedObjectsQuery, StorageError,
+    StorageGraphCapture, StorageRelatedDirection, StorageRelatedObjectForRootRow,
+    StorageRelatedObjectIncludeRow, StorageRelatedObjectsForRootsQuery, StorageRelatedSort,
+    StorageVisibility,
 };
 
 /// Walk directional object relations for several roots in one bounded query.
@@ -76,12 +78,18 @@ pub async fn list_related_objects_for_roots(
                 per_root_limit = limit,
                 "executing PostgreSQL relation graph query"
             );
-            let rows = bind_raw_sql_query!(spec)
-                .get_results::<RelatedObjectIncludeQueryRow>(connection)
+            let stream = bind_raw_sql_query!(spec)
+                .load_stream::<RelatedObjectIncludeQueryRow>(connection)
                 .await?;
-            rows.into_iter()
-                .map(RelatedObjectIncludeQueryRow::into_storage)
-                .collect::<Result<Vec<_>, _>>()
+            pin_mut!(stream);
+            let mut capture = StorageGraphCapture::default();
+            let mut rows = Vec::new();
+            while let Some(row) = stream.try_next().await? {
+                let row = row.into_storage()?;
+                capture.charge_include(&row)?;
+                rows.push(row);
+            }
+            Ok::<_, PostgresStorageError>(rows)
         })
         .await
 }
@@ -91,9 +99,9 @@ pub async fn list_bidirectionally_related_objects_for_roots(
     runtime: &PostgresRuntime,
     query: StorageBidirectionalRelatedObjectsQuery,
 ) -> Result<Vec<StorageRelatedObjectForRootRow>, PostgresStorageError> {
-    let (root_ids, traversal, per_root_cap, preserve_alternative_paths, visibility) =
-        query.into_parts();
-    if root_ids.is_empty() {
+    let traversal = query.traversal_budget();
+    let per_root_cap = query.per_root_cap();
+    if query.root_object_ids().is_empty() {
         return Ok(Vec::new());
     }
     let max_depth = traversal.max_depth();
@@ -102,32 +110,38 @@ pub async fn list_bidirectionally_related_objects_for_roots(
         StorageAuthorizationPermission::ReadObject,
         StorageAuthorizationPermission::ReadObjectRelation,
     ];
-    if !visibility.allows_permissions(&permissions) {
+    if !query.visibility().allows_permissions(&permissions) {
         return Ok(Vec::new());
     }
-    let root_ids = root_ids
-        .into_iter()
+    let root_ids = query
+        .root_object_ids()
+        .iter()
         .map(|root_id| root_id.id())
         .collect::<Vec<_>>();
 
     runtime
         .with_read_connection(async move |connection| {
             let collection_ids =
-                authorized_collection_ids(connection, &visibility, &permissions).await?;
+                authorized_collection_ids(connection, query.visibility(), &permissions).await?;
             if collection_ids.is_empty() {
                 return Ok(Vec::new());
             }
             let spec = build_root_graph_walk_query(RootGraphWalkSpec {
                 root_ids: &root_ids,
                 collection_ids: &collection_ids,
-                visibility: &visibility,
+                visibility: query.visibility(),
                 traversal,
                 per_root_limit: per_root_cap,
                 edges: GraphWalkEdges::Bidirectional,
                 ranking: GraphWalkRanking::ByDescendant,
                 projection: GraphWalkProjection::DescendantOnly,
-                preserve_alternative_paths,
+                preserve_alternative_paths: query.preserve_alternative_paths(),
             });
+            let mut spec = spec;
+            if let Some(limit) = query.capture_limit() {
+                spec.sql
+                    .push_str(&format!(" LIMIT {}", limit.saturating_add(1)));
+            }
             tracing::debug!(
                 operation = "list_bidirectionally_related_objects_for_roots",
                 root_count = root_ids.len(),
@@ -135,12 +149,26 @@ pub async fn list_bidirectionally_related_objects_for_roots(
                 per_root_limit = per_root_cap,
                 "executing PostgreSQL relation graph query"
             );
-            let rows = bind_raw_sql_query!(spec)
-                .get_results::<RelatedObjectForRootQueryRow>(connection)
+            let stream = bind_raw_sql_query!(spec)
+                .load_stream::<RelatedObjectForRootQueryRow>(connection)
                 .await?;
-            rows.into_iter()
-                .map(RelatedObjectForRootQueryRow::into_storage)
-                .collect::<Result<Vec<_>, _>>()
+            pin_mut!(stream);
+            let mut capture = StorageGraphCapture::default();
+            let mut rows = Vec::new();
+            while let Some(row) = stream.try_next().await? {
+                let row = row.into_storage()?;
+                if query
+                    .capture_limit()
+                    .is_some_and(|limit| rows.len() >= limit)
+                {
+                    return Err(PostgresStorageError::from(StorageError::invalid_input(
+                        "Hydrated template object limit exceeded",
+                    )));
+                }
+                capture.charge_hydration(&row)?;
+                rows.push(row);
+            }
+            Ok::<_, PostgresStorageError>(rows)
         })
         .await
 }

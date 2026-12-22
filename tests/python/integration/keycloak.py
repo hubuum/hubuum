@@ -256,7 +256,7 @@ class Fixture:
         self.wait(self.issuer + "/.well-known/openid-configuration")
         self.stage = "server migration"
         server_env = self.env("server", {
-            "HUBUUM_DATABASE_URL": f"postgres://postgres:{database_password}@postgres/hubuum",
+            "HUBUUM_DATABASE_URL": f"postgres://postgres:{database_password}@postgres/hubuum?sslmode=disable",
             "HUBUUM_BIND_IP": "0.0.0.0", "HUBUUM_BIND_PORT": self.server_port,
             # The published ports bind only host loopback; Docker NAT changes
             # the peer address seen by the isolated server container.

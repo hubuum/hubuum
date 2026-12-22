@@ -45,6 +45,12 @@ The legacy `cursor()` accessor returns only client tokens; `has_cursor()` covers
 both forms. Internal continuation does not relax client token byte limits or
 scalar validation. Capability-specific cursor formats retain their own codecs.
 
+`CursorValue` equality follows its ordering. Equivalent decimals and numbers
+inside JSON compare equal even when the spellings differ. Cursor encoding,
+decoding and typed continuations all validate and normalize decimal values.
+Callers that previously supplied malformed decimals must handle the error at
+encoding time.
+
 ## Ownership and Verification
 
 Hubuum maintainers own the crate. `hubuum-storage-core`, the root application,

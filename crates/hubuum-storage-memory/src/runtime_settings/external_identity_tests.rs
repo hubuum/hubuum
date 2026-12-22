@@ -57,6 +57,9 @@ impl Fixture {
             "membership":if local_only { json!({"mode":"local_only", "refresh_interval_seconds":300, "max_stale_seconds":900}) } else {
                 json!({"mode":"provider_groups", "refresh_interval_seconds":300, "max_stale_seconds":900, "claim_source":"id_token", "claim_pointer":"/groups", "key_mode":"full_path"}) }
         })).unwrap();
+        Self::with_definition(definition).await
+    }
+    async fn with_definition(definition: OidcProviderDefinition) -> Self {
         let backend = MemoryStorage::new();
         let provider = StorageProviderIdentityBinding::try_new(
             "company".into(),
@@ -731,6 +734,76 @@ impl Fixture {
         };
         (attempt, issued.into_value().principal_id())
     }
+}
+
+#[rstest]
+#[case::repeat_login(false)]
+#[case::renewal(true)]
+#[tokio::test]
+async fn apple_preserves_first_profile_when_later_claims_are_absent(#[case] renew: bool) {
+    use hubuum_storage_core::StorageUpstreamRenewal;
+    let definition = serde_json::from_value(json!({
+        "issuer": OidcProfile::APPLE_ISSUER, "client_id": "hubuum",
+        "client_authentication": "client_secret_post", "scopes": ["openid", "email", "name"],
+        "signing_algorithms": ["RS256"], "retain_refresh_tokens": true,
+        "admission": {"mode":"provision_without_grants"},
+        "membership": {"mode":"local_only", "refresh_interval_seconds":300, "max_stale_seconds":900}
+    }))
+    .unwrap();
+    let f = Fixture::with_definition(definition).await;
+    let (original, principal) = f.retained_session().await;
+    let attempt = if renew { original } else { f.start().await };
+    let proof = || {
+        ExternalAuthenticationContext::oidc(
+            attempt.binding,
+            IdentityScopeName::new(f.provider.name()).unwrap(),
+            &f.definition,
+        )
+        .unwrap()
+        .verified_oidc(
+            OidcProfile::APPLE_ISSUER,
+            ExternalIdentityProfile::new(ExternalSubject::new("alice").unwrap(), None, None)
+                .unwrap(),
+            MembershipClaims::Complete {
+                source: MembershipClaimSource::IdToken,
+                document: &json!({}),
+            },
+            Utc::now(),
+        )
+        .unwrap()
+    };
+    if renew {
+        let StorageUpstreamClaimOutcome::Claim(claim) = f.claim_current(principal).await else {
+            panic!("retained claim");
+        };
+        f.backend
+            .finish_upstream_renewal(StorageUpstreamRenewal::new(*claim, proof(), None).unwrap())
+            .await
+            .unwrap();
+    } else {
+        f.backend
+            .advance_auth_interaction(StorageInteractionCommand::new(
+                StorageInteractionAuthorization::Claim(attempt.claim),
+                StorageInteractionAction::AuthenticateExternal {
+                    authentication: Box::new(StorageExternalInteractionAuthentication::Login(
+                        proof(),
+                    )),
+                    approval: None,
+                },
+            ))
+            .await
+            .unwrap();
+    }
+    let profile = f
+        .backend
+        .get_user(UserId::new(principal.id()).unwrap())
+        .await
+        .unwrap()
+        .into_parts();
+    assert_eq!(
+        (profile.proper_name(), profile.email()),
+        (Some("alice"), Some("shared@example.test"))
+    );
 }
 
 #[rstest]

@@ -42,6 +42,24 @@ struct ScopeState {
     in_flight: HashMap<ReservationId, ReservationLease>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LockoutPolicy {
+    Fixed,
+    Escalating,
+}
+
+impl LockoutPolicy {
+    fn for_key(key: &str) -> Self {
+        // A principal lock affects every network, including clients that
+        // have never failed. Keep escalation local to the offending network.
+        if key.starts_with("p:") {
+            Self::Fixed
+        } else {
+            Self::Escalating
+        }
+    }
+}
+
 impl ScopeState {
     fn prune(&mut self, now: Instant, window: Duration) {
         self.in_flight.retain(|_, lease| lease.is_active(now));
@@ -91,6 +109,7 @@ impl ScopeState {
         &mut self,
         now: Instant,
         threshold: usize,
+        policy: LockoutPolicy,
         cfg: &LoginRateLimitConfig,
     ) -> bool {
         let window = Duration::from_secs(cfg.window_seconds);
@@ -98,6 +117,9 @@ impl ScopeState {
         self.reset_escalation_if_cooled_off(now, window);
         self.attempts.push_back(now);
         if self.attempts.len() >= threshold {
+            if policy == LockoutPolicy::Fixed {
+                self.lockout_level = 0;
+            }
             self.trigger_lockout(now, cfg);
             true
         } else {
@@ -721,7 +743,8 @@ impl LoginRateLimitStore for MemoryLoginRateLimitStore {
             }
             match outcome {
                 LoginAttemptOutcome::Failed => {
-                    if state.register_failure(now, *threshold, config) {
+                    if state.register_failure(now, *threshold, LockoutPolicy::for_key(key), config)
+                    {
                         lockouts.push(key.clone());
                     }
                 }
@@ -822,8 +845,9 @@ pub(crate) async fn record_login_failure(
         }
 
         let scope = scope_kind(&key);
+        let policy = LockoutPolicy::for_key(&key);
         let state = guard.entry(key).or_default();
-        if state.register_failure(now, threshold, &cfg) {
+        if state.register_failure(now, threshold, policy, &cfg) {
             crate::observability::metrics::login_lockout(scope);
         }
     }

@@ -22,6 +22,10 @@ LDAP scope becomes discoverable for interactions after candidate activation
 persists its UUID. Browser clients use a BFF return target or CLI polling.
 [Authentication interactions](../authentication_interactions.md) describes both.
 
+**Direct Google OIDC and Sign in with Apple are experimental and unqualified
+for production.** Use them only on disposable installations for
+[live qualification](direct-oidc.md). Use the table above for released login methods.
+
 ## Decide who owns the configuration
 
 | Setting | Owner and when changes take effect |

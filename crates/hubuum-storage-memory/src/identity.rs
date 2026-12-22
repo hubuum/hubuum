@@ -1,11 +1,13 @@
 use super::*;
 use hubuum_domain::ExternalIdentity;
-use hubuum_storage_core::StorageExternalInteractionAuthentication;
 use hubuum_storage_core::StorageTokenRevocations;
 use hubuum_storage_core::StorageUpstreamClaim;
 use hubuum_storage_core::StorageUpstreamClaimOutcome;
 use hubuum_storage_core::StorageUpstreamRenewal;
 use hubuum_storage_core::{LdapRefreshClaim, StorageExternalSyncFailure};
+use hubuum_storage_core::{
+    StorageAdmittedExternalIdentity, StorageExternalInteractionAuthentication,
+};
 use hubuum_storage_core::{
     StorageInteractionAccess, StorageInteractionAction, StorageInteractionCommand,
     StorageInteractionComplete, StorageInteractionCompletion, StorageInteractionCreate,
@@ -761,13 +763,7 @@ impl ExternalIdentityStorage for MemoryStorage {
         let admitted = authentication
             .admit(Some(original.principal()))
             .map_err(invalid_contract_value)?;
-        let user = state
-            .sync_external_user(
-                admitted.synchronization(),
-                request.proof().memberships().provider_groups().is_none(),
-                Some(request.proof().verified_at()),
-            )?
-            .into_value();
+        let user = state.sync_admitted_user(&admitted)?;
         if user.id().id() != original.principal().id() {
             return Err(StorageError::authentication_required(
                 "Upstream identity changed",
@@ -1186,6 +1182,34 @@ impl MemoryState {
         user.last_sync_success_at = success;
         self.principals.insert(principal_id.id(), updated);
         Ok(())
+    }
+
+    pub(super) fn sync_admitted_user(
+        &mut self,
+        admitted: &StorageAdmittedExternalIdentity,
+    ) -> Result<StorageSyncedHuman, StorageError> {
+        let sync = if let Some(principal) = admitted.previous_apple_principal() {
+            let profile = self
+                .users
+                .get(&principal.id())
+                .ok_or_else(|| StorageError::authentication_required("Upstream principal changed"))?
+                .user
+                .clone()
+                .into_parts();
+            admitted.synchronization_with_previous_profile(
+                profile.proper_name().map(str::to_owned),
+                profile.email().map(str::to_owned),
+            )
+        } else {
+            admitted.synchronization()
+        };
+        let fact = admitted.authentication();
+        self.sync_external_user(
+            sync,
+            fact.memberships().provider_groups().is_none(),
+            Some(fact.verified_at()),
+        )
+        .map(StorageMutationOutcome::into_value)
     }
 
     pub(super) fn sync_external_user(
@@ -1900,20 +1924,35 @@ impl GroupStorage for MemoryStorage {
         context: &EventContext,
     ) -> Result<crate::StorageMutationOutcome<usize>, StorageError> {
         let mut state = self.state.write().await;
-        let Some(group) = state.groups.remove(&group_id.id()) else {
+        let Some(group) = state.groups.get(&group_id.id()) else {
             return Ok(StorageMutationOutcome::unchanged(0));
         };
-        state
-            .memberships
-            .retain(|(_, member_group_id), _| *member_group_id != group_id.id());
+        let name = group.name().to_owned();
+        let revisions = state
+            .authorization_grants
+            .values()
+            .filter(|grant| grant.group_id() == group_id)
+            .map(|grant| {
+                let id = grant.collection_id();
+                Ok((id.id(), state.next_authorization_revision(id)?))
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
         let receipt = state.append_simple_event(
             EntityType::Group,
             group_id.id(),
-            Some(group.name()),
+            Some(&name),
             Action::Deleted,
             context,
-            format!("Group '{}' deleted", group.name()),
+            format!("Group '{name}' deleted"),
         )?;
+        state.groups.remove(&group_id.id());
+        state
+            .memberships
+            .retain(|(_, group), _| *group != group_id.id());
+        state
+            .authorization_grants
+            .retain(|(_, group), _| *group != group_id.id());
+        state.authorization_revisions.extend(revisions);
         Ok(StorageMutationOutcome::committed(1, receipt))
     }
 }
