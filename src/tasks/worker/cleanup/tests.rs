@@ -15,6 +15,23 @@ use crate::storage::StorageHandle;
 
 use super::*;
 
+#[rstest::rstest]
+#[case::idle(RetentionPoll::Idle, 5000, 5000)]
+#[case::backlog(RetentionPoll::Prompt, 5000, 100)]
+#[case::grouping(RetentionPoll::Grouping, 5000, 300)]
+#[case::short_poll(RetentionPoll::Grouping, 50, 50)]
+#[case::short_retry(RetentionPoll::Prompt, 50, 50)]
+fn maintenance_pause_respects_the_worker_interval(
+    #[case] next: RetentionPoll,
+    #[case] interval: u64,
+    #[case] expected: u64,
+) {
+    assert_eq!(
+        next_pause(next, Duration::from_millis(interval)),
+        Duration::from_millis(expected)
+    );
+}
+
 struct PausedCleanup {
     store: Arc<dyn TaskArtifactStore>,
     entered: Notify,

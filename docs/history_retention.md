@@ -375,6 +375,14 @@ A repeated hold release returns its existing terminal state after either an
 explicit release or a recorded natural expiry. A first transition still
 requires the expected authority revision.
 
+When history and protected task cleanup use the same repository, workers
+check whether history has ever recorded a decision before taking a separate
+publication lock for hold maintenance. If history is pristine, the task sweep
+performs the composite checkpoint check. Any retained history decision still
+requires the full hold check, including repair of a missing acknowledgement
+when no hold is due. A history change after the initial read is eligible on
+the next pass.
+
 ## Pending execution boundary
 
 Fully online expiry is the implementation target. Maintenance/drain batches are

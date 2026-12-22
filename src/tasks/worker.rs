@@ -31,7 +31,7 @@ use crate::permissions::AppContext;
 use crate::permissions::LocalPermissionBackend;
 use crate::restores::{MaintenanceActivityGuard, track_application_completion};
 use crate::services::authentication::ExecutionPrincipal;
-use crate::services::deletion_recovery::TaskRetentionSweep;
+use crate::services::deletion_recovery::{RetentionPoll, TaskRetentionSweep};
 use crate::services::exports::execute_export_task;
 use crate::services::tasks::{
     ClaimedTask, claim_next_task, fail_task, purge_expired_backup_outputs,
@@ -854,7 +854,7 @@ async fn maybe_cleanup_expired_task_outputs(
     backend: &AppContext,
     schedule: &Mutex<CleanupSchedule>,
     artifacts: &Mutex<CleanupSchedule>,
-) -> Result<bool, ApiError> {
+) -> Result<RetentionPoll, ApiError> {
     let cleanup_interval = task_worker_settings().export_output_cleanup_interval();
     cleanup_artifacts_when_due(artifacts, cleanup_interval, async {
         storage_handle(backend)
@@ -872,24 +872,24 @@ async fn maybe_cleanup_expired_task_outputs(
         // Contention says nothing about remaining work. Retry after the bounded
         // publisher pause instead of treating a busy repository as idle.
         // Independent task claimants never await this maintenance loop.
-        return Ok(true);
+        return Ok(RetentionPoll::Prompt);
     };
     match sweep {
         TaskRetentionSweep::Disabled => {}
-        TaskRetentionSweep::Protected { more, .. } => {
+        TaskRetentionSweep::Protected { next, .. } => {
             // Productive passes retry after a bounded publisher pause; idle and
             // blocked-only passes retain the ordinary worker poll interval.
-            if more {
+            if next.more() {
                 // A maintenance pass can activate protected admissions. Queue
                 // claimants have their own wakeup and never await this loop.
                 get_task_worker_notify().notify_one();
             }
-            return Ok(more);
+            return Ok(next);
         }
     }
 
     let Some(reservation) = CleanupReservation::reserve(schedule, cleanup_interval)? else {
-        return Ok(false);
+        return Ok(RetentionPoll::Idle);
     };
 
     metrics::task_output_cleanup_run(metrics::TaskOutputKind::Export);
@@ -926,7 +926,7 @@ async fn maybe_cleanup_expired_task_outputs(
     }
     reservation.commit(false)?;
 
-    Ok(false)
+    Ok(RetentionPoll::Idle)
 }
 
 async fn cleanup_artifacts_when_due(

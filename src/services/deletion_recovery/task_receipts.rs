@@ -94,9 +94,26 @@ struct WaitingAdmission {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RetentionPoll {
+    Idle,
+    Prompt,
+    Grouping,
+}
+
+impl RetentionPoll {
+    pub(crate) fn more(self) -> bool {
+        self != Self::Idle
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TaskRetentionSweep {
     Disabled,
-    Protected { rows: u32, bytes: u64, more: bool },
+    Protected {
+        rows: u32,
+        bytes: u64,
+        next: RetentionPoll,
+    },
 }
 
 /// The verified publication returned by this exact cleanup operation. The
@@ -111,7 +128,7 @@ pub(super) enum TaskRetentionCompletion {
     Protected {
         rows: u32,
         bytes: u64,
-        more: bool,
+        next: RetentionPoll,
         checkpoint: DurableCheckpoint,
     },
 }
@@ -125,11 +142,11 @@ impl TaskRetentionOutcome {
         match &self.completion {
             TaskRetentionCompletion::Disabled => TaskRetentionSweep::Disabled,
             TaskRetentionCompletion::Protected {
-                rows, bytes, more, ..
+                rows, bytes, next, ..
             } => TaskRetentionSweep::Protected {
                 rows: *rows,
                 bytes: *bytes,
-                more: *more,
+                next: *next,
             },
         }
     }
@@ -168,6 +185,31 @@ impl TaskReceiptService {
 
     pub(crate) fn is_configured(&self) -> bool {
         self.configured.is_some()
+    }
+
+    pub(super) async fn sweeps_repository(
+        &self,
+        context: &impl StorageContext,
+        options: &ControlRecoveryOptions,
+    ) -> Result<bool, ApiError> {
+        let Some(configuration) = &self.configured else {
+            return Ok(false);
+        };
+        if options.paths()?
+            != Some((
+                configuration.directory.as_path(),
+                configuration.key_file.as_path(),
+            ))
+        {
+            return Ok(false);
+        }
+        let activation = storage_handle(context)
+            .read_task_receipt_activation()
+            .await?;
+        Ok(
+            matches!(activation, TaskReceiptActivation::Protected { key_fingerprint }
+            if key_fingerprint == configuration.key.fingerprint()?),
+        )
     }
 
     pub(crate) fn key_fingerprint(&self) -> Result<ControlKeyFingerprint, ApiError> {
@@ -273,7 +315,8 @@ impl TaskReceiptService {
         let _coalescing = configuration.publication.lock().await;
         wait.finish(true);
         let session = open_session(configuration).await?;
-        let _session = match select_expiry(context).await? {
+        let (expiry, _) = select_expiry(context).await?;
+        let _session = match expiry {
             Some(batch) => expire_batch(context, session, batch).await?,
             None => session,
         };
@@ -370,7 +413,11 @@ impl TaskReceiptService {
         let pending_admissions = storage
             .list_pending_task_admissions(MAX_PENDING_ADMISSIONS_PER_PASS)
             .await?;
-        let expiry = select_expiry(context).await?;
+        let (expiry, selection) = select_expiry(context).await?;
+        let caught_up = pending_admissions.is_empty()
+            && expiry.as_ref().is_none_or(|batch| {
+                batch.receipts().len() + batch.reservations().len() < selection.limit() as usize
+            });
         let mut session = publish_current(context, session).await?;
         let activated = activate_pending(context, &session, pending_admissions).await?;
         // Preparation records intents only. The post-expiry publication can
@@ -393,11 +440,17 @@ impl TaskReceiptService {
         let mut bytes = 0;
         // Keep polling through a grouping window without sleeping under the
         // lock. Pending manifests, admissions, outputs and receipts still run.
-        let mut more = expired || activated || deferred_details;
+        let mut next = if deferred_details && caught_up && pending.is_empty() {
+            RetentionPoll::Grouping
+        } else if expired || activated || deferred_details {
+            RetentionPoll::Prompt
+        } else {
+            RetentionPoll::Idle
+        };
         let mut completed = Vec::new();
         for ticket in pending {
             if rows == budget.max_rows() || bytes == budget.max_bytes() {
-                more = true;
+                next = RetentionPoll::Prompt;
                 break;
             }
             let remaining =
@@ -415,7 +468,7 @@ impl TaskReceiptService {
                     bytes: removed_bytes,
                 } => {
                     charge_progress(&mut rows, &mut bytes, removed_rows, removed_bytes, budget)?;
-                    more = true;
+                    next = RetentionPoll::Prompt;
                 }
                 // Persisted attempt ordering rotates blocked manifests behind
                 // other candidates. A blocked-only pass uses normal cadence.
@@ -427,7 +480,7 @@ impl TaskReceiptService {
                 } => {
                     charge_progress(&mut rows, &mut bytes, removed_rows, removed_bytes, budget)?;
                     completed.push((ticket, revision));
-                    more = true;
+                    next = RetentionPoll::Prompt;
                 }
             }
         }
@@ -444,7 +497,7 @@ impl TaskReceiptService {
             completion: TaskRetentionCompletion::Protected {
                 rows,
                 bytes,
-                more,
+                next,
                 checkpoint: session.into_checkpoint(),
             },
         }))
@@ -855,7 +908,7 @@ fn receipt_expiry_is_covered(session: &CheckpointSession, batch: &ReceiptExpiryB
 
 async fn select_expiry(
     context: &impl StorageContext,
-) -> Result<Option<ReceiptExpiryBatch>, ApiError> {
+) -> Result<(Option<ReceiptExpiryBatch>, ReceiptExpirySelection), ApiError> {
     let storage = storage_handle(context);
     let limit = storage
         .read_task_retention_policy()
@@ -863,9 +916,9 @@ async fn select_expiry(
         .cleanup_budget()
         .max_rows()
         .min(ReceiptExpirySelection::MAX_RECEIPTS);
-    Ok(storage
-        .select_expired_task_receipts(ReceiptExpirySelection::new(limit).map_err(invalid_control)?)
-        .await?)
+    let selection = ReceiptExpirySelection::new(limit).map_err(invalid_control)?;
+    let batch = storage.select_expired_task_receipts(selection).await?;
+    Ok((batch, selection))
 }
 
 async fn expire_batch(

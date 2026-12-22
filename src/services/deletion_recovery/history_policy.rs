@@ -453,10 +453,28 @@ pub(crate) async fn settle_expired_hold(context: &AppContext) -> Result<bool, Ap
     if !options.configured() {
         return Ok(false);
     }
+    let storage = storage_handle(context);
+    // The same maintenance tick runs the protected task sweep next. Avoid
+    // opening and capturing its entire repository twice when history has no
+    // decisions to settle or repair. This read only skips work. The sweep
+    // independently verifies the composite checkpoint before any mutation.
+    if context.task_receipts().is_configured()
+        && storage
+            .capture_history_lifecycle()
+            .await?
+            .control()
+            .authority()
+            .is_pristine()
+        && context
+            .task_receipts()
+            .sweeps_repository(context, options)
+            .await?
+    {
+        return Ok(false);
+    }
     let Some(mut session) = try_protected_session(context, options).await? else {
         return Ok(true);
     };
-    let storage = storage_handle(context);
     let snapshot = storage.capture_history_lifecycle().await?;
     let mut seen = BTreeSet::new();
     let expired = snapshot
