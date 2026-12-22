@@ -48,8 +48,15 @@ const TRUNCATE_TABLES: &[&str] = &[
     "class_computation_state",
     "computed_field_definitions",
     "query_usage_declarations",
+    // Retention locks the claim before the delivery and audit rows. A restored
+    // integer event ID may name a different event, even with history included.
+    "event_retention_batches",
     "event_deliveries",
     "events",
+    // Fan-out locks the source before the ledger. A slot has no foreign key to
+    // the subscription, so replacing subscriptions alone leaves reviews valid.
+    "lifecycle_delivery_slots",
+    "lifecycle_delivery_reservations",
     "schema_profile_outputs",
     "backup_task_outputs",
     "export_task_outputs",

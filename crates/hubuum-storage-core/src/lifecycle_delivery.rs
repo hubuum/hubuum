@@ -24,7 +24,14 @@ impl LifecycleDeliveryScope {
         if event.entity_type() != EntityType::Lifecycle {
             return Ok(None);
         }
-        let fact = &event.metadata()["lifecycle"];
+        Self::from_audit_metadata(event.metadata()).map(Some)
+    }
+
+    /// Recover the original scope from a retained lifecycle event's metadata.
+    /// The caller selects lifecycle events before passing their archived metadata.
+    /// Audit-only transitions invalidate reviews just like sink-eligible ones.
+    pub fn from_audit_metadata(metadata: &serde_json::Value) -> Result<Self, StorageError> {
+        let fact = &metadata["lifecycle"];
         if fact["contract_version"] != 1 || fact["projection"] != "audit" {
             return Err(StorageError::conflict("Invalid lifecycle audit envelope"));
         }
@@ -33,8 +40,7 @@ impl LifecycleDeliveryScope {
         if scope["kind"] == "system" && scope.as_object().is_none_or(|map| map.len() != 1) {
             return Err(StorageError::conflict("Ambiguous lifecycle system scope"));
         }
-        serde_json::from_value(scope.clone())
-            .map(Some)
+        Self::deserialize(scope)
             .map_err(|_| StorageError::conflict("Missing or invalid original lifecycle scope"))
     }
 
