@@ -190,6 +190,10 @@ with the task and its original source pin. A conflict on any block rolls back
 the whole admission, leaving the original idempotency key available for retry.
 The provider receives a dispatch grant only for a newly reserved physical
 version. After a lost dispatch reply, workers inspect the saved ticket.
+If the submitting task is cancelled, the worker can still observe that the
+exact block is directly readable. That observation lets a later authorized
+task use the same attempt without issuing another restore. The physical
+charge remains because the original dispatch was never acknowledged.
 
 After the provider acknowledges the original dispatch, a destination worker
 obtains a fresh observation. It releases the physical reservation once the last

@@ -809,7 +809,7 @@ async fn archive_cancellation_audit_commits_once_when_the_task_stops(
     with_overflow_backend(async |ctx| {
         let claimed = status == StorageTaskStatus::Running;
         let task = if status == StorageTaskStatus::Waiting {
-            park_delayed_archive(ctx, Utc::now() + TimeDelta::minutes(15))
+            park_delayed_archive(ctx, ProviderReply::At(Utc::now()))
                 .await
                 .0
         } else {
@@ -1676,7 +1676,7 @@ async fn replacement_worker_finishes_the_same_archive_after_lease_loss() {
 
 async fn park_delayed_archive(
     ctx: &TestContext,
-    ready_at: chrono::DateTime<Utc>,
+    reply: ProviderReply,
 ) -> (
     StorageTask,
     VersionIdentity,
@@ -1689,13 +1689,13 @@ async fn park_delayed_archive(
     };
     let destination = source.reference().identity().destination();
     let requests = Arc::new(DelayedRetrievals {
-        ready_at,
+        ready_at: Utc::now() + TimeDelta::minutes(15),
         issued: Default::default(),
     });
     let provider = DelayedArchiveProvider {
         store: ctx.storage.artifact_store(),
         requests: requests.clone(),
-        reply: ProviderReply::At(Utc::now()),
+        reply,
     };
     let context = task_reader_context(ctx, ctx.storage.clone())
         .with_archive_retrieval_provider(destination, Arc::new(provider));
@@ -1726,7 +1726,7 @@ async fn park_delayed_archive(
 #[actix_web::test]
 async fn provider_wait_audit_records_the_original_scope(#[case] visible: bool) {
     with_overflow_backend(async |ctx| {
-        let (task, _, _, _) = park_delayed_archive(ctx, Utc::now() + TimeDelta::minutes(15)).await;
+        let (task, _, _, _) = park_delayed_archive(ctx, ProviderReply::At(Utc::now())).await;
         let events = request_audit_facts(
             ctx,
             task.identity().unwrap(),
@@ -1755,8 +1755,7 @@ async fn provider_wait_audit_records_the_original_scope(#[case] visible: bool) {
 #[actix_web::test]
 async fn standard_worker_parks_delayed_archive_under_its_original_capture() {
     with_overflow_backend(async |ctx| {
-        let (waiting, _, _, _) =
-            park_delayed_archive(ctx, Utc::now() + TimeDelta::minutes(15)).await;
+        let (waiting, _, _, _) = park_delayed_archive(ctx, ProviderReply::At(Utc::now())).await;
         assert!(!waiting.has_lease());
         waiting
             .checkpoint()
@@ -1794,6 +1793,7 @@ async fn standard_worker_parks_delayed_archive_under_its_original_capture() {
 /// block. New clients share only the durable ticket and immutable store.
 enum ProviderReply {
     At(chrono::DateTime<Utc>),
+    Direct,
     Unreachable,
 }
 
@@ -1914,6 +1914,10 @@ impl hubuum_artifacts::ArchiveRetrievalProvider for DelayedArchiveProvider {
                     .unwrap(),
             );
         }
+        if matches!(self.reply, ProviderReply::Unreachable) {
+            // Every restore reached the provider, but the caller lost the response.
+            return Err(ArtifactError::Backend("Dispatch reply lost".into()));
+        }
         Ok(receipts)
     }
 
@@ -1933,10 +1937,14 @@ impl hubuum_artifacts::ArchiveRetrievalProvider for DelayedArchiveProvider {
         if !self.requests.issued.contains(poll.physical_identity()) {
             return Ok(HistoryArchiveRetrievalObservation::Archived);
         }
-        let ProviderReply::At(now) = self.reply else {
-            return Err(ArtifactError::Backend(
-                "Delayed provider connection lost".into(),
-            ));
+        let now = match self.reply {
+            ProviderReply::Direct => return Ok(HistoryArchiveRetrievalObservation::Direct),
+            ProviderReply::At(now) => now,
+            ProviderReply::Unreachable => {
+                return Err(ArtifactError::Backend(
+                    "Delayed provider connection lost".into(),
+                ));
+            }
         };
         Ok(if now < ready_at {
             HistoryArchiveRetrievalObservation::Restoring
@@ -1946,6 +1954,81 @@ impl hubuum_artifacts::ArchiveRetrievalProvider for DelayedArchiveProvider {
             }
         })
     }
+}
+
+#[actix_web::test]
+async fn lost_dispatch_reply_preserves_the_observed_attempt_for_a_later_task() {
+    with_overflow_backend(async |ctx| {
+        let (waiting, version, destination, requests) =
+            park_delayed_archive(ctx, ProviderReply::Unreachable).await;
+        let operator = pin_operator(ctx);
+        let target = StorageRecordIdentity::new(ctx.resource, version);
+        let inventory = || operator.history_archive_copy_history(target, ctx.permit.fence());
+        let original = inventory().await.unwrap();
+        let blocks = requests.issued.len();
+        assert!(blocks > 0);
+        assert_eq!(original.retrieval_attempts().len(), blocks);
+
+        let cancelled = ctx
+            .storage
+            .request_task_cancellation(StorageTaskCancellationRequest::new(
+                &waiting,
+                EventContext::system(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cancelled.task().status(), StorageTaskStatus::Cancelled);
+
+        // With no consumers left, direct readability would settle a confirmed
+        // dispatch. A lost reply must leave the original attempt charged.
+        let runtime = ctx.storage.register_runtime().await.unwrap();
+        let provider = Arc::new(DelayedArchiveProvider {
+            requests: requests.clone(),
+            store: ctx.storage.artifact_store(),
+            reply: ProviderReply::Direct,
+        });
+        let worker =
+            task_reader_context(ctx, ctx.storage.clone().with_runtime_owner(runtime.owner()))
+                .with_archive_retrieval_provider(destination, provider.clone());
+        let worker_id = TaskWorkerId::generate();
+        let poll = || crate::tasks::run_standard_iteration_for_test(&worker, worker_id);
+        for _ in 0..blocks {
+            assert!(poll().await.unwrap());
+        }
+        assert!(!poll().await.unwrap());
+        assert_eq!(
+            inventory().await.unwrap().retrieval_attempts(),
+            original.retrieval_attempts()
+        );
+
+        let api = task_reader_context(ctx, ctx.storage.clone())
+            .with_archive_retrieval_provider(destination, provider);
+        let key = IdempotencyKey::new(prefix("late_archive_consumer")).unwrap();
+        let later = submit_result_task(ctx, &api, version, key).await;
+        assert_ne!(later.identity(), waiting.identity());
+        let status = HistoryArchiveQuery::retrieval_status(
+            &api,
+            &ctx.subject,
+            None,
+            uuid::Uuid::from_bytes(*later.identity().unwrap().as_bytes()),
+            ctx.archive_work.as_ref().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            status.state(),
+            HistoryArchiveRetrievalState::Readable { until: None }
+        );
+        let finished = process_archive_request(&ctx.storage, &worker, &later).await;
+        assert_eq!(finished.status(), StorageTaskStatus::Succeeded);
+        assert!(finished.discovery_state().output_present());
+        let after = inventory().await.unwrap();
+        assert_eq!(after.retrieval_attempts(), original.retrieval_attempts());
+        assert_eq!(after.result_copies().len(), 1);
+        assert_eq!(requests.issued.len(), blocks);
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
 }
 
 #[actix_web::test]
@@ -2072,8 +2155,9 @@ async fn replacement_worker_delivers_a_due_archive_wait_after_logout() {
     .unwrap();
     let pool = crate::test_support::postgres_test_pool(&migration_url, 2);
     with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime_url, async |ctx| {
-        let ready_at = Utc::now() + TimeDelta::minutes(15);
-        let (waiting, version, destination, requests) = park_delayed_archive(ctx, ready_at).await;
+        let (waiting, version, destination, requests) =
+            park_delayed_archive(ctx, ProviderReply::At(Utc::now())).await;
+        let ready_at = requests.ready_at;
         let stable = waiting.identity().unwrap();
         let worker_for = |runtime: &RuntimeRegistration, destination, reply| {
             let storage = ctx.storage.clone().with_runtime_owner(runtime.owner());
