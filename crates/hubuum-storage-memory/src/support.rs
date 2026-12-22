@@ -1,6 +1,7 @@
 use super::*;
 use crate::regex_compiler::{MemoryRegex, MemoryRegexCompiler};
 use hubuum_regex::Compiler;
+use hubuum_storage_core::ApiRequestExactTotal;
 
 pub(super) fn ordered_ids<T: Ord>(first: T, second: T) -> (T, T) {
     if first < second {
@@ -24,6 +25,31 @@ pub(super) fn page<T>(
     if let Some(limit) = options.limit() {
         rows.truncate(limit);
     }
+    StoragePage::try_new(rows, total).map_err(invalid_contract_value)
+}
+
+/// Materialize only the returned page. Computing an exact total consumes the
+/// remaining matches without constructing their payloads.
+pub(super) fn project_page<T, R>(
+    mut matches: impl Iterator<Item = T>,
+    options: &QueryOptions,
+    project: impl FnMut(T) -> Result<R, StorageError>,
+) -> Result<StoragePage<R>, StorageError> {
+    let page_limit = options.limit().unwrap_or(usize::MAX);
+    if !options.include_total() {
+        let rows = matches
+            .take(page_limit)
+            .map(project)
+            .collect::<Result<_, _>>()?;
+        return StoragePage::try_new(rows, None).map_err(invalid_contract_value);
+    }
+
+    // Count references before copying a potentially oversized page.
+    let lookahead = ApiRequestExactTotal::MAX_MATCHES as usize + 1;
+    let page: Vec<_> = matches.by_ref().take(page_limit.min(lookahead)).collect();
+    let count = page.len() + matches.take(lookahead - page.len()).count();
+    let total = Some(ApiRequestExactTotal::new(count as i64)?.get());
+    let rows = page.into_iter().map(project).collect::<Result<_, _>>()?;
     StoragePage::try_new(rows, total).map_err(invalid_contract_value)
 }
 
@@ -319,6 +345,7 @@ pub(super) fn transition_restore_record(
     let job = StorageRestoreArtifactJob::try_new(summary, document, capability_hash)
         .map_err(invalid_contract_value)?;
     Ok(MemoryRestoreRecord {
+        logical_identity: record.logical_identity.clone(),
         job,
         validation_summary: record.validation_summary.clone(),
     })
@@ -634,4 +661,50 @@ pub(super) fn empty_event_queue_snapshot() -> Result<StorageEventQueueSnapshot, 
         None,
     )
     .map_err(invalid_contract_value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn excess_history_total_stops_before_projecting_the_page() {
+        let mut options = QueryOptions::empty();
+        options.set_include_total(true);
+        options.set_limit(Some(1)).unwrap();
+        let reads = Cell::new(0);
+        let matches = (0..).inspect(|_| reads.set(reads.get() + 1));
+        let result = project_page(matches, &options, |_| -> Result<(), StorageError> {
+            panic!("a rejected page copied a payload")
+        });
+        assert_eq!(reads.get(), ApiRequestExactTotal::MAX_MATCHES + 1);
+        assert!(result.is_err_and(|error| error.api_request_rejection()
+            == Some(hubuum_storage_core::ApiRequestRejection::Candidates)));
+    }
+
+    #[rstest::rstest]
+    #[case::page_only(false, 1, None)]
+    #[case::with_total(true, 4, Some(4))]
+    fn projecting_a_page_reads_only_the_matches_needed(
+        #[case] include_total: bool,
+        #[case] expected_reads: usize,
+        #[case] expected_total: Option<i64>,
+    ) {
+        let mut options = QueryOptions::empty();
+        options.set_limit(Some(1)).unwrap();
+        options.set_include_total(include_total);
+        let reads = Cell::new(0);
+        let matches = (0..4).inspect(|_| reads.set(reads.get() + 1));
+
+        let page = project_page(matches, &options, |index| {
+            assert_eq!(index, 0, "a row outside the page was materialized");
+            Ok(index)
+        })
+        .unwrap();
+
+        assert_eq!(page.rows(), &[0]);
+        assert_eq!(page.total(), expected_total);
+        assert_eq!(reads.get(), expected_reads);
+    }
 }

@@ -9,7 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54dae3d1d7b8956f3506c4e999a74e77f932a59153ccf38ab8cf96db74bb9dc0"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -741,11 +740,11 @@ dependencies = [
 
 [[package]]
 name = "hubuum-budget"
-version = "0.11.0"
+version = "0.20.0"
 
 [[package]]
 name = "hubuum-computed-fields"
-version = "0.11.0"
+version = "0.20.0"
 dependencies = [
  "bigdecimal",
  "serde",
@@ -755,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "hubuum-domain"
-version = "0.11.0"
+version = "0.20.0"
 dependencies = [
  "bigdecimal",
  "chrono",
@@ -774,7 +773,7 @@ dependencies = [
 
 [[package]]
 name = "hubuum-events-core"
-version = "0.11.0"
+version = "0.20.0"
 dependencies = [
  "chrono",
  "hubuum-domain",
@@ -785,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "hubuum-query"
-version = "0.11.0"
+version = "0.20.0"
 dependencies = [
  "base64",
  "bigdecimal",
@@ -798,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "hubuum-regex"
-version = "0.11.0"
+version = "0.20.0"
 dependencies = [
  "regex-syntax",
 ]
@@ -818,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "hubuum-schema-diagnostics"
-version = "0.11.0"
+version = "0.20.0"
 dependencies = [
  "jsonschema",
  "serde",
@@ -827,10 +826,11 @@ dependencies = [
 
 [[package]]
 name = "hubuum-storage-core"
-version = "0.11.0"
+version = "0.20.0"
 dependencies = [
  "async-trait",
  "base64",
+ "bigdecimal",
  "chrono",
  "hubuum-budget",
  "hubuum-computed-fields",
@@ -863,6 +863,7 @@ dependencies = [
  "ipnet",
  "json-patch",
  "regex",
+ "serde",
  "serde_json",
  "tokio",
  "uuid",
@@ -878,6 +879,7 @@ dependencies = [
  "diesel",
  "diesel-async",
  "futures-util",
+ "hubuum-budget",
  "hubuum-computed-fields",
  "hubuum-domain",
  "hubuum-events-core",
@@ -898,11 +900,12 @@ dependencies = [
  "tracing",
  "urlparse",
  "uuid",
+ "zstd",
 ]
 
 [[package]]
 name = "hubuum-task-core"
-version = "0.11.0"
+version = "0.20.0"
 
 [[package]]
 name = "hubuum-templates"
@@ -916,6 +919,7 @@ dependencies = [
  "seccompiler",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "windows",
@@ -2156,7 +2160,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -2965,3 +2969,31 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zstd"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "8.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.0+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+dependencies = [
+ "cc",
+ "pkg-config",
+]

@@ -1,4 +1,43 @@
 use super::*;
+use hubuum_domain::validate_json_value;
+
+fn delivery_limits() -> Value {
+    json!({
+        "row_limit": 100, "payload_byte_limit": 819200,
+        "scope_row_limit": 25, "scope_payload_byte_limit": 204800,
+        "gap_slot_limit": 4, "delivery_visibility_seconds": 3600,
+        "gap_visibility_seconds": 86400
+    })
+}
+
+#[rstest::rstest]
+#[case::configured(delivery_limits(), true)]
+#[case::reset(json!("unconfigured"), true)]
+#[case::partial(json!({"row_limit": 1}), false)]
+#[case::null(json!(null), false)]
+#[actix_web::test]
+async fn event_catalogue_describes_complete_lifecycle_policy_replacement(
+    #[case] document: Value,
+    #[case] allowed: bool,
+) {
+    let backend = StorageHandle::memory();
+    let user = admin(&backend).await;
+    let (status, catalogue) = send_json(
+        &backend,
+        &user.raw_token,
+        test::TestRequest::get().uri("/api/v1/admin/runtime-settings/schema"),
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    let events = catalogue["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["key"] == "events")
+        .unwrap();
+    let schema = &events["schema"]["properties"]["lifecycle_delivery"];
+    assert_eq!(validate_json_value(schema, &document).is_ok(), allowed);
+}
 
 #[rstest::rstest]
 #[case::observability("observability", json!({"log_level":"debug", "metrics_path":"/telemetry/runtime"}))]
@@ -9,8 +48,9 @@ use super::*;
 #[case::tokens("tokens", json!({"lifetime_hours": 2, "purge_interval_seconds": 17}))]
 #[case::login("login_rate_limit", json!({"attempts_per_identity": 7, "window_seconds": 123}))]
 #[case::events("events", json!({"fanout_batch_size": 7, "delivery_batch_size": 12, "purge_enabled": true}))]
+#[case::lifecycle_delivery("events", json!({"lifecycle_delivery": delivery_limits()}))]
 #[case::exports("exports", json!({"template_fuel": 7654, "storage_query_budget_ms": 123}))]
-#[case::backups("backups", json!({"max_active_per_user": 2, "max_output_bytes": 12345}))]
+#[case::backups("backups", json!({"max_capture_rows": 2, "max_output_bytes": 12345}))]
 #[case::restores("restores", json!({"max_upload_bytes": 12345, "staging_retention_minutes": 12}))]
 #[actix_web::test]
 async fn operational_patch_is_persisted_audited_and_reported(
@@ -58,6 +98,8 @@ async fn operational_patch_is_persisted_audited_and_reported(
 #[case::network_lockout("network", json!({"client_allowlist":"192.0.2.0/24"}))]
 #[case::no_archive_path("events", json!({"file_archive_enabled":true}))]
 #[case::oversized_delivery_timeout("events", json!({"delivery_transport_timeout_ms":2147483647}))]
+#[case::partial_delivery_policy("events", json!({"lifecycle_delivery":{"row_limit":1}}))]
+#[case::invalid_reset("events", json!({"lifecycle_delivery":"off"}))]
 #[actix_web::test]
 async fn invalid_operational_change_has_no_audit_record(
     #[case] group: &str,
@@ -94,6 +136,46 @@ async fn operational_assignment(
     StorageRuntimeSettingsAssignment::Managed(
         StorageRuntimeSettingsValue::from_document(group, &document).unwrap(),
     )
+}
+
+#[rstest::rstest]
+#[case::preserve(2, json!({"fanout_batch_size": 9}), http::StatusCode::OK, 9, Some(delivery_limits()))]
+#[case::clear(2, json!({"lifecycle_delivery": "unconfigured"}), http::StatusCode::OK, 7, None)]
+#[case::stale(1, json!({"lifecycle_delivery": "unconfigured"}), http::StatusCode::PRECONDITION_FAILED, 7, Some(delivery_limits()))]
+#[actix_web::test]
+async fn event_settings_preserve_omitted_fields_and_fence_delivery_resets(
+    #[case] revision: u64,
+    #[case] changes: Value,
+    #[case] expected_status: http::StatusCode,
+    #[case] batch: u64,
+    #[case] limits: Option<Value>,
+) {
+    let backend = StorageHandle::memory();
+    let user = admin(&backend).await;
+    let group = StorageRuntimeSettingsGroup::Events;
+    let initial = json!({"lifecycle_delivery":delivery_limits(), "fanout_batch_size":7});
+    commit(&backend, operational_assignment(group, initial).await).await;
+    backend.refresh_runtime_settings().await.unwrap();
+    let response = send(
+        &backend,
+        Some(&user.raw_token),
+        test::TestRequest::patch()
+            .uri("/api/v1/admin/runtime-settings/events")
+            .set_json(json!({"expected_revision":revision, "changes":changes})),
+    )
+    .await;
+    assert_eq!(response.status(), expected_status);
+    let (status, report) = send_json(
+        &backend,
+        &user.raw_token,
+        test::TestRequest::get().uri("/api/v1/admin/runtime-settings/events"),
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    let effective = &report["effective"];
+    assert_eq!(effective["fanout_batch_size"], batch);
+    assert_eq!(effective.get("lifecycle_delivery"), limits.as_ref());
+    assert_eq!(report["runtime"], *effective);
 }
 
 #[actix_web::test]
@@ -393,7 +475,7 @@ async fn backup_settings_keep_captured_ownership(#[case] initially_managed: bool
     backend.refresh_runtime_settings().await.unwrap();
     let captured = crate::config::runtime::for_storage(&backend).unwrap();
     let deployment =
-        crate::backups::BackupSettings::new(24, 3, StorageBackupBudget::new(1024, 100).unwrap())
+        crate::backups::BackupSettings::new(24, StorageBackupBudget::new(1024, 100).unwrap())
             .unwrap();
     crate::config::runtime::scope(captured, async {
         let assignment = if initially_managed {
@@ -407,13 +489,12 @@ async fn backup_settings_keep_captured_ownership(#[case] initially_managed: bool
             .with_runtime(&crate::config::runtime::current().unwrap())
             .unwrap();
         let expected = if initially_managed {
-            (2, 123, 45, 12)
+            (123, 45, 12)
         } else {
-            (3, 1024, 100, 24)
+            (1024, 100, 24)
         };
         assert_eq!(
             (
-                settings.max_active_tasks_per_user(),
                 settings.budget().max_bytes(),
                 settings.budget().max_rows(),
                 settings.output_retention_hours()
@@ -481,4 +562,37 @@ async fn stale_runtime_policy_blocks_new_delivery_batches() {
     )
     .await;
     assert!(matches!(result, Err(ApiError::ServiceUnavailable(_))));
+}
+
+#[rstest::rstest]
+#[case::imports("tasks", "imports_per_user")]
+#[case::exports("tasks", "exports_per_user")]
+#[case::remote_calls("tasks", "remote_calls_per_user")]
+#[case::backups("backups", "max_active_per_user")]
+#[actix_web::test]
+async fn runtime_settings_cannot_replace_shared_task_admission(
+    #[case] group: &str,
+    #[case] field: &str,
+) {
+    let backend = StorageHandle::memory();
+    let user = admin(&backend).await;
+    let response = send(
+        &backend,
+        Some(&user.raw_token),
+        test::TestRequest::patch()
+            .uri(&format!("/api/v1/admin/runtime-settings/{group}"))
+            .set_json(json!({"expected_revision": 1, "changes": {field: 2}})),
+    )
+    .await;
+    let status = response.status();
+    let body: Value = test::read_body_json(response).await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.to_string().contains("/api/v1/admin/task-capacity"),
+        "{body}"
+    );
+    assert_eq!(
+        history_len(&backend, StorageRuntimeSettingsGroup::parse(group).unwrap()).await,
+        0
+    );
 }

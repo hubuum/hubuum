@@ -1,4 +1,5 @@
 use crate::api::response::{ApiErrorResponse, ApiResponse};
+use crate::extractors::ExpectedTaskIdentity;
 pub(crate) mod discovery;
 use std::collections::{HashMap, HashSet};
 
@@ -27,6 +28,7 @@ use crate::tasks::ensure_task_worker_running;
 
 fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFilters), ApiError> {
     const FILTERS: &[&str] = &[
+        "task_identity",
         "kind",
         "status",
         "terminal",
@@ -108,7 +110,13 @@ fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFi
             _ => Err(invalid("terminal_reason")),
         })
         .transpose()?;
+    let identity = values
+        .get("task_identity")
+        .map(|value| value.parse())
+        .transpose()
+        .map_err(|_| invalid("task_identity"))?;
     let search = StorageTaskSearch::default()
+        .with_identity(identity)
         .lifecycle(kinds, statuses, boolean("terminal")?)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?
         .time_ranges(range("created")?, range("started")?, range("finished")?)
@@ -141,6 +149,7 @@ fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFi
     tag = "tasks",
     security(("bearer_auth" = [])),
     params(
+        ("task_identity" = Option<uuid::Uuid>, Query, description = "Exact immutable task UUID, subject to current visibility and retention"),
         ("class_id" = Option<i32>, Query, description = "Explicit target class"),
         ("object_id" = Option<i32>, Query, description = "Explicit target object"),
         ("collection_id" = Option<i32>, Query, description = "Explicit target collection"),
@@ -162,8 +171,8 @@ fn parse_task_list_query(query_string: &str) -> Result<(QueryOptions, TaskListFi
         ("import_permission_policy" = Option<String>, Query, description = "abort or continue"),
         ("import_has_failed_items" = Option<bool>, Query, description = "Known terminal import failure count is nonzero"),
         ("backup_include_history" = Option<bool>, Query, description = "Captured backup history option"),
-        ("output_state" = Option<String>, Query, description = "available, expired, not_produced or unknown; exports and backups"),
-        ("kind" = Option<String>, Query, description = "Comma-separated task kinds (import|export|backup|reindex|remote_call|schema_validation; schema tasks require administrator access)"),
+        ("output_state" = Option<String>, Query, description = "available, expired, not_produced or unknown for exports, backups, schema profiles and archive queries"),
+        ("kind" = Option<String>, Query, description = "Comma-separated task kinds, including archive_query. Schema validation tasks require administrator access."),
         ("status" = Option<String>, Query, description = "Comma-separated task statuses"),
         ("terminal" = Option<bool>, Query, description = "Restrict to terminal or nonterminal states; must agree with status"),
         ("acknowledged" = Option<bool>, Query, description = "Match shared acknowledgement state before pagination. False includes unfinished tasks unless status or terminal excludes them."),
@@ -320,10 +329,12 @@ pub async fn get_task(
     tag = "tasks",
     security(("bearer_auth" = [])),
     params(
+        ("X-Hubuum-Expected-Task-Identity" = Option<uuid::Uuid>, Header, description = "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404."),
         ("task_id" = i32, Path, description = "Task ID")
     ),
     responses(
         (status = 200, description = "Task event history", body = [TaskEventResponse]),
+        (status = 400, description = "Invalid or duplicate task identity precondition", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),
         (status = 404, description = "Task not found", body = ApiErrorResponse)
@@ -335,29 +346,33 @@ pub async fn get_task_events(
     requestor: Authenticated,
     req: HttpRequest,
     task_id: web::Path<TaskID>,
+    expected: ExpectedTaskIdentity,
 ) -> Result<impl Responder, ApiError> {
     ensure_task_worker_running(context.clone());
     let task_id = task_id.into_inner();
     let task =
         load_authorized_task(&context, &requestor.principal, task_id, requestor.scopes()).await?;
+    expected.check(task.identity)?;
     if task.kind == TaskKind::SchemaValidation.as_str() && requestor.scopes().is_some() {
         return Err(ApiError::NotFound("Task not found".into()));
     }
     let (params, _) = parse_query_parameter_with_passthrough(req.query_string(), &[])?;
     let search_params = prepare_db_pagination::<TaskEventResponse>(&params)?;
-    let (events, total_count) = list_task_events(&context, task_id, search_params).await?;
+    let (events, total_count) = list_task_events(&context, &task, search_params).await?;
     ApiResponse::paginated(events, total_count, &params)
 }
 
 #[utoipa::path(
     post, path = "/api/v1/tasks/{task_id}/cancel", tag = "tasks",
     security(("bearer_auth" = [])),
-    params(("task_id" = TaskID, Path, description = "Task ID")),
+    params(
+        ("X-Hubuum-Expected-Task-Identity" = Option<uuid::Uuid>, Header, description = "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404."),
+        ("task_id" = TaskID, Path, description = "Task ID")),
     request_body = crate::models::TaskCancelRequest,
     responses(
         (status = 200, description = "Terminal task; repeated requests return the same state", body = TaskResponse),
         (status = 202, description = "Durable cancellation requested; executor cleanup is pending", body = TaskResponse),
-        (status = 400, description = "Invalid cancellation reason or status", body = ApiErrorResponse),
+        (status = 400, description = "Invalid cancellation reason, status or task identity precondition", body = ApiErrorResponse),
         (status = 401, description = "Unauthenticated", body = ApiErrorResponse),
         (status = 403, description = "Cancellation is not authorized", body = ApiErrorResponse),
         (status = 404, description = "Task not found", body = ApiErrorResponse),
@@ -369,6 +384,7 @@ pub async fn cancel_task(
     context: AppContext,
     requestor: Authenticated,
     task_id: web::Path<TaskID>,
+    expected: ExpectedTaskIdentity,
     body: web::Json<crate::models::TaskCancelRequest>,
     request: HttpRequest,
 ) -> Result<impl Responder, ApiError> {
@@ -377,6 +393,7 @@ pub async fn cancel_task(
         &context,
         &requestor,
         task_id,
+        expected,
         body.into_inner(),
         requestor.event_context(&request),
     )
@@ -410,9 +427,12 @@ pub async fn cancel_task(
 #[utoipa::path(
     post, path = "/api/v1/tasks/{task_id}/acknowledge", tag = "tasks",
     security(("bearer_auth" = [])),
-    params(("task_id" = TaskID, Path, description = "Visible terminal task")),
+    params(
+        ("X-Hubuum-Expected-Task-Identity" = Option<uuid::Uuid>, Header, description = "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404."),
+        ("task_id" = TaskID, Path, description = "Visible terminal task")),
     responses(
         (status = 204, description = "Acknowledged for all readers, including repeat requests"),
+        (status = 400, description = "Invalid or duplicate task identity precondition", body = ApiErrorResponse),
         (status = 401, description = "Unauthenticated", body = ApiErrorResponse),
         (status = 403, description = "Access denied", body = ApiErrorResponse),
         (status = 404, description = "Task not found", body = ApiErrorResponse),
@@ -424,6 +444,7 @@ pub async fn acknowledge_task(
     context: AppContext,
     requestor: Authenticated,
     task_id: web::Path<TaskID>,
+    expected: ExpectedTaskIdentity,
 ) -> Result<impl Responder, ApiError> {
     let task = load_authorized_task(
         &context,
@@ -432,6 +453,7 @@ pub async fn acknowledge_task(
         requestor.scopes(),
     )
     .await?;
+    expected.check(task.identity)?;
     let target = task
         .review_target
         .ok_or_else(|| ApiError::Conflict("Only terminal tasks can be acknowledged".into()))?;
@@ -489,6 +511,7 @@ mod search_tests {
     #[rstest]
     #[case("kind=import,export&status=succeeded,failed&terminal=true")]
     #[case("terminal=false")]
+    #[case("task_identity=00000000-0000-4000-8000-000000000001")]
     #[case("status=failed&acknowledged=false")]
     #[case("created_after=2026-01-01T00:00:00Z&created_before=2026-01-02T01:00:00%2B01:00")]
     #[case("cancel_requested=false&terminal_reason=deadline_exceeded")]
@@ -499,6 +522,11 @@ mod search_tests {
 
     #[rstest]
     #[case("kind=")]
+    #[case("task_identity=42")]
+    #[case("task_identity=00000000-0000-0000-0000-000000000000")]
+    #[case(
+        "task_identity=00000000-0000-4000-8000-000000000001&task_identity=00000000-0000-4000-8000-000000000002"
+    )]
     #[case("kind=import,")]
     #[case("kind=import&kind=export")]
     #[case("sort=id.asc&sort=kind.asc")]

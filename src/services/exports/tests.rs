@@ -17,11 +17,11 @@ use crate::permissions::test_support::{MockAllowRule, MockTreetopBackend};
 use crate::permissions::{ResourceFields, ResourceKind};
 
 use super::{
-    AuthorizationCandidates, ExportRuntime, HydrationBudget, ObjectGraphEdge, ObjectNeighborhood,
-    PermissionAwareExport, RelationHydrationPlan, build_template_items, hydrate_template_root,
-    inferred_relation_alias, load_hydration_class_metadata, normalize_alias_segment,
-    object_with_root_path, pluralize_alias, take_related_within_budget, validate_export_limits,
-    validate_export_submission,
+    AuthorizationCandidates, CandidateBudget, ExportRuntime, HydrationBudget, ObjectGraphEdge,
+    ObjectNeighborhood, PermissionAwareExport, RelationHydrationPlan, build_template_items,
+    hydrate_template_root, inferred_relation_alias, load_hydration_class_metadata,
+    normalize_alias_segment, object_with_root_path, pluralize_alias, take_related_within_budget,
+    validate_export_limits, validated_export_query_options,
 };
 use crate::errors::ApiError;
 use crate::tests::{TestContext, create_test_group};
@@ -126,6 +126,7 @@ async fn permission_aware_export_uses_external_backend_visibility() {
         .objects(
             QueryOptions::new(Vec::new(), Vec::new(), Some(10), None, false)
                 .expect("test query must be valid"),
+            &mut CandidateBudget::default(),
         )
         .await
         .unwrap();
@@ -196,7 +197,10 @@ async fn export_observes_one_query_across_authorization_batches() {
         class.id,
     ))
     .unwrap();
-    let objects = exporter.objects(options).await.unwrap();
+    let objects = exporter
+        .objects(options, &mut CandidateBudget::default())
+        .await
+        .unwrap();
     assert_eq!(objects.len(), 140);
     assert!(policy.authorization_batch_sizes().len() > 1);
     let report = serde_json::to_value(
@@ -632,7 +636,6 @@ fn export_runtime(export: ExportRequest) -> ExportRuntime {
             updated_at: test_timestamp(),
             revision: crate::models::ResourceRevision::INITIAL,
         }),
-        collection_templates: Vec::new(),
     }
 }
 
@@ -840,7 +843,7 @@ fn rejects_relation_context_with_related_object_includes() {
     );
     let runtime = export_runtime(templated_export_with_include(related_objects));
 
-    let error = validate_export_submission(&runtime).unwrap_err();
+    let error = validated_export_query_options(&runtime).unwrap_err();
 
     assert_eq!(
         error.to_string(),
@@ -852,7 +855,7 @@ fn rejects_relation_context_with_related_object_includes() {
 fn allows_relation_context_with_empty_related_object_includes() {
     let runtime = export_runtime(templated_export_with_include(HashMap::new()));
 
-    validate_export_submission(&runtime).unwrap();
+    validated_export_query_options(&runtime).unwrap();
 }
 
 #[test]
@@ -925,24 +928,44 @@ fn capture_charges_repeated_objects_across_aliases() {
 }
 
 #[rstest::rstest]
-#[case::description(0, 6)]
-#[case::name_and_path_objects(3, 0)]
+#[case::description(0, 1024)]
+#[case::name_and_path_objects(512, 0)]
 fn hydration_charges_repeated_metadata_before_copying_payloads(
-    #[case] name_mib: usize,
-    #[case] description_mib: usize,
+    #[case] name_kib: usize,
+    #[case] description_kib: usize,
 ) {
-    // The same neighbor occurs under related, reachable and paths. Its name
-    // also occurs in each path_objects entry.
+    // Leave 2 MiB in the capture. The neighbor occurs under related, reachable
+    // and paths. Its name also occurs in each path_objects entry. Each case
+    // adds 3 MiB, below the separate 4 MiB row limit.
+    let mut budget = HydrationBudget::new(10);
+    budget
+        .capture
+        .charge_value(&"x".repeat(14 * 1024 * 1024))
+        .unwrap();
     let mut neighbor = test_object_with_path(2);
-    neighbor.name = "n".repeat(name_mib * 1024 * 1024);
-    neighbor.description = "d".repeat(description_mib * 1024 * 1024);
+    neighbor.name = "n".repeat(name_kib * 1024);
+    neighbor.description = "d".repeat(description_kib * 1024);
     let neighborhood = ObjectNeighborhood {
         objects_by_id: BTreeMap::from([(1, test_object_with_path(1)), (2, neighbor)]),
         aliases_by_object_id: BTreeMap::from([(1, BTreeMap::from([("devices".into(), vec![2])]))]),
         class_relations_by_pair: BTreeMap::new(),
         class_names_by_id: BTreeMap::from([(1, "Device".into())]),
     };
+    let error = hydrate_template_root(&neighborhood, 1, 1, &mut budget).unwrap_err();
+    assert!(matches!(error, ApiError::BadRequest(message) if message.contains("16 MiB")));
+}
+
+#[test]
+fn hydration_rejects_an_oversized_row_with_capture_capacity_remaining() {
+    let mut root = test_object_with_path(1);
+    root.description = "d".repeat(hubuum_templates::MAX_SPOOL_ROW_BYTES);
+    let neighborhood = ObjectNeighborhood {
+        objects_by_id: BTreeMap::from([(1, root)]),
+        aliases_by_object_id: BTreeMap::new(),
+        class_relations_by_pair: BTreeMap::new(),
+        class_names_by_id: BTreeMap::from([(1, "Device".into())]),
+    };
     let error =
         hydrate_template_root(&neighborhood, 1, 1, &mut HydrationBudget::new(10)).unwrap_err();
-    assert!(matches!(error, ApiError::BadRequest(message) if message.contains("16 MiB")));
+    assert!(matches!(error, ApiError::PayloadTooLarge(message) if message.contains("4 MiB")));
 }

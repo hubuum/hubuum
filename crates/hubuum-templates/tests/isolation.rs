@@ -1,6 +1,7 @@
-use hubuum_templates::{MAX_WORKER_HEAP_BYTES, TemplateExecution, TemplateLimits};
+use hubuum_templates::{MAX_WORKER_HEAP_BYTES, TemplateExecution, TemplateLimits, TemplateRows};
 use rstest::rstest;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 #[tokio::test]
 async fn oversized_output_is_rejected_without_allocating_the_complete_output() {
@@ -194,4 +195,23 @@ fn ordinary_appcontainer_is_refused_before_rendering() {
         message.contains("restricted-package access check"),
         "{message}"
     );
+}
+
+#[tokio::test]
+async fn real_worker_replays_sequence_access_into_a_spool() {
+    let mut rows = TemplateRows::new(1024).unwrap();
+    rows.push(&json!({"name":"alpha"})).unwrap();
+    rows.push(&json!({"name":"beta"})).unwrap();
+    let rendered = TemplateExecution::new(
+        "spool",
+        "{{ items|length }}:{{ items[1].name }}:{% for row in items %}{{ row.name }};{% endfor %}",
+        TemplateLimits::new(32, 100_000),
+    )
+    .max_output_bytes(1024)
+    .render_spooled(&json!({"items":[]}), Arc::new(rows))
+    .await
+    .unwrap();
+    let mut bytes = Vec::new();
+    rendered.copy_to(&mut bytes).unwrap();
+    assert_eq!(bytes, b"2:beta:alpha;beta;");
 }

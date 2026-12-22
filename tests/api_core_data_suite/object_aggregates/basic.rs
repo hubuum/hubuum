@@ -198,3 +198,75 @@ async fn grouped_measures_keep_empty_buckets_explicit(#[future(awt)] test_contex
 
     fixture.cleanup().await.unwrap();
 }
+
+#[rstest::rstest]
+#[case::exactly_at_capacity(10_000, true, StatusCode::OK)]
+#[case::one_more_source(10_001, true, StatusCode::PAYLOAD_TOO_LARGE)]
+#[case::other_owner_hidden(10_001, false, StatusCode::OK)]
+#[tokio::test]
+async fn aggregate_source_capacity_precedes_item_filters_and_exact_total(
+    #[future(awt)] test_context: TestContext,
+    #[case] candidates: i32,
+    #[case] can_read_other_owner: bool,
+    #[case] status: StatusCode,
+) {
+    use diesel::sql_types::Integer;
+    use hubuum_storage_postgres::{
+        PostgresStorageError, diesel_async_prelude::RunQueryDsl, with_connection,
+    };
+
+    let fixture = fixture(&test_context, "aggregate source capacity").await;
+    let owner = test_context
+        .collection_fixture("independent source owner")
+        .await;
+    let group = grant_normal_user_read_access(&test_context, &fixture).await;
+    if can_read_other_owner {
+        for permission in [Permissions::ReadCollection, Permissions::ReadObject] {
+            owner
+                .collection
+                .grant_one(
+                    &test_context.pool,
+                    GroupID::new(group.id).unwrap(),
+                    permission,
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let extra = candidates - i32::try_from(fixture.objects.len()).unwrap();
+    with_connection(&test_context.pool, async |connection| {
+        diesel::sql_query(
+            "INSERT INTO hubuumobject (name, description, collection_id, hubuum_class_id, data)
+             SELECT 'source-' || $2::integer || '-' || n, 'capacity fixture', $1, $2, '{}'::jsonb
+             FROM generate_series(1, $3) AS n",
+        )
+        .bind::<Integer, _>(owner.collection_id())
+        .bind::<Integer, _>(fixture.class_id())
+        .bind::<Integer, _>(extra)
+        .execute(connection)
+        .await
+        .map_err(PostgresStorageError::from)
+    })
+    .await
+    .unwrap();
+
+    let response = get_request(
+        &test_context.pool, &test_context.normal_token,
+        &format!("/api/v1/classes/{}/object-aggregates?group_by=name&name=absent&limit=1&include_total=true", fixture.class_id()),
+    ).await;
+    let response = assert_response_status(response, status).await;
+    let body: serde_json::Value = test::read_body_json(response).await;
+    fixture.cleanup().await.unwrap();
+    owner.cleanup().await.unwrap();
+    group
+        .delete_without_events(&test_context.pool)
+        .await
+        .unwrap();
+
+    if status == StatusCode::OK {
+        assert_eq!(body, serde_json::json!([]));
+    } else {
+        assert_eq!(body["reason"], "api_capacity_candidates");
+        assert_eq!(body["retryable"], false);
+    }
+}

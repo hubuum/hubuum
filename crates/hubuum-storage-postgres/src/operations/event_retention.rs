@@ -1,4 +1,5 @@
 use chrono::{NaiveDateTime, Utc};
+use diesel::SelectableHelper;
 use diesel::prelude::{ExpressionMethods, OptionalExtension, QueryDsl};
 use diesel::sql_types::{Array, BigInt, Bool, Jsonb, Nullable, Timestamp, Uuid as SqlUuid};
 use diesel::{Queryable, QueryableByName};
@@ -54,12 +55,34 @@ struct RetentionBatchRow {
     purged_terminal_deliveries: Option<i64>,
 }
 
+impl RetentionBatchRow {
+    fn documents(&self) -> Result<&[Value], PostgresStorageError> {
+        let documents = self.event_documents.as_array().ok_or_else(|| {
+            PostgresStorageError::database("Event retention claim documents are not a JSON array")
+        })?;
+        if documents.len() != self.event_ids.len() {
+            return Err(PostgresStorageError::database(
+                "Event retention claim has mismatched event ids and documents",
+            ));
+        }
+        for (id, document) in self.event_ids.iter().zip(documents) {
+            if document.get("id").and_then(Value::as_i64) != Some(*id) {
+                return Err(PostgresStorageError::database(
+                    "Event retention claim document does not match its event id",
+                ));
+            }
+        }
+        Ok(documents)
+    }
+}
+
 /// PostgreSQL's complete serialized archive representation of an event.
 ///
 /// Coordination fields are retained in the archive for compatibility with
 /// the existing JSONL format, but this row never crosses the storage boundary
 /// directly.
-#[derive(Queryable, Serialize)]
+#[derive(Queryable, Serialize, diesel::Selectable)]
+#[diesel(table_name = crate::schema::events)]
 struct RetentionEventRow {
     id: i64,
     event_id: Uuid,
@@ -143,6 +166,7 @@ pub async fn claim_event_retention_batch(
                     "Event delivery retention exceeds the PostgreSQL timestamp range",
                 )
             })?;
+            super::lifecycle_delivery::purge(connection, settings.query_batch_size()).await?;
             let events = select_events_for_retention_purge(
                 connection,
                 event_cutoff,
@@ -205,19 +229,37 @@ pub async fn complete_event_retention_batch(
             if claim.completed_at.is_some() {
                 return completed_summary(&claim);
             }
+            let documents = claim.documents()?;
             let summary = purge_event_retention_batch(connection, batch_id).await?;
-            diesel::sql_query(
+            if summary.purged_events() > 0 {
+                super::lifecycle_delivery::advance_sources(connection, documents).await?;
+            }
+            #[derive(QueryableByName)]
+            struct Receipt {
+                #[diesel(sql_type = Bool)]
+                recorded: bool,
+            }
+            let receipt = diesel::sql_query(
                 "UPDATE event_retention_batches
                  SET completed_at = clock_timestamp() AT TIME ZONE 'UTC',
                      purged_events = $2,
                      purged_terminal_deliveries = $3
-                 WHERE claim_id = $1 AND completed_at IS NULL",
+                 WHERE claim_id = $1 AND completed_at IS NULL
+                 RETURNING completed_at IS NOT NULL
+                       AND purged_events IS NOT DISTINCT FROM $2
+                       AND purged_terminal_deliveries IS NOT DISTINCT FROM $3 AS recorded",
             )
             .bind::<SqlUuid, _>(batch_id.as_uuid())
             .bind::<BigInt, _>(usize_to_i64(summary.purged_events())?)
             .bind::<BigInt, _>(usize_to_i64(summary.purged_terminal_deliveries())?)
-            .execute(connection)
-            .await?;
+            .get_result::<Receipt>(connection)
+            .await
+            .optional()?;
+            if !receipt.is_some_and(|row| row.recorded) {
+                return Err(PostgresStorageError::conflict(
+                    "Event retention completion was not recorded",
+                ));
+            }
             Ok(summary)
         })
         .await
@@ -272,24 +314,12 @@ async fn load_claim_for_update(
 fn retention_batch(
     row: RetentionBatchRow,
 ) -> Result<StorageEventRetentionBatch, PostgresStorageError> {
-    let documents = row.event_documents.as_array().ok_or_else(|| {
-        PostgresStorageError::database("Event retention claim documents are not a JSON array")
-    })?;
-    if documents.len() != row.event_ids.len() {
-        return Err(PostgresStorageError::database(
-            "Event retention claim has mismatched event ids and documents",
-        ));
-    }
+    let documents = row.documents()?;
     let events = row
         .event_ids
-        .into_iter()
+        .iter()
         .zip(documents)
-        .map(|(id, document)| {
-            if document.get("id").and_then(Value::as_i64) != Some(id) {
-                return Err(PostgresStorageError::database(
-                    "Event retention claim document does not match its event id",
-                ));
-            }
+        .map(|(&id, document)| {
             let sequence = EventSequence::new(id)?;
             let json = serde_json::to_string(document).map_err(|error| {
                 PostgresStorageError::database(format!(
@@ -346,6 +376,7 @@ async fn select_events_for_retention_purge(
     events
         .filter(id.eq_any(ids))
         .order(id.asc())
+        .select(RetentionEventRow::as_select())
         .load::<RetentionEventRow>(connection)
         .await
         .map_err(PostgresStorageError::from)
@@ -382,6 +413,7 @@ async fn select_event_ids_for_retention_purge(
          FROM events e
          WHERE e.occurred_at < $1
            AND e.dispatched_at IS NOT NULL
+           AND NOT EXISTS (SELECT FROM lifecycle_delivery_reservations r WHERE r.event_uuid = e.event_id)
            AND NOT EXISTS (
              SELECT 1
              FROM event_deliveries d

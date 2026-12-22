@@ -316,7 +316,15 @@ where
 #[cfg(any(test, feature = "integration-test-support"))]
 pub(crate) mod test_support {
     use std::io;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    static TEST_TRACING_BASELINE: OnceLock<()> = OnceLock::new();
+
+    pub(crate) fn ensure_test_tracing_baseline() {
+        TEST_TRACING_BASELINE.get_or_init(|| {
+            let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+        });
+    }
 
     #[derive(Clone, Default)]
     pub struct JsonLogWriter {

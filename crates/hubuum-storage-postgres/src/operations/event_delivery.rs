@@ -93,7 +93,8 @@ fn delivery_sink_value(
     .map_err(|error| invalid_delivery_value("event delivery sink", error))
 }
 
-#[derive(Queryable)]
+#[derive(Queryable, diesel::Selectable)]
+#[diesel(table_name = crate::schema::event_deliveries)]
 pub(super) struct AdministrationDeliveryRow {
     id: i64,
     event_id: i64,
@@ -103,6 +104,7 @@ pub(super) struct AdministrationDeliveryRow {
     next_attempt_at: NaiveDateTime,
     last_error: Option<String>,
     locked_until: Option<NaiveDateTime>,
+    #[diesel(column_name = claim_token)]
     _claim_token: Option<Uuid>,
     created_at: NaiveDateTime,
     updated_at: NaiveDateTime,
@@ -200,6 +202,7 @@ pub(crate) async fn load_event_delivery_for_event_for_test(
 
             event_deliveries
                 .filter(event_id.eq(event_sequence.get()))
+                .select(AdministrationDeliveryRow::as_select())
                 .first::<AdministrationDeliveryRow>(connection)
                 .await?
                 .try_into()
@@ -375,7 +378,7 @@ async fn load_work_items(
     let principal_names = enrich_stored_events(connection, &mut event_rows).await?;
     let loaded_events = event_rows
         .into_iter()
-        .map(|event| (event.id, event))
+        .map(|event| (event.fields.id, event))
         .collect::<HashMap<_, _>>();
 
     let loaded_subscriptions = event_subscriptions::table
@@ -548,6 +551,40 @@ pub async fn begin_event_delivery(
     Ok(result)
 }
 
+#[derive(QueryableByName)]
+struct DeliveryAuthority {
+    #[diesel(sql_type = diesel::sql_types::Bool)]
+    allowed: bool,
+    #[diesel(sql_type = BigInt)]
+    sink_revision: i64,
+    #[diesel(sql_type = BigInt)]
+    subscription_revision: i64,
+}
+
+/// Both manual retries and fresh claims recheck grants after locking the
+/// sink. A raw lifecycle audit document can never enter ordinary transport.
+async fn delivery_authority(
+    conn: &mut PostgresConnection,
+    delivery: i64,
+    sink: i32,
+    token: Option<Uuid>,
+) -> Result<Option<DeliveryAuthority>, PostgresStorageError> {
+    Ok(diesel::sql_query("SELECT
+        (e.entity_type <> 'lifecycle' AND (d.purpose = 'test' OR (s.enabled AND sub.enabled)) AND (
+            (sub.collection_id IS NULL AND s.collection_id IS NULL) OR
+            s.collection_id = sub.collection_id OR
+            (s.collection_id IS NULL AND EXISTS (SELECT 1 FROM event_sink_collection_grants g WHERE g.sink_id=s.id AND g.collection_id=sub.collection_id))
+        )) IS TRUE AS allowed, s.revision AS sink_revision, sub.revision AS subscription_revision
+        FROM event_deliveries d JOIN event_subscriptions sub ON sub.id=d.subscription_id
+        JOIN event_sinks s ON s.id=sub.sink_id JOIN events e ON e.id=d.event_id
+        WHERE d.id=$1 AND s.id=$2 AND ($3::uuid IS NULL OR d.claim_token=$3)
+        FOR SHARE OF sub")
+        .bind::<BigInt,_>(delivery)
+        .bind::<diesel::sql_types::Integer,_>(sink)
+        .bind::<Nullable<diesel::sql_types::Uuid>,_>(token)
+        .get_result::<DeliveryAuthority>(conn).await.optional()?)
+}
+
 /// Serialize admissions for a sink, without holding a database lock during HTTP.
 async fn admit_sink_delivery(
     connection: &mut PostgresConnection,
@@ -571,32 +608,20 @@ async fn admit_sink_delivery(
     let Some(configuration) = claim.configuration() else {
         return Ok(false);
     };
-    #[derive(QueryableByName)]
-    struct Authorization {
-        #[diesel(sql_type = diesel::sql_types::Bool)]
-        allowed: bool,
-        #[diesel(sql_type = diesel::sql_types::Bool)]
-        unchanged: bool,
-    }
-    let authority = diesel::sql_query("SELECT
-        ((d.purpose = 'test' OR (s.enabled AND sub.enabled)) AND (
-            (sub.collection_id IS NULL AND s.collection_id IS NULL) OR
-            s.collection_id = sub.collection_id OR
-            (s.collection_id IS NULL AND EXISTS (SELECT 1 FROM event_sink_collection_grants g WHERE g.sink_id=s.id AND g.collection_id=sub.collection_id))
-        )) IS TRUE AS allowed,
-        (s.id=$3 AND s.revision=$4 AND sub.revision=$5) AS unchanged
-        FROM event_deliveries d JOIN event_subscriptions sub ON sub.id=d.subscription_id
-        JOIN event_sinks s ON s.id=sub.sink_id WHERE d.id=$1 AND d.claim_token=$2
-        FOR SHARE OF sub")
-        .bind::<BigInt,_>(claim.delivery_id().id()).bind::<diesel::sql_types::Uuid,_>(claim.token())
-        .bind::<diesel::sql_types::Integer,_>(configuration.sink_id().id())
-        .bind::<BigInt,_>(configuration.sink_revision().get())
-        .bind::<BigInt,_>(configuration.subscription_revision().get())
-        .get_result::<Authorization>(connection).await.optional()?;
+    let authority = delivery_authority(
+        connection,
+        claim.delivery_id().id(),
+        row.sink_id,
+        Some(claim.token()),
+    )
+    .await?;
     let Some(authority) = authority else {
         return Ok(false);
     };
-    if !authority.allowed || !authority.unchanged {
+    let unchanged = row.sink_id == configuration.sink_id().id()
+        && authority.sink_revision == configuration.sink_revision().get()
+        && authority.subscription_revision == configuration.subscription_revision().get();
+    if !authority.allowed || !unchanged {
         diesel::sql_query("UPDATE event_deliveries SET status=$3, claim_token=NULL, locked_until=NULL, last_error=$4, next_attempt_at=clock_timestamp() AT TIME ZONE 'UTC' WHERE id=$1 AND claim_token=$2 AND status='in_flight'")
             .bind::<BigInt,_>(claim.delivery_id().id()).bind::<diesel::sql_types::Uuid,_>(claim.token())
             .bind::<diesel::sql_types::Text,_>(if authority.allowed { "pending" } else { "dead" })
@@ -880,6 +905,7 @@ pub async fn list_event_deliveries(
                     )
                 );
                 let rows = records
+                    .select(AdministrationDeliveryRow::as_select())
                     .load::<AdministrationDeliveryRow>(connection)
                     .await?
                     .into_iter()
@@ -902,6 +928,7 @@ pub async fn get_event_delivery(
         .with_connection(async |connection| {
             event_deliveries
                 .filter(id.eq(delivery_id))
+                .select(AdministrationDeliveryRow::as_select())
                 .first::<AdministrationDeliveryRow>(connection)
                 .await
         })
@@ -922,6 +949,33 @@ pub async fn release_event_delivery_for_retry(
     runtime
         .with_transaction(
             async |connection| -> Result<StorageEventDelivery, PostgresStorageError> {
+                use crate::schema::{
+                    event_deliveries as delivery, event_sinks as sink, event_subscriptions as sub,
+                };
+                let sink_id = delivery::table
+                    .inner_join(sub::table.inner_join(sink::table))
+                    .filter(delivery::id.eq(delivery_id))
+                    .filter(status.eq_any([
+                        EventDeliveryStatus::Failed.as_str(),
+                        EventDeliveryStatus::Dead.as_str(),
+                    ]))
+                    .select(sink::id)
+                    .first::<i32>(connection)
+                    .await?;
+                sink::table
+                    .find(sink_id)
+                    .for_share()
+                    .select(sink::id)
+                    .first::<i32>(connection)
+                    .await?;
+                if !delivery_authority(connection, delivery_id, sink_id, None)
+                    .await?
+                    .is_some_and(|a| a.allowed)
+                {
+                    return Err(PostgresStorageError::permission_denied(
+                        "Delivery destination is unavailable for retry",
+                    ));
+                }
                 let delivery = diesel::update(event_deliveries.filter(id.eq(delivery_id)).filter(
                     status.eq_any([
                         EventDeliveryStatus::Failed.as_str(),
@@ -935,6 +989,7 @@ pub async fn release_event_delivery_for_retry(
                     claim_token.eq::<Option<Uuid>>(None),
                     last_error.eq::<Option<String>>(None),
                 ))
+                .returning(AdministrationDeliveryRow::as_select())
                 .get_result::<AdministrationDeliveryRow>(connection)
                 .await?;
                 notify_event_delivery(connection).await?;
@@ -966,6 +1021,7 @@ pub async fn mark_event_delivery_dead(
                 claim_token.eq::<Option<Uuid>>(None),
                 last_error.eq(Some("marked dead by operator".to_string())),
             ))
+            .returning(AdministrationDeliveryRow::as_select())
             .get_result::<AdministrationDeliveryRow>(connection)
             .await
         })

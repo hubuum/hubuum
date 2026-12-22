@@ -14,7 +14,7 @@ use crate::models::{
     HistoricalRelationEndpoint, HistoricalRelationValue, Permissions,
 };
 use crate::permissions::visibility::{
-    authorize_all_candidates, filter_authorized_cursor_page_from_storage,
+    AuthorizedPageOptions, authorize_all_candidates, filter_authorized_cursor_page_from_storage,
 };
 use crate::permissions::{ClassResourceEndpoint, ObjectResourceEndpoint, ResourceRef};
 use crate::services::authorization_resources::load_current_authorization_resources;
@@ -196,7 +196,7 @@ pub(super) async fn list(
     let storage = storage_handle(context);
     let page = filter_authorized_cursor_page_from_storage(
         backend,
-        query.options(),
+        AuthorizedPageOptions::History(query.options()),
         |options| {
             let query = query.clone();
             let storage = &storage;
@@ -330,5 +330,6 @@ fn project(entry: StorageRelationHistoryEntry) -> Result<HistoricalRelation, Api
         actor_kind: metadata.actor_kind,
         initiator_user_id: metadata.initiator_principal_id,
         task_id: metadata.task_id,
+        logical_identity: metadata.logical_identity,
     })
 }

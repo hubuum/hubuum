@@ -55,6 +55,11 @@ pub fn config(cfg: &mut web::ServiceConfig) {
             .configure(crate::api::v1::handlers::credential_approvals::config),
     )
     .service(client_config::get_client_config)
+    .service(
+        web::scope("/config/lifecycle")
+            .wrap(actix_web::middleware::DefaultHeaders::new().add(("Cache-Control", "no-store")))
+            .service(client_config::get_lifecycle_capabilities),
+    )
     .service(web::scope("/iam/users").configure(users::config))
     .service(web::scope("/iam/groups").configure(groups::config))
     .service(
@@ -63,6 +68,28 @@ pub fn config(cfg: &mut web::ServiceConfig) {
     )
     .service(web::scope("/iam/principals").configure(crate::api::v1::handlers::principals::config))
     .service(web::scope("/iam/me").configure(me::config))
+    .service(
+        web::scope("/archive-queries")
+            .app_data(
+                web::JsonConfig::default()
+                    .limit(4096)
+                    .error_handler(|error, _| {
+                        use crate::errors::ApiError;
+                        use actix_web::error::JsonPayloadError;
+                        match error {
+                            JsonPayloadError::Overflow { .. }
+                            | JsonPayloadError::OverflowKnownLength { .. } => {
+                                ApiError::PayloadTooLarge("Archive query exceeds 4096 bytes".into())
+                            }
+                            _ => ApiError::BadRequest("Invalid collection archive query".into()),
+                        }
+                        .into()
+                    }),
+            )
+            .wrap(actix_web::middleware::DefaultHeaders::new().add(("Cache-Control", "no-store")))
+            .service(crate::api::v1::handlers::archive_queries::submit)
+            .service(crate::api::v1::handlers::archive_queries::output),
+    )
     .service(web::scope("/imports").configure(imports::config))
     .service(web::scope("/backups").configure(backups::config))
     .service(web::scope("/restores").configure(restores::config))
@@ -82,6 +109,16 @@ pub fn config(cfg: &mut web::ServiceConfig) {
     )
     .service(web::scope("/tasks").configure(tasks::config))
     .service(web::scope("/events").configure(events::config))
+    .service(
+        web::scope("/lifecycle-receipts")
+            .wrap(actix_web::middleware::DefaultHeaders::new().add(("Cache-Control", "no-store")))
+            .service(crate::api::v1::handlers::lifecycle_receipts::get_receipt),
+    )
+    .service(
+        web::scope("/admin/history-lifecycle")
+            .wrap(actix_web::middleware::DefaultHeaders::new().add(("Cache-Control", "no-store")))
+            .configure(crate::api::v1::handlers::history_lifecycle::config),
+    )
     .service(web::scope("/admin").configure(crate::api::v1::handlers::runtime_config::config))
     .service(web::scope("/export-templates").configure(export_templates::config))
     .service(web::scope("/remote-targets").configure(remote_targets::config))

@@ -21,6 +21,12 @@ impl MemoryRuntimeSettings {
         }
     }
 
+    pub(super) fn events(&self) -> &StorageRuntimeSettingsAssignment {
+        self.snapshot
+            .record(StorageRuntimeSettingsGroup::Events)
+            .assignment()
+    }
+
     pub(super) fn authentication_assignment(&self) -> &StorageRuntimeSettingsAssignment {
         self.snapshot
             .record(StorageRuntimeSettingsGroup::Authentication)
@@ -153,7 +159,7 @@ impl RuntimeSettingsStorage for MemoryStorage {
         &self,
         request: StorageSecurityRecovery,
     ) -> Result<[StorageRuntimeSettingsUpdateOutcome; 2], StorageError> {
-        let mut live = self.state.write().await;
+        let mut live = self.state.write().await?;
         let mut staged = live.clone();
         staged.require_local_recovery_administrator(
             request.administrator(),
@@ -187,7 +193,7 @@ impl RuntimeSettingsStorage for MemoryStorage {
     }
 
     async fn purge_security_candidates(&self) -> Result<usize, StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let candidates = &mut state.runtime_settings.candidates;
         let before = candidates.len();
         candidates.retain(|_, candidate| candidate.expires_at() > Utc::now());
@@ -201,7 +207,7 @@ impl RuntimeSettingsStorage for MemoryStorage {
         Ok(self
             .state
             .read()
-            .await
+            .await?
             .runtime_settings
             .bindings
             .get(name.as_str())
@@ -212,7 +218,7 @@ impl RuntimeSettingsStorage for MemoryStorage {
         &self,
         candidate: StorageSecurityCandidate,
     ) -> Result<(), StorageError> {
-        let mut state = self.state.write().await;
+        let mut state = self.state.write().await?;
         let settings = &mut state.runtime_settings;
         let now = Utc::now();
         settings
@@ -262,7 +268,7 @@ impl RuntimeSettingsStorage for MemoryStorage {
     ) -> Result<StorageSecurityCandidate, StorageError> {
         self.state
             .read()
-            .await
+            .await?
             .runtime_settings
             .candidates
             .get(&id)
@@ -277,7 +283,7 @@ impl RuntimeSettingsStorage for MemoryStorage {
     ) -> Result<(), StorageError> {
         self.state
             .write()
-            .await
+            .await?
             .runtime_settings
             .verify_candidate(candidate)
     }
@@ -286,7 +292,7 @@ impl RuntimeSettingsStorage for MemoryStorage {
         &self,
         request: StorageSecurityCandidateActivation,
     ) -> Result<StorageSecurityCandidateActivationOutcome, StorageError> {
-        let mut live = self.state.write().await;
+        let mut live = self.state.write().await?;
         let mut staged = live.clone();
         staged.consume_credential_claim(
             Some(request.claim()),
@@ -399,21 +405,21 @@ impl RuntimeSettingsStorage for MemoryStorage {
     }
 
     async fn load_runtime_settings(&self) -> Result<StorageRuntimeSettingsSnapshot, StorageError> {
-        Ok(self.state.read().await.runtime_settings.snapshot.clone())
+        Ok(self.state.read().await?.runtime_settings.snapshot.clone())
     }
 
     async fn update_runtime_settings(
         &self,
         request: StorageRuntimeSettingsUpdate,
     ) -> Result<StorageRuntimeSettingsUpdateOutcome, StorageError> {
-        self.state.write().await.runtime_settings.update(&request)
+        self.state.write().await?.runtime_settings.update(&request)
     }
 
     async fn list_runtime_settings_changes(
         &self,
         query: StorageRuntimeSettingsHistoryQuery,
     ) -> Result<Vec<StorageRuntimeSettingsChange>, StorageError> {
-        Ok(self.state.read().await.runtime_settings.changes(query))
+        Ok(self.state.read().await?.runtime_settings.changes(query))
     }
 }
 

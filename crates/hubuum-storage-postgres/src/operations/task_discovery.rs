@@ -28,7 +28,8 @@ pub(super) async fn enrich(
         "SELECT t.id, w.kind AS work_kind, w.checkpoint->>'status' AS work_status,
         (EXISTS (SELECT 1 FROM export_task_outputs e WHERE e.task_id = t.id)
          OR EXISTS (SELECT 1 FROM schema_profile_outputs p WHERE p.task_id = t.id)
-         OR EXISTS (SELECT 1 FROM backup_task_outputs b WHERE b.task_id = t.id)) AS output_present
+         OR EXISTS (SELECT 1 FROM backup_task_outputs b WHERE b.task_id = t.id)
+         OR (t.kind='archive_query' AND t.status='succeeded' AND public.hubuum_task_outputs_visible(t.id) AND EXISTS (SELECT 1 FROM artifact_task_owners o WHERE o.task_id=t.id AND o.task_identity=(t.logical_identity #>> '{subject,identity,identity}')::uuid AND o.archive_ready_at IS NOT NULL))) AS output_present
         FROM tasks t LEFT JOIN schema_validation_work w ON w.task_id = t.id WHERE t.id = ANY($1)",
     )
     .bind::<Array<Integer>, _>(tasks.iter().map(|t| t.id().id()).collect::<Vec<_>>())

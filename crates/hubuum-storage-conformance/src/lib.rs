@@ -8,15 +8,21 @@
 use std::collections::HashSet;
 
 mod backup_restore;
+mod logical_identity;
 mod relations;
+mod task_retention;
+mod task_waiting;
 pub use backup_restore::{
     BackupRestoreFixture, verify_backup_budget_rejected, verify_backup_restore_contract,
     verify_failed_restore_preserves_snapshot,
 };
+pub use logical_identity::verify_collection_version_identity;
 pub use relations::verify_related_object_limits;
 use std::error::Error;
 use std::fmt;
 use std::sync::Mutex;
+pub use task_retention::verify_protected_task_admission;
+pub use task_waiting::verify_task_wait_resume;
 
 use async_trait::async_trait;
 use hubuum_domain::ResourceRevision;
@@ -47,6 +53,43 @@ pub async fn verify_independent_object_owner(
     let resolved = storage.get_object(original.id()).await?;
     if resolved.object() != original || resolved.class() != moved_class {
         return Err("moving a class changed its object or left a stale class binding".into());
+    }
+    Ok(())
+}
+
+/// Verify a ready output is visible only to a matching task generation.
+///
+/// # Errors
+///
+/// Returns an error on missing identity, unexpected task kind, read failure
+/// or a lookup that does not distinguish two generations of the same ID.
+pub async fn verify_task_output_identity(
+    storage: &dyn TaskQueueStorage,
+    task: &StorageTask,
+) -> Result<(), FixtureError> {
+    use hubuum_domain::TaskIdentity;
+    use hubuum_storage_core::{
+        StorageTaskKind, StorageTaskOutputLookup as Lookup, StorageTaskReadTarget,
+    };
+    let identity = task.identity().ok_or("expected a task with an identity")?;
+    for expected in [identity, TaskIdentity::generate()] {
+        let target = StorageTaskReadTarget::new(task.id(), Some(expected));
+        let found = match task.kind() {
+            StorageTaskKind::Export => match storage.get_export_output(target).await? {
+                Lookup::Available(_) => true,
+                Lookup::Missing => false,
+                _ => return Err("unexpected export output state".into()),
+            },
+            StorageTaskKind::Backup => match storage.get_backup_output(target).await? {
+                Lookup::Available(_) => true,
+                Lookup::Missing => false,
+                _ => return Err("unexpected backup output state".into()),
+            },
+            _ => return Err("expected an export or backup".into()),
+        };
+        if found != (expected == identity) {
+            return Err("task output lookup did not respect the expected identity".into());
+        }
     }
     Ok(())
 }
@@ -921,7 +964,7 @@ fn verify_committed_mutation(probe: CommittedMutationProbe) -> Result<(), Contra
 }
 
 fn verify_revision_conflict(probe: RevisionConflictProbe) -> Result<(), ContractViolation> {
-    let (kind, _, current_revision) = probe.error.into_parts();
+    let (kind, _, current_revision, _) = probe.error.into_parts();
     if !matches!(kind, StorageErrorKind::RevisionConflict) {
         return Err(ContractViolation::WrongRevisionConflictKind);
     }

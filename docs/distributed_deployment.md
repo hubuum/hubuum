@@ -238,11 +238,11 @@ configuration and credentials until the upgrade is accepted. A failed
 preflight must block deployment. Follow the recovery plan for the specific
 release pair.
 
-For the class ownership upgrade from v0.0.25, reverse the migration in
-place with a one-shot Job using the new image, migrator credentials and
-`hubuum-admin --revert-class-ownership` while writers are stopped. Require
-success before deploying v0.0.25 again. See the
-[rollback procedure](deployment.md#revert-class-ownership-for-v0025).
+Back up PostgreSQL and the independent recovery repository together before
+applying project migrations. With writers stopped, run the target build's
+embedded migrator in a one-shot Job for [independent object collections](deployment.md#independent-object-collections).
+The old ownership revert command rejects this migration history. For
+recovery, restore a matching backup and keep v0.0.25 binaries offline.
 Earlier offline upgrades such as 0.0.16 to 0.0.17 still require a
 pre-upgrade database snapshot and restore for recovery.
 

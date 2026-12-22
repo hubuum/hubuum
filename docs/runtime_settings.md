@@ -26,13 +26,13 @@ settings store. The runtime-managed groups are listed below.
 | `observability` | Log filter, metrics enablement and scrape path | On reconciliation | Literal non-conflicting scrape path |
 | `network` | Forwarded-header trust, proxy networks/hops and client allowlist | Next request | Updating local administrator must retain network access |
 | `query_limits` | Maximum transitive depth | Next query | 1–512 |
-| `tasks` | Polling, lease/heartbeat, recovery, reindex batch and per-user admission limits | Next claim or batch | Heartbeat below lease; reindex batch at most 1,000; worker counts stay fixed |
+| `tasks` | Polling, lease/heartbeat, recovery, reindex batch | Next claim or batch | Heartbeat below lease; reindex batch at most 1,000; worker counts stay fixed |
 | `remote_calls` | Timeout, response bytes and private destinations | Next dispatch | Deployment prohibition on private targets remains authoritative |
 | `tokens` | Default issuance lifetime, expired-token retention and purge policy | Next issuance or purge batch | Deployment maximum token lifetime; legacy cutoffs stay fixed |
 | `login_rate_limit` | Enablement, identity/account/IP/subnet attempts, window and backoff | Next login attempt | Backoff base no greater than maximum |
-| `events` | Fanout/delivery batches and polling, delivery attempts/timeout, retention and archive enablement | Next batch | Transport timeout below deployment lease; archive requires usable deployment path |
+| `events` | Fanout and delivery batches, polling, attempts, timeout, retention, archive enablement and optional lifecycle delivery limits | Next batch for ordinary events. Lifecycle limits are stored for future delivery. | Transport timeout below deployment lease. Archive requires a usable deployment path. |
 | `exports` | Output retention/cleanup/size, stage/query budgets and template limits | Next export or cleanup pass | Existing expiry timestamps are preserved |
-| `backups` | Active backups per user, output/row limits and retention | Next admission or execution | Existing expiry timestamps are preserved |
+| `backups` | Output/row limits and retention | Next execution | Existing expiry timestamps are preserved |
 | `restores` | Upload limit and staging retention | Next upload | An upload retains its limit; existing expiry timestamps are preserved |
 
 Everything else remains deployment configuration. That includes:
@@ -53,6 +53,14 @@ Treetop connection settings remain deployment configuration. Raw secrets never
 move into runtime settings. An
 LDAP bind password supplied through the runtime API is encrypted before it is
 stored.
+
+Task admission is governed by the shared policy at
+`/api/v1/admin/task-capacity`. The legacy `tasks.imports_per_user`,
+`tasks.exports_per_user`, `tasks.remote_calls_per_user` and
+`backups.max_active_per_user` runtime fields are read-only deployment seeds
+retained for persisted-document compatibility. Discovery marks them read-only;
+edits must use the task-capacity endpoint and its own policy revision. Existing
+runtime assignments cannot replace shared admission or reset its usage.
 
 ### Operational policy updates
 
@@ -92,6 +100,61 @@ required archive-path configuration. New task claims and delivery batches also
 wait for current security policy. Webhook deliveries capture the
 remote-call timeout, response-size and private-destination policy for their
 batch while other transport connections remain in place.
+
+### Lifecycle delivery limits
+
+The optional `lifecycle_delivery` field belongs to the `events` revision.
+It has no environment default. An absent field means the policy is
+unconfigured. A first edit makes the entire `events` group runtime-owned,
+including its ordinary delivery settings. The server stores and reports the
+limits while lifecycle subscriptions and test sends remain disabled.
+Ordinary delivery, canonical
+audit writes and webhook previews remain independent of this policy.
+
+Upgrade every replica before configuring these limits. Older binaries reject
+unknown event settings. Clearing the field preserves the audit trail, so
+older readers can still encounter the new field in history.
+
+Read `GET /api/v1/admin/runtime-settings/events` for the current revision and
+effective values. Send the complete nested value in one
+`PATCH /api/v1/admin/runtime-settings/events`. These example values illustrate
+the units. Set limits appropriate for the deployment.
+
+```json
+{
+  "expected_revision": 1,
+  "changes": {
+    "lifecycle_delivery": {
+      "row_limit": 100,
+      "payload_byte_limit": 819200,
+      "scope_row_limit": 25,
+      "scope_payload_byte_limit": 204800,
+      "gap_slot_limit": 4,
+      "delivery_visibility_seconds": 3600,
+      "gap_visibility_seconds": 86400
+    }
+  }
+}
+```
+
+Each retained row reserves 8 KiB. Only whole reservations count toward
+capacity. Both deployment and scope limits apply. A scope is one collection
+or the system scope. The example allows up to 100 rows in total and up to
+25 per scope. A subscription requires a gap slot, retained through its
+deletion tombstone. The visibility windows describe terminal deliveries
+and gap records respectively. See the
+[delivery contract](lifecycle_audit_contract.md#bounded-delivery-and-gap-evidence)
+for reservation and retention rules. Resetting the policy prevents new
+reservations. Prior charges remain until purge.
+
+Omit `lifecycle_delivery` to preserve the policy when changing ordinary event
+settings. To clear only these limits, send the current revision and
+`"changes": {"lifecycle_delivery": "unconfigured"}`. A partial nested value,
+an unknown key or a null value fails validation. A stale revision returns
+`412` and leaves the current policy in place. Clearing this field keeps
+the group runtime-owned. Use `DELETE` to release the whole group.
+
+### Operational access and deployment constraints
 
 `network`, `tokens`, `login_rate_limit`, and `remote_calls` changes require a local
 password-capable human administrator, including release. Network edits and release

@@ -1,4 +1,4 @@
-use super::history_fixtures::{owner_user, update};
+use super::history_fixtures::{history_observation_time, owner_user, update};
 use super::*;
 use crate::models::{Permissions, TokenResourceScope, TokenScope};
 use crate::permissions::test_support::{MockAllowRule, MockTreetopBackend};
@@ -131,7 +131,7 @@ async fn class_deletion_closes_shared_history_without_erasing_it() {
         let user = create_backend_user(&backend, &prefix("computed_history_deleted_owner")).await;
         let id = create(&backend, &fixture, user.principal_id).await;
         let class = fixture.class.id();
-        let at = Utc::now();
+        let at = history_observation_time(&backend).await;
         delete_backend_object_fixture(&backend, fixture).await;
         assert_eq!(
             history(&backend, class, at).await.record().definitions()[0].id(),
@@ -176,7 +176,12 @@ async fn concurrent_shared_definitions_are_recorded_as_complete_sets() {
         );
         first.unwrap().into_value();
         second.unwrap().into_value();
-        let current = history(&backend, fixture.class.id(), Utc::now()).await;
+        let current = history(
+            &backend,
+            fixture.class.id(),
+            history_observation_time(&backend).await,
+        )
+        .await;
         assert_eq!(current.record().definitions().len(), 2);
         delete_backend_object_fixture(&backend, fixture).await;
         delete_backend_user(&backend, owner).await;
@@ -190,7 +195,7 @@ async fn known_empty_shared_history_is_available_before_the_first_definition() {
         let fixture =
             create_backend_object_fixture(&backend, &prefix("computed_history_empty"), vec![])
                 .await;
-        let at = Utc::now();
+        let at = history_observation_time(&backend).await;
         let owner = create_backend_user(&backend, &prefix("computed_history_empty_owner")).await;
         create(&backend, &fixture, owner.principal_id).await;
         assert!(
@@ -234,7 +239,7 @@ async fn historical_computation_retains_definition_revisions_independent_of_obje
         .await;
         let user = owner_user(&backend, &fixture).await;
         let id = create(&backend, &fixture, user.principal_id).await;
-        let at = Utc::now();
+        let at = history_observation_time(&backend).await;
         let before = history(&backend, fixture.class.id(), at).await;
         let context = AppContext::new(backend.clone(), policy(&fixture, true, true));
         let principal = backend
@@ -295,7 +300,7 @@ async fn historical_computation_retains_definition_revisions_independent_of_obje
                 }
             }
         }
-        let after_definition = Utc::now();
+        let after_definition = history_observation_time(&backend).await;
         update(
             &backend,
             fixture.objects[0].id(),
@@ -420,7 +425,7 @@ async fn historical_computation_api_is_private_and_has_no_computation_or_object_
         .await;
         let user = owner_user(&backend, &fixture).await;
         create(&backend, &fixture, user.principal_id).await;
-        let at = Utc::now();
+        let at = history_observation_time(&backend).await;
         let context = AppContext::new(backend.clone(), policy(&fixture, true, true));
         let principal = backend
             .get_authentication_identity(user.principal_id)
@@ -444,7 +449,7 @@ async fn historical_computation_api_is_private_and_has_no_computation_or_object_
                 .any(|verb| sql.trim_start().starts_with(verb))
         }));
         assert_eq!(
-            queries.queries_matching("FROM computed_field_history"),
+            queries.queries_matching("FROM \"computed_field_history\""),
             usize::from(backend.descriptor().kind() == StorageBackendKind::Postgres)
         );
         let before_state = backend
@@ -526,7 +531,7 @@ async fn shared_history_never_retains_personal_definitions_or_owner_identity(
                 .await;
         let user = create_backend_user(&backend, &prefix("computed_history_owner")).await;
         create(&backend, &fixture, user.principal_id).await;
-        let at = Utc::now();
+        let at = history_observation_time(&backend).await;
         let before = history(&backend, fixture.class.id(), at).await;
         backend
             .create_personal_computed_field(StoragePersonalComputedFieldCreate::new(

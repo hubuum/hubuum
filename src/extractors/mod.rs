@@ -15,7 +15,7 @@ use crate::storage::{
     StorageAuthenticationTokenScope, StorageAuthenticationTokenScopeQuery, StorageContext,
     storage_handle,
 };
-use hubuum_domain::{PrincipalId, TokenId};
+use hubuum_domain::{PrincipalId, TaskIdentity, TokenId};
 
 use actix_web::{
     FromRequest, HttpMessage, HttpRequest, dev::Payload, error::JsonPayloadError, web::JsonBody,
@@ -25,6 +25,48 @@ use std::pin::Pin;
 use tracing::debug;
 
 use crate::middlewares::actor_context::ResolvedAuth;
+
+/// Optional caller precondition for a task selected in a previous request.
+/// A missing header keeps the existing numeric lookup. Never downgrade an
+/// invalid or duplicate header to an unconditional operation.
+#[derive(Clone, Copy)]
+pub struct ExpectedTaskIdentity(Option<TaskIdentity>);
+
+impl ExpectedTaskIdentity {
+    pub(crate) fn check(self, actual: Option<TaskIdentity>) -> Result<(), ApiError> {
+        if self.0.is_some() && self.0 != actual {
+            return Err(ApiError::NotFound("Task not found".into()));
+        }
+        Ok(())
+    }
+
+    fn parse(request: &HttpRequest) -> Result<Self, ApiError> {
+        const HEADER: &str = "X-Hubuum-Expected-Task-Identity";
+        let mut values = request.headers().get_all(HEADER);
+        let Some(value) = values.next() else {
+            return Ok(Self(None));
+        };
+        let invalid = || ApiError::BadRequest(format!("{HEADER} must be one valid task UUID"));
+        if values.next().is_some() {
+            return Err(invalid());
+        }
+        let identity = value
+            .to_str()
+            .map_err(|_| invalid())?
+            .parse()
+            .map_err(|_| invalid())?;
+        Ok(Self(Some(identity)))
+    }
+}
+
+impl FromRequest for ExpectedTaskIdentity {
+    type Error = ApiError;
+    type Future = future::Ready<Result<Self, ApiError>>;
+
+    fn from_request(request: &HttpRequest, _: &mut Payload) -> Self::Future {
+        future::ready(Self::parse(request))
+    }
+}
 
 const JSON_PATCH_MEDIA_TYPE: &str = "application/json-patch+json";
 const JSON_MEDIA_TYPE: &str = "application/json";
@@ -230,6 +272,32 @@ impl Authenticated {
     /// The complete token scope, for passing into authorization entry points.
     pub fn scopes(&self) -> Option<&TokenScope> {
         self.scope.as_ref()
+    }
+
+    pub(crate) async fn into_runtime_admin(
+        self,
+        context: &AppContext,
+    ) -> Result<UnscopedRuntimeAdmin, ApiError> {
+        self.require_runtime_admin(context).await?;
+        Ok(UnscopedRuntimeAdmin {
+            principal: self.principal,
+            token_id: self.token_meta.id(),
+        })
+    }
+
+    /// Keep the authenticated credential available for a narrower authorization path.
+    pub(crate) async fn optional_runtime_admin(
+        &self,
+        context: &AppContext,
+    ) -> Result<Option<UnscopedRuntimeAdmin>, ApiError> {
+        match self.require_runtime_admin(context).await {
+            Ok(()) => Ok(Some(UnscopedRuntimeAdmin {
+                principal: self.principal.clone(),
+                token_id: self.token_meta.id(),
+            })),
+            Err(ApiError::Forbidden(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) async fn require_runtime_admin(&self, context: &AppContext) -> Result<(), ApiError> {
@@ -649,12 +717,7 @@ impl FromRequest for UnscopedRuntimeAdmin {
         let authenticated = Authenticated::from_request(req, payload);
         async move {
             let context = context?;
-            let requestor = authenticated.await?;
-            requestor.require_runtime_admin(&context).await?;
-            Ok(Self {
-                principal: requestor.principal,
-                token_id: requestor.token_meta.id(),
-            })
+            authenticated.await?.into_runtime_admin(&context).await
         }
         .boxed_local()
     }
@@ -771,5 +834,42 @@ impl FromRequest for AdminOrSelfAccess {
             }
         }
         .boxed_local()
+    }
+}
+
+#[cfg(test)]
+mod task_identity_tests {
+    use super::ExpectedTaskIdentity;
+    use crate::errors::ApiError;
+    use actix_web::test::TestRequest;
+    use hubuum_domain::TaskIdentity;
+    use rstest::rstest;
+
+    const HEADER: &str = "X-Hubuum-Expected-Task-Identity";
+
+    #[rstest]
+    #[case::invalid("broken", false)]
+    #[case::nil("00000000-0000-0000-0000-000000000000", false)]
+    #[case::repeated("00000000-0000-4000-8000-000000000001", true)]
+    fn invalid_preconditions_cannot_disable_the_guard(#[case] value: &str, #[case] repeat: bool) {
+        let mut request = TestRequest::get().append_header((HEADER, value));
+        if repeat {
+            request = request.append_header((HEADER, value));
+        }
+        assert!(matches!(
+            ExpectedTaskIdentity::parse(&request.to_http_request()),
+            Err(ApiError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn unresolved_identity_cannot_match_an_expected_uuid() {
+        let request = TestRequest::get()
+            .append_header((HEADER, TaskIdentity::generate().to_string()))
+            .to_http_request();
+        assert!(matches!(
+            ExpectedTaskIdentity::parse(&request).unwrap().check(None),
+            Err(ApiError::NotFound(_))
+        ));
     }
 }

@@ -461,6 +461,15 @@ script ref even when you change the server tag. For subsequent upgrades run
 the installed updater with the target tags. Running it without arguments
 refreshes the saved versions.
 
+### Project 3 lifecycle delivery gaps
+
+Stop all writers and retain a matching snapshot of PostgreSQL and the independent
+recovery repository. Apply `2026-12-19-000001_lifecycle_gap_acknowledgement`
+with the target build's migrator before restarting matching replicas. Existing
+delivery slots receive fresh gap IDs and source generations. Existing omissions
+remain open. The reverse migration refuses to discard retained acknowledgements.
+The migration leaves lifecycle delivery, public gap review and catch-up disabled.
+
 ### Shared task acknowledgements
 
 Migration `2026-12-16-000001_task_acknowledgements` requires an **offline
@@ -473,17 +482,31 @@ they find the new migration version. Plan a maintenance window.
 3. Run the new `hubuum-admin --migrate` and restart only matching binaries.
    Existing tasks start unacknowledged.
 
-To return to v0.0.27, stop all writers and restore the pre-upgrade snapshot
-before restarting the previous release. **Restoring the snapshot discards
+For Project 3, preserve the independent recovery repository with the
+snapshot and apply the complete migration set. The follow-up
+`2026-12-17-000002_task_review_identity_clock` keeps the original task
+timestamps during authorized identity backfill and shared review. Keep
+the application offline until both migrations have run.
+
+Early development builds of #761 used the acknowledgement version number
+for delivery capacity. If a disposable database used that build, recreate
+it from a clean fixture. For retained data, stop before upgrading and use
+a verified pre-test backup with matching recovery material. Never relabel
+migration records or bypass later deletion decisions.
+
+To roll back an upgrade **from v0.0.27**, stop all writers and restore the
+pre-upgrade snapshot before restarting the previous release. **Restoring the snapshot discards
 all writes made after it was taken.**
 
 ### Independent object collections
 
-For v0.0.27, stop all writers, including workers and restore executors.
-Back up the database and configuration. Run `hubuum-admin --migrate` from
-v0.0.27 and restart only matching binaries. Upgrading from v0.0.26 removes
-the constraint that forced objects into the class collection. Both original
-deletion cascades remain.
+For v0.0.27 and Project 3 builds, stop all writers, including workers
+and restore executors. Back up PostgreSQL, the configuration
+and the independent recovery repository together. For an existing Project 3
+database, also check the [archive expiry version](history_archive_reads.md#upgrading-a-december-6-project-database).
+Run the **target build's** `hubuum-admin --migrate` and restart only
+matching binaries. Upgrading from v0.0.26 removes the constraint that forced
+objects into the class collection. Both original deletion cascades remain.
 
 A direct upgrade from v0.0.25 or earlier preserves existing objects even
 when their owners differ from the class owner. The embedded runner installs
@@ -492,10 +515,12 @@ validation of that superseded rule. A standalone Diesel migration run or
 an intermediate v0.0.26 installation would still validate it. Leave the
 objects in their original collections.
 
-To return to v0.0.26, stop writers and restore the pre-upgrade database and
-matching configuration. This discards subsequent writes. The older
-`--revert-class-ownership` command is only for the v0.0.26 to v0.0.25
-transition and rejects the newer migration history.
+To return to a published v0.0.26 installation, stop writers and restore
+its pre-upgrade database and matching configuration. This discards
+subsequent writes. For a project installation, follow the
+[restore procedure](backup-restore.md) with matching binaries and preserve
+the independent deletion authority. The older `--revert-class-ownership`
+command rejects the newer migration history.
 
 ### Check class ownership before upgrading
 
@@ -506,10 +531,7 @@ The `2026-12-12-000001_class_ownership` migration is **offline**. Plan for
 downtime. The updater checks the target server’s migration mode and stops
 the managed API replicas, workers and restore executor before migrating.
 Stop any additional writers and migration jobs yourself. This change adds a
-unique index and a foreign key. It leaves stored rows in place. The upgrade
-from v0.0.25 and its reversal require no PostgreSQL snapshot or restore.
-Keep routine backups and observe the recovery instructions for any earlier
-offline migrations you have yet to apply.
+unique index and a foreign key. It leaves stored rows in place.
 
 Before migration, run this read-only query as a database owner. The expected
 result is zero rows.
@@ -528,13 +550,15 @@ affected collection owners and reconcile the records under maintenance
 before retrying. The migration refuses inconsistent data and never transfers
 objects automatically. Allow time for an index build and constraint validation.
 
-### Revert class ownership for v0.0.25
+### Revert only the class ownership migration
 
-Use this only to return to v0.0.25 after the class ownership migration
-committed. v0.0.25 refuses to start while that migration is recorded.
+This procedure applies only to earlier project databases whose migration
+history ends at `20261212000001`. After [independent object collections](#independent-object-collections)
+are installed, use the matching backup and restore procedure above.
+**Do not start v0.0.25 on a Project 3 database.** The lifecycle migrations
+remain in place after this command.
 A failed ownership check rolls back the whole migration. If the migration
-never committed, skip the revert and verify the previous schema before
-starting the old release.
+never committed, skip the revert and verify the schema before retrying.
 
 1. Stop all writers, including other deployments, restore executors and
    migration jobs. Leave PostgreSQL running. Keep the **new** deployment
@@ -550,10 +574,10 @@ starting the old release.
      run --rm --no-deps -T hubuum-migrate --revert-class-ownership
    ```
 
-3. On success, select the saved v0.0.25 deployment files, keys and images,
-   start the previous release, and verify API readiness and worker operation.
-   Restrict class moves until you upgrade again. The older software lacks
-   the ownership safeguards.
+3. Keep writers stopped until the schema matches your selected build.
+   Reapply the migration before starting the current project servers.
+   For full recovery, follow the [restore procedure](backup-restore.md)
+   and preserve the independent deletion authority.
 4. If the command fails, keep writers stopped. Check the migration history
    and use a matching release. Never edit the migration table manually.
 

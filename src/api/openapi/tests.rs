@@ -14,6 +14,62 @@ fn openapi_json() -> Value {
     serde_json::to_value(ApiDoc::openapi()).expect("OpenAPI should serialize to JSON")
 }
 
+#[rstest]
+#[case("/imports")]
+#[case("/exports")]
+#[case("/backups")]
+#[case("/export-templates/{template_id}/exports")]
+#[case("/remote-targets/{target_id}/invoke")]
+#[case("/classes/{class_id}/schema/profiles")]
+fn task_submission_exposes_recovery_headers(#[case] path: &str) {
+    let document = openapi_json();
+    let post = &document["paths"][format!("/api/v1{path}")]["post"];
+    assert!(
+        post["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["in"] == "header"
+                && p["name"] == "Idempotency-Key"
+                && p["required"] != true)
+    );
+    assert!(post["responses"]["202"]["headers"]["Location"].is_object());
+}
+
+#[rstest]
+#[case("/exports/{task_id}/output", "get")]
+#[case("/backups/{task_id}/output", "get")]
+#[case("/imports/{task_id}/results", "get")]
+#[case("/tasks/{task_id}/events", "get")]
+#[case("/tasks/{task_id}/cancel", "post")]
+#[case("/tasks/{task_id}/acknowledge", "post")]
+fn single_task_operations_accept_identity_precondition(#[case] path: &str, #[case] method: &str) {
+    let document = openapi_json();
+    let operation = &document["paths"][format!("/api/v1{path}")][method];
+    assert!(
+        operation["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["in"] == "header"
+                && p["name"] == "X-Hubuum-Expected-Task-Identity"
+                && p["required"] != true)
+    );
+    for status in ["400", "404"] {
+        assert!(operation["responses"][status].is_object());
+    }
+}
+
+#[test]
+fn export_download_documents_warning_headers() {
+    let document = openapi_json();
+    let headers = &document["paths"]["/api/v1/exports/{task_id}/output"]["get"]["responses"]["200"]
+        ["headers"];
+    for name in ["X-Hubuum-Export-Warnings", "X-Hubuum-Export-Truncated"] {
+        assert!(headers[name].is_object());
+    }
+}
+
 #[test]
 fn openapi_local_references_resolve() {
     let document = openapi_json();
@@ -173,7 +229,24 @@ fn openapi_paths_match_mounted_routes() {
         "/api/v0/meta/login-rate-limit",
         "/api/v0/meta/login-rate-limit/{id}",
         "/api/v1/config",
+        "/api/v1/config/lifecycle",
         "/api/v1/admin/config",
+        "/api/v1/admin/task-capacity",
+        "/api/v1/admin/history-lifecycle/policies",
+        "/api/v1/admin/history-lifecycle/policy-previews",
+        "/api/v1/admin/history-lifecycle/inspect",
+        "/api/v1/admin/history-lifecycle/accounting",
+        "/api/v1/admin/history-lifecycle/runs",
+        "/api/v1/admin/history-lifecycle/archive-runs",
+        "/api/v1/admin/history-lifecycle/archive-catalog-preview",
+        "/api/v1/admin/history-lifecycle/warm-migration-preview",
+        "/api/v1/admin/history-lifecycle/warm-migration-runs",
+        "/api/v1/admin/history-lifecycle/warm-filesystems",
+        "/api/v1/admin/history-lifecycle/holds",
+        "/api/v1/admin/history-lifecycle/holds/{hold_id}/release",
+        "/api/v1/admin/history-lifecycle/operations/{operation_id}",
+        "/api/v1/lifecycle-receipts/{receipt_uuid}",
+        "/api/v1/admin/api-request-capacity",
         "/api/v1/admin/runtime-settings",
         "/api/v1/admin/runtime-settings/schema",
         "/api/v1/admin/runtime-settings/{group}",
@@ -238,6 +311,8 @@ fn openapi_paths_match_mounted_routes() {
         "/api/v1/exports",
         "/api/v1/exports/{task_id}",
         "/api/v1/exports/{task_id}/output",
+        "/api/v1/archive-queries",
+        "/api/v1/archive-queries/{task_identity}/output",
         "/api/v1/backups",
         "/api/v1/backups/{task_id}",
         "/api/v1/backups/{task_id}/output",
@@ -254,6 +329,8 @@ fn openapi_paths_match_mounted_routes() {
         "/api/v1/tasks/{task_id}/acknowledge",
         "/api/v1/tasks/acknowledge",
         "/api/v1/events",
+        "/api/v1/events/{event_uuid}",
+        "/api/v1/events/{event_uuid}/members",
         "/api/v1/event-deliveries",
         "/api/v1/event-deliveries/health",
         "/api/v1/event-deliveries/{delivery_id}",
@@ -734,6 +811,31 @@ fn openapi_contains_expected_operations_and_security_scheme() {
 }
 
 #[test]
+fn membership_pagination_documents_the_cursor_in_the_response_body() {
+    let json = openapi_json();
+    let operation = &json["paths"]["/api/v1/events/{event_uuid}/members"]["get"];
+    let query: BTreeSet<_> = operation["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|parameter| parameter["in"] == "query")
+        .map(|parameter| parameter["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(query, BTreeSet::from(["cursor", "limit"]));
+    let response = &operation["responses"]["200"];
+    assert!(response.get("headers").is_none());
+    assert_eq!(
+        response["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/LifecycleMembershipPage"
+    );
+    assert!(
+        json["components"]["schemas"]["LifecycleMembershipPage"]["properties"]
+            .get("next_cursor")
+            .is_some()
+    );
+}
+
+#[test]
 fn openapi_documents_cursor_pagination_for_list_endpoints() {
     let json = openapi_json();
     let limits = page_limits_or_defaults();
@@ -1057,4 +1159,74 @@ async fn openapi_operations_resolve_to_mounted_routes() {
             );
         }
     }
+}
+
+#[rstest]
+#[case("/api/v1/classes/{class_id}/object-aggregates", "get", "413")]
+#[case("/api/v1/classes/by-name/{class_name}/object-aggregates", "get", "413")]
+#[case("/api/v1/imports", "post", "429")]
+#[case("/api/v1/exports", "post", "429")]
+#[case("/api/v1/export-templates/{template_id}/exports", "post", "429")]
+fn admission_preserves_existing_error_response_schema(
+    #[case] path: &str,
+    #[case] method: &str,
+    #[case] status: &str,
+) {
+    let json = openapi_json();
+    let response = &json["paths"][path][method]["responses"][status];
+    assert_eq!(
+        response["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/ApiErrorResponse"
+    );
+    let envelope = &json["components"]["schemas"]["ApiErrorResponse"];
+    assert_eq!(envelope["type"], "object");
+    assert_eq!(
+        envelope["required"],
+        serde_json::json!(["error", "message"])
+    );
+    assert!(envelope["properties"]["retryable"].is_object());
+    assert!(
+        response["description"]
+            .as_str()
+            .unwrap()
+            .contains("no-store")
+    );
+}
+
+#[test]
+fn admission_adds_bounded_schema_to_new_responses() {
+    let json = openapi_json();
+    let schema = &json["paths"]["/api/v1/imports"]["post"]["responses"]["422"]["content"]["application/json"]
+        ["schema"];
+    assert_eq!(
+        schema["anyOf"][1]["$ref"],
+        "#/components/schemas/ApiRequestAdmissionErrorResponse"
+    );
+    let admission = &json["components"]["schemas"]["ApiRequestAdmissionErrorResponse"];
+    assert_eq!(
+        admission["properties"]["reason"]["$ref"],
+        "#/components/schemas/ApiRequestRejection"
+    );
+    assert!(
+        admission["required"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("retryable"))
+    );
+}
+
+#[rstest]
+#[case("/api/v1/classes/{class_id}/history/entries/{history_id}")]
+#[case("/api/v1/classes/{class_id}/{object_id}/history/entries/{history_id}")]
+#[case("/api/v1/classes/{class_id}/history/timeline")]
+#[case("/api/v1/classes/{class_id}/{object_id}/history/timeline")]
+fn history_navigation_documents_source_rejections(#[case] path: &str) {
+    let json = openapi_json();
+    let description = &json["paths"][path]["get"]["responses"]["413"]["description"];
+    assert!(
+        description
+            .as_str()
+            .unwrap()
+            .contains("api_capacity_source_bytes")
+    );
 }

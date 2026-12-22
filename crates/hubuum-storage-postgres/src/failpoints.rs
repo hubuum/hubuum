@@ -23,6 +23,16 @@ use crate::{PostgresConnection, PostgresStorageError};
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostgresFaultPoint {
+    #[cfg(feature = "integration-test-support")]
+    ArchiveInventoryAfterFirstTarget,
+    #[cfg(feature = "integration-test-support")]
+    ArchiveWithdrawalBeforeReceipt,
+    #[cfg(feature = "integration-test-support")]
+    DeletionControlBeforeReceiptCommit,
+    #[cfg(feature = "integration-test-support")]
+    ArchiveSurvivorsBeforeHandoffCommit,
+    #[cfg(feature = "integration-test-support")]
+    WarmArchiveBeforeAdmissionLock,
     AuthenticationBeforeActivityUpdate,
     CredentialActivityBeforeWrite,
     CollectionCreateAfterRecords,
@@ -39,6 +49,8 @@ pub enum PostgresFaultPoint {
     SchemaReportAfterCheckpoint,
     RestoreAfterDrainTransition,
     RestoreCoordinatorAfterHeartbeat,
+    #[cfg(feature = "integration-test-support")]
+    TaskSubmissionAfterReceiptRead,
     TaskFinalizeAfterEvent,
     ImportAfterCommit,
     ImportBeforeCommitFence,
@@ -50,6 +62,11 @@ pub enum PostgresFaultPoint {
 impl PostgresFaultPoint {
     const fn as_str(self) -> &'static str {
         match self {
+            Self::ArchiveSurvivorsBeforeHandoffCommit => "archive_survivors_before_handoff_commit",
+            Self::DeletionControlBeforeReceiptCommit => "deletion_control_before_receipt_commit",
+            Self::ArchiveWithdrawalBeforeReceipt => "archive_withdrawal_before_receipt",
+            Self::ArchiveInventoryAfterFirstTarget => "archive_inventory_after_first_target",
+            Self::WarmArchiveBeforeAdmissionLock => "warm_archive_before_admission_lock",
             Self::AuthenticationBeforeActivityUpdate => "authentication_before_activity_update",
             Self::CredentialActivityBeforeWrite => "credential_activity_before_write",
             Self::CollectionCreateAfterRecords => "collection_create_after_records",
@@ -68,6 +85,7 @@ impl PostgresFaultPoint {
             Self::RestoreCoordinatorAfterHeartbeat => "restore_coordinator_after_heartbeat",
             Self::ImportAfterCommit => "import_after_commit",
             Self::ImportBeforeCommitFence => "import_before_commit_fence",
+            Self::TaskSubmissionAfterReceiptRead => "task_submission_after_receipt_read",
             Self::TaskFinalizeAfterEvent => "task_finalize_after_event",
             Self::TaskLeaseBeforeRenewal => "task_lease_before_renewal",
             Self::TransactionBeforeCommit => "transaction_before_commit",

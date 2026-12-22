@@ -4,6 +4,10 @@ Hubuum stores one canonical event stream in `events`. Audit reads query that
 stream directly, while external delivery fans matching events out through
 `event_subscriptions` and `event_deliveries`.
 
+The [lifecycle audit proposal](lifecycle_audit_contract.md) specifies future
+tier movement, retrieval and deletion evidence and their separate safe sink
+projections. Its catalog entries and routes are not enabled by the proposal.
+
 The event stream is append-only during normal application operation. Domain
 changes emit events in the same database transaction as the state change, so an
 event exists only if the change commits.
@@ -33,6 +37,13 @@ entity updates, moves to the current parent, repeated permission grants or
 revocations, repeated service-account disable requests, and membership changes
 that do not change effective membership.
 
+The offline deletion-recovery commands emit `lifecycle` audit events for intent,
+access restriction, recovery protection, exact hot-copy removal and completion.
+These system-only events require an unscoped administrator. They are unavailable
+to notification subscriptions, previews, tests and transports. Minimum original
+event references and membership survive ordinary audit expiry in protected control
+evidence; `hubuum-admin --control-status` exposes that bounded evidence separately.
+
 ## Audit Log
 
 Audit readers query the canonical stream with `GET /api/v1/events`. The
@@ -43,12 +54,22 @@ GET /api/v1/events?entity_type=collection&action=created&limit=50&sort=-occurred
 Authorization: Bearer <token>
 ```
 
+Use `GET /api/v1/events/{event_uuid}` to open a retained event directly.
+It returns the same fields and snapshot redaction as the caller's event list.
+The route returns HTTP 404 when the event has expired or the caller lacks
+access. Protected lifecycle membership has its own retention window at
+`GET /api/v1/events/{event_uuid}/members`.
+
 Supported audit filters are:
 
 | Filter | Meaning |
 | ------ | ------- |
 | `entity_type` | Event entity type, such as `collection`, `class`, `object`, or `task` |
 | `entity_id` | Integer id of the affected entity |
+| `lifecycle_name` | Exact lifecycle transition name |
+| `operation_id` | Stable lifecycle operation UUID |
+| `resource_uuid` | Stable historical resource in committed lifecycle membership |
+| `version_uuid` | Stable historical version in committed lifecycle membership |
 | `include_relations` | Include direct relation events for a class or object selected by type and id; defaults to `false` |
 | `action` | Event action for the entity type, such as `created`, `updated`, or `deleted` |
 | `actor_kind` | Immediate actor class: `user`, `worker`, or `system` |
@@ -60,8 +81,33 @@ Supported audit filters are:
 | `before_revision` | Positive revision from the pre-mutation entity snapshot |
 | `after_revision` | Positive revision from the post-mutation entity snapshot |
 
+On the global event list, supply both historical UUIDs to match a single
+resource/version pair. They can identify a removed resource or a purged task's
+source. Results include visible canonical events still within ordinary event
+retention. The index covers collection warm movement, online expiry and
+offline erasure. Online expiry records the historical collection UUID in its
+evidence. Its canonical events retain system-only visibility. An unscoped
+administrator can filter them even after the collection disappears. A grant on
+the original collection alone does not expose them. An online removal with the older batch encoding
+matches the original scoped batch. A canonical v1 removal matches the one
+version it removed. Copies of unrelated members cannot satisfy a paired filter.
+
 Supported sorts are `id` and `occurred_at`, with `-` for descending order.
 For example, `sort=-occurred_at` returns the newest visible events first.
+
+Audit lists, event details and structured audit searches allow 64 MiB of
+authorized source data per page, including cursor lookahead. The allowance
+covers event fields, identity evidence, principal names and visible snapshots.
+A reader who reaches an event through a related collection sees redacted
+snapshots. The hidden snapshots consume none of that reader's allowance.
+HTTP 413 with `api_capacity_source_bytes` means the selected page exceeded the
+allowance. Request fewer events or narrow the filter. A single oversized
+visible event can exceed the allowance on its own.
+
+Stop all event writers before applying the audit lookup migration. PostgreSQL
+measures existing event fields and snapshots during the migration. Allow time
+for that backfill, reconcile runtime grants and then start the matching API
+and workers.
 
 Every audit response retains the compatibility fields `actor_user_id` and
 `actor_kind` and also includes shared mutation provenance:
@@ -209,7 +255,10 @@ entirely. To change a destination, submit a new URL. Global broker and SMTP
 transports still require administrator configuration and explicit collection
 use grants.
 
-Workers check grants and configuration revisions again at delivery admission.
+Manual retry accepts only failed or dead deliveries. A revoked grant or a
+disabled ordinary destination returns HTTP 403 and leaves the row unchanged.
+Test deliveries retain their explicit enabled-state exception. Workers check
+grants and configuration revisions again at delivery admission.
 Revoked or disabled destinations are not dispatched, including queued retries;
 rejected attempts become dead deliveries. Changed configurations are prepared
 again. Dispatch admitted before revocation may already be in flight and cannot
@@ -894,6 +943,14 @@ Replace the example identifiers with real saved records. Both verify sink and
 event scope. Tests bypass filters and enabled flags for setup but respect
 throttling. Preview renders the same test context as delivery. Include
 `test_marker` in templates when a visible message label is wanted.
+
+For a collection's warm archive publication or hot-source retirement, the
+preview renders a fixed summary, the direct collection UUID, scoped operation
+and revision, outcome and counts. It requires the current collection grant and
+the protected member recorded when that transition committed. Removing the
+grant prevents another preview. The source event must still be retained.
+These two lifecycle events support preview only. The test route rejects
+lifecycle events and ordinary subscriptions exclude them.
 
 The test route returns `202` with an inspectable delivery and Location header.
 The request is audited as `event_sink.invoked`. Repeated tests create separate
