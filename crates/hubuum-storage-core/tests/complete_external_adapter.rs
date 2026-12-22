@@ -8,6 +8,7 @@
 
 use hubuum_domain::PrincipalIdentity;
 use hubuum_domain::ResourceIdentity;
+use hubuum_storage_core::StorageTaskReadTarget;
 use hubuum_storage_core::artifacts::{DestinationId, TaskArtifactCleanup};
 use hubuum_storage_core::{
     ArchiveCatalogWithdrawal, ArchiveCatalogWithdrawalOutcome, ArchiveErasureInspection,
@@ -2320,14 +2321,14 @@ impl TaskQueueStorage for CompleteExternalAdapter {
 
     async fn get_export_output(
         &self,
-        task_id: TaskId,
+        target: StorageTaskReadTarget,
     ) -> Result<StorageTaskOutputLookup<StorageExportOutput>, StorageError> {
         fixture_result()
     }
 
     async fn get_backup_output(
         &self,
-        task_id: TaskId,
+        target: StorageTaskReadTarget,
     ) -> Result<StorageTaskOutputLookup<StorageBackupOutput>, StorageError> {
         fixture_result()
     }

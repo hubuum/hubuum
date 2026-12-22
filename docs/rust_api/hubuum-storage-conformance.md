@@ -13,6 +13,9 @@ The supported entrypoints are the public fixture traits, probe types, recording
 observer and sink helpers, and `verify_*` functions exported by the crate.
 Application-owned HTTP fixture implementations remain outside this crate.
 
+Use `verify_task_output_identity` with a ready export or backup. It checks
+matching and stale UUIDs against the same numeric ID.
+
 `verify_task_acknowledgement` accepts a `TaskQueueStorage` adapter and an
 unreviewed terminal task. It checks that acknowledging the task twice
 preserves its result and the first review timestamp.

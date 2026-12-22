@@ -109,11 +109,11 @@ async fn every_available_storage_backend_supplies_the_complete_task_queue() {
             Ok(StorageTaskOutputLookup::Missing)
         ));
         assert!(matches!(
-            backend.get_export_output(task_id).await,
+            backend.get_export_output(task_id.into()).await,
             Ok(StorageTaskOutputLookup::Missing)
         ));
         assert!(matches!(
-            backend.get_backup_output(task_id).await,
+            backend.get_backup_output(task_id.into()).await,
             Ok(StorageTaskOutputLookup::Missing)
         ));
 
@@ -250,11 +250,11 @@ async fn every_available_storage_backend_supplies_enabled_task_state_machines() 
                     Ok(StorageTaskOutputLookup::Available(_))
                 )),
                 StorageTaskKind::Export => assert!(matches!(
-                    backend.get_export_output(claimed.task().id()).await,
+                    backend.get_export_output(claimed.task().id().into()).await,
                     Ok(StorageTaskOutputLookup::Available(_))
                 )),
                 StorageTaskKind::Backup => assert!(matches!(
-                    backend.get_backup_output(claimed.task().id()).await,
+                    backend.get_backup_output(claimed.task().id().into()).await,
                     Ok(StorageTaskOutputLookup::Available(_))
                 )),
                 StorageTaskKind::Import

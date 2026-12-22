@@ -200,8 +200,10 @@ async fn replica_can_verify_and_atomically_publish_without_the_producer_spool(#[
             .await
             .unwrap();
         assert_eq!(drain(remote.as_ref(), &reference).await, content);
-        let StorageTaskOutputLookup::Available(output) =
-            replica.get_export_output(fixture.task.id()).await.unwrap()
+        let StorageTaskOutputLookup::Available(output) = replica
+            .get_export_output(fixture.task.id().into())
+            .await
+            .unwrap()
         else {
             panic!("completed output missing")
         };
@@ -395,7 +397,10 @@ async fn lost_worker_fails_without_replaying_and_reconciles_its_bytes(#[case] se
         reconcile(store.as_ref()).await;
         assert!(store.manifest(&identity).await.is_err());
         assert!(matches!(
-            replica.get_export_output(fixture.task.id()).await.unwrap(),
+            replica
+                .get_export_output(fixture.task.id().into())
+                .await
+                .unwrap(),
             StorageTaskOutputLookup::Missing
         ));
         fixture.cleanup().await;

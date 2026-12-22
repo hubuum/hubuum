@@ -2,6 +2,7 @@ use crate::operations::task_queue as postgres_task_queue;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use hubuum_domain::TaskId;
+use hubuum_storage_core::StorageTaskReadTarget;
 
 use hubuum_storage_core::{
     ProtectedTaskAdmission, StorageBackupOutput, StorageBackupOutputSummary, StorageError,
@@ -128,18 +129,18 @@ impl TaskQueueStorage for PostgresStorage {
 
     async fn get_export_output(
         &self,
-        task_id: TaskId,
+        target: StorageTaskReadTarget,
     ) -> Result<StorageTaskOutputLookup<StorageExportOutput>, StorageError> {
-        postgres_task_queue::get_export_output(self.runtime(), task_id.id())
+        postgres_task_queue::get_export_output(self.runtime(), target)
             .await
             .map_err(StorageError::from)
     }
 
     async fn get_backup_output(
         &self,
-        task_id: TaskId,
+        target: StorageTaskReadTarget,
     ) -> Result<StorageTaskOutputLookup<StorageBackupOutput>, StorageError> {
-        postgres_task_queue::get_backup_output(self.runtime(), task_id.id())
+        postgres_task_queue::get_backup_output(self.runtime(), target)
             .await
             .map_err(StorageError::from)
     }

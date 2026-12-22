@@ -16,6 +16,10 @@ The normative semantics of that Rust surface are documented in the
 [storage contract](../storage_boundary/contract.md). The Rust declarations,
 semantic coverage inventory, and contract documentation must change together.
 
+SDK 0.20 uses `StorageTaskReadTarget` for output and child reads. Follow the
+[task adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020)
+to retain any expected identity through reads and cancellation.
+
 SDK 0.20 requires `HistoryArchiveStorage::load_history_archive_handoff` and
 `HistoryArchiveStorage::settle_history_archive_handoff` for offline recovery.
 Complete adapters retain the handoff record when they release transient

@@ -20,9 +20,9 @@ use hubuum_storage_core::{
     StorageBackupOutputSummary, StorageExportOutput, StorageExportOutputSummary,
     StorageImportTaskResult, StoragePage, StorageTask, StorageTaskAccess,
     StorageTaskChildListQuery, StorageTaskCreateRequest, StorageTaskDurations, StorageTaskEvent,
-    StorageTaskKind, StorageTaskListQuery, StorageTaskOutputLookup, StorageTaskReview,
-    StorageTaskSearch, StorageTaskStatus, StorageTaskSubmissionOutcome, TaskReceiptActivation,
-    TaskSubmissionResolution,
+    StorageTaskKind, StorageTaskListQuery, StorageTaskOutputLookup, StorageTaskReadTarget,
+    StorageTaskReview, StorageTaskSearch, StorageTaskStatus, StorageTaskSubmissionOutcome,
+    TaskReceiptActivation, TaskSubmissionResolution,
 };
 use serde_json::{Value, json};
 
@@ -656,16 +656,37 @@ pub async fn list_tasks(
     }
 }
 
+// The target check and the full child page, including any total, must use
+// the same snapshot even when a restore can replace the numeric ID.
+async fn require_read_target(
+    connection: &mut PostgresConnection,
+    target: StorageTaskReadTarget,
+) -> Result<(), PostgresStorageError> {
+    let Some(identity) = target.identity() else {
+        return Ok(());
+    };
+    use crate::schema::tasks::dsl as tasks;
+    tasks::tasks
+        .filter(tasks::id.eq(target.id().id()))
+        .filter(tasks::deleted_at.is_null())
+        .filter(super::task_rows::identity_expression().eq(identity.to_string()))
+        .select(tasks::id)
+        .first::<i32>(connection)
+        .await?;
+    Ok(())
+}
+
 pub async fn list_task_events(
     runtime: &PostgresRuntime,
     query: StorageTaskChildListQuery,
 ) -> Result<StoragePage<StorageTaskEvent>, PostgresStorageError> {
-    let (task_id, options) = query.into_parts();
-    let task_id = task_id.id();
+    let (target, options) = query.into_parts();
+    let task_id = target.id().id();
     let options = normalize_task_child_page_options(options, "task events")?;
-    if options.include_total() {
+    if options.include_total() || target.identity().is_some() {
         runtime
             .with_read_only_snapshot(async |connection| {
+                require_read_target(connection, target).await?;
                 list_task_events_on(connection, task_id, &options).await
             })
             .await
@@ -682,12 +703,13 @@ pub async fn list_import_task_results(
     runtime: &PostgresRuntime,
     query: StorageTaskChildListQuery,
 ) -> Result<StoragePage<StorageImportTaskResult>, PostgresStorageError> {
-    let (task_id, options) = query.into_parts();
-    let task_id = task_id.id();
+    let (target, options) = query.into_parts();
+    let task_id = target.id().id();
     let options = normalize_task_child_page_options(options, "import task results")?;
-    if options.include_total() {
+    if options.include_total() || target.identity().is_some() {
         runtime
             .with_read_only_snapshot(async |connection| {
+                require_read_target(connection, target).await?;
                 list_import_task_results_on(connection, task_id, &options).await
             })
             .await
@@ -792,15 +814,26 @@ pub async fn get_backup_output_summary(
 
 pub async fn get_export_output(
     runtime: &PostgresRuntime,
-    task_id: i32,
+    target: StorageTaskReadTarget,
 ) -> Result<StorageTaskOutputLookup<StorageExportOutput>, PostgresStorageError> {
-    validate_positive_task_id(task_id)?;
+    let task_id = target.id().id();
     let row = runtime
         .with_connection(async move |connection| {
             use crate::schema::export_task_outputs::dsl as outputs;
-            outputs::export_task_outputs
+            let mut query = outputs::export_task_outputs
                 .filter(outputs::task_id.eq(task_id))
                 .filter(sql::<Bool>("public.hubuum_task_outputs_visible(task_id)"))
+                .into_boxed();
+            if let Some(identity) = target.identity() {
+                use crate::schema::tasks::dsl as tasks;
+                let owner = tasks::tasks
+                    .filter(tasks::id.eq(task_id))
+                    .filter(tasks::deleted_at.is_null())
+                    .filter(super::task_rows::identity_expression().eq(identity.to_string()))
+                    .select(tasks::id);
+                query = query.filter(outputs::task_id.eq_any(owner));
+            }
+            query
                 .select(ExportOutputRow::as_select())
                 .first::<ExportOutputRow>(connection)
                 .await
@@ -812,15 +845,26 @@ pub async fn get_export_output(
 
 pub async fn get_backup_output(
     runtime: &PostgresRuntime,
-    task_id: i32,
+    target: StorageTaskReadTarget,
 ) -> Result<StorageTaskOutputLookup<StorageBackupOutput>, PostgresStorageError> {
-    validate_positive_task_id(task_id)?;
+    let task_id = target.id().id();
     let row = runtime
         .with_connection(async move |connection| {
             use crate::schema::backup_task_outputs::dsl as outputs;
-            outputs::backup_task_outputs
+            let mut query = outputs::backup_task_outputs
                 .filter(outputs::task_id.eq(task_id))
                 .filter(sql::<Bool>("public.hubuum_task_outputs_visible(task_id)"))
+                .into_boxed();
+            if let Some(identity) = target.identity() {
+                use crate::schema::tasks::dsl as tasks;
+                let owner = tasks::tasks
+                    .filter(tasks::id.eq(task_id))
+                    .filter(tasks::deleted_at.is_null())
+                    .filter(super::task_rows::identity_expression().eq(identity.to_string()))
+                    .select(tasks::id);
+                query = query.filter(outputs::task_id.eq_any(owner));
+            }
+            query
                 .select(BackupOutputRow::as_select())
                 .first::<BackupOutputRow>(connection)
                 .await

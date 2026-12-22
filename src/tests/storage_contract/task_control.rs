@@ -1,7 +1,7 @@
 use super::*;
 use crate::tests::asserts::expect_legacy_task;
 use chrono::Utc;
-use hubuum_storage_conformance::verify_task_acknowledgement;
+use hubuum_storage_conformance::{verify_task_acknowledgement, verify_task_output_identity};
 use hubuum_storage_core::{
     StorageTask, StorageTaskCancellationChange, StorageTaskCancellationRequest,
     StorageTaskExecutionAdmission, TaskAdmissionPolicy, TaskByteLimit, TaskCapacityLimit,
@@ -150,18 +150,139 @@ pub(super) struct Fixture {
 #[case::backup(StorageTaskKind::Backup)]
 #[actix_web::test]
 async fn output_availability_is_resolved_at_atomic_completion(#[case] kind: StorageTaskKind) {
-    use hubuum_storage_core::{
-        StorageBackupTaskArtifact, StorageExportTaskArtifact, StorageExportTaskArtifactContent,
-        StorageOutputAvailability,
-    };
     let _permit = postgres_permit().await;
     for environment in available_backend_environments() {
         let fixture = Fixture::new(environment, kind).await;
-        let lease = fixture.claim().await;
+        let completed = fixture.complete_output().await;
+        let ready_at = completed.finished_at().unwrap();
+        let expires_at = match kind {
+            StorageTaskKind::Export => match fixture
+                .backend
+                .get_export_output(fixture.task.id().into())
+                .await
+                .unwrap()
+            {
+                StorageTaskOutputLookup::Available(output) => output.output_expires_at(),
+                _ => panic!("newly ready output unavailable"),
+            },
+            StorageTaskKind::Backup => match fixture
+                .backend
+                .get_backup_output(fixture.task.id().into())
+                .await
+                .unwrap()
+            {
+                StorageTaskOutputLookup::Available(output) => output.output_expires_at(),
+                _ => panic!("newly ready backup unavailable"),
+            },
+            _ => unreachable!(),
+        };
+        assert!(expires_at >= ready_at + chrono::Duration::hours(48));
+        assert!(expires_at < ready_at + chrono::Duration::hours(48) + chrono::Duration::seconds(2));
+        fixture.cleanup().await;
+    }
+}
+
+#[rstest]
+#[case::export(StorageTaskKind::Export)]
+#[case::backup(StorageTaskKind::Backup)]
+#[actix_web::test]
+async fn task_output_requires_the_selected_identity(#[case] kind: StorageTaskKind) {
+    let _permit = postgres_permit().await;
+    for environment in available_backend_environments() {
+        let fixture = Fixture::new(environment, kind).await;
+        let completed = fixture.complete_output().await;
+        verify_task_output_identity(&fixture.backend, &completed)
+            .await
+            .unwrap();
+        fixture.cleanup().await;
+    }
+}
+
+#[actix_web::test]
+async fn stale_identity_cannot_cancel_replacement() {
+    use hubuum_domain::TaskIdentity;
+    let _permit = postgres_permit().await;
+    for environment in available_backend_environments() {
+        let fixture = Fixture::new(environment, StorageTaskKind::Import).await;
+        let stale = fixture
+            .task
+            .clone()
+            .with_identity(Some(TaskIdentity::generate()));
+        let request = StorageTaskCancellationRequest::new(&stale, EventContext::system());
+        let result = fixture.backend.request_task_cancellation(request).await;
+        assert_eq!(result.unwrap_err().kind(), StorageErrorKind::NotFound);
+        let (after, _) = fixture
+            .backend
+            .get_task_access(fixture.task.id())
+            .await
+            .unwrap()
+            .into_parts();
+        assert_eq!(after, fixture.task);
+        fixture.cleanup().await;
+    }
+}
+
+#[rstest]
+#[case::events(false)]
+#[case::import_results(true)]
+#[actix_web::test]
+async fn task_children_require_the_selected_identity(
+    #[case] results: bool,
+    #[values(true, false)] include_total: bool,
+) {
+    use hubuum_domain::TaskIdentity;
+    use hubuum_storage_core::StorageTaskReadTarget;
+    let _permit = postgres_permit().await;
+    for environment in available_backend_environments() {
+        let fixture = Fixture::new(environment, StorageTaskKind::Import).await;
+        let id = fixture.task.id();
+        fixture
+            .backend
+            .record_import_results(vec![
+                StorageImportResult::builder(id, "collection", "create", "succeeded").build(),
+            ])
+            .await
+            .unwrap();
+        let identity = fixture.task.identity().unwrap();
+        for expected in [identity, TaskIdentity::generate()] {
+            let query = StorageTaskChildListQuery::for_target(
+                StorageTaskReadTarget::new(id, Some(expected)),
+                QueryOptions::new(vec![], vec![], Some(10), None, include_total).unwrap(),
+            );
+            let page = if results {
+                fixture
+                    .backend
+                    .list_import_task_results(query)
+                    .await
+                    .map(|p| p.into_parts().0.len())
+            } else {
+                fixture
+                    .backend
+                    .list_task_events(query)
+                    .await
+                    .map(|p| p.into_parts().0.len())
+            };
+            if identity == expected {
+                assert!(page.unwrap() > 0);
+            } else {
+                assert_eq!(page.unwrap_err().kind(), StorageErrorKind::NotFound);
+            }
+        }
+        fixture.cleanup().await;
+    }
+}
+
+impl Fixture {
+    async fn complete_output(&self) -> StorageTask {
+        use hubuum_storage_core::{
+            StorageBackupTaskArtifact, StorageExportTaskArtifact, StorageExportTaskArtifactContent,
+            StorageOutputAvailability,
+        };
+        let lease = self.claim().await;
         // The prepared artifact carries a duration without consuming any of it
         // until the adapter publishes the result in its completion transaction.
         let availability = StorageOutputAvailability::after_ready_seconds(48 * 60 * 60).unwrap();
-        let payload = match kind {
+        let payload = match self.task.kind() {
             StorageTaskKind::Export => StorageTaskCompletionPayload::Export(
                 StorageExportTaskArtifact::builder(
                     "application/json",
@@ -178,8 +299,7 @@ async fn output_availability_is_resolved_at_atomic_completion(#[case] kind: Stor
             ),
             _ => unreachable!(),
         };
-        let completed = fixture
-            .backend
+        self.backend
             .complete_task(StorageTaskCompletion::new(
                 StorageTaskTerminalUpdate::new(
                     lease,
@@ -190,35 +310,9 @@ async fn output_availability_is_resolved_at_atomic_completion(#[case] kind: Stor
                 payload,
             ))
             .await
-            .unwrap();
-        let ready_at = completed.finished_at().unwrap();
-        let expires_at = match kind {
-            StorageTaskKind::Export => match fixture
-                .backend
-                .get_export_output(fixture.task.id())
-                .await
-                .unwrap()
-            {
-                StorageTaskOutputLookup::Available(output) => output.output_expires_at(),
-                _ => panic!("newly ready output unavailable"),
-            },
-            StorageTaskKind::Backup => match fixture
-                .backend
-                .get_backup_output(fixture.task.id())
-                .await
-                .unwrap()
-            {
-                StorageTaskOutputLookup::Available(output) => output.output_expires_at(),
-                _ => panic!("newly ready backup unavailable"),
-            },
-            _ => unreachable!(),
-        };
-        assert!(expires_at >= ready_at + chrono::Duration::hours(48));
-        assert!(expires_at < ready_at + chrono::Duration::hours(48) + chrono::Duration::seconds(2));
-        fixture.cleanup().await;
+            .unwrap()
     }
-}
-impl Fixture {
+
     pub(super) async fn new(environment: BackendTestEnvironment, kind: StorageTaskKind) -> Self {
         Self::with_total(environment, kind, 1).await
     }
@@ -769,7 +863,7 @@ async fn stop_before_artifact_commit_never_publishes_output(#[case] kind: Storag
             StorageTaskKind::Export => matches!(
                 fixture
                     .backend
-                    .get_export_output(fixture.task.id())
+                    .get_export_output(fixture.task.id().into())
                     .await
                     .unwrap(),
                 StorageTaskOutputLookup::Available(_)
@@ -777,7 +871,7 @@ async fn stop_before_artifact_commit_never_publishes_output(#[case] kind: Storag
             StorageTaskKind::Backup => matches!(
                 fixture
                     .backend
-                    .get_backup_output(fixture.task.id())
+                    .get_backup_output(fixture.task.id().into())
                     .await
                     .unwrap(),
                 StorageTaskOutputLookup::Available(_)

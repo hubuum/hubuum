@@ -15,7 +15,7 @@ use crate::storage::{
     StorageAuthenticationTokenScope, StorageAuthenticationTokenScopeQuery, StorageContext,
     storage_handle,
 };
-use hubuum_domain::{PrincipalId, TokenId};
+use hubuum_domain::{PrincipalId, TaskIdentity, TokenId};
 
 use actix_web::{
     FromRequest, HttpMessage, HttpRequest, dev::Payload, error::JsonPayloadError, web::JsonBody,
@@ -25,6 +25,48 @@ use std::pin::Pin;
 use tracing::debug;
 
 use crate::middlewares::actor_context::ResolvedAuth;
+
+/// Optional caller precondition for a task selected in a previous request.
+/// A missing header keeps the existing numeric lookup. Never downgrade an
+/// invalid or duplicate header to an unconditional operation.
+#[derive(Clone, Copy)]
+pub struct ExpectedTaskIdentity(Option<TaskIdentity>);
+
+impl ExpectedTaskIdentity {
+    pub(crate) fn check(self, actual: Option<TaskIdentity>) -> Result<(), ApiError> {
+        if self.0.is_some() && self.0 != actual {
+            return Err(ApiError::NotFound("Task not found".into()));
+        }
+        Ok(())
+    }
+
+    fn parse(request: &HttpRequest) -> Result<Self, ApiError> {
+        const HEADER: &str = "X-Hubuum-Expected-Task-Identity";
+        let mut values = request.headers().get_all(HEADER);
+        let Some(value) = values.next() else {
+            return Ok(Self(None));
+        };
+        let invalid = || ApiError::BadRequest(format!("{HEADER} must be one valid task UUID"));
+        if values.next().is_some() {
+            return Err(invalid());
+        }
+        let identity = value
+            .to_str()
+            .map_err(|_| invalid())?
+            .parse()
+            .map_err(|_| invalid())?;
+        Ok(Self(Some(identity)))
+    }
+}
+
+impl FromRequest for ExpectedTaskIdentity {
+    type Error = ApiError;
+    type Future = future::Ready<Result<Self, ApiError>>;
+
+    fn from_request(request: &HttpRequest, _: &mut Payload) -> Self::Future {
+        future::ready(Self::parse(request))
+    }
+}
 
 const JSON_PATCH_MEDIA_TYPE: &str = "application/json-patch+json";
 const JSON_MEDIA_TYPE: &str = "application/json";
@@ -792,5 +834,42 @@ impl FromRequest for AdminOrSelfAccess {
             }
         }
         .boxed_local()
+    }
+}
+
+#[cfg(test)]
+mod task_identity_tests {
+    use super::ExpectedTaskIdentity;
+    use crate::errors::ApiError;
+    use actix_web::test::TestRequest;
+    use hubuum_domain::TaskIdentity;
+    use rstest::rstest;
+
+    const HEADER: &str = "X-Hubuum-Expected-Task-Identity";
+
+    #[rstest]
+    #[case::invalid("broken", false)]
+    #[case::nil("00000000-0000-0000-0000-000000000000", false)]
+    #[case::repeated("00000000-0000-4000-8000-000000000001", true)]
+    fn invalid_preconditions_cannot_disable_the_guard(#[case] value: &str, #[case] repeat: bool) {
+        let mut request = TestRequest::get().append_header((HEADER, value));
+        if repeat {
+            request = request.append_header((HEADER, value));
+        }
+        assert!(matches!(
+            ExpectedTaskIdentity::parse(&request.to_http_request()),
+            Err(ApiError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn unresolved_identity_cannot_match_an_expected_uuid() {
+        let request = TestRequest::get()
+            .append_header((HEADER, TaskIdentity::generate().to_string()))
+            .to_http_request();
+        assert!(matches!(
+            ExpectedTaskIdentity::parse(&request).unwrap().check(None),
+            Err(ApiError::NotFound(_))
+        ));
     }
 }

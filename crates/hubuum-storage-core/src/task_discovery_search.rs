@@ -148,17 +148,13 @@ impl TaskDiscoveryPredicate {
                 matches!(data, Some(D::Backup { include_history: Some(x), .. }) if x == v)
             }
             Self::OutputState(v) => {
-                matches!(
-                    task.kind(),
-                    StorageTaskKind::Export
-                        | StorageTaskKind::Backup
-                        | StorageTaskKind::SchemaProfiling
-                ) && data
-                    .and_then(D::output)
-                    .map_or(TaskOutputState::Unknown, |o| {
-                        o.state(now, task.discovery_state().output_present())
-                    })
-                    == *v
+                self.applicable_kinds().contains(&task.kind())
+                    && data
+                        .and_then(D::output)
+                        .map_or(TaskOutputState::Unknown, |o| {
+                            o.state(now, task.discovery_state().output_present())
+                        })
+                        == *v
             }
         }
     }

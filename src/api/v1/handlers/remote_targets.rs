@@ -317,17 +317,18 @@ pub async fn delete_remote_target(
     tag = "remote-targets",
     security(("bearer_auth" = [])),
     params(
+        ("Idempotency-Key" = Option<String>, Header, description = "Supply once, 1–255 bytes. Reuse the same key and payload to recover a submission while its receipt is retained."),
         ("target_id" = i32, Path, description = "Remote target ID")
     ),
     request_body = RemoteTargetInvokeRequest,
     responses(
-        (status = 202, description = "Remote call task accepted", body = TaskResponse),
+        (status = 202, description = "Remote call task accepted", body = TaskResponse, headers(("Location" = String, description = "Task status URL for the accepted or recognized submission"))),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Forbidden", body = ApiErrorResponse),
         (status = 404, description = "Subject or remote target not found", body = ApiErrorResponse),
         (status = 410, description = "Submission recognized; no new work created and task details expired. Do not resubmit with a new key.", body = TaskDetailsExpiredResponse, headers(("Cache-Control" = String, description = "no-store; no automatic retry is implied"))),
-        (status = 409, description = "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased", body = ApiErrorResponse, headers(("Cache-Control" = String, description = "no-store for protected request conflicts; no Retry-After"))),
+        (status = 409, description = "A protected request changed (idempotency_key_conflict), evidence was erased (idempotency_key_reserved) or an older submission cannot be verified (legacy_request_unverifiable)", body = ApiErrorResponse, headers(("Cache-Control" = String, description = "no-store for protected request conflicts; no Retry-After"))),
         (status = 429, description = "Shared task admission or byte capacity exhausted", body = ApiErrorResponse),
         (status = 503, description = "Task identity or control reconciliation unavailable", body = ApiErrorResponse)
     )

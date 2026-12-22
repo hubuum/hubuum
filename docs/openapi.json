@@ -4879,6 +4879,20 @@
         "summary": "Post Api V1 Backups",
         "description": "Auto-generated documentation for POST /api/v1/backups.",
         "operationId": "postApiV1Backups",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Supply once, 1–255 bytes. Reuse the same key and payload to recover a submission while its receipt is retained.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -4892,6 +4906,14 @@
         "responses": {
           "202": {
             "description": "Backup task accepted",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Task status URL for the accepted or recognized submission"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4931,7 +4953,7 @@
             }
           },
           "409": {
-            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
+            "description": "A protected request changed (idempotency_key_conflict), evidence was erased (idempotency_key_reserved) or an older submission cannot be verified (legacy_request_unverifiable)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -5073,6 +5095,19 @@
         "operationId": "getApiV1BackupsByTaskIdOutput",
         "parameters": [
           {
+            "name": "X-Hubuum-Expected-Task-Identity",
+            "in": "header",
+            "description": "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
             "name": "task_id",
             "in": "path",
             "description": "Backup task ID",
@@ -5130,6 +5165,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BackupDocument"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or duplicate task identity precondition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -12372,6 +12417,18 @@
         "operationId": "postApiV1ClassesByClassIdSchemaProfiles",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Supply once, 1–255 bytes. Reuse the same key and payload to recover a submission while its receipt is retained.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "class_id",
             "in": "path",
             "description": "Class ID",
@@ -12395,6 +12452,14 @@
         "responses": {
           "202": {
             "description": "Schema profiling task accepted",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Task status URL for the accepted or recognized submission"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -12444,7 +12509,7 @@
             }
           },
           "409": {
-            "description": "Changed protected request (idempotency_key_conflict) or reserved key following receipt erasure (idempotency_key_reserved)",
+            "description": "A protected request changed (idempotency_key_conflict), evidence was erased (idempotency_key_reserved) or an older submission cannot be verified (legacy_request_unverifiable)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -22019,6 +22084,18 @@
         "operationId": "postApiV1ExportTemplatesByTemplateIdExports",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Supply once, 1–255 bytes. Reuse the same key and payload to recover a submission while its receipt is retained.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "template_id",
             "in": "path",
             "description": "Executable export template ID",
@@ -22042,6 +22119,14 @@
         "responses": {
           "202": {
             "description": "Export task accepted",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Task status URL for the accepted or recognized submission"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -22091,7 +22176,7 @@
             }
           },
           "409": {
-            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
+            "description": "A protected request changed (idempotency_key_conflict), evidence was erased (idempotency_key_reserved) or an older submission cannot be verified (legacy_request_unverifiable)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -22551,6 +22636,20 @@
         "summary": "Post Api V1 Exports",
         "description": "Auto-generated documentation for POST /api/v1/exports.",
         "operationId": "postApiV1Exports",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Supply once, 1–255 bytes. Reuse the same key and payload to recover a submission while its receipt is retained.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -22564,6 +22663,14 @@
         "responses": {
           "202": {
             "description": "Export task accepted",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Task status URL for the accepted or recognized submission"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -22603,7 +22710,7 @@
             }
           },
           "409": {
-            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
+            "description": "A protected request changed (idempotency_key_conflict), evidence was erased (idempotency_key_reserved) or an older submission cannot be verified (legacy_request_unverifiable)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -22769,6 +22876,19 @@
         "operationId": "getApiV1ExportsByTaskIdOutput",
         "parameters": [
           {
+            "name": "X-Hubuum-Expected-Task-Identity",
+            "in": "header",
+            "description": "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
             "name": "task_id",
             "in": "path",
             "description": "Export task ID",
@@ -22802,6 +22922,19 @@
                   "minimum": 0
                 },
                 "description": "Exact byte count of the complete output"
+              },
+              "X-Hubuum-Export-Truncated": {
+                "schema": {
+                  "type": "boolean"
+                },
+                "description": "Whether the export was truncated at the configured limit"
+              },
+              "X-Hubuum-Export-Warnings": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "description": "Number of export warnings"
               }
             },
             "content": {
@@ -22823,6 +22956,16 @@
               "text/csv": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or duplicate task identity precondition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -27736,6 +27879,18 @@
         "operationId": "postApiV1Imports",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Supply once, 1–255 bytes. Reuse the same key and payload to recover a submission while its receipt is retained.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "X-Hubuum-Credential-Approval",
             "in": "header",
             "description": "Required for any import carrying password or password_hash, including dry runs",
@@ -27761,6 +27916,14 @@
         "responses": {
           "202": {
             "description": "Import task accepted",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Task status URL for the accepted or recognized submission"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -27800,7 +27963,7 @@
             }
           },
           "409": {
-            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
+            "description": "A protected request changed (idempotency_key_conflict), evidence was erased (idempotency_key_reserved) or an older submission cannot be verified (legacy_request_unverifiable)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -27976,6 +28139,19 @@
         "operationId": "getApiV1ImportsByTaskIdResults",
         "parameters": [
           {
+            "name": "X-Hubuum-Expected-Task-Identity",
+            "in": "header",
+            "description": "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
             "name": "task_id",
             "in": "path",
             "description": "Import task ID",
@@ -28055,6 +28231,16 @@
                   "items": {
                     "$ref": "#/components/schemas/ImportTaskResultResponse"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or duplicate task identity precondition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -30071,6 +30257,18 @@
         "operationId": "postApiV1RemoteTargetsByTargetIdInvoke",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Supply once, 1–255 bytes. Reuse the same key and payload to recover a submission while its receipt is retained.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "target_id",
             "in": "path",
             "description": "Remote target ID",
@@ -30094,6 +30292,14 @@
         "responses": {
           "202": {
             "description": "Remote call task accepted",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Task status URL for the accepted or recognized submission"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -30143,7 +30349,7 @@
             }
           },
           "409": {
-            "description": "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased",
+            "description": "A protected request changed (idempotency_key_conflict), evidence was erased (idempotency_key_reserved) or an older submission cannot be verified (legacy_request_unverifiable)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -32381,6 +32587,19 @@
         "operationId": "postApiV1TasksByTaskIdAcknowledge",
         "parameters": [
           {
+            "name": "X-Hubuum-Expected-Task-Identity",
+            "in": "header",
+            "description": "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
             "name": "task_id",
             "in": "path",
             "description": "Visible terminal task",
@@ -32393,6 +32612,16 @@
         "responses": {
           "204": {
             "description": "Acknowledged for all readers, including repeat requests"
+          },
+          "400": {
+            "description": "Invalid or duplicate task identity precondition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
           },
           "401": {
             "description": "Unauthenticated",
@@ -32452,6 +32681,19 @@
         "operationId": "postApiV1TasksByTaskIdCancel",
         "parameters": [
           {
+            "name": "X-Hubuum-Expected-Task-Identity",
+            "in": "header",
+            "description": "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
             "name": "task_id",
             "in": "path",
             "description": "Task ID",
@@ -32493,7 +32735,7 @@
             }
           },
           "400": {
-            "description": "Invalid cancellation reason or status",
+            "description": "Invalid cancellation reason, status or task identity precondition",
             "content": {
               "application/json": {
                 "schema": {
@@ -32559,6 +32801,19 @@
         "description": "Auto-generated documentation for GET /api/v1/tasks/{task_id}/events. Supports cursor pagination through the `limit`, `sort`, and `cursor` query parameters. The exact total hit count is returned in the `X-Total-Count` response header unless `include_total=false`, and the next page cursor is returned in the `X-Next-Cursor` response header.",
         "operationId": "getApiV1TasksByTaskIdEvents",
         "parameters": [
+          {
+            "name": "X-Hubuum-Expected-Task-Identity",
+            "in": "header",
+            "description": "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
           {
             "name": "task_id",
             "in": "path",
@@ -32639,6 +32894,16 @@
                   "items": {
                     "$ref": "#/components/schemas/TaskEventResponse"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or duplicate task identity precondition",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             }
@@ -33623,7 +33888,8 @@
               "string",
               "null"
             ],
-            "format": "date-time"
+            "format": "date-time",
+            "description": "UTC, serialized without an offset for compatibility."
           },
           "output_url": {
             "type": "string"
@@ -37116,7 +37382,8 @@
               "string",
               "null"
             ],
-            "format": "date-time"
+            "format": "date-time",
+            "description": "UTC, serialized without an offset for compatibility."
           },
           "output_url": {
             "type": "string"
@@ -43813,6 +44080,7 @@
         "type": "object",
         "required": [
           "task_discovery",
+          "task_identity_precondition",
           "archive_queries"
         ],
         "properties": {
@@ -43854,6 +44122,10 @@
           },
           "task_discovery": {
             "$ref": "#/components/schemas/LifecycleAvailability"
+          },
+          "task_identity_precondition": {
+            "$ref": "#/components/schemas/LifecycleAvailability",
+            "description": "Supports X-Hubuum-Expected-Task-Identity on task actions and result reads."
           }
         }
       },
@@ -52729,7 +53001,8 @@
         "properties": {
           "created_at": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "description": "UTC, serialized without an offset for compatibility."
           },
           "data": {},
           "event_type": {
@@ -53103,7 +53376,8 @@
               "string",
               "null"
             ],
-            "format": "date-time"
+            "format": "date-time",
+            "description": "UTC, serialized without an offset for compatibility."
           },
           "cancel_requested_by": {
             "type": [
@@ -53114,7 +53388,8 @@
           },
           "created_at": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "description": "UTC, serialized without an offset for compatibility."
           },
           "details": {
             "oneOf": [
@@ -53131,14 +53406,16 @@
               "string",
               "null"
             ],
-            "format": "date-time"
+            "format": "date-time",
+            "description": "UTC, serialized without an offset for compatibility."
           },
           "finished_at": {
             "type": [
               "string",
               "null"
             ],
-            "format": "date-time"
+            "format": "date-time",
+            "description": "UTC, serialized without an offset for compatibility."
           },
           "id": {
             "type": "integer",
@@ -53168,14 +53445,16 @@
               "string",
               "null"
             ],
-            "format": "date-time"
+            "format": "date-time",
+            "description": "UTC, serialized without an offset for compatibility."
           },
           "started_at": {
             "type": [
               "string",
               "null"
             ],
-            "format": "date-time"
+            "format": "date-time",
+            "description": "UTC, serialized without an offset for compatibility."
           },
           "status": {
             "$ref": "#/components/schemas/TaskStatus"

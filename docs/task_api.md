@@ -55,10 +55,34 @@ Public task-producing endpoints today:
 - `POST /api/v1/classes/{class_id}/schema/profiles` ([profiling options and reports](schema_profiling.md))
 - `POST /api/v1/imports`
 - `POST /api/v1/exports`
+- `POST /api/v1/export-templates/{template_id}/exports`
 - `POST /api/v1/archive-queries` ([collection archive queries](history_archive_reads.md))
 - `POST /api/v1/backups`
 - `POST /api/v1/remote-targets/{target_id}/invoke`
 - `POST /api/v1/classes/{class_id}/computed-fields/rebuild`
+
+## Recovering a submission
+
+Import, export, template export, backup, remote invocation and schema profile
+requests accept one optional `Idempotency-Key` header of 1–255 bytes. Archive
+queries require a key. Save it before sending the request. On HTTP 202, save
+the returned task UUID and the status URL in `Location`. A recognized retry
+can return the same task.
+
+If the outcome is uncertain, reuse the same key, principal and payload within
+the receipt window. After retirement the key can start new work. Never replace
+the key automatically after a conflict, an unverifiable legacy request or an
+expired task. See the [receipt outcomes](lifecycle_task_policy_contract.md#receipt-outcomes-reviewed-for-512).
+A server without protected receipts can also return an ordinary HTTP 409
+without a machine-readable reason.
+
+## Task timestamps
+
+Interpret offset-free task timestamps as UTC. This includes creation, start,
+finish, cancellation, redaction, deadlines, events and export or backup expiry.
+For example, `2026-12-03T09:00:00` means `2026-12-03T09:00:00Z`. Preserve the
+offset of an explicitly zoned timestamp when parsing it. Compare instants
+after normalization and convert to local time only for display.
 
 ## Task statuses
 
@@ -98,6 +122,28 @@ Older responses and records with unresolved identity can omit `task_identity`.
 Use `links.export_output` from the discovered task and the reported
 `details.export.output_expires_at` to retrieve the output during its retention
 window. The download checks the current caller's authorization.
+
+For saved references, check that `GET /api/v1/config/lifecycle` returns
+`task_identity_precondition: "available"`. Send the saved UUID in
+`X-Hubuum-Expected-Task-Identity` on each of these requests, including each
+page of results or events.
+
+- `GET /api/v1/tasks/{task_id}/events`
+- `GET /api/v1/imports/{task_id}/results`
+- `GET /api/v1/exports/{task_id}/output`
+- `GET /api/v1/backups/{task_id}/output`
+- `POST /api/v1/tasks/{task_id}/cancel`
+- `POST /api/v1/tasks/{task_id}/acknowledge`
+
+A malformed or repeated header returns HTTP 400. An absent or different task
+identity returns HTTP 404. Rediscover by UUID and recheck access before trying
+again. A concurrent change during review can still return HTTP 409. The guard
+does not grant access. Requests without it retain numeric lookup semantics.
+Bulk review uses its own filters and cutoff.
+
+Older servers can ignore unknown headers. Only rely on this check once every
+replica supports it and proxies forward the header. If the capability or UUID
+is missing, stop any operation that requires a saved identity.
 
 The packaged `task-reconnect` integration test logs out with the export still
 queued, stops the API, and starts a separate worker. It checks the completed

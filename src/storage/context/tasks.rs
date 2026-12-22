@@ -1,5 +1,6 @@
 use super::*;
 use hubuum_storage_core::StorageTaskClaimRequest;
+use hubuum_storage_core::StorageTaskReadTarget;
 use hubuum_storage_core::{
     ProtectedTaskAdmission, StorageBackupReplay, StorageSchemaProfileArtifact,
     StorageTaskCancellationOutcome, StorageTaskCancellationRequest, StorageTaskCapacitySnapshot,
@@ -251,14 +252,14 @@ impl TaskQueueStorage for StorageHandle {
 
     async fn get_export_output(
         &self,
-        task_id: TaskId,
+        target: StorageTaskReadTarget,
     ) -> Result<StorageTaskOutputLookup<StorageExportOutput>, StorageError> {
         self.observe_storage_call(
             self.backend_name(),
             StorageCapability::TaskQueue,
             "get_export_output",
             async {
-                dispatch_backend!(self, |backend| { backend.get_export_output(task_id).await })
+                dispatch_backend!(self, |backend| { backend.get_export_output(target).await })
             },
         )
         .await
@@ -266,14 +267,14 @@ impl TaskQueueStorage for StorageHandle {
 
     async fn get_backup_output(
         &self,
-        task_id: TaskId,
+        target: StorageTaskReadTarget,
     ) -> Result<StorageTaskOutputLookup<StorageBackupOutput>, StorageError> {
         self.observe_storage_call(
             self.backend_name(),
             StorageCapability::TaskQueue,
             "get_backup_output",
             async {
-                dispatch_backend!(self, |backend| { backend.get_backup_output(task_id).await })
+                dispatch_backend!(self, |backend| { backend.get_backup_output(target).await })
             },
         )
         .await

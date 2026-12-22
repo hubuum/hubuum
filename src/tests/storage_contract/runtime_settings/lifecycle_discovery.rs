@@ -52,6 +52,7 @@ async fn restricted_credentials_see_only_public_operations(#[case] scoped: bool)
         lookup(&backend, &token).await,
         json!({
             "task_discovery": "available",
+            "task_identity_precondition": "available",
             "archive_queries": {"exact_version":"unsupported", "as_of":"unsupported",
                                 "timeline":"unsupported", "predicate":"unsupported"}
         })

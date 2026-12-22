@@ -1,4 +1,4 @@
-use hubuum_storage_core::TaskOutputMetadata;
+use hubuum_storage_core::{StorageTaskReadTarget, TaskOutputMetadata};
 use std::fmt;
 
 use async_trait::async_trait;
@@ -295,6 +295,14 @@ impl fmt::Debug for TaskRecord {
 }
 
 impl TaskRecord {
+    /// Carry the authorized task's identity to the adapter even on numeric reads.
+    pub(crate) fn read_target(&self) -> Result<StorageTaskReadTarget, ApiError> {
+        Ok(StorageTaskReadTarget::new(
+            TaskID::new(self.id)?,
+            self.identity,
+        ))
+    }
+
     // Retained results can include identifiers and errors from multiple collections.
     // Check the original boundary before even looking up the result page or its totals.
     pub(crate) fn require_artifact_scope(
@@ -500,6 +508,7 @@ struct ExportTaskDetailsWire {
     /// True when output was produced but has since passed its retention window. Distinguishes an
     /// expired export from one that was never generated (both have `output_available = false`).
     output_expired: bool,
+    /// UTC, serialized without an offset for compatibility.
     output_expires_at: Option<NaiveDateTime>,
     template_name: Option<String>,
     output_content_type: Option<String>,
@@ -774,6 +783,7 @@ struct BackupTaskDetailsWire {
     output_url: String,
     output_available: bool,
     output_expired: bool,
+    /// UTC, serialized without an offset for compatibility.
     output_expires_at: Option<NaiveDateTime>,
     byte_size: Option<i64>,
     sha256: Option<String>,
@@ -1255,9 +1265,11 @@ pub struct TaskResponse {
     #[serde(default)]
     pub acknowledged: bool,
     pub remote_side_effect_state: Option<TaskRemoteSideEffectState>,
+    /// UTC, serialized without an offset for compatibility.
     pub cancel_requested_at: Option<NaiveDateTime>,
     pub cancel_requested_by: Option<i32>,
     pub cancel_reason: Option<String>,
+    /// UTC, serialized without an offset for compatibility.
     pub execution_deadline_at: Option<NaiveDateTime>,
     pub terminal_reason: Option<String>,
     /// Items without a committed result; authoritative for a terminal task.
@@ -1266,11 +1278,15 @@ pub struct TaskResponse {
     pub kind: TaskKind,
     pub status: TaskStatus,
     pub submitted_by: Option<i32>,
+    /// UTC, serialized without an offset for compatibility.
     pub created_at: NaiveDateTime,
+    /// UTC, serialized without an offset for compatibility.
     pub started_at: Option<NaiveDateTime>,
+    /// UTC, serialized without an offset for compatibility.
     pub finished_at: Option<NaiveDateTime>,
     pub progress: TaskProgress,
     pub summary: Option<String>,
+    /// UTC, serialized without an offset for compatibility.
     pub request_redacted_at: Option<NaiveDateTime>,
     pub links: TaskLinks,
     pub details: Option<TaskDetails>,
@@ -1283,6 +1299,7 @@ pub struct TaskEventResponse {
     pub event_type: String,
     pub message: String,
     pub data: Option<serde_json::Value>,
+    /// UTC, serialized without an offset for compatibility.
     pub created_at: NaiveDateTime,
     pub provenance: Provenance,
 }

@@ -148,7 +148,7 @@ async fn portable_export_restore_uses_fresh_identity_and_preserves_cleanup(
     fixture.restore(source).await.unwrap();
     let storage = fixture.storage();
     let StorageTaskOutputLookup::Available(output) =
-        storage.get_export_output(task_id).await.unwrap()
+        storage.get_export_output(task_id.into()).await.unwrap()
     else {
         panic!("restored output missing")
     };

@@ -284,7 +284,11 @@ async fn replayed_backup_cannot_reidentify_a_retained_purge_target(
     reapply_and_check_exposure(&fixture, legacy).await;
     if !legacy {
         assert!(matches!(
-            fixture.storage.get_export_output(task).await.unwrap(),
+            fixture
+                .storage
+                .get_export_output(task.into())
+                .await
+                .unwrap(),
             StorageTaskOutputLookup::Missing
         ));
         assert_eq!(

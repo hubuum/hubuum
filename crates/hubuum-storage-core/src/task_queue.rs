@@ -1000,21 +1000,57 @@ impl StorageTaskAccess {
     }
 }
 
+/// A task reference for child and output reads. Match a known UUID in the
+/// same snapshot as the result, including counts and expiry classification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorageTaskReadTarget {
+    id: TaskId,
+    identity: Option<TaskIdentity>,
+}
+
+impl StorageTaskReadTarget {
+    #[must_use]
+    pub const fn new(id: TaskId, identity: Option<TaskIdentity>) -> Self {
+        Self { id, identity }
+    }
+
+    #[must_use]
+    pub const fn id(self) -> TaskId {
+        self.id
+    }
+
+    #[must_use]
+    pub const fn identity(self) -> Option<TaskIdentity> {
+        self.identity
+    }
+}
+
+impl From<TaskId> for StorageTaskReadTarget {
+    fn from(id: TaskId) -> Self {
+        Self::new(id, None)
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct StorageTaskChildListQuery {
-    task_id: TaskId,
+    target: StorageTaskReadTarget,
     options: QueryOptions,
 }
 
 impl StorageTaskChildListQuery {
     #[must_use]
     pub const fn new(task_id: TaskId, options: QueryOptions) -> Self {
-        Self { task_id, options }
+        Self::for_target(StorageTaskReadTarget::new(task_id, None), options)
     }
 
     #[must_use]
-    pub fn into_parts(self) -> (TaskId, QueryOptions) {
-        (self.task_id, self.options)
+    pub const fn for_target(target: StorageTaskReadTarget, options: QueryOptions) -> Self {
+        Self { target, options }
+    }
+
+    #[must_use]
+    pub fn into_parts(self) -> (StorageTaskReadTarget, QueryOptions) {
+        (self.target, self.options)
     }
 }
 

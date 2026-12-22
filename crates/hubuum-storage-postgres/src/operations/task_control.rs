@@ -421,11 +421,14 @@ pub async fn request_task_cancellation(
         let row = tasks::tasks.filter(tasks::id.eq(request.task_id().id()))
             .filter(tasks::deleted_at.is_null()).for_no_key_update()
             .select(TaskRow::as_select()).first::<TaskRow>(connection).await?;
+        let projected = row.clone().into_storage()?;
+        if request.identity().is_some() && projected.identity() != request.identity() {
+            return Err(PostgresStorageError::not_found("Task not found"));
+        }
         if row.kind != request.kind().as_str()
             || row.submitted_by != request.submitted_by().map(|id| id.id()) {
             return Err(PostgresStorageError::conflict("Task ownership changed; authorize cancellation again"));
         }
-        let projected = row.clone().into_storage()?;
         if projected.status().is_terminal() || projected.control().cancellation().is_some() {
             return Ok(StorageTaskCancellationOutcome::new(projected, StorageTaskCancellationChange::Unchanged));
         }

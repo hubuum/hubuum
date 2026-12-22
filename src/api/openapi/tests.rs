@@ -14,6 +14,62 @@ fn openapi_json() -> Value {
     serde_json::to_value(ApiDoc::openapi()).expect("OpenAPI should serialize to JSON")
 }
 
+#[rstest]
+#[case("/imports")]
+#[case("/exports")]
+#[case("/backups")]
+#[case("/export-templates/{template_id}/exports")]
+#[case("/remote-targets/{target_id}/invoke")]
+#[case("/classes/{class_id}/schema/profiles")]
+fn task_submission_exposes_recovery_headers(#[case] path: &str) {
+    let document = openapi_json();
+    let post = &document["paths"][format!("/api/v1{path}")]["post"];
+    assert!(
+        post["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["in"] == "header"
+                && p["name"] == "Idempotency-Key"
+                && p["required"] != true)
+    );
+    assert!(post["responses"]["202"]["headers"]["Location"].is_object());
+}
+
+#[rstest]
+#[case("/exports/{task_id}/output", "get")]
+#[case("/backups/{task_id}/output", "get")]
+#[case("/imports/{task_id}/results", "get")]
+#[case("/tasks/{task_id}/events", "get")]
+#[case("/tasks/{task_id}/cancel", "post")]
+#[case("/tasks/{task_id}/acknowledge", "post")]
+fn single_task_operations_accept_identity_precondition(#[case] path: &str, #[case] method: &str) {
+    let document = openapi_json();
+    let operation = &document["paths"][format!("/api/v1{path}")][method];
+    assert!(
+        operation["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["in"] == "header"
+                && p["name"] == "X-Hubuum-Expected-Task-Identity"
+                && p["required"] != true)
+    );
+    for status in ["400", "404"] {
+        assert!(operation["responses"][status].is_object());
+    }
+}
+
+#[test]
+fn export_download_documents_warning_headers() {
+    let document = openapi_json();
+    let headers = &document["paths"]["/api/v1/exports/{task_id}/output"]["get"]["responses"]["200"]
+        ["headers"];
+    for name in ["X-Hubuum-Export-Warnings", "X-Hubuum-Export-Truncated"] {
+        assert!(headers[name].is_object());
+    }
+}
+
 #[test]
 fn openapi_local_references_resolve() {
     let document = openapi_json();

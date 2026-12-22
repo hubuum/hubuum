@@ -1,4 +1,5 @@
 use crate::api::response::{ApiErrorResponse, ApiResponse};
+use crate::extractors::ExpectedTaskIdentity;
 use crate::models::TaskDetailsExpiredResponse;
 use crate::services::artifacts::{OutputDownload, download};
 use crate::services::tasks::TaskSubmissionOperation;
@@ -56,14 +57,15 @@ fn render_backup_download(
     path = "/api/v1/backups",
     tag = "backups",
     security(("bearer_auth" = [])),
+    params(("Idempotency-Key" = Option<String>, Header, description = "Supply once, 1–255 bytes. Reuse the same key and payload to recover a submission while its receipt is retained.")),
     request_body = BackupRequest,
     responses(
-        (status = 202, description = "Backup task accepted", body = TaskResponse),
+        (status = 202, description = "Backup task accepted", body = TaskResponse, headers(("Location" = String, description = "Task status URL for the accepted or recognized submission"))),
         (status = 400, description = "Bad request", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Unscoped administrator access required", body = ApiErrorResponse),
         (status = 410, description = "Submission recognized; no new work created and task details expired. Do not resubmit with a new key.", body = TaskDetailsExpiredResponse, headers(("Cache-Control" = String, description = "no-store; no automatic retry is implied"))),
-        (status = 409, description = "Conflict; idempotency_key_conflict identifies a changed protected request and idempotency_key_reserved identifies a key whose matching evidence was erased", body = ApiErrorResponse, headers(("Cache-Control" = String, description = "no-store for protected request conflicts; no Retry-After"))),
+        (status = 409, description = "A protected request changed (idempotency_key_conflict), evidence was erased (idempotency_key_reserved) or an older submission cannot be verified (legacy_request_unverifiable)", body = ApiErrorResponse, headers(("Cache-Control" = String, description = "no-store for protected request conflicts; no Retry-After"))),
         (status = 429, description = "Shared task admission or byte capacity exhausted", body = ApiErrorResponse),
         (status = 503, description = "Task identity or control reconciliation unavailable", body = ApiErrorResponse)
     )
@@ -144,7 +146,9 @@ pub async fn get_backup(
     path = "/api/v1/backups/{task_id}/output",
     tag = "backups",
     security(("bearer_auth" = [])),
-    params(("task_id" = i32, Path, description = "Backup task ID")),
+    params(
+        ("X-Hubuum-Expected-Task-Identity" = Option<uuid::Uuid>, Header, description = "Require the original task UUID. Discover task_identity_precondition before use. Missing or changed identity returns 404."),
+        ("task_id" = i32, Path, description = "Backup task ID")),
     responses(
         (status = 200, description = "Stored backup document", body = BackupDocument, content_type = "application/json",
             headers(
@@ -156,6 +160,7 @@ pub async fn get_backup(
                 ("X-Hubuum-Backup-SHA256" = String, description = "Lowercase hexadecimal SHA-256 digest")
             )
         ),
+        (status = 400, description = "Invalid or duplicate task identity precondition", body = ApiErrorResponse),
         (status = 401, description = "Unauthorized", body = ApiErrorResponse),
         (status = 403, description = "Unscoped administrator access required", body = ApiErrorResponse),
         (status = 404, description = "Backup output not found", body = ApiErrorResponse),
@@ -167,10 +172,12 @@ pub async fn get_backup_output(
     context: AppContext,
     admin: UnscopedRuntimeAdmin,
     task_id: web::Path<TaskID>,
+    expected: ExpectedTaskIdentity,
 ) -> Result<HttpResponse, ApiError> {
     let task_id = task_id.into_inner();
-    load_authorized_backup(&context, admin.principal(), task_id, None).await?;
-    match backup_output(&context, task_id).await? {
+    let task = load_authorized_backup(&context, admin.principal(), task_id, None).await?;
+    expected.check(task.identity)?;
+    match backup_output(&context, &task).await? {
         BackupOutputLookup::Available(output) => {
             let body = match output.artifact_reference {
                 Some(reference) => download(&context, reference).await?,
