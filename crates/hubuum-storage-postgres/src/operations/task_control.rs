@@ -14,9 +14,10 @@ use hubuum_storage_core::{
 use hubuum_task_core::TaskStopReason;
 use serde_json::json;
 
+use super::database_now;
 use super::task_execution::{
-    append_task_lifecycle_event, claimed_task, database_now, import_result_counts_connection,
-    live_claimed_task, stored_task_kind, system_provenance,
+    append_task_lifecycle_event, claimed_task, import_result_counts_connection, live_claimed_task,
+    stored_task_kind, system_provenance,
 };
 use super::task_rows::TaskRow;
 use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
@@ -328,7 +329,7 @@ pub(super) async fn finish_stopped_on(
         diesel::sql_query("INSERT INTO import_task_results (task_id, entity_kind, action, outcome, details) VALUES ($1, 'task', 'not_attempted', 'unattempted', $2)")
             .bind::<Integer,_>(row.id).bind::<diesel::sql_types::Jsonb,_>(json!({"count": unattempted, "reason": reason.as_str()})).execute(connection).await?;
     }
-    let event = append_task_lifecycle_event(
+    append_task_lifecycle_event(
         connection,
         &row,
         StorageTaskEventInput::new(status.as_str(), &summary).with_data(Some(json!({
@@ -342,7 +343,7 @@ pub(super) async fn finish_stopped_on(
         provenance,
     )
     .await?;
-    let at = event.into_parts().0.occurred_at().naive_utc();
+    let at = super::task_execution::terminal_task_time(connection).await?;
     diesel::update(tasks::tasks.filter(tasks::id.eq(row.id)))
         .set((
             tasks::status.eq(status.as_str()),

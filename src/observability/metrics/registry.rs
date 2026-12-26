@@ -319,10 +319,36 @@ pub fn runtime_identity(role: RuntimeRole) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use prometheus::{Encoder, TextEncoder};
     use rstest::rstest;
 
     use super::*;
+
+    fn prometheus_text(registry: &Registry) -> String {
+        let mut encoded = Vec::new();
+        TextEncoder::new()
+            .encode(&registry.gather(), &mut encoded)
+            .unwrap();
+        String::from_utf8(encoded).unwrap()
+    }
+
+    #[test]
+    fn task_worker_config_metrics_use_dimensionally_typed_families() {
+        // Runtime settings can update the process-wide gauges between record and scrape.
+        let metrics = build_metrics().unwrap();
+        metrics.record_task_worker_config(0, Duration::from_millis(200));
+        let body = prometheus_text(&metrics.registry);
+        assert!(
+            body.lines()
+                .any(|line| line == "hubuum_task_workers_configured 0")
+        );
+        assert!(
+            body.lines()
+                .any(|line| line == "hubuum_task_poll_interval_seconds 0.2")
+        );
+    }
 
     #[rstest]
     #[case::worker_error("hubuum_task_worker_iterations_total{outcome=\"error\"}")]
@@ -331,11 +357,7 @@ mod tests {
     )]
     fn failure_counters_export_a_zero_baseline_before_any_work(#[case] series: &str) {
         let metrics = build_metrics().unwrap();
-        let mut encoded = Vec::new();
-        TextEncoder::new()
-            .encode(&metrics.registry.gather(), &mut encoded)
-            .unwrap();
-        let body = String::from_utf8(encoded).unwrap();
+        let body = prometheus_text(&metrics.registry);
 
         assert!(body.lines().any(|line| line == format!("{series} 0")));
     }
@@ -350,11 +372,7 @@ mod tests {
             .build()
             .record(value, &[]);
 
-        let mut encoded = Vec::new();
-        TextEncoder::new()
-            .encode(&registry.gather(), &mut encoded)
-            .unwrap();
-        let body = String::from_utf8(encoded).unwrap();
+        let body = prometheus_text(&registry);
         let exported_name = format!("{instrument_name}_seconds_bucket");
 
         body.lines()

@@ -28,6 +28,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Security
 
+- Server and administrator help now hide secret environment values, including
+  database credentials, telemetry headers and TLS key passphrases.
+
 - Upgraded OIDC public-key validation and signature verification to `rsa` 0.10
   to resolve [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html).
   Hubuum used only public keys in production. Source builds temporarily fetch
@@ -35,6 +38,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   from GitHub.
 
 ### Fixed
+
+- Restore now invalidates old retention batches so a later purge cannot
+  remove unrelated events with reused identifiers.
+- Bulk acknowledgement excludes results still being finalized at review time.
+- Event fan-out now respects lease ownership through dispatch. Delivery
+  workers use PostgreSQL time and scan the due queue in bounded windows.
+- In-memory retention preserves active deliveries and resumes interrupted
+  batches. Manual retries can reopen exhausted deliveries once per request.
+- Task filter documentation includes schema profiling and its output state.
 
 - OIDC discovery now reports a missing UserInfo endpoint when the group
   mapping requires it. Sign-in and renewal reject malformed access and

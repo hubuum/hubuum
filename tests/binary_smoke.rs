@@ -46,10 +46,53 @@ fn openapi_binary_emits_a_valid_document() {
 }
 
 #[rstest::rstest]
+#[case("/api/v1/tasks", "get")]
+#[case("/api/v1/tasks/acknowledge", "post")]
+fn task_filter_descriptions_cover_profile_outputs(#[case] path: &str, #[case] method: &str) {
+    let output = Command::new(env!("CARGO_BIN_EXE_hubuum-openapi"))
+        .output()
+        .unwrap();
+    assert_command_succeeded(&output);
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let params = document["paths"][path][method]["parameters"]
+        .as_array()
+        .unwrap();
+    let description = |name: &str| {
+        params.iter().find(|param| param["name"] == name).unwrap()["description"]
+            .as_str()
+            .unwrap()
+    };
+    for kind in hubuum_domain::TaskKind::ALL {
+        assert!(description("kind").contains(kind.as_str()), "{kind:?}");
+    }
+    assert!(description("output_state").contains("schema profiling"));
+}
+
+#[rstest::rstest]
 #[case(env!("CARGO_BIN_EXE_hubuum-server"))]
 #[case(env!("CARGO_BIN_EXE_hubuum-admin"))]
-fn binary_help_documents_secret_source_options(#[case] binary: &str) {
-    let output = Command::new(binary).arg("--help").output().unwrap();
+fn binary_help_documents_secret_source_options(
+    #[case] binary: &str,
+    #[values("-h", "--help")] flag: &str,
+) {
+    use hubuum::config::environment::{APP_CONFIG_ENVIRONMENT, Exposure, PROCESS_ENVIRONMENT};
+    const MARKER: &str = "synthetic-secret-in-help";
+    let secrets = APP_CONFIG_ENVIRONMENT
+        .iter()
+        .chain(PROCESS_ENVIRONMENT)
+        .filter(|variable| variable.exposure == Exposure::Secret)
+        .map(|variable| (variable.name, MARKER));
+    let output = Command::new(binary)
+        .envs(secrets)
+        .arg(flag)
+        .output()
+        .unwrap();
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(
+            !String::from_utf8_lossy(stream).contains(MARKER),
+            "{binary} {flag} disclosed a secret"
+        );
+    }
     assert_command_succeeded(&output);
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(help.contains("--secret-source"));

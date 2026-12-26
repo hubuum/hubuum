@@ -1,8 +1,10 @@
 use chrono::{DateTime, Utc};
 use hubuum_domain::{
     ClassId, ClassRelationId, CollectionId, ComputedFieldDefinitionId, PrincipalId, ResourceId,
+    TaskId,
 };
 use hubuum_storage_core::*;
+use hubuum_storage_postgres::test_support::{TestTaskCreate, assign_task_lease, create_task};
 use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint, PostgresPool};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,6 +34,62 @@ pub async fn capture_backup_document(
     document.state = BackupState { sections: state };
     document.history = history.map(|sections| BackupHistory { sections });
     Ok(document)
+}
+
+/// A real terminal backup and artifact without capturing the accumulated
+/// contents of the shared integration database for an authorization check.
+pub async fn seed_completed_backup(
+    pool: &PostgresPool,
+    administrator: i32,
+) -> Result<TaskId, ApiError> {
+    let storage = StorageHandle::postgres(pool.clone());
+    let request = BackupRequest {
+        include_history: false,
+    };
+    let document = capture_backup_document(
+        &StorageHandle::memory(),
+        &request,
+        StorageBackupBudget::new(1024 * 1024, 1_000).unwrap(),
+    )
+    .await?;
+    // Insert with a live lease so a concurrent worker cannot start a real backup.
+    let task = create_task(
+        pool,
+        TestTaskCreate::new(
+            StorageTaskKind::Backup,
+            StorageTaskStatus::Running,
+            PrincipalId::new(administrator)?,
+        )
+        .request_payload(Some(serde_json::to_value(request)?)),
+    )
+    .await
+    .map_err(StorageError::from)?;
+    let token = uuid::Uuid::new_v4();
+    let expires = Utc::now() + chrono::Duration::hours(1);
+    assign_task_lease(
+        pool,
+        task.id(),
+        StorageTaskStatus::Running,
+        token,
+        expires.naive_utc(),
+    )
+    .await
+    .map_err(StorageError::from)?;
+    let lease = StorageTaskLease::new(task.id(), StorageTaskClaimToken::new(token.to_string()));
+    let artifact =
+        StorageBackupTaskArtifact::try_new(serde_json::to_vec(&document)?, expires).unwrap();
+    storage
+        .complete_task(StorageTaskCompletion::new(
+            StorageTaskTerminalUpdate::new(
+                lease,
+                StorageTaskTerminalStatus::Succeeded,
+                StorageTaskResultCounts::try_new(1, 1, 0).unwrap(),
+            ),
+            StorageTaskEventInput::new("succeeded", "backup fixture"),
+            StorageTaskCompletionPayload::Backup(artifact),
+        ))
+        .await?;
+    Ok(task.id())
 }
 
 pub struct RestoreContractFixture {
@@ -369,6 +427,23 @@ impl RestoreContractFixture {
             Err(error) if error.kind() == StorageErrorKind::AuthenticationRequired => Ok(false),
             Err(error) => Err(error.into()),
         }
+    }
+
+    pub async fn retention_claim(&self) -> StorageEventRetentionBatch {
+        self.storage
+            .claim_event_retention_batch(
+                hubuum_domain::EventRetentionSettings::new(10_000, 10_000, 10).unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    pub async fn complete_retention(
+        &self,
+        id: StorageEventRetentionBatchId,
+    ) -> Result<StorageEventRetentionSummary, StorageError> {
+        self.storage.complete_event_retention_batch(id).await
     }
 
     pub async fn restore_original(&self) -> Result<(), ApiError> {

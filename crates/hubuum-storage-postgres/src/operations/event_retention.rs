@@ -1,4 +1,4 @@
-use chrono::{NaiveDateTime, Utc};
+use chrono::NaiveDateTime;
 use diesel::prelude::{ExpressionMethods, OptionalExtension, QueryDsl};
 use diesel::sql_types::{Array, BigInt, Bool, Jsonb, Nullable, Timestamp, Uuid as SqlUuid};
 use diesel::{Queryable, QueryableByName};
@@ -132,7 +132,7 @@ pub async fn claim_event_retention_batch(
                 return retention_batch(existing).map(Some);
             }
 
-            let now = Utc::now().naive_utc();
+            let now = super::database_now(connection).await?;
             let event_cutoff = settings.event_cutoff(now).ok_or_else(|| {
                 PostgresStorageError::database(
                     "Event retention exceeds the PostgreSQL timestamp range",

@@ -69,6 +69,17 @@ impl AuditEventStorage for MemoryStorage {
                         .occurred_before_value()
                         .is_none_or(|value| event.occurred_at() < value)
             })
+            .collect::<Vec<_>>();
+        events.sort_unstable_by_key(|recorded| std::cmp::Reverse(recorded.as_parts().0.id().get()));
+        let total = query
+            .options()
+            .include_total()
+            .then(|| i64::try_from(events.len()).unwrap_or(i64::MAX));
+        if let Some(limit) = query.options().limit() {
+            events.truncate(limit);
+        }
+        let events = events
+            .into_iter()
             .map(|recorded| {
                 let (event, before_revision, after_revision) = recorded.clone().into_parts();
                 let directly_visible = event
@@ -83,18 +94,7 @@ impl AuditEventStorage for MemoryStorage {
                 };
                 StorageAuditEvent::new(event, before_revision, after_revision)
             })
-            .collect::<Vec<_>>();
-        events.sort_by_key(|recorded| {
-            let (event, _, _) = recorded.clone().into_parts();
-            std::cmp::Reverse(event.id().get())
-        });
-        let total = query
-            .options()
-            .include_total()
-            .then(|| i64::try_from(events.len()).unwrap_or(i64::MAX));
-        if let Some(limit) = query.options().limit() {
-            events.truncate(limit);
-        }
+            .collect();
         StoragePage::try_new(events, total)
             .map_err(|error| StorageError::backend_failure(error.to_string()))
     }
@@ -786,6 +786,12 @@ impl EventDeliveryAdministrationStorage for MemoryStorage {
         let current = state
             .event_deliveries
             .get(delivery_id)
+            .filter(|delivery| {
+                matches!(
+                    delivery.status(),
+                    EventDeliveryStatus::Failed | EventDeliveryStatus::Dead
+                )
+            })
             .cloned()
             .ok_or_else(|| {
                 StorageError::not_found(format!(
@@ -857,8 +863,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
                 (matches!(
                     delivery.status(),
                     EventDeliveryStatus::Pending | EventDeliveryStatus::Failed
-                ) && delivery.next_attempt_at() <= now
-                    && delivery.attempts() < settings.max_attempts())
+                ) && delivery.next_attempt_at() <= now)
                     || (delivery.status() == EventDeliveryStatus::InFlight
                         && delivery
                             .locked_until()
@@ -895,10 +900,9 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
             let envelope = state
                 .events
                 .iter()
-                .find_map(|recorded| {
-                    let (event, _, _) = recorded.clone().into_parts();
-                    (event.id() == delivery.event_id()).then_some(event)
-                })
+                .map(|recorded| recorded.as_parts().0)
+                .find(|event| event.id() == delivery.event_id())
+                .cloned()
                 .ok_or_else(|| StorageError::internal("event delivery event is missing"))?;
             let subscription = state
                 .event_subscriptions
@@ -945,9 +949,7 @@ impl EventDeliveryWorkerStorage for MemoryStorage {
                 .values()
                 .filter_map(|delivery| {
                     let deadline = match delivery.status() {
-                        EventDeliveryStatus::Pending | EventDeliveryStatus::Failed
-                            if delivery.attempts() < settings.max_attempts() =>
-                        {
+                        EventDeliveryStatus::Pending | EventDeliveryStatus::Failed => {
                             delivery.next_attempt_at()
                         }
                         EventDeliveryStatus::InFlight => delivery.locked_until()?,
@@ -1196,10 +1198,8 @@ impl EventFanoutStorage for MemoryStorage {
         let events = state
             .events
             .iter()
-            .filter_map(|recorded| {
-                let (event, _, _) = recorded.clone().into_parts();
-                (event.id().get() > state.fanout_event_cursor).then_some(event)
-            })
+            .map(|recorded| recorded.as_parts().0)
+            .filter(|event| event.id().get() > state.fanout_event_cursor)
             .take(settings.batch_size())
             .collect::<Vec<_>>();
         if events.is_empty() {
@@ -1249,11 +1249,7 @@ impl EventFanoutStorage for MemoryStorage {
                 }
             }
         }
-        state.delivery_ids = delivery_ids;
-        for delivery in pending {
-            state.event_deliveries.store_unclaimed(delivery);
-        }
-        state.fanout_event_cursor = events
+        let cursor = events
             .last()
             .map(|event| event.id().get())
             .unwrap_or(state.fanout_event_cursor);
@@ -1261,7 +1257,13 @@ impl EventFanoutStorage for MemoryStorage {
             .iter()
             .filter_map(|event| event.trace_link().cloned())
             .collect();
-        Ok(StorageEventFanoutOutcome::new(events.len(), trace_links))
+        let processed = events.len();
+        state.fanout_event_cursor = cursor;
+        state.delivery_ids = delivery_ids;
+        for delivery in pending {
+            state.event_deliveries.store_unclaimed(delivery);
+        }
+        Ok(StorageEventFanoutOutcome::new(processed, trace_links))
     }
 }
 
@@ -1274,10 +1276,7 @@ impl EventHealthStorage for MemoryStorage {
         let pending_events = state
             .events
             .iter()
-            .filter(|recorded| {
-                let (event, _, _) = (*recorded).clone().into_parts();
-                event.id().get() > state.fanout_event_cursor
-            })
+            .filter(|recorded| recorded.as_parts().0.id().get() > state.fanout_event_cursor)
             .count();
         let fanout = StorageEventFanoutSnapshot::try_new(
             i64::try_from(pending_events).unwrap_or(i64::MAX),
@@ -1347,43 +1346,92 @@ impl EventHealthStorage for MemoryStorage {
     }
 }
 
+#[derive(Clone, Default)]
+pub(super) struct EventRetention {
+    pending: Option<PendingRetention>,
+    completed: BTreeMap<Uuid, (DateTime<Utc>, StorageEventRetentionSummary)>,
+}
+
+#[derive(Clone)]
+struct PendingRetention {
+    batch: StorageEventRetentionBatch,
+    delivery_cutoff: DateTime<Utc>,
+    limit: usize,
+}
+
+fn terminal_delivery(delivery: &StorageEventDelivery) -> bool {
+    matches!(
+        delivery.status(),
+        EventDeliveryStatus::Succeeded | EventDeliveryStatus::Dead
+    )
+}
+
 #[async_trait]
 impl EventRetentionStorage for MemoryStorage {
     async fn claim_event_retention_batch(
         &self,
         settings: EventRetentionSettings,
     ) -> Result<Option<StorageEventRetentionBatch>, StorageError> {
-        let cutoff: DateTime<Utc> = settings
-            .event_cutoff(Utc::now().naive_utc())
-            .map(|value| DateTime::from_naive_utc_and_offset(value, Utc))
-            .ok_or_else(|| StorageError::internal("event retention cutoff overflowed"))?;
         let mut state = self.state.write().await;
+        let now = Utc::now();
+        state
+            .event_retention
+            .completed
+            .retain(|_, (at, _)| *at >= now - chrono::Duration::days(30));
+        if let Some(pending) = &state.event_retention.pending {
+            return Ok(Some(pending.batch.clone()));
+        }
+        let cutoff = settings
+            .event_cutoff(now.naive_utc())
+            .ok_or_else(|| StorageError::internal("event retention cutoff overflowed"))?
+            .and_utc();
+        let delivery_cutoff = settings
+            .delivery_cutoff(now.naive_utc())
+            .ok_or_else(|| StorageError::internal("delivery retention cutoff overflowed"))?
+            .and_utc();
+        let active = state
+            .event_deliveries
+            .values()
+            .filter(|d| !terminal_delivery(d))
+            .map(|d| d.event_id().get())
+            .collect::<BTreeSet<_>>();
+        // Match PostgreSQL's oldest-first selection, then archive in sequence order.
+        let mut oldest = BTreeSet::new();
+        for recorded in &state.events {
+            let event = recorded.as_parts().0;
+            let id = event.id().get();
+            if id <= state.fanout_event_cursor
+                && event.occurred_at() < cutoff
+                && !active.contains(&id)
+            {
+                oldest.insert((event.occurred_at(), id));
+                if oldest.len() > settings.batch_size() {
+                    oldest.pop_last();
+                }
+            }
+        }
         let retained = state
             .events
             .iter()
-            .filter_map(|recorded| {
-                let (event, _, _) = recorded.clone().into_parts();
-                (event.occurred_at() < cutoff).then_some(event)
-            })
-            .take(settings.batch_size())
+            .map(|recorded| recorded.as_parts().0)
+            .filter(|event| oldest.contains(&(event.occurred_at(), event.id().get())))
             .map(|event| {
-                let id = event.id();
-                serde_json::to_string(&event)
-                    .map_err(|error| StorageError::internal(error.to_string()))
-                    .and_then(|json| {
-                        StorageRetainedEvent::try_new(id, json).map_err(invalid_contract_value)
-                    })
+                let json = serde_json::to_string(event)
+                    .map_err(|error| StorageError::internal(error.to_string()))?;
+                StorageRetainedEvent::try_new(event.id(), json).map_err(invalid_contract_value)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if retained.is_empty() {
-            return Ok(None);
-        }
-        let id = StorageEventRetentionBatchId::new(Uuid::new_v4());
-        state.event_retention_batches.insert(
-            id.as_uuid(),
-            retained.iter().map(|event| event.id().get()).collect(),
+        // A batch with no events can still prune old terminal deliveries.
+        let batch = StorageEventRetentionBatch::new(
+            StorageEventRetentionBatchId::new(Uuid::new_v4()),
+            retained,
         );
-        Ok(Some(StorageEventRetentionBatch::new(id, retained)))
+        state.event_retention.pending = Some(PendingRetention {
+            batch: batch.clone(),
+            delivery_cutoff,
+            limit: settings.batch_size(),
+        });
+        Ok(Some(batch))
     }
 
     async fn complete_event_retention_batch(
@@ -1391,26 +1439,51 @@ impl EventRetentionStorage for MemoryStorage {
         batch_id: StorageEventRetentionBatchId,
     ) -> Result<StorageEventRetentionSummary, StorageError> {
         let mut state = self.state.write().await;
-        let Some(event_ids) = state.event_retention_batches.remove(&batch_id.as_uuid()) else {
-            return Ok(StorageEventRetentionSummary::default());
-        };
-        let event_ids = event_ids.into_iter().collect::<BTreeSet<_>>();
-        let before_events = state.events.len();
-        state.events.retain(|recorded| {
-            let (event, _, _) = recorded.clone().into_parts();
-            !event_ids.contains(&event.id().get())
+        if let Some((_, summary)) = state.event_retention.completed.get(&batch_id.as_uuid()) {
+            return Ok(*summary);
+        }
+        let pending = state
+            .event_retention
+            .pending
+            .as_ref()
+            .filter(|p| p.batch.id() == batch_id)
+            .ok_or_else(|| StorageError::not_found("Unknown event retention claim"))?;
+        let event_ids = pending
+            .batch
+            .events()
+            .iter()
+            .map(|e| e.id().get())
+            .collect::<BTreeSet<_>>();
+        let mut oldest = BTreeSet::new();
+        for delivery in state.event_deliveries.values() {
+            if !terminal_delivery(delivery) {
+                // An operator may have retried a dead delivery during archival.
+                if event_ids.contains(&delivery.event_id().get()) {
+                    return Err(StorageError::conflict(
+                        "Claimed event has an active delivery",
+                    ));
+                }
+            } else if delivery.updated_at() < pending.delivery_cutoff {
+                oldest.insert((delivery.updated_at(), delivery.id().id()));
+                if oldest.len() > pending.limit {
+                    oldest.pop_last();
+                }
+            }
+        }
+        state.event_deliveries.remove_where(|delivery| {
+            oldest.contains(&(delivery.updated_at(), delivery.id().id()))
+                || event_ids.contains(&delivery.event_id().get())
         });
-        let removed = state.event_deliveries.remove_where(|delivery| {
-            event_ids.contains(&delivery.event_id().get())
-                && matches!(
-                    delivery.status(),
-                    EventDeliveryStatus::Succeeded | EventDeliveryStatus::Dead
-                )
-        });
-        Ok(StorageEventRetentionSummary::new(
-            before_events - state.events.len(),
-            removed,
-        ))
+        state
+            .events
+            .retain(|recorded| !event_ids.contains(&recorded.as_parts().0.id().get()));
+        let summary = StorageEventRetentionSummary::new(event_ids.len(), oldest.len());
+        state.event_retention.pending = None;
+        state
+            .event_retention
+            .completed
+            .insert(batch_id.as_uuid(), (Utc::now(), summary));
+        Ok(summary)
     }
 }
 
@@ -1444,8 +1517,9 @@ fn memory_notification(
     let event = state
         .events
         .iter()
-        .map(|event| event.clone().into_parts().0)
+        .map(|event| event.as_parts().0)
         .find(|event| event.event_id() == selection.event_id())
+        .cloned()
         .ok_or_else(|| StorageError::not_found("Event not found"))?;
     StorageEventNotificationInput::try_new(sink, subscription, event)
 }
@@ -1497,6 +1571,179 @@ mod tests {
         StorageEventSinkCreate::builder("test-sink", "webhook", EventContext::system())
             .try_build()
             .unwrap()
+    }
+
+    #[test]
+    fn retention_limits_terminal_cleanup_independently_of_event_age() {
+        run(async {
+            let storage = MemoryStorage::new();
+            let old = Utc::now() - chrono::Duration::days(60);
+            {
+                let mut state = storage.state.write().await;
+                for id in 1..=2 {
+                    let delivery = StorageEventDelivery::builder(
+                        EventDeliveryId::new(id).unwrap(),
+                        EventSequence::new(id).unwrap(),
+                        EventSubscriptionId::new(1).unwrap(),
+                        EventDeliveryStatus::Succeeded,
+                        old,
+                        old,
+                        old,
+                    )
+                    .try_build()
+                    .unwrap();
+                    state.event_deliveries.store_unclaimed(delivery);
+                }
+            }
+            let policy = EventRetentionSettings::new(365, 30, 1).unwrap();
+            let batch = storage
+                .claim_event_retention_batch(policy)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(batch.is_empty());
+            let result = storage
+                .complete_event_retention_batch(batch.id())
+                .await
+                .unwrap();
+            assert_eq!(result, StorageEventRetentionSummary::new(0, 1));
+            assert_eq!(
+                storage
+                    .complete_event_retention_batch(batch.id())
+                    .await
+                    .unwrap(),
+                result
+            );
+            assert!(
+                storage
+                    .get_event_delivery(EventDeliveryId::new(2).unwrap())
+                    .await
+                    .is_ok()
+            );
+        });
+    }
+
+    #[test]
+    fn retention_waits_for_fanout_and_delivery_before_archiving() {
+        run(async {
+            let storage = MemoryStorage::new();
+            let sink = storage
+                .create_event_sink(
+                    StorageEventSinkCreate::builder("sink", "webhook", EventContext::system())
+                        .enabled(true)
+                        .try_build()
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .into_value();
+            let _ = storage
+                .create_event_subscription(
+                    StorageEventSubscriptionCreate::builder(
+                        EventSubscriptionScope::System,
+                        sink.id(),
+                        "sub",
+                        EventContext::system(),
+                    )
+                    .actions(vec![Action::Created])
+                    .entity_types(vec![EntityType::EventSink])
+                    .enabled(true)
+                    .try_build()
+                    .unwrap(),
+                )
+                .await
+                .unwrap()
+                .into_value();
+            {
+                let mut state = storage.state.write().await;
+                for recorded in &mut state.events {
+                    let (event, before, after) = recorded.as_parts();
+                    let mut document = serde_json::to_value(event).unwrap();
+                    document["occurred_at"] = serde_json::json!("2020-01-01T00:00:00");
+                    *recorded = StorageRecordedEvent::new(
+                        serde_json::from_value(document).unwrap(),
+                        before,
+                        after,
+                    );
+                }
+            }
+            let policy = EventRetentionSettings::new(365, 30, 10).unwrap();
+            let pending = storage
+                .claim_event_retention_batch(policy)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(pending.is_empty());
+            storage
+                .complete_event_retention_batch(pending.id())
+                .await
+                .unwrap();
+            storage
+                .process_event_fanout_batch(EventFanoutSettings::new(100, 30_000).unwrap())
+                .await
+                .unwrap();
+            let delivery = storage
+                .state
+                .read()
+                .await
+                .event_deliveries
+                .values()
+                .next()
+                .unwrap()
+                .clone();
+            let batch = storage
+                .claim_event_retention_batch(policy)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!batch.is_empty());
+            assert!(
+                !batch
+                    .events()
+                    .iter()
+                    .any(|event| event.id() == delivery.event_id())
+            );
+            assert_eq!(
+                storage.claim_event_retention_batch(policy).await.unwrap(),
+                Some(batch.clone())
+            );
+            let result = storage
+                .complete_event_retention_batch(batch.id())
+                .await
+                .unwrap();
+            assert_eq!(result.purged_events(), batch.events().len());
+            assert_eq!(
+                storage
+                    .complete_event_retention_batch(batch.id())
+                    .await
+                    .unwrap(),
+                result
+            );
+            storage
+                .mark_event_delivery_dead(delivery.id())
+                .await
+                .unwrap();
+            let archived = storage
+                .claim_event_retention_batch(policy)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(archived.events()[0].id(), delivery.event_id());
+            storage
+                .release_event_delivery_for_retry(delivery.id())
+                .await
+                .unwrap();
+            assert!(
+                storage
+                    .complete_event_retention_batch(archived.id())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                storage.claim_event_retention_batch(policy).await.unwrap(),
+                Some(archived)
+            );
+        });
     }
 
     #[test]

@@ -47,6 +47,7 @@ const TRUNCATE_TABLES: &[&str] = &[
     "class_computation_state",
     "computed_field_definitions",
     "query_usage_declarations",
+    "event_retention_batches",
     "event_deliveries",
     "events",
     "schema_profile_outputs",

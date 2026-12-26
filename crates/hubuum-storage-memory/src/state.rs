@@ -161,7 +161,7 @@ impl MemoryState {
             event_subscriptions: BTreeMap::new(),
             event_deliveries: Default::default(),
             event_sink_schedule: BTreeMap::new(),
-            event_retention_batches: BTreeMap::new(),
+            event_retention: Default::default(),
             history: vec![MemoryHistoryEntry {
                 id: HistoryRecordId::new(1).expect("initial history id"),
                 value: MemoryHistoryValue::Collection(root),

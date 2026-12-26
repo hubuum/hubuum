@@ -23,61 +23,25 @@ impl RuntimeSettingsStorage for StorageHandle {
         &self,
         request: StorageSecurityRecovery,
     ) -> Result<[StorageRuntimeSettingsUpdateOutcome; 2], StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RuntimeSettings,
-            "recover_security_settings",
-            async {
-                dispatch_backend!(self, |backend| backend
-                    .recover_security_settings(request)
-                    .await)
-            },
-        )
-        .await
+        observed_backend!(self, RuntimeSettings, recover_security_settings(request))
     }
 
     async fn purge_security_candidates(&self) -> Result<usize, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RuntimeSettings,
-            "purge_security_candidates",
-            async { dispatch_backend!(self, |backend| backend.purge_security_candidates().await) },
-        )
-        .await
+        observed_backend!(self, RuntimeSettings, purge_security_candidates())
     }
 
     async fn authentication_provider_binding(
         &self,
         name: hubuum_domain::IdentityScopeName,
     ) -> Result<Option<StorageProviderIdentityBinding>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RuntimeSettings,
-            "authentication_provider_binding",
-            async {
-                dispatch_backend!(self, |backend| backend
-                    .authentication_provider_binding(name)
-                    .await)
-            },
-        )
-        .await
+        observed_backend!(self, RuntimeSettings, authentication_provider_binding(name))
     }
 
     async fn create_security_candidate(
         &self,
         candidate: StorageSecurityCandidate,
     ) -> Result<(), StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RuntimeSettings,
-            "create_security_candidate",
-            async {
-                dispatch_backend!(self, |backend| backend
-                    .create_security_candidate(candidate)
-                    .await)
-            },
-        )
-        .await
+        observed_backend!(self, RuntimeSettings, create_security_candidate(candidate))
     }
 
     async fn get_security_candidate(
@@ -85,95 +49,39 @@ impl RuntimeSettingsStorage for StorageHandle {
         id: uuid::Uuid,
         owner: StorageSecurityCandidateOwner,
     ) -> Result<StorageSecurityCandidate, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RuntimeSettings,
-            "get_security_candidate",
-            async {
-                dispatch_backend!(self, |backend| backend
-                    .get_security_candidate(id, owner)
-                    .await)
-            },
-        )
-        .await
+        observed_backend!(self, RuntimeSettings, get_security_candidate(id, owner))
     }
 
     async fn verify_security_candidate(
         &self,
         candidate: StorageSecurityCandidate,
     ) -> Result<(), StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RuntimeSettings,
-            "verify_security_candidate",
-            async {
-                dispatch_backend!(self, |backend| backend
-                    .verify_security_candidate(candidate)
-                    .await)
-            },
-        )
-        .await
+        observed_backend!(self, RuntimeSettings, verify_security_candidate(candidate))
     }
 
     async fn activate_security_candidate(
         &self,
         request: StorageSecurityCandidateActivation,
     ) -> Result<StorageSecurityCandidateActivationOutcome, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RuntimeSettings,
-            "activate_security_candidate",
-            async {
-                dispatch_backend!(self, |backend| backend
-                    .activate_security_candidate(request)
-                    .await)
-            },
-        )
-        .await
+        observed_backend!(self, RuntimeSettings, activate_security_candidate(request))
     }
 
     async fn load_runtime_settings(&self) -> Result<StorageRuntimeSettingsSnapshot, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RuntimeSettings,
-            "load_runtime_settings",
-            async { dispatch_backend!(self, |backend| backend.load_runtime_settings().await) },
-        )
-        .await
+        observed_backend!(self, RuntimeSettings, load_runtime_settings())
     }
 
     async fn update_runtime_settings(
         &self,
         request: StorageRuntimeSettingsUpdate,
     ) -> Result<StorageRuntimeSettingsUpdateOutcome, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RuntimeSettings,
-            "update_runtime_settings",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.update_runtime_settings(request).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, RuntimeSettings, update_runtime_settings(request))
     }
 
     async fn list_runtime_settings_changes(
         &self,
         query: StorageRuntimeSettingsHistoryQuery,
     ) -> Result<Vec<StorageRuntimeSettingsChange>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RuntimeSettings,
-            "list_runtime_settings_changes",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_runtime_settings_changes(query).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, RuntimeSettings, list_runtime_settings_changes(query))
     }
 }
 

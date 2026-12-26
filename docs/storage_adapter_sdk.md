@@ -92,6 +92,9 @@ use the two new required operations.
 
 - Return a UTC instant from the same clock used for task finishes in
   `task_review_cutoff`. The application uses it as an exclusive upper bound.
+  A result still unpublished at that boundary must receive a finish time at
+  or after the cutoff. PostgreSQL orders publication with a transaction-scoped
+  advisory lock. Memory samples the clock under the state lock.
 - Project `StorageTaskControl::acknowledged_at` on every read. Apply
   `StorageTaskSearch::acknowledged` before counting, seeking or limiting.
   Preserve the nullable timestamp in terminal task history across restores.

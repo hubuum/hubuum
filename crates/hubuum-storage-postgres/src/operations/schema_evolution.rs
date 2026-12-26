@@ -877,7 +877,7 @@ pub async fn cancel_schema_work(
             if work.status() != StorageSchemaWorkStatus::Running {
                 return Ok::<_, PostgresStorageError>(StorageMutationOutcome::unchanged(work));
             }
-            let now = task_execution::database_now(connection).await?;
+            let now = super::database_now(connection).await?;
             diesel::update(
                 tasks::tasks
                     .filter(tasks::id.eq(task_id.id()))

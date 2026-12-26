@@ -30,8 +30,10 @@ Access rules:
 - the submitting user can view the task
 - unscoped administrators can view any task under local authorization
 - a scoped token can read only tasks submitted by its principal, subject to
-  the configured policy backend and the separate restrictions on schema tasks
-  and output downloads
+  the configured policy backend and the separate restrictions on output downloads
+- Schema validation requires administrator access. Schema profiling tasks
+  follow the usual task visibility rules. Report access also requires the
+  permissions described in [schema profiling](schema_profiling.md).
 
 ## Task kinds
 
@@ -353,7 +355,7 @@ Sorting:
 
 Filters:
 
-- `kind` (optional, comma-separated): `import`, `export`, `backup`, `reindex`, `remote_call`, `schema_validation`
+- `kind` (optional, comma-separated): `import`, `export`, `backup`, `reindex`, `remote_call`, `schema_validation`, `schema_profiling`
 - `status` (optional, comma-separated): `queued`, `validating`, `running`, `succeeded`, `failed`, `partially_succeeded`, `cancelled`
 - `submitted_by` (optional): admin-only filter by user ID; non-admin callers are always restricted to their own tasks regardless of this parameter
 - `terminal`: `true` selects succeeded, failed, partially succeeded, or cancelled;
@@ -418,7 +420,7 @@ Additional task filters:
 | `export_has_warnings`, `export_truncated` | Known boolean outcomes |
 | `import_dry_run`, `import_atomicity`, `import_collision_policy`, `import_permission_policy`, `import_has_failed_items` | Retained effective options and known terminal outcome |
 | `backup_include_history` | Effective backup history option |
-| `output_state` | `available`, `expired`, `not_produced`, `unknown`; exports/backups only |
+| `output_state` | `available`, `expired`, `not_produced`, `unknown` for exports, backups and schema profiles |
 
 Task-specific filters imply applicable kinds. Conflicting kind restrictions return
 `400`. Boolean predicates match known values only. Output expiry uses one instant

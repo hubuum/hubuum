@@ -245,13 +245,13 @@ shared_scenarios = ["src/tests/storage_contract/event_delivery.rs::revoked_or_ch
 source = "crates/hubuum-storage-core/src/event_administration.rs"
 methods = ["list_event_deliveries", "get_event_delivery", "release_event_delivery_for_retry", "mark_event_delivery_dead", "load_event_notification", "enqueue_event_notification_test"]
 effects = { point_read = ["get_event_delivery", "load_event_notification"], page_read = ["list_event_deliveries"], workflow_mutation = ["release_event_delivery_for_retry", "mark_event_delivery_dead"], audited_mutation = ["enqueue_event_notification_test"] }
-shared_scenarios = ["src/tests/storage_contract/operations.rs::every_available_storage_backend_supplies_complete_event_administration", "src/tests/storage_contract/webhook_notifications.rs::system_test_delivery_uses_real_event_but_bypasses_filters_and_enabled_flags", "src/tests/storage_contract/webhook_notifications.rs::notification_selection_rejects_another_sink"]
+shared_scenarios = ["src/tests/storage_contract/event_delivery.rs::manual_retry_reopens_exhausted_work_once", "src/tests/storage_contract/operations.rs::every_available_storage_backend_supplies_complete_event_administration", "src/tests/storage_contract/webhook_notifications.rs::system_test_delivery_uses_real_event_but_bypasses_filters_and_enabled_flags", "src/tests/storage_contract/webhook_notifications.rs::notification_selection_rejects_another_sink"]
 
 [traits.EventDeliveryWorkerStorage]
 source = "crates/hubuum-storage-core/src/events.rs"
 methods = ["claim_event_delivery_batch", "begin_event_delivery", "mark_event_delivery_succeeded", "mark_event_delivery_failed", "finish_event_delivery"]
 effects = { workflow_mutation = ["claim_event_delivery_batch", "begin_event_delivery", "mark_event_delivery_succeeded", "mark_event_delivery_failed", "finish_event_delivery"] }
-shared_scenarios = ["src/events/delivery.rs::process_event_delivery_batch_with_schedule", "src/events/delivery.rs::process_event_delivery_work_item", "src/tests/storage_contract/certification.rs::every_available_storage_backend_composes_through_services_and_http", "src/tests/storage_contract/event_delivery.rs::stale_delivery_claim_never_starts_transport", "src/tests/storage_contract/event_delivery.rs::slow_multiworker_delivery_spans_default_lease_without_duplicate_sends", "src/tests/storage_contract/webhook_notifications.rs::shared_sink_deferral_preserves_attempts_and_fences_old_claims"]
+shared_scenarios = ["src/tests/storage_contract/event_delivery.rs::manual_retry_reopens_exhausted_work_once", "src/events/delivery.rs::process_event_delivery_batch_with_schedule", "src/events/delivery.rs::process_event_delivery_work_item", "src/tests/storage_contract/certification.rs::every_available_storage_backend_composes_through_services_and_http", "src/tests/storage_contract/event_delivery.rs::stale_delivery_claim_never_starts_transport", "src/tests/storage_contract/event_delivery.rs::slow_multiworker_delivery_spans_default_lease_without_duplicate_sends", "src/tests/storage_contract/webhook_notifications.rs::shared_sink_deferral_preserves_attempts_and_fences_old_claims"]
 native_scenarios = ["src/tests/storage_contract/postgres_faults.rs::postgres_delivery_faults_preserve_claim_acknowledgement_and_retry_recovery", "src/tests/storage_contract/event_delivery.rs::postgres_delayed_ownership_response_cannot_start_a_reclaimed_delivery", "src/tests/storage_contract/event_delivery.rs::postgres_delivery_acknowledgement_is_bounded_by_the_lease"]
 
 [traits.EventFanoutStorage]
@@ -259,6 +259,7 @@ source = "crates/hubuum-storage-core/src/events.rs"
 methods = ["process_event_fanout_batch"]
 effects = { workflow_mutation = ["process_event_fanout_batch"] }
 shared_scenarios = ["src/tests/storage_contract/operations.rs::every_available_storage_backend_processes_event_fanout"]
+native_scenarios = ["crates/hubuum-storage-postgres/src/operations/event_fanout.rs::stale_fanout_cannot_dispatch_or_release_a_reclaimed_event"]
 
 [traits.EventHealthStorage]
 source = "crates/hubuum-storage-core/src/operational.rs"
@@ -270,7 +271,8 @@ shared_scenarios = ["src/tests/storage_contract/operations.rs::every_available_s
 source = "crates/hubuum-storage-core/src/events.rs"
 methods = ["claim_event_retention_batch", "complete_event_retention_batch"]
 effects = { workflow_mutation = ["claim_event_retention_batch", "complete_event_retention_batch"] }
-shared_scenarios = ["crates/hubuum-storage-core/src/events.rs::execute_event_retention_batch", "src/tests/storage_contract/operations.rs::every_available_storage_backend_processes_event_retention"]
+shared_scenarios = ["tests/restore_contract/mod.rs::every_selectable_backend_preserves_recovery_across_backup_generations", "tests/restore_contract/mod.rs::every_selectable_backend_rolls_back_failed_restore", "crates/hubuum-storage-core/src/events.rs::execute_event_retention_batch", "src/tests/storage_contract/operations.rs::every_available_storage_backend_processes_event_retention"]
+native_scenarios = ["crates/hubuum-storage-memory/src/events.rs::retention_waits_for_fanout_and_delivery_before_archiving", "crates/hubuum-storage-memory/src/events.rs::retention_limits_terminal_cleanup_independently_of_event_age"]
 
 [traits.HistoryStorage]
 source = "crates/hubuum-storage-core/src/history.rs"
@@ -359,6 +361,7 @@ source = "crates/hubuum-storage-core/src/capabilities/workflows.rs"
 methods = ["create_task", "task_review_cutoff", "acknowledge_tasks", "get_task_access", "list_tasks", "list_task_events", "list_import_task_results", "list_export_output_summaries", "list_backup_output_summaries", "get_export_output_summary", "get_backup_output_summary", "get_export_output", "get_backup_output"]
 effects = { point_read = ["task_review_cutoff", "get_task_access", "get_export_output_summary", "get_backup_output_summary", "get_export_output", "get_backup_output"], page_read = ["list_tasks", "list_task_events", "list_import_task_results"], batch_read = ["list_export_output_summaries", "list_backup_output_summaries"], workflow_mutation = ["create_task", "acknowledge_tasks"] }
 shared_scenarios = ["src/tests/storage_contract/task_control.rs::shared_reviews_preserve_failed_results_and_filter_counts", "src/tests/storage_contract/task_control.rs::a_stale_submitter_prevents_review_of_the_entire_batch", "src/tests/storage_contract/task_queue.rs::every_available_storage_backend_supplies_the_complete_task_queue", "src/tests/storage_contract/schema_evolution.rs::generic_schema_tasks_require_administrator_report_access"]
+native_scenarios = ["src/tests/storage_contract/task_control.rs::postgres_review_excludes_a_failure_still_being_finalized"]
 
 [traits.TaskExecutionStorage]
 source = "crates/hubuum-storage-core/src/capabilities/workflows.rs"

@@ -2,7 +2,7 @@
 
 use chrono::NaiveDateTime;
 use diesel::prelude::{ExpressionMethods, QueryDsl};
-use diesel::{AsChangeset, JoinOnDsl, Queryable, QueryableByName, Selectable, SelectableHelper};
+use diesel::{AsChangeset, JoinOnDsl, Queryable, Selectable, SelectableHelper};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{GroupId, IdentityScopeId, PrincipalId, ServiceAccountId, TaskId};
 use hubuum_events_core::{
@@ -29,7 +29,6 @@ const QUEUED_TASK_STATUS: &str = "queued";
 const CANCELLED_TASK_STATUS: &str = "cancelled";
 const REINDEX_TASK_KIND: &str = "reindex";
 const DISABLED_TASK_SUMMARY: &str = "Task cancelled because its submitting principal was disabled";
-const DATABASE_UTC_NOW_QUERY: &str = "SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now";
 
 macro_rules! apply_service_account_filters {
     ($query:ident, $options:expr) => {
@@ -124,12 +123,6 @@ impl ServiceAccountRow {
 struct UpdateServiceAccountRow<'value> {
     description: Option<&'value str>,
     owner_group_id: Option<i32>,
-}
-
-#[derive(QueryableByName)]
-struct DatabaseTimeRow {
-    #[diesel(sql_type = diesel::sql_types::Timestamp)]
-    now: NaiveDateTime,
 }
 
 pub async fn get_service_account(
@@ -514,7 +507,7 @@ async fn cancel_pending_tasks(
         return Ok(Vec::new());
     }
 
-    let terminal_at = database_now(connection).await?;
+    let terminal_at = super::task_execution::terminal_task_time(connection).await?;
     let cancelled = diesel::update(
         crate::schema::tasks::table
             .filter(crate::schema::tasks::id.eq_any(task_ids))
@@ -583,16 +576,6 @@ pub async fn cancel_pending_tasks_for_principal(
             cancel_pending_tasks(connection, principal_id, &context).await
         })
         .await
-}
-
-async fn database_now(
-    connection: &mut PostgresConnection,
-) -> Result<NaiveDateTime, PostgresStorageError> {
-    diesel::sql_query(DATABASE_UTC_NOW_QUERY)
-        .get_result::<DatabaseTimeRow>(connection)
-        .await
-        .map(|row| row.now)
-        .map_err(PostgresStorageError::from)
 }
 
 async fn load_service_account_row(

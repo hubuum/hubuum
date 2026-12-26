@@ -222,6 +222,18 @@ macro_rules! dispatch_backend {
     };
 }
 
+// Keep the dispatch target and the operation metric label identical.
+macro_rules! observed_backend {
+    ($handle:ident, $cap:ident, $op:ident($($arg:expr),* $(,)? ) $(,)?) => {
+        $handle.observe_storage_call(
+            $handle.backend_name(),
+            StorageCapability::$cap,
+            stringify!($op),
+            async { dispatch_backend!($handle, |backend| backend.$op($($arg),*).await) },
+        ).await
+    };
+}
+
 mod api;
 mod computed_fields;
 mod events;

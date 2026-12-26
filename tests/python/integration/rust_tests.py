@@ -51,6 +51,8 @@ def run_tests(command, admin, database_url):
                          "HUBUUM_DATABASE_RUNTIME_ROLE": runtime}
         subprocess.run([str(admin), "--migrate"], env=migration_env, cwd=ROOT, check=True)
         test_env = {**os.environ,
+                    "HUBUUM_REMOTE_SECRET_REMOTE_SHARED_TOKEN": "shared-test-credential",
+                    "HUBUUM_REMOTE_SECRET_REMOTE_SUCCESS_TOKEN": "expected-token",
                     "HUBUUM_RESTORE_DRILL_DATABASE_URL": url(migrator, drill),
                     "HUBUUM_RESTORE_TEST_DATABASE_URL": url(runtime),
                     "HUBUUM_RESTORE_TEST_MIGRATION_DATABASE_URL": url(migrator)}

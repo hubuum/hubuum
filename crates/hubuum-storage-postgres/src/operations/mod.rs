@@ -73,3 +73,19 @@ pub mod auth_sessions;
 pub mod credential_activity;
 
 pub mod security_candidates;
+
+/// Sample the database wall clock after any preceding lock waits. Timestamps
+/// in the operational tables are UTC without a timezone.
+async fn database_now(
+    connection: &mut crate::PostgresConnection,
+) -> Result<chrono::NaiveDateTime, crate::PostgresStorageError> {
+    use diesel::dsl::sql;
+    use diesel::sql_types::Timestamp;
+    use diesel_async::RunQueryDsl;
+
+    Ok(
+        diesel::select(sql::<Timestamp>("clock_timestamp() AT TIME ZONE 'UTC'"))
+            .get_result(connection)
+            .await?,
+    )
+}

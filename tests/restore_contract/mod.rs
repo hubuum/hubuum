@@ -68,7 +68,10 @@ async fn every_selectable_backend_preserves_recovery_across_backup_generations(
                         .iter()
                         .any(|field| field["definition"]["key"] == "retired_recovery_field")))
         );
+        let old_claim = fixture.0.retention_claim().await;
         let result = verify_backup_restore_contract(&fixture, include_history).await;
+        let stale = fixture.0.complete_retention(old_claim.id()).await;
+        let replacement = fixture.0.retention_claim().await;
         fixture
             .0
             .restore_original()
@@ -76,6 +79,8 @@ async fn every_selectable_backend_preserves_recovery_across_backup_generations(
             .expect("restore original fixture database");
         result
             .unwrap_or_else(|error| panic!("{} recovery contract failed: {error}", kind.as_str()));
+        assert!(stale.is_err(), "pre-restore batch must be invalidated");
+        assert_ne!(old_claim.id(), replacement.id());
     }
 }
 
@@ -86,12 +91,15 @@ async fn every_selectable_backend_rolls_back_failed_restore() {
         let pool =
             postgres_test_pool_with_timeout(&database_url(), 2, DEFAULT_DB_STATEMENT_TIMEOUT_MS);
         let fixture = RecoveryFixture(RestoreContractFixture::new(kind, pool).await.unwrap());
+        let pending = fixture.0.retention_claim().await;
         let result = verify_failed_restore_preserves_snapshot(&fixture).await;
+        let resumed = fixture.0.retention_claim().await;
         fixture
             .0
             .restore_original()
             .await
             .expect("restore original fixture database");
+        assert_eq!(pending, resumed, "rollback must preserve a pending claim");
         assert!(
             result.is_ok(),
             "{} restore rollback contract failed: {result:?}",

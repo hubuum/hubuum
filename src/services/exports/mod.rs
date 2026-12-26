@@ -200,6 +200,7 @@ struct HydratedTemplatePathObject<'a> {
     hubuum_class_id: i32,
 }
 
+#[derive(Debug)]
 struct RelationHydrationPlan {
     depth_limit: i32,
     enabled_for_scope: bool,

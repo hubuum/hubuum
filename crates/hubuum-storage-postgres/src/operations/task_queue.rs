@@ -435,7 +435,7 @@ pub async fn task_review_cutoff(
     runtime: &PostgresRuntime,
 ) -> Result<DateTime<Utc>, PostgresStorageError> {
     runtime
-        .with_connection(async |connection| super::task_execution::database_now(connection).await)
+        .with_connection(async |connection| super::task_execution::review_cutoff(connection).await)
         .await
         .map(|now| now.and_utc())
 }

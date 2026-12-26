@@ -259,11 +259,11 @@ struct AdminCli {
     database_role_mode: DatabaseRoleMode,
 
     /// Database URL
-    #[arg(long, env = "HUBUUM_DATABASE_URL")]
+    #[arg(long, env = "HUBUUM_DATABASE_URL", hide_env_values = true)]
     database_url: Option<String>,
 
     /// Privileged migration and restore-executor database URL
-    #[arg(long, env = "HUBUUM_MIGRATION_DATABASE_URL")]
+    #[arg(long, env = "HUBUUM_MIGRATION_DATABASE_URL", hide_env_values = true)]
     migration_database_url: Option<String>,
 
     /// Non-login role that owns Hubuum database objects

@@ -7,17 +7,11 @@ impl ObjectAggregateStorage for StorageHandle {
         query: StorageObjectAggregateQuery,
         authorization: StorageObjectAggregateAuthorization<'_>,
     ) -> Result<StorageObjectAggregatePage, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::ObjectAggregate,
-            "aggregate_objects",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.aggregate_objects(query, authorization).await
-                })
-            },
+        observed_backend!(
+            self,
+            ObjectAggregate,
+            aggregate_objects(query, authorization)
         )
-        .await
     }
 }
 
@@ -27,198 +21,100 @@ impl RelationQueryStorage for StorageHandle {
         &self,
         query: StorageRelationListQuery,
     ) -> Result<StoragePage<StorageClassRelation>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_class_relations",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_class_relations(query).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, RelationQuery, list_class_relations(query))
     }
 
     async fn list_object_relations(
         &self,
         query: StorageRelationListQuery,
     ) -> Result<StoragePage<StorageObjectRelation>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_object_relations",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_object_relations(query).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, RelationQuery, list_object_relations(query))
     }
 
     async fn list_class_relations_touching(
         &self,
         query: StorageRelationTouchingQuery,
     ) -> Result<StoragePage<StorageClassRelation>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_class_relations_touching",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_class_relations_touching(query).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, RelationQuery, list_class_relations_touching(query))
     }
 
     async fn list_object_relations_touching(
         &self,
         query: StorageRelationTouchingQuery,
     ) -> Result<StoragePage<StorageObjectRelation>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_object_relations_touching",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_object_relations_touching(query).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, RelationQuery, list_object_relations_touching(query))
     }
 
     async fn list_class_relations_touching_ids(
         &self,
         query: StorageRelationIdsQuery,
     ) -> Result<Vec<StorageClassRelation>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_class_relations_touching_ids",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_class_relations_touching_ids(query).await
-                })
-            },
+        observed_backend!(
+            self,
+            RelationQuery,
+            list_class_relations_touching_ids(query)
         )
-        .await
     }
 
     async fn list_class_relations_between_ids(
         &self,
         query: StorageRelationIdsQuery,
     ) -> Result<Vec<StorageClassRelation>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_class_relations_between_ids",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_class_relations_between_ids(query).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, RelationQuery, list_class_relations_between_ids(query))
     }
 
     async fn list_object_relations_between_ids(
         &self,
         query: StorageRelationIdsQuery,
     ) -> Result<Vec<StorageObjectRelation>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_object_relations_between_ids",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_object_relations_between_ids(query).await
-                })
-            },
+        observed_backend!(
+            self,
+            RelationQuery,
+            list_object_relations_between_ids(query)
         )
-        .await
     }
 
     async fn list_object_relations_touching_ids(
         &self,
         query: StorageObjectRelationsTouchingIdsQuery,
     ) -> Result<Vec<StorageObjectRelation>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_object_relations_touching_ids",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_object_relations_touching_ids(query).await
-                })
-            },
+        observed_backend!(
+            self,
+            RelationQuery,
+            list_object_relations_touching_ids(query)
         )
-        .await
     }
 
     async fn list_related_classes(
         &self,
         query: StorageRelationGraphQuery,
     ) -> Result<StoragePage<StorageClassGraphRow>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_related_classes",
-            async { dispatch_backend!(self, |backend| backend.list_related_classes(query).await) },
-        )
-        .await
+        observed_backend!(self, RelationQuery, list_related_classes(query))
     }
 
     async fn list_related_objects(
         &self,
         query: StorageRelationGraphQuery,
     ) -> Result<StoragePage<StorageObjectGraphRow>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_related_objects",
-            async { dispatch_backend!(self, |backend| backend.list_related_objects(query).await) },
-        )
-        .await
+        observed_backend!(self, RelationQuery, list_related_objects(query))
     }
 
     async fn list_related_objects_for_roots(
         &self,
         query: StorageRelatedObjectsForRootsQuery,
     ) -> Result<Vec<StorageRelatedObjectIncludeRow>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_related_objects_for_roots",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_related_objects_for_roots(query).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, RelationQuery, list_related_objects_for_roots(query))
     }
 
     async fn list_bidirectionally_related_objects_for_roots(
         &self,
         query: StorageBidirectionalRelatedObjectsQuery,
     ) -> Result<Vec<StorageRelatedObjectForRootRow>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::RelationQuery,
-            "list_bidirectionally_related_objects_for_roots",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend
-                        .list_bidirectionally_related_objects_for_roots(query)
-                        .await
-                })
-            },
+        observed_backend!(
+            self,
+            RelationQuery,
+            list_bidirectionally_related_objects_for_roots(query)
         )
-        .await
     }
 }
 
@@ -229,15 +125,7 @@ impl UnifiedSearchStorage for StorageHandle {
         query: StorageUnifiedSearchQuery,
     ) -> Result<StorageCandidatePage<StorageUnifiedSearchCandidate<StorageCollection>>, StorageError>
     {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::UnifiedSearch,
-            "search_collections",
-            async {
-                dispatch_backend!(self, |backend| { backend.search_collections(query).await })
-            },
-        )
-        .await
+        observed_backend!(self, UnifiedSearch, search_collections(query))
     }
 
     async fn search_classes(
@@ -247,13 +135,7 @@ impl UnifiedSearchStorage for StorageHandle {
         StorageCandidatePage<StorageUnifiedSearchCandidate<StorageClassWithCollection>>,
         StorageError,
     > {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::UnifiedSearch,
-            "search_classes",
-            async { dispatch_backend!(self, |backend| { backend.search_classes(query).await }) },
-        )
-        .await
+        observed_backend!(self, UnifiedSearch, search_classes(query))
     }
 
     async fn search_objects(
@@ -261,12 +143,6 @@ impl UnifiedSearchStorage for StorageHandle {
         query: StorageUnifiedSearchQuery,
     ) -> Result<StorageCandidatePage<StorageUnifiedSearchCandidate<StorageObject>>, StorageError>
     {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::UnifiedSearch,
-            "search_objects",
-            async { dispatch_backend!(self, |backend| { backend.search_objects(query).await }) },
-        )
-        .await
+        observed_backend!(self, UnifiedSearch, search_objects(query))
     }
 }

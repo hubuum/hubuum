@@ -598,4 +598,4 @@ fn restore_contract_storage(
 }
 
 mod recovery;
-pub use recovery::{RestoreContractFixture, capture_backup_document};
+pub use recovery::{RestoreContractFixture, capture_backup_document, seed_completed_backup};

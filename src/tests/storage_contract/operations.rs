@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::EventRetentionStorage;
 
 #[actix_web::test]
 async fn every_available_storage_backend_supplies_operational_state() {
@@ -308,12 +309,32 @@ async fn every_available_storage_backend_processes_event_retention() {
         .expect("compatibility event-retention settings should be valid");
 
     for backend in available_backends() {
+        let claimed = backend
+            .claim_event_retention_batch(settings)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            backend
+                .claim_event_retention_batch(settings)
+                .await
+                .unwrap()
+                .unwrap(),
+            claimed
+        );
         let summary =
             crate::storage::execute_event_retention_batch(&backend, settings, &DiscardArchive)
                 .await
                 .expect("certified backend should process event retention");
 
         assert!(!summary.did_work());
+        assert_eq!(
+            backend
+                .complete_event_retention_batch(claimed.id())
+                .await
+                .unwrap(),
+            summary
+        );
     }
 }
 

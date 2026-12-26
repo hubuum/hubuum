@@ -136,11 +136,15 @@ pub fn task_stop_acknowledged(task: &hubuum_storage_core::StorageTask) {
 
 pub fn task_worker_config(worker_count: usize, poll_interval: Duration) {
     if let Some(metrics) = current() {
-        metrics
-            .task_workers_configured
+        metrics.record_task_worker_config(worker_count, poll_interval);
+    }
+}
+
+impl Metrics {
+    pub(super) fn record_task_worker_config(&self, worker_count: usize, poll_interval: Duration) {
+        self.task_workers_configured
             .record(u64::try_from(worker_count).unwrap_or(u64::MAX), &[]);
-        metrics
-            .task_poll_interval
+        self.task_poll_interval
             .record(poll_interval.as_secs_f64(), &[]);
     }
 }

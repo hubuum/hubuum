@@ -1,5 +1,6 @@
 //! PostgreSQL-owned task worker state machine.
 
+use super::database_now;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -31,7 +32,6 @@ use super::schema_evolution::mark_schema_work_failed_on;
 use super::task_rows::TaskRow;
 
 const DATABASE_UTC_NOW_SQL: &str = "clock_timestamp() AT TIME ZONE 'UTC'";
-const DATABASE_UTC_NOW_QUERY: &str = "SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now";
 const DATABASE_UTC_LEASE_EXPIRY_SQL_PREFIX: &str = "((clock_timestamp() AT TIME ZONE 'UTC') + (";
 const DATABASE_LEASE_EXPIRY_SQL_SUFFIX: &str = " * INTERVAL '1 millisecond'))";
 const LEASE_EXPIRED_MESSAGE: &str =
@@ -371,6 +371,7 @@ pub async fn recover_expired_task_leases(
                     &system_provenance(&stale_task)?,
                 )
                 .await?;
+                let now = terminal_task_time(connection).await?;
                 let row = diesel::update(tasks::tasks.filter(tasks::id.eq(stale_task.id)))
                     .set((
                         tasks::status.eq(recovered_status.as_str()),
@@ -671,14 +672,13 @@ async fn finalize_task_connection(
         let provenance = worker_provenance(&row)?;
         return super::task_control::finish_stopped_on(connection, row, reason, &provenance).await;
     }
-    let recorded =
-        append_task_lifecycle_event(connection, &row, event, &worker_provenance(&row)?).await?;
-    let occurred_at = recorded.into_parts().0.occurred_at().naive_utc();
+    append_task_lifecycle_event(connection, &row, event, &worker_provenance(&row)?).await?;
     crate::reach_fault_point(
         crate::PostgresFaultPoint::TaskFinalizeAfterEvent,
         Some(connection),
     )
     .await?;
+    let finished_at = terminal_task_time(connection).await?;
     diesel::update(
         tasks::tasks
             .filter(tasks::id.eq(claimed.id))
@@ -694,12 +694,12 @@ async fn finalize_task_connection(
         tasks::started_at.eq(sql::<Nullable<Timestamp>>("COALESCE(")
             .bind::<Nullable<Timestamp>, _>(update.started_at)
             .sql(", started_at)")),
-        tasks::finished_at.eq(Some(occurred_at)),
+        tasks::finished_at.eq(Some(finished_at)),
         tasks::request_payload.eq::<Option<Value>>(None),
-        tasks::request_redacted_at.eq(Some(occurred_at)),
+        tasks::request_redacted_at.eq(Some(finished_at)),
         tasks::lease_token.eq::<Option<Uuid>>(None),
         tasks::lease_expires_at.eq::<Option<NaiveDateTime>>(None),
-        tasks::updated_at.eq(occurred_at),
+        tasks::updated_at.eq(finished_at),
     ))
     .returning(TaskRow::as_returning())
     .get_result::<TaskRow>(connection)
@@ -940,13 +940,34 @@ async fn maintenance_is_normal(
     Ok(state == "normal")
 }
 
-pub(super) async fn database_now(
+// Terminal writers share the fence through commit. A review waits for any
+// already timestamped result to become visible before sampling its exclusive
+// upper bound. No task rows are locked by the reviewer. The volatile clock
+// expression runs after the lock function in FROM, even after a long wait.
+const TASK_REVIEW_FENCE: i64 = i64::from_be_bytes(*b"task-rvw");
+
+pub(super) async fn terminal_task_time(
     connection: &mut PostgresConnection,
 ) -> Result<NaiveDateTime, PostgresStorageError> {
-    Ok(diesel::sql_query(DATABASE_UTC_NOW_QUERY)
-        .get_result::<DatabaseTimeRow>(connection)
-        .await?
-        .now)
+    Ok(diesel::sql_query(
+        "SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now FROM pg_advisory_xact_lock_shared($1)",
+    )
+    .bind::<BigInt, _>(TASK_REVIEW_FENCE)
+    .get_result::<DatabaseTimeRow>(connection)
+    .await?
+    .now)
+}
+
+pub(super) async fn review_cutoff(
+    connection: &mut PostgresConnection,
+) -> Result<NaiveDateTime, PostgresStorageError> {
+    Ok(diesel::sql_query(
+        "SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now FROM pg_advisory_xact_lock($1)",
+    )
+    .bind::<BigInt, _>(TASK_REVIEW_FENCE)
+    .get_result::<DatabaseTimeRow>(connection)
+    .await?
+    .now)
 }
 
 async fn recovered_counts(

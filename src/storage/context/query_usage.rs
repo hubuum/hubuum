@@ -10,63 +10,25 @@ impl QueryUsageStorage for StorageHandle {
         &self,
         request: StorageQueryUsageScope,
     ) -> Result<Vec<StorageQueryUsageDeclaration>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::QueryUsage,
-            "list_query_usage",
-            async {
-                dispatch_backend!(self, |backend| { backend.list_query_usage(request).await })
-            },
-        )
-        .await
+        observed_backend!(self, QueryUsage, list_query_usage(request))
     }
     async fn create_query_usage(
         &self,
         request: StorageQueryUsageCreate,
     ) -> Result<StorageMutationOutcome<StorageQueryUsageDeclaration>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::QueryUsage,
-            "create_query_usage",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.create_query_usage(request).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, QueryUsage, create_query_usage(request))
     }
     async fn replace_query_usage(
         &self,
         request: StorageQueryUsageReplace,
     ) -> Result<StorageMutationOutcome<StorageQueryUsageDeclaration>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::QueryUsage,
-            "replace_query_usage",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.replace_query_usage(request).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, QueryUsage, replace_query_usage(request))
     }
     async fn delete_query_usage(
         &self,
         request: StorageQueryUsageDelete,
     ) -> Result<StorageMutationOutcome<()>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::QueryUsage,
-            "delete_query_usage",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.delete_query_usage(request).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, QueryUsage, delete_query_usage(request))
     }
 }
 

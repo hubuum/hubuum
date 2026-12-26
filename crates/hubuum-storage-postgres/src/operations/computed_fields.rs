@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use chrono::{NaiveDateTime, Utc};
 use diesel::prelude::{ExpressionMethods, OptionalExtension, QueryDsl};
-use diesel::sql_types::{BigInt, Integer, Text, Timestamp};
+use diesel::sql_types::{BigInt, Integer, Text};
 use diesel::{Insertable, Queryable, QueryableByName, Selectable, SelectableHelper};
 use diesel_async::RunQueryDsl;
 use hubuum_computed_fields::{
@@ -53,7 +53,6 @@ use crate::worker_notifications::notify_task_queue;
 use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 
 const REINDEX_PAYLOAD_TYPE: &str = "computed_fields";
-const DATABASE_UTC_NOW_QUERY: &str = "SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now";
 
 #[derive(Clone, Queryable, Selectable)]
 #[diesel(table_name = crate::schema::class_computation_state)]
@@ -235,12 +234,6 @@ struct ObjectBoundary {
     upper_bound: i32,
     #[diesel(sql_type = BigInt)]
     total_items: i64,
-}
-
-#[derive(QueryableByName)]
-struct DatabaseTimeRow {
-    #[diesel(sql_type = Timestamp)]
-    now: NaiveDateTime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1445,7 +1438,7 @@ async fn cancel_queued_reindex_tasks(
     if task_ids.is_empty() {
         return Ok(());
     }
-    let terminal_at = database_now(connection).await?;
+    let terminal_at = super::task_execution::terminal_task_time(connection).await?;
     use crate::schema::tasks::dsl as tasks;
     let cancelled = diesel::update(
         tasks::tasks
@@ -1626,16 +1619,6 @@ fn task_event(
                 .with_entity_id(hubuum_events_core::EventEntityId::new(task.id)?)
                 .with_mutation_provenance(&provenance))
         })
-}
-
-async fn database_now(
-    connection: &mut PostgresConnection,
-) -> Result<NaiveDateTime, PostgresStorageError> {
-    diesel::sql_query(DATABASE_UTC_NOW_QUERY)
-        .get_result::<DatabaseTimeRow>(connection)
-        .await
-        .map(|row| row.now)
-        .map_err(PostgresStorageError::from)
 }
 
 fn validate_positive(label: &str, value: i32) -> Result<(), PostgresStorageError> {
