@@ -31,6 +31,7 @@ name = Path(sys.argv[0]).name
 args = sys.argv[1:]
 call = {"tool": name, "args": args}
 for key in ("HUBUUM_DATABASE_URL", "HUBUUM_MIGRATION_DATABASE_URL",
+            "HUBUUM_REMOTE_SECRET_REMOTE_SHARED_TOKEN", "HUBUUM_REMOTE_SECRET_REMOTE_SUCCESS_TOKEN",
             "HUBUUM_RESTORE_TEST_DATABASE_URL", "HUBUUM_RESTORE_TEST_MIGRATION_DATABASE_URL",
             "HUBUUM_DATABASE_ROLE_TESTS", "HUBUUM_DATABASE_ROLE_MODE",
             "HUBUUM_DATABASE_OWNER_ROLE", "HUBUUM_DATABASE_MIGRATOR_ROLE",
@@ -110,6 +111,17 @@ if name == "python3" and args[:1] == ["-c"]:
         for call in tests:
             self.assertEqual(call["CARGO_BIN_EXE_hubuum-template-worker"],
                              "/separate build directory/template worker")
+
+    def test_only_application_workers_receive_synthetic_remote_credentials(self):
+        result, calls = self.run_fixture()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        application = next(call for call in calls if call["tool"] == "cargo" and call["args"][:2] == [
+            "test", "--features",
+        ])
+        for key, value in (("HUBUUM_REMOTE_SECRET_REMOTE_SHARED_TOKEN", "shared-test-credential"),
+                           ("HUBUUM_REMOTE_SECRET_REMOTE_SUCCESS_TOKEN", "expected-token")):
+            self.assertEqual([call[key] for call in calls if call[key] is not None], [value])
+            self.assertEqual(application[key], value)
 
     def test_missing_worker_artifact_fails_before_database_provisioning(self):
         result, calls = self.run_fixture("worker_artifact")

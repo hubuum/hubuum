@@ -47,6 +47,12 @@ class RustCiFixtureTests(unittest.TestCase):
         self.assertEqual((runtime.port, runtime.query), (5433, "sslmode=require"))
         self.assertEqual(env["HUBUUM_DATABASE_URL"], "postgres://root@localhost/application")
 
+    def test_workers_receive_synthetic_remote_credentials(self):
+        _, calls = self.exercise()
+        env = next(kwargs["env"] for command, kwargs in calls if command[0] == "cargo")
+        self.assertEqual(env["HUBUUM_REMOTE_SECRET_REMOTE_SHARED_TOKEN"], "shared-test-credential")
+        self.assertEqual(env["HUBUUM_REMOTE_SECRET_REMOTE_SUCCESS_TOKEN"], "expected-token")
+
     def test_migration_failure_still_removes_database_and_roles(self):
         code, calls = self.exercise("migration")
         self.assertEqual(code, 17)

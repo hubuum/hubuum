@@ -350,12 +350,6 @@ mod tests {
 
     #[actix_web::test]
     async fn invoke_shared_credential_binding_needs_only_execute_and_subject_read() {
-        if !crate::config::test_environment::in_test_environment(&[(
-            "HUBUUM_REMOTE_SECRET_REMOTE_SHARED_TOKEN",
-            Some("shared-test-credential"),
-        )]) {
-            return;
-        }
         let _local_target = crate::test_support::allow_local_remote_target();
         let context = TestContext::new().await;
         let fixture = context
@@ -1208,12 +1202,6 @@ mod tests {
 
     #[actix_web::test]
     async fn invoke_success_records_sanitized_https_result_and_sends_auth() {
-        if !crate::config::test_environment::in_test_environment(&[(
-            "HUBUUM_REMOTE_SECRET_REMOTE_SUCCESS_TOKEN",
-            Some("expected-token"),
-        )]) {
-            return;
-        }
         let _local_target = crate::test_support::allow_local_remote_target();
         let context = TestContext::new().await;
         let (port, request_rx) = spawn_https_remote_server().await;

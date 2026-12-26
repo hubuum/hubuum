@@ -15,8 +15,9 @@ pub(super) fn get_config_from_env() -> Result<AppConfig, ApiError> {
 
 /// Run just the current libtest case with its fixture environment installed
 /// before process startup. Only the child executes the body of the test.
+#[cfg(test)]
 #[must_use]
-pub fn in_test_environment(values: &[(&str, Option<&str>)]) -> bool {
+pub(super) fn in_test_environment(values: &[(&str, Option<&str>)]) -> bool {
     use std::process::Command;
     const CHILD: &str = "RUST_TEST_ENVIRONMENT_CASE";
     let thread = std::thread::current();

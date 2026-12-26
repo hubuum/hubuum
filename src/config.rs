@@ -1900,8 +1900,7 @@ pub(crate) fn initialize_integration_test_config() -> Result<&'static AppConfig,
 }
 
 #[cfg(any(test, feature = "integration-test-support"))]
-#[doc(hidden)]
-pub mod test_environment;
+mod test_environment;
 #[cfg(any(test, feature = "integration-test-support"))]
 use test_environment::get_config_from_env;
 

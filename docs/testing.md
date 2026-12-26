@@ -73,6 +73,11 @@ before the Cargo command to provision equivalent isolated restore authority on
 Linux, macOS and Windows. The driver preserves the application database settings
 and test exit status and removes its temporary database and roles on failure.
 
+Both runners supply synthetic credentials to every worker that can claim a
+remote job. If you run the `api_jobs` suite directly with Cargo, set
+`HUBUUM_REMOTE_SECRET_REMOTE_SHARED_TOKEN=shared-test-credential` and
+`HUBUUM_REMOTE_SECRET_REMOTE_SUCCESS_TOKEN=expected-token` for that command.
+
 Use Rust's shared fixtures and scoped names for application data. Never replace
 database concurrency or migration coverage with a Python mock.
 
