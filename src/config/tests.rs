@@ -1,4 +1,4 @@
-use super::test_environment::EnvVarGuard;
+use super::test_environment::in_test_environment;
 use std::collections::BTreeSet;
 
 use clap::Parser;
@@ -29,14 +29,25 @@ use super::{
     DEFAULT_TOKEN_LIFETIME_HOURS, DEFAULT_TOKEN_RETENTION_DAYS,
     DEFAULT_TOKEN_RETENTION_PURGE_BATCH_SIZE, DEFAULT_TOKEN_RETENTION_PURGE_ENABLED,
     DEFAULT_TOKEN_RETENTION_PURGE_INTERVAL_SECONDS, DatabaseRoleMode, MAX_PAGE_LIMIT, RuntimeRole,
-    StorageBackendKind, TEST_ENV_LOCK, TlsBackend, default_actix_workers, default_task_workers,
+    StorageBackendKind, TlsBackend, default_actix_workers, default_task_workers,
     get_config_from_env, token_hash_key_bytes, token_hash_key_is_ephemeral,
 };
+
+#[rstest]
+#[case("HUBUUM_DB_POOL_SIZE", "not-a-number")]
+#[case("HUBUUM_AUTH_BROWSER", "invalid-json")]
+#[case("HUBUUM_TRACING_PROPAGATE_OUTBOUND", "perhaps")]
+fn test_configuration_rejects_malformed_server_options(#[case] key: &str, #[case] value: &str) {
+    if !in_test_environment(&[(key, Some(value))]) {
+        return;
+    }
+    assert!(AppConfig::try_parse_from(["hubuum-server"]).is_err());
+    assert!(get_config_from_env().is_err());
+}
 
 #[test]
 fn server_preserves_explicit_database_url_provenance() {
     use clap::CommandFactory;
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
     let matches = AppConfig::command()
         .try_get_matches_from(["hubuum-server", "--database-url", "postgres://cli/db"])
         .unwrap();
@@ -49,7 +60,6 @@ fn server_preserves_explicit_database_url_provenance() {
 
 #[test]
 fn operational_numeric_bounds_reference_registered_runtime_values() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
     let config = AppConfig::parse_from(["hubuum"]);
     super::environment::validate_configuration_bounds(&config).unwrap();
 
@@ -73,7 +83,6 @@ fn operational_numeric_bounds_reference_registered_runtime_values() {
 
 #[test]
 fn operational_numeric_bounds_validate_the_registered_field_accessor() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
     let mut config = AppConfig::parse_from(["hubuum"]);
     config.computed_reindex_batch_size = 1_001;
 
@@ -88,8 +97,9 @@ fn operational_numeric_bounds_validate_the_registered_field_accessor() {
 
 #[test]
 fn tls_backend_env_var_is_parsed_by_clap_and_test_config_loader() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_TLS_BACKEND", Some("OpEnSsL"));
+    if !in_test_environment(&[("HUBUUM_TLS_BACKEND", Some("OpEnSsL"))]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -100,8 +110,9 @@ fn tls_backend_env_var_is_parsed_by_clap_and_test_config_loader() {
 
 #[test]
 fn tls_backend_defaults_to_none_when_env_var_is_unset() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_TLS_BACKEND", None);
+    if !in_test_environment(&[("HUBUUM_TLS_BACKEND", None)]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -112,8 +123,9 @@ fn tls_backend_defaults_to_none_when_env_var_is_unset() {
 
 #[test]
 fn tls_backend_invalid_env_var_is_rejected_by_clap_parser() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_TLS_BACKEND", Some("bogus"));
+    if !in_test_environment(&[("HUBUUM_TLS_BACKEND", Some("bogus"))]) {
+        return;
+    }
 
     let error = AppConfig::try_parse_from(["hubuum-server"]).unwrap_err();
 
@@ -125,9 +137,12 @@ fn tls_backend_invalid_env_var_is_rejected_by_clap_parser() {
 
 #[test]
 fn page_limits_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _default_guard = EnvVarGuard::set("HUBUUM_DEFAULT_PAGE_LIMIT", Some("100"));
-    let _max_guard = EnvVarGuard::set("HUBUUM_MAX_PAGE_LIMIT", Some("500"));
+    if !in_test_environment(&[
+        ("HUBUUM_DEFAULT_PAGE_LIMIT", Some("100")),
+        ("HUBUUM_MAX_PAGE_LIMIT", Some("500")),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -140,9 +155,12 @@ fn page_limits_are_parsed_from_env() {
 
 #[test]
 fn page_limits_default_when_env_vars_are_unset() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _default_guard = EnvVarGuard::set("HUBUUM_DEFAULT_PAGE_LIMIT", None);
-    let _max_guard = EnvVarGuard::set("HUBUUM_MAX_PAGE_LIMIT", None);
+    if !in_test_environment(&[
+        ("HUBUUM_DEFAULT_PAGE_LIMIT", None),
+        ("HUBUUM_MAX_PAGE_LIMIT", None),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -155,9 +173,12 @@ fn page_limits_default_when_env_vars_are_unset() {
 
 #[test]
 fn page_limits_are_validated() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _default_guard = EnvVarGuard::set("HUBUUM_DEFAULT_PAGE_LIMIT", Some("80"));
-    let _max_guard = EnvVarGuard::set("HUBUUM_MAX_PAGE_LIMIT", Some("40"));
+    if !in_test_environment(&[
+        ("HUBUUM_DEFAULT_PAGE_LIMIT", Some("80")),
+        ("HUBUUM_MAX_PAGE_LIMIT", Some("40")),
+    ]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -179,9 +200,12 @@ fn environment_and_runtime_share_pagination_validation(
     #[case] maximum: u64,
     #[case] accepted: bool,
 ) {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _default_guard = EnvVarGuard::set("HUBUUM_DEFAULT_PAGE_LIMIT", Some(&default.to_string()));
-    let _max_guard = EnvVarGuard::set("HUBUUM_MAX_PAGE_LIMIT", Some(&maximum.to_string()));
+    if !in_test_environment(&[
+        ("HUBUUM_DEFAULT_PAGE_LIMIT", Some(&default.to_string())),
+        ("HUBUUM_MAX_PAGE_LIMIT", Some(&maximum.to_string())),
+    ]) {
+        return;
+    }
     let environment = get_config_from_env()
         .map(|_| ())
         .map_err(|error| error.to_string());
@@ -203,9 +227,12 @@ fn environment_and_runtime_share_pagination_validation(
 
 #[test]
 fn task_worker_settings_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _workers_guard = EnvVarGuard::set("HUBUUM_TASK_WORKERS", Some("3"));
-    let _interval_guard = EnvVarGuard::set("HUBUUM_TASK_POLL_INTERVAL_MS", Some("750"));
+    if !in_test_environment(&[
+        ("HUBUUM_TASK_WORKERS", Some("3")),
+        ("HUBUUM_TASK_POLL_INTERVAL_MS", Some("750")),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -218,8 +245,9 @@ fn task_worker_settings_are_parsed_from_env() {
 
 #[test]
 fn runtime_role_is_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _role_guard = EnvVarGuard::set("HUBUUM_RUNTIME_ROLE", Some("worker"));
+    if !in_test_environment(&[("HUBUUM_RUNTIME_ROLE", Some("worker"))]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -230,54 +258,48 @@ fn runtime_role_is_parsed_from_env() {
     assert!(loaded.runtime_role.runs_background_workers());
 }
 
-#[test]
-fn database_role_mode_defaults_to_single_and_accepts_split_opt_in() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _role_mode_guard = EnvVarGuard::set("HUBUUM_DATABASE_ROLE_MODE", None);
-
-    let default = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
+#[rstest]
+#[case(None, DatabaseRoleMode::Single)]
+#[case(Some("split"), DatabaseRoleMode::Split)]
+fn database_role_mode_defaults_to_single_and_accepts_split_opt_in(
+    #[case] value: Option<&str>,
+    #[case] expected: DatabaseRoleMode,
+) {
+    if !in_test_environment(&[("HUBUUM_DATABASE_ROLE_MODE", value)]) {
+        return;
+    }
+    assert_eq!(get_config_from_env().unwrap().database_role_mode, expected);
     let split =
         AppConfig::try_parse_from(["hubuum-server", "--database-role-mode", "split"]).unwrap();
-    let loaded = {
-        let _split_guard = EnvVarGuard::set("HUBUUM_DATABASE_ROLE_MODE", Some("split"));
-        get_config_from_env().unwrap()
-    };
-
-    assert_eq!(default.database_role_mode, DatabaseRoleMode::Single);
     assert_eq!(split.database_role_mode, DatabaseRoleMode::Split);
-    assert_eq!(loaded.database_role_mode, DatabaseRoleMode::Split);
+}
+
+#[rstest]
+#[case(None)]
+#[case(Some(""))]
+#[case(Some("postgresql"))]
+fn storage_backend_is_explicit_and_strict(#[case] value: Option<&str>) {
+    if !in_test_environment(&[("HUBUUM_STORAGE_BACKEND", value)]) {
+        return;
+    }
+    assert_eq!(
+        get_config_from_env().unwrap().storage_backend,
+        StorageBackendKind::Postgres
+    );
+    let selected =
+        AppConfig::try_parse_from(["hubuum-server", "--storage-backend", "postgresql"]).unwrap();
+    assert_eq!(selected.storage_backend, StorageBackendKind::Postgres);
+    let error = AppConfig::try_parse_from(["hubuum-server", "--storage-backend", "unsupported"])
+        .unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
 }
 
 #[test]
-fn storage_backend_is_explicit_and_strict() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _unset_guard = EnvVarGuard::set("HUBUUM_STORAGE_BACKEND", None);
-    let default = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
-    let selected =
-        AppConfig::try_parse_from(["hubuum-server", "--storage-backend", "postgresql"]).unwrap();
-    let empty = {
-        let _empty_guard = EnvVarGuard::set("HUBUUM_STORAGE_BACKEND", Some(""));
-        let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
-        let loaded = get_config_from_env().unwrap();
-        assert_eq!(loaded.storage_backend, StorageBackendKind::Postgres);
-        parsed
-    };
-    let error = AppConfig::try_parse_from(["hubuum-server", "--storage-backend", "unsupported"])
-        .expect_err("an unregistered storage backend must be rejected");
-    let whitespace_error = {
-        let _whitespace_guard = EnvVarGuard::set("HUBUUM_STORAGE_BACKEND", Some(" "));
-        AppConfig::try_parse_from(["hubuum-server"])
-            .expect_err("a non-empty invalid storage backend must be rejected")
-    };
-
-    assert_eq!(default.storage_backend, StorageBackendKind::Postgres);
-    assert_eq!(selected.storage_backend, StorageBackendKind::Postgres);
-    assert_eq!(empty.storage_backend, StorageBackendKind::Postgres);
-    assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
-    assert_eq!(
-        whitespace_error.kind(),
-        clap::error::ErrorKind::InvalidValue
-    );
+fn whitespace_storage_backend_is_rejected() {
+    if !in_test_environment(&[("HUBUUM_STORAGE_BACKEND", Some(" "))]) {
+        return;
+    }
+    assert!(get_config_from_env().is_err());
 }
 
 #[rstest]
@@ -293,14 +315,16 @@ fn runtime_role_controls_effective_worker_count(
 
 #[test]
 fn worker_runtime_role_requires_at_least_one_enabled_worker() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _role_guard = EnvVarGuard::set("HUBUUM_RUNTIME_ROLE", Some("worker"));
-    let _task_guard = EnvVarGuard::set("HUBUUM_TASK_WORKERS", Some("0"));
-    let _fanout_guard = EnvVarGuard::set("HUBUUM_EVENT_FANOUT_WORKERS", Some("0"));
-    let _delivery_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_WORKERS", Some("0"));
-    let _retention_guard = EnvVarGuard::set("HUBUUM_EVENT_RETENTION_PURGE_ENABLED", Some("false"));
-    let _token_retention_guard =
-        EnvVarGuard::set("HUBUUM_TOKEN_RETENTION_PURGE_ENABLED", Some("false"));
+    if !in_test_environment(&[
+        ("HUBUUM_RUNTIME_ROLE", Some("worker")),
+        ("HUBUUM_TASK_WORKERS", Some("0")),
+        ("HUBUUM_EVENT_FANOUT_WORKERS", Some("0")),
+        ("HUBUUM_EVENT_DELIVERY_WORKERS", Some("0")),
+        ("HUBUUM_EVENT_RETENTION_PURGE_ENABLED", Some("false")),
+        ("HUBUUM_TOKEN_RETENTION_PURGE_ENABLED", Some("false")),
+    ]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -312,10 +336,13 @@ fn worker_runtime_role_requires_at_least_one_enabled_worker() {
 
 #[test]
 fn task_lease_settings_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _lease_guard = EnvVarGuard::set("HUBUUM_TASK_LEASE_SECONDS", Some("90"));
-    let _heartbeat_guard = EnvVarGuard::set("HUBUUM_TASK_HEARTBEAT_SECONDS", Some("15"));
-    let _recovery_guard = EnvVarGuard::set("HUBUUM_TASK_RECOVERY_INTERVAL_SECONDS", Some("45"));
+    if !in_test_environment(&[
+        ("HUBUUM_TASK_LEASE_SECONDS", Some("90")),
+        ("HUBUUM_TASK_HEARTBEAT_SECONDS", Some("15")),
+        ("HUBUUM_TASK_RECOVERY_INTERVAL_SECONDS", Some("45")),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -329,9 +356,12 @@ fn task_lease_settings_are_parsed_from_env() {
 
 #[test]
 fn task_heartbeat_must_be_shorter_than_lease() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _lease_guard = EnvVarGuard::set("HUBUUM_TASK_LEASE_SECONDS", Some("30"));
-    let _heartbeat_guard = EnvVarGuard::set("HUBUUM_TASK_HEARTBEAT_SECONDS", Some("30"));
+    if !in_test_environment(&[
+        ("HUBUUM_TASK_LEASE_SECONDS", Some("30")),
+        ("HUBUUM_TASK_HEARTBEAT_SECONDS", Some("30")),
+    ]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -343,8 +373,9 @@ fn task_heartbeat_must_be_shorter_than_lease() {
 
 #[test]
 fn task_lease_duration_must_fit_database_timestamps() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _lease_guard = EnvVarGuard::set("HUBUUM_TASK_LEASE_SECONDS", Some("18446744073709551615"));
+    if !in_test_environment(&[("HUBUUM_TASK_LEASE_SECONDS", Some("18446744073709551615"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -356,11 +387,14 @@ fn task_lease_duration_must_fit_database_timestamps() {
 
 #[test]
 fn event_fanout_worker_settings_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _workers_guard = EnvVarGuard::set("HUBUUM_EVENT_FANOUT_WORKERS", Some("2"));
-    let _batch_guard = EnvVarGuard::set("HUBUUM_EVENT_FANOUT_BATCH_SIZE", Some("50"));
-    let _poll_guard = EnvVarGuard::set("HUBUUM_EVENT_FANOUT_POLL_INTERVAL_MS", Some("500"));
-    let _lock_guard = EnvVarGuard::set("HUBUUM_EVENT_FANOUT_LOCK_TIMEOUT_MS", Some("45000"));
+    if !in_test_environment(&[
+        ("HUBUUM_EVENT_FANOUT_WORKERS", Some("2")),
+        ("HUBUUM_EVENT_FANOUT_BATCH_SIZE", Some("50")),
+        ("HUBUUM_EVENT_FANOUT_POLL_INTERVAL_MS", Some("500")),
+        ("HUBUUM_EVENT_FANOUT_LOCK_TIMEOUT_MS", Some("45000")),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -377,16 +411,18 @@ fn event_fanout_worker_settings_are_parsed_from_env() {
 
 #[test]
 fn event_delivery_worker_settings_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _workers_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_WORKERS", Some("2"));
-    let _batch_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_BATCH_SIZE", Some("25"));
-    let _poll_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_POLL_INTERVAL_MS", Some("750"));
-    let _lock_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_LOCK_TIMEOUT_MS", Some("45000"));
-    let _transport_timeout_guard =
-        EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_TRANSPORT_TIMEOUT_MS", Some("20000"));
-    let _base_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_RETRY_BACKOFF_BASE_MS", Some("100"));
-    let _max_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_RETRY_BACKOFF_MAX_MS", Some("5000"));
-    let _attempts_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_MAX_ATTEMPTS", Some("4"));
+    if !in_test_environment(&[
+        ("HUBUUM_EVENT_DELIVERY_WORKERS", Some("2")),
+        ("HUBUUM_EVENT_DELIVERY_BATCH_SIZE", Some("25")),
+        ("HUBUUM_EVENT_DELIVERY_POLL_INTERVAL_MS", Some("750")),
+        ("HUBUUM_EVENT_DELIVERY_LOCK_TIMEOUT_MS", Some("45000")),
+        ("HUBUUM_EVENT_DELIVERY_TRANSPORT_TIMEOUT_MS", Some("20000")),
+        ("HUBUUM_EVENT_DELIVERY_RETRY_BACKOFF_BASE_MS", Some("100")),
+        ("HUBUUM_EVENT_DELIVERY_RETRY_BACKOFF_MAX_MS", Some("5000")),
+        ("HUBUUM_EVENT_DELIVERY_MAX_ATTEMPTS", Some("4")),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -411,19 +447,20 @@ fn event_delivery_worker_settings_are_parsed_from_env() {
 
 #[test]
 fn event_retention_settings_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _enabled_guard = EnvVarGuard::set("HUBUUM_EVENT_RETENTION_PURGE_ENABLED", Some("true"));
-    let _event_days_guard = EnvVarGuard::set("HUBUUM_EVENT_RETENTION_DAYS", Some("90"));
-    let _delivery_days_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_RETENTION_DAYS", Some("14"));
-    let _interval_guard =
-        EnvVarGuard::set("HUBUUM_EVENT_RETENTION_PURGE_INTERVAL_SECONDS", Some("600"));
-    let _batch_guard = EnvVarGuard::set("HUBUUM_EVENT_RETENTION_PURGE_BATCH_SIZE", Some("250"));
-    let _file_archive_guard =
-        EnvVarGuard::set("HUBUUM_EVENT_RETENTION_FILE_ARCHIVE_ENABLED", Some("true"));
-    let _archive_guard = EnvVarGuard::set(
-        "HUBUUM_EVENT_RETENTION_ARCHIVE_PATH",
-        Some("/tmp/hubuum-event-archive"),
-    );
+    if !in_test_environment(&[
+        ("HUBUUM_EVENT_RETENTION_PURGE_ENABLED", Some("true")),
+        ("HUBUUM_EVENT_RETENTION_DAYS", Some("90")),
+        ("HUBUUM_EVENT_DELIVERY_RETENTION_DAYS", Some("14")),
+        ("HUBUUM_EVENT_RETENTION_PURGE_INTERVAL_SECONDS", Some("600")),
+        ("HUBUUM_EVENT_RETENTION_PURGE_BATCH_SIZE", Some("250")),
+        ("HUBUUM_EVENT_RETENTION_FILE_ARCHIVE_ENABLED", Some("true")),
+        (
+            "HUBUUM_EVENT_RETENTION_ARCHIVE_PATH",
+            Some("/tmp/hubuum-event-archive"),
+        ),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -452,8 +489,9 @@ fn event_retention_settings_are_parsed_from_env() {
 
 #[test]
 fn event_retention_settings_are_validated() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_EVENT_RETENTION_PURGE_BATCH_SIZE", Some("0"));
+    if !in_test_environment(&[("HUBUUM_EVENT_RETENTION_PURGE_BATCH_SIZE", Some("0"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -465,10 +503,12 @@ fn event_retention_settings_are_validated() {
 
 #[test]
 fn event_retention_file_archive_requires_path() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _enabled_guard =
-        EnvVarGuard::set("HUBUUM_EVENT_RETENTION_FILE_ARCHIVE_ENABLED", Some("true"));
-    let _path_guard = EnvVarGuard::set("HUBUUM_EVENT_RETENTION_ARCHIVE_PATH", None);
+    if !in_test_environment(&[
+        ("HUBUUM_EVENT_RETENTION_FILE_ARCHIVE_ENABLED", Some("true")),
+        ("HUBUUM_EVENT_RETENTION_ARCHIVE_PATH", None),
+    ]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -480,10 +520,12 @@ fn event_retention_file_archive_requires_path() {
 
 #[test]
 fn event_delivery_transport_timeout_must_be_shorter_than_lock_timeout() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _lock_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_LOCK_TIMEOUT_MS", Some("1000"));
-    let _transport_guard =
-        EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_TRANSPORT_TIMEOUT_MS", Some("1000"));
+    if !in_test_environment(&[
+        ("HUBUUM_EVENT_DELIVERY_LOCK_TIMEOUT_MS", Some("1000")),
+        ("HUBUUM_EVENT_DELIVERY_TRANSPORT_TIMEOUT_MS", Some("1000")),
+    ]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -519,8 +561,9 @@ fn event_worker_durations_must_be_representable(
     #[case] value: &str,
     #[case] expected: &str,
 ) {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set(variable, Some(value));
+    if !in_test_environment(&[(variable, Some(value))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -529,34 +572,32 @@ fn event_worker_durations_must_be_representable(
 
 #[test]
 fn worker_defaults_scale_from_detected_cpu_count() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _actix_guard = EnvVarGuard::set("HUBUUM_ACTIX_WORKERS", None);
-    let _task_guard = EnvVarGuard::set("HUBUUM_TASK_WORKERS", None);
-    let _interval_guard = EnvVarGuard::set("HUBUUM_TASK_POLL_INTERVAL_MS", None);
-    let _fanout_workers_guard = EnvVarGuard::set("HUBUUM_EVENT_FANOUT_WORKERS", None);
-    let _fanout_batch_guard = EnvVarGuard::set("HUBUUM_EVENT_FANOUT_BATCH_SIZE", None);
-    let _fanout_poll_guard = EnvVarGuard::set("HUBUUM_EVENT_FANOUT_POLL_INTERVAL_MS", None);
-    let _fanout_lock_guard = EnvVarGuard::set("HUBUUM_EVENT_FANOUT_LOCK_TIMEOUT_MS", None);
-    let _delivery_workers_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_WORKERS", None);
-    let _delivery_batch_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_BATCH_SIZE", None);
-    let _delivery_poll_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_POLL_INTERVAL_MS", None);
-    let _delivery_lock_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_LOCK_TIMEOUT_MS", None);
-    let _delivery_transport_timeout_guard =
-        EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_TRANSPORT_TIMEOUT_MS", None);
-    let _delivery_base_guard =
-        EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_RETRY_BACKOFF_BASE_MS", None);
-    let _delivery_max_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_RETRY_BACKOFF_MAX_MS", None);
-    let _delivery_attempts_guard = EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_MAX_ATTEMPTS", None);
-    let _retention_enabled_guard = EnvVarGuard::set("HUBUUM_EVENT_RETENTION_PURGE_ENABLED", None);
-    let _retention_days_guard = EnvVarGuard::set("HUBUUM_EVENT_RETENTION_DAYS", None);
-    let _retention_delivery_days_guard =
-        EnvVarGuard::set("HUBUUM_EVENT_DELIVERY_RETENTION_DAYS", None);
-    let _retention_interval_guard =
-        EnvVarGuard::set("HUBUUM_EVENT_RETENTION_PURGE_INTERVAL_SECONDS", None);
-    let _retention_batch_guard = EnvVarGuard::set("HUBUUM_EVENT_RETENTION_PURGE_BATCH_SIZE", None);
-    let _retention_file_archive_guard =
-        EnvVarGuard::set("HUBUUM_EVENT_RETENTION_FILE_ARCHIVE_ENABLED", None);
-    let _retention_archive_guard = EnvVarGuard::set("HUBUUM_EVENT_RETENTION_ARCHIVE_PATH", None);
+    if !in_test_environment(&[
+        ("HUBUUM_ACTIX_WORKERS", None),
+        ("HUBUUM_TASK_WORKERS", None),
+        ("HUBUUM_TASK_POLL_INTERVAL_MS", None),
+        ("HUBUUM_EVENT_FANOUT_WORKERS", None),
+        ("HUBUUM_EVENT_FANOUT_BATCH_SIZE", None),
+        ("HUBUUM_EVENT_FANOUT_POLL_INTERVAL_MS", None),
+        ("HUBUUM_EVENT_FANOUT_LOCK_TIMEOUT_MS", None),
+        ("HUBUUM_EVENT_DELIVERY_WORKERS", None),
+        ("HUBUUM_EVENT_DELIVERY_BATCH_SIZE", None),
+        ("HUBUUM_EVENT_DELIVERY_POLL_INTERVAL_MS", None),
+        ("HUBUUM_EVENT_DELIVERY_LOCK_TIMEOUT_MS", None),
+        ("HUBUUM_EVENT_DELIVERY_TRANSPORT_TIMEOUT_MS", None),
+        ("HUBUUM_EVENT_DELIVERY_RETRY_BACKOFF_BASE_MS", None),
+        ("HUBUUM_EVENT_DELIVERY_RETRY_BACKOFF_MAX_MS", None),
+        ("HUBUUM_EVENT_DELIVERY_MAX_ATTEMPTS", None),
+        ("HUBUUM_EVENT_RETENTION_PURGE_ENABLED", None),
+        ("HUBUUM_EVENT_RETENTION_DAYS", None),
+        ("HUBUUM_EVENT_DELIVERY_RETENTION_DAYS", None),
+        ("HUBUUM_EVENT_RETENTION_PURGE_INTERVAL_SECONDS", None),
+        ("HUBUUM_EVENT_RETENTION_PURGE_BATCH_SIZE", None),
+        ("HUBUUM_EVENT_RETENTION_FILE_ARCHIVE_ENABLED", None),
+        ("HUBUUM_EVENT_RETENTION_ARCHIVE_PATH", None),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -705,8 +746,9 @@ fn worker_defaults_scale_from_detected_cpu_count() {
 
 #[test]
 fn export_max_output_bytes_is_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_EXPORT_MAX_OUTPUT_BYTES", Some("4096"));
+    if !in_test_environment(&[("HUBUUM_EXPORT_MAX_OUTPUT_BYTES", Some("4096"))]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -717,8 +759,9 @@ fn export_max_output_bytes_is_parsed_from_env() {
 
 #[test]
 fn export_max_output_bytes_defaults_when_env_var_is_unset() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_EXPORT_MAX_OUTPUT_BYTES", None);
+    if !in_test_environment(&[("HUBUUM_EXPORT_MAX_OUTPUT_BYTES", None)]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -735,8 +778,9 @@ fn export_max_output_bytes_defaults_when_env_var_is_unset() {
 
 #[test]
 fn export_max_output_bytes_is_validated() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_EXPORT_MAX_OUTPUT_BYTES", Some("0"));
+    if !in_test_environment(&[("HUBUUM_EXPORT_MAX_OUTPUT_BYTES", Some("0"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -763,8 +807,9 @@ fn artifact_retention_horizons_must_be_representable(
     #[case] key: &'static str,
     #[case] field: &str,
 ) {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set(key, Some("9223372036854775807"));
+    if !in_test_environment(&[(key, Some("9223372036854775807"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -776,8 +821,9 @@ fn artifact_retention_horizons_must_be_representable(
 
 #[test]
 fn export_max_active_tasks_per_user_is_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_EXPORT_MAX_ACTIVE_TASKS_PER_USER", Some("7"));
+    if !in_test_environment(&[("HUBUUM_EXPORT_MAX_ACTIVE_TASKS_PER_USER", Some("7"))]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -786,62 +832,48 @@ fn export_max_active_tasks_per_user_is_parsed_from_env() {
     assert_eq!(loaded.export_max_active_tasks_per_user, 7);
 }
 
-#[test]
-fn import_max_active_tasks_per_user_is_loaded_and_validated() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_IMPORT_MAX_ACTIVE_TASKS_PER_USER", Some("7"));
-
-    let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
-    let loaded = get_config_from_env().unwrap();
-    assert_eq!(parsed.import_max_active_tasks_per_user, 7);
-    assert_eq!(loaded.import_max_active_tasks_per_user, 7);
-
-    drop(_guard);
-    let _guard = EnvVarGuard::set("HUBUUM_IMPORT_MAX_ACTIVE_TASKS_PER_USER", None);
-    assert_eq!(
-        get_config_from_env()
-            .unwrap()
-            .import_max_active_tasks_per_user,
-        DEFAULT_IMPORT_MAX_ACTIVE_TASKS_PER_USER
-    );
-
-    drop(_guard);
-    let _guard = EnvVarGuard::set("HUBUUM_IMPORT_MAX_ACTIVE_TASKS_PER_USER", Some("0"));
-    assert_eq!(
-        get_config_from_env().unwrap_err().to_string(),
-        "import_max_active_tasks_per_user must be greater than 0"
-    );
+#[rstest]
+#[case(Some("7"), Ok(7))]
+#[case(None, Ok(DEFAULT_IMPORT_MAX_ACTIVE_TASKS_PER_USER))]
+#[case(
+    Some("0"),
+    Err("import_max_active_tasks_per_user must be greater than 0")
+)]
+fn import_max_active_tasks_per_user_is_loaded_and_validated(
+    #[case] value: Option<&str>,
+    #[case] expected: Result<usize, &str>,
+) {
+    if !in_test_environment(&[("HUBUUM_IMPORT_MAX_ACTIVE_TASKS_PER_USER", value)]) {
+        return;
+    }
+    let result = get_config_from_env()
+        .map(|config| config.import_max_active_tasks_per_user)
+        .map_err(|e| e.to_string());
+    assert_eq!(result, expected.map_err(str::to_owned));
 }
 
-#[test]
-fn db_pool_acquire_timeout_is_loaded_and_validated() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_DB_POOL_ACQUIRE_TIMEOUT_MS", Some("750"));
-
-    let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
-    let loaded = get_config_from_env().unwrap();
-    assert_eq!(parsed.db_pool_acquire_timeout_ms, 750);
-    assert_eq!(loaded.db_pool_acquire_timeout_ms, 750);
-
-    drop(_guard);
-    let _guard = EnvVarGuard::set("HUBUUM_DB_POOL_ACQUIRE_TIMEOUT_MS", None);
-    assert_eq!(
-        get_config_from_env().unwrap().db_pool_acquire_timeout_ms,
-        DEFAULT_DB_POOL_ACQUIRE_TIMEOUT_MS
-    );
-
-    drop(_guard);
-    let _guard = EnvVarGuard::set("HUBUUM_DB_POOL_ACQUIRE_TIMEOUT_MS", Some("0"));
-    assert_eq!(
-        get_config_from_env().unwrap_err().to_string(),
-        "db_pool_acquire_timeout_ms must be greater than 0"
-    );
+#[rstest]
+#[case(Some("750"), Ok(750))]
+#[case(None, Ok(DEFAULT_DB_POOL_ACQUIRE_TIMEOUT_MS))]
+#[case(Some("0"), Err("db_pool_acquire_timeout_ms must be greater than 0"))]
+fn db_pool_acquire_timeout_ms_is_loaded_and_validated(
+    #[case] value: Option<&str>,
+    #[case] expected: Result<u64, &str>,
+) {
+    if !in_test_environment(&[("HUBUUM_DB_POOL_ACQUIRE_TIMEOUT_MS", value)]) {
+        return;
+    }
+    let result = get_config_from_env()
+        .map(|config| config.db_pool_acquire_timeout_ms)
+        .map_err(|e| e.to_string());
+    assert_eq!(result, expected.map_err(str::to_owned));
 }
 
 #[test]
 fn export_max_active_tasks_per_user_defaults_when_env_var_is_unset() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_EXPORT_MAX_ACTIVE_TASKS_PER_USER", None);
+    if !in_test_environment(&[("HUBUUM_EXPORT_MAX_ACTIVE_TASKS_PER_USER", None)]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -858,8 +890,9 @@ fn export_max_active_tasks_per_user_defaults_when_env_var_is_unset() {
 
 #[test]
 fn export_max_active_tasks_per_user_is_validated() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_EXPORT_MAX_ACTIVE_TASKS_PER_USER", Some("0"));
+    if !in_test_environment(&[("HUBUUM_EXPORT_MAX_ACTIVE_TASKS_PER_USER", Some("0"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -871,8 +904,9 @@ fn export_max_active_tasks_per_user_is_validated() {
 
 #[test]
 fn remote_call_max_active_tasks_per_user_is_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_REMOTE_CALL_MAX_ACTIVE_TASKS_PER_USER", Some("9"));
+    if !in_test_environment(&[("HUBUUM_REMOTE_CALL_MAX_ACTIVE_TASKS_PER_USER", Some("9"))]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -883,8 +917,9 @@ fn remote_call_max_active_tasks_per_user_is_parsed_from_env() {
 
 #[test]
 fn remote_call_max_active_tasks_per_user_defaults_when_env_var_is_unset() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_REMOTE_CALL_MAX_ACTIVE_TASKS_PER_USER", None);
+    if !in_test_environment(&[("HUBUUM_REMOTE_CALL_MAX_ACTIVE_TASKS_PER_USER", None)]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -901,8 +936,9 @@ fn remote_call_max_active_tasks_per_user_defaults_when_env_var_is_unset() {
 
 #[test]
 fn remote_call_max_active_tasks_per_user_is_validated() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_REMOTE_CALL_MAX_ACTIVE_TASKS_PER_USER", Some("0"));
+    if !in_test_environment(&[("HUBUUM_REMOTE_CALL_MAX_ACTIVE_TASKS_PER_USER", Some("0"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -914,8 +950,9 @@ fn remote_call_max_active_tasks_per_user_is_validated() {
 
 #[test]
 fn token_lifetime_hours_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_TOKEN_LIFETIME_HOURS", Some("48"));
+    if !in_test_environment(&[("HUBUUM_TOKEN_LIFETIME_HOURS", Some("48"))]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -926,8 +963,9 @@ fn token_lifetime_hours_are_parsed_from_env() {
 
 #[test]
 fn token_lifetime_hours_defaults_when_env_var_is_unset() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_TOKEN_LIFETIME_HOURS", None);
+    if !in_test_environment(&[("HUBUUM_TOKEN_LIFETIME_HOURS", None)]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -938,8 +976,9 @@ fn token_lifetime_hours_defaults_when_env_var_is_unset() {
 
 #[test]
 fn token_lifetime_hours_are_validated() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_TOKEN_LIFETIME_HOURS", Some("0"));
+    if !in_test_environment(&[("HUBUUM_TOKEN_LIFETIME_HOURS", Some("0"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -951,8 +990,9 @@ fn token_lifetime_hours_are_validated() {
 
 #[test]
 fn negative_token_lifetime_hours_are_rejected() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_TOKEN_LIFETIME_HOURS", Some("-1"));
+    if !in_test_environment(&[("HUBUUM_TOKEN_LIFETIME_HOURS", Some("-1"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -964,8 +1004,9 @@ fn negative_token_lifetime_hours_are_rejected() {
 
 #[test]
 fn token_lifetime_hours_above_the_supported_range_are_rejected() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_TOKEN_LIFETIME_HOURS", Some("2147483648"));
+    if !in_test_environment(&[("HUBUUM_TOKEN_LIFETIME_HOURS", Some("2147483648"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -977,8 +1018,9 @@ fn token_lifetime_hours_above_the_supported_range_are_rejected() {
 
 #[test]
 fn max_token_lifetime_hours_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_MAX_TOKEN_LIFETIME_HOURS", Some("720"));
+    if !in_test_environment(&[("HUBUUM_MAX_TOKEN_LIFETIME_HOURS", Some("720"))]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -989,8 +1031,9 @@ fn max_token_lifetime_hours_are_parsed_from_env() {
 
 #[test]
 fn max_token_lifetime_hours_default_when_env_var_is_unset() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_MAX_TOKEN_LIFETIME_HOURS", None);
+    if !in_test_environment(&[("HUBUUM_MAX_TOKEN_LIFETIME_HOURS", None)]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -1007,9 +1050,12 @@ fn max_token_lifetime_hours_default_when_env_var_is_unset() {
 
 #[test]
 fn max_token_lifetime_hours_must_cover_the_default_lifetime() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _default_guard = EnvVarGuard::set("HUBUUM_TOKEN_LIFETIME_HOURS", Some("48"));
-    let _maximum_guard = EnvVarGuard::set("HUBUUM_MAX_TOKEN_LIFETIME_HOURS", Some("24"));
+    if !in_test_environment(&[
+        ("HUBUUM_TOKEN_LIFETIME_HOURS", Some("48")),
+        ("HUBUUM_MAX_TOKEN_LIFETIME_HOURS", Some("24")),
+    ]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -1021,8 +1067,9 @@ fn max_token_lifetime_hours_must_cover_the_default_lifetime() {
 
 #[test]
 fn max_token_lifetime_hours_are_validated() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set("HUBUUM_MAX_TOKEN_LIFETIME_HOURS", Some("0"));
+    if !in_test_environment(&[("HUBUUM_MAX_TOKEN_LIFETIME_HOURS", Some("0"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -1034,12 +1081,14 @@ fn max_token_lifetime_hours_are_validated() {
 
 #[test]
 fn token_retention_settings_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _enabled_guard = EnvVarGuard::set("HUBUUM_TOKEN_RETENTION_PURGE_ENABLED", Some("false"));
-    let _days_guard = EnvVarGuard::set("HUBUUM_TOKEN_RETENTION_DAYS", Some("45"));
-    let _interval_guard =
-        EnvVarGuard::set("HUBUUM_TOKEN_RETENTION_PURGE_INTERVAL_SECONDS", Some("600"));
-    let _batch_guard = EnvVarGuard::set("HUBUUM_TOKEN_RETENTION_PURGE_BATCH_SIZE", Some("250"));
+    if !in_test_environment(&[
+        ("HUBUUM_TOKEN_RETENTION_PURGE_ENABLED", Some("false")),
+        ("HUBUUM_TOKEN_RETENTION_DAYS", Some("45")),
+        ("HUBUUM_TOKEN_RETENTION_PURGE_INTERVAL_SECONDS", Some("600")),
+        ("HUBUUM_TOKEN_RETENTION_PURGE_BATCH_SIZE", Some("250")),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -1054,11 +1103,14 @@ fn token_retention_settings_are_parsed_from_env() {
 
 #[test]
 fn token_retention_settings_default_when_env_is_unset() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _enabled_guard = EnvVarGuard::set("HUBUUM_TOKEN_RETENTION_PURGE_ENABLED", None);
-    let _days_guard = EnvVarGuard::set("HUBUUM_TOKEN_RETENTION_DAYS", None);
-    let _interval_guard = EnvVarGuard::set("HUBUUM_TOKEN_RETENTION_PURGE_INTERVAL_SECONDS", None);
-    let _batch_guard = EnvVarGuard::set("HUBUUM_TOKEN_RETENTION_PURGE_BATCH_SIZE", None);
+    if !in_test_environment(&[
+        ("HUBUUM_TOKEN_RETENTION_PURGE_ENABLED", None),
+        ("HUBUUM_TOKEN_RETENTION_DAYS", None),
+        ("HUBUUM_TOKEN_RETENTION_PURGE_INTERVAL_SECONDS", None),
+        ("HUBUUM_TOKEN_RETENTION_PURGE_BATCH_SIZE", None),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -1101,8 +1153,9 @@ fn token_retention_settings_are_validated(
     #[case] value: &'static str,
     #[case] expected: &'static str,
 ) {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _guard = EnvVarGuard::set(variable, Some(value));
+    if !in_test_environment(&[(variable, Some(value))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -1118,9 +1171,12 @@ fn token_hash_key_is_initialized_once() {
 
 #[test]
 fn login_rate_limit_settings_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _attempts_guard = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS", Some("9"));
-    let _window_guard = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS", Some("120"));
+    if !in_test_environment(&[
+        ("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS", Some("9")),
+        ("HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS", Some("120")),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -1134,14 +1190,17 @@ fn login_rate_limit_settings_are_parsed_from_env() {
 #[cfg(feature = "login-rate-limit-valkey")]
 #[test]
 fn shared_login_rate_limit_settings_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _backend = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_BACKEND", Some("valkey"));
-    let _url = EnvVarGuard::set(
-        "HUBUUM_LOGIN_RATE_LIMIT_VALKEY_URL",
-        Some("redis://valkey.internal:6379/"),
-    );
-    let _prefix = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_VALKEY_PREFIX", Some("hubuum:test"));
-    let _timeout = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_VALKEY_IO_TIMEOUT_MS", Some("250"));
+    if !in_test_environment(&[
+        ("HUBUUM_LOGIN_RATE_LIMIT_BACKEND", Some("valkey")),
+        (
+            "HUBUUM_LOGIN_RATE_LIMIT_VALKEY_URL",
+            Some("redis://valkey.internal:6379/"),
+        ),
+        ("HUBUUM_LOGIN_RATE_LIMIT_VALKEY_PREFIX", Some("hubuum:test")),
+        ("HUBUUM_LOGIN_RATE_LIMIT_VALKEY_IO_TIMEOUT_MS", Some("250")),
+    ]) {
+        return;
+    }
 
     let loaded = get_config_from_env().unwrap();
 
@@ -1160,9 +1219,12 @@ fn shared_login_rate_limit_settings_are_parsed_from_env() {
 #[cfg(feature = "login-rate-limit-valkey")]
 #[test]
 fn shared_login_rate_limit_requires_a_url() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _backend = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_BACKEND", Some("valkey"));
-    let _url = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_VALKEY_URL", None);
+    if !in_test_environment(&[
+        ("HUBUUM_LOGIN_RATE_LIMIT_BACKEND", Some("valkey")),
+        ("HUBUUM_LOGIN_RATE_LIMIT_VALKEY_URL", None),
+    ]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -1174,9 +1236,12 @@ fn shared_login_rate_limit_requires_a_url() {
 
 #[test]
 fn login_rate_limit_settings_default_when_env_vars_are_unset() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _attempts_guard = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS", None);
-    let _window_guard = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS", None);
+    if !in_test_environment(&[
+        ("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS", None),
+        ("HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS", None),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -1201,9 +1266,12 @@ fn login_rate_limit_settings_default_when_env_vars_are_unset() {
 
 #[test]
 fn login_rate_limit_settings_are_validated() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _attempts_guard = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS", Some("0"));
-    let _window_guard = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS", Some("0"));
+    if !in_test_environment(&[
+        ("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS", Some("0")),
+        ("HUBUUM_LOGIN_RATE_LIMIT_WINDOW_SECONDS", Some("0")),
+    ]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -1215,17 +1283,20 @@ fn login_rate_limit_settings_are_validated() {
 
 #[test]
 fn extended_login_rate_limit_settings_are_parsed_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _enabled = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_ENABLED", Some("false"));
-    let _per_ip = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_IP", Some("33"));
-    let _per_subnet = EnvVarGuard::set(
-        "HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_SUBNET",
-        Some("77"),
-    );
-    let _base = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_BACKOFF_BASE_SECONDS", Some("60"));
-    let _max = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_BACKOFF_MAX_SECONDS", Some("3600"));
-    let _v4 = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_SUBNET_PREFIX_V4", Some("16"));
-    let _v6 = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_SUBNET_PREFIX_V6", Some("48"));
+    if !in_test_environment(&[
+        ("HUBUUM_LOGIN_RATE_LIMIT_ENABLED", Some("false")),
+        ("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_IP", Some("33")),
+        (
+            "HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_SUBNET",
+            Some("77"),
+        ),
+        ("HUBUUM_LOGIN_RATE_LIMIT_BACKOFF_BASE_SECONDS", Some("60")),
+        ("HUBUUM_LOGIN_RATE_LIMIT_BACKOFF_MAX_SECONDS", Some("3600")),
+        ("HUBUUM_LOGIN_RATE_LIMIT_SUBNET_PREFIX_V4", Some("16")),
+        ("HUBUUM_LOGIN_RATE_LIMIT_SUBNET_PREFIX_V6", Some("48")),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -1243,10 +1314,12 @@ fn extended_login_rate_limit_settings_are_parsed_from_env() {
 
 #[test]
 fn per_scope_thresholds_may_be_zero_to_disable() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _per_ip = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_IP", Some("0"));
-    let _per_subnet =
-        EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_SUBNET", Some("0"));
+    if !in_test_environment(&[
+        ("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_IP", Some("0")),
+        ("HUBUUM_LOGIN_RATE_LIMIT_MAX_ATTEMPTS_PER_SUBNET", Some("0")),
+    ]) {
+        return;
+    }
 
     let loaded = get_config_from_env().unwrap();
 
@@ -1256,9 +1329,12 @@ fn per_scope_thresholds_may_be_zero_to_disable() {
 
 #[test]
 fn backoff_max_must_not_be_below_base() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _base = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_BACKOFF_BASE_SECONDS", Some("600"));
-    let _max = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_BACKOFF_MAX_SECONDS", Some("300"));
+    if !in_test_environment(&[
+        ("HUBUUM_LOGIN_RATE_LIMIT_BACKOFF_BASE_SECONDS", Some("600")),
+        ("HUBUUM_LOGIN_RATE_LIMIT_BACKOFF_MAX_SECONDS", Some("300")),
+    ]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -1270,8 +1346,9 @@ fn backoff_max_must_not_be_below_base() {
 
 #[test]
 fn subnet_prefixes_are_validated() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _v4 = EnvVarGuard::set("HUBUUM_LOGIN_RATE_LIMIT_SUBNET_PREFIX_V4", Some("33"));
+    if !in_test_environment(&[("HUBUUM_LOGIN_RATE_LIMIT_SUBNET_PREFIX_V4", Some("33"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
 
@@ -1283,9 +1360,12 @@ fn subnet_prefixes_are_validated() {
 
 #[test]
 fn trusted_proxies_parse_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _proxies = EnvVarGuard::set("HUBUUM_TRUSTED_PROXIES", Some("10.0.0.0/8, 192.168.1.1"));
-    let _hops = EnvVarGuard::set("HUBUUM_TRUSTED_PROXY_HOPS", Some("2"));
+    if !in_test_environment(&[
+        ("HUBUUM_TRUSTED_PROXIES", Some("10.0.0.0/8, 192.168.1.1")),
+        ("HUBUUM_TRUSTED_PROXY_HOPS", Some("2")),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -1298,8 +1378,9 @@ fn trusted_proxies_parse_from_env() {
 
 #[test]
 fn trusted_proxies_default_to_empty() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _proxies = EnvVarGuard::set("HUBUUM_TRUSTED_PROXIES", None);
+    if !in_test_environment(&[("HUBUUM_TRUSTED_PROXIES", None)]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -1310,9 +1391,12 @@ fn trusted_proxies_default_to_empty() {
 
 #[test]
 fn metrics_config_parses_from_env() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _enabled = EnvVarGuard::set("HUBUUM_METRICS_ENABLED", Some("false"));
-    let _path = EnvVarGuard::set("HUBUUM_METRICS_PATH", Some("/internal/metrics"));
+    if !in_test_environment(&[
+        ("HUBUUM_METRICS_ENABLED", Some("false")),
+        ("HUBUUM_METRICS_PATH", Some("/internal/metrics")),
+    ]) {
+        return;
+    }
 
     let parsed = AppConfig::try_parse_from(["hubuum-server"]).unwrap();
     let loaded = get_config_from_env().unwrap();
@@ -1325,8 +1409,9 @@ fn metrics_config_parses_from_env() {
 
 #[test]
 fn metrics_path_must_be_absolute_non_root_path() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _path = EnvVarGuard::set("HUBUUM_METRICS_PATH", Some("metrics"));
+    if !in_test_environment(&[("HUBUUM_METRICS_PATH", Some("metrics"))]) {
+        return;
+    }
 
     let error = get_config_from_env().unwrap_err();
     assert_eq!(
@@ -1344,8 +1429,9 @@ fn metrics_path_must_be_absolute_non_root_path() {
 #[case("/swagger-ui")]
 #[case("/swagger-ui/index.html")]
 fn metrics_path_must_not_collide_with_existing_routes(#[case] path: &str) {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _path = EnvVarGuard::set("HUBUUM_METRICS_PATH", Some(path));
+    if !in_test_environment(&[("HUBUUM_METRICS_PATH", Some(path))]) {
+        return;
+    }
     let error = get_config_from_env().unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -1360,8 +1446,9 @@ fn metrics_path_must_not_collide_with_existing_routes(#[case] path: &str) {
 #[case("/metrics#fragment")]
 #[case("/metrics path")]
 fn metrics_path_must_be_literal(#[case] path: &str) {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _path = EnvVarGuard::set("HUBUUM_METRICS_PATH", Some(path));
+    if !in_test_environment(&[("HUBUUM_METRICS_PATH", Some(path))]) {
+        return;
+    }
     assert_eq!(
         get_config_from_env().unwrap_err().to_string(),
         "metrics_path must be a literal HTTP path"
@@ -1372,8 +1459,9 @@ fn metrics_path_must_be_literal(#[case] path: &str) {
 #[case("/internal//metrics")]
 #[case("/metrics/")]
 fn metrics_path_must_not_have_empty_segments(#[case] path: &str) {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    let _path = EnvVarGuard::set("HUBUUM_METRICS_PATH", Some(path));
+    if !in_test_environment(&[("HUBUUM_METRICS_PATH", Some(path))]) {
+        return;
+    }
     assert_eq!(
         get_config_from_env().unwrap_err().to_string(),
         "metrics_path must not contain empty path segments"
@@ -1398,7 +1486,6 @@ fn both_listeners_resolve_the_same_tls_pair(
     #[case] private_key: Option<&str>,
     #[case] expected: Result<Option<(&str, &str)>, &str>,
 ) {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
     let mut config = AppConfig::parse_from(["hubuum"]);
     config.tls_cert_path = certificate.map(str::to_owned);
     config.tls_key_path = private_key.map(str::to_owned);

@@ -4,10 +4,7 @@ pub mod environment;
 pub mod running;
 pub(crate) mod runtime;
 
-#[cfg(not(test))]
 use std::sync::OnceLock;
-#[cfg(test)]
-use std::sync::{LazyLock, Mutex};
 
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, ValueEnum};
 use serde::{Deserialize, Serialize};
@@ -254,11 +251,11 @@ pub struct AppConfig {
     pub tracing_enabled: bool,
 
     /// HTTPS OTLP collector base endpoint. `/v1/traces` is appended by the exporter.
-    #[clap(long, env = "HUBUUM_TRACING_OTLP_ENDPOINT", default_value = None)]
+    #[clap(long, env = "HUBUUM_TRACING_OTLP_ENDPOINT", hide_env_values = true, default_value = None)]
     pub tracing_otlp_endpoint: Option<String>,
 
     /// Comma-separated bounded OTLP headers in `name=value` form.
-    #[clap(long, env = "HUBUUM_TRACING_OTLP_HEADERS", default_value = None)]
+    #[clap(long, env = "HUBUUM_TRACING_OTLP_HEADERS", hide_env_values = true, default_value = None)]
     pub tracing_otlp_headers: Option<String>,
 
     /// Optional private CA PEM bundle for the OTLP collector.
@@ -270,7 +267,7 @@ pub struct AppConfig {
     pub tracing_otlp_client_cert: Option<String>,
 
     /// Optional client private key PEM for OTLP mutual TLS.
-    #[clap(long, env = "HUBUUM_TRACING_OTLP_CLIENT_KEY", default_value = None)]
+    #[clap(long, env = "HUBUUM_TRACING_OTLP_CLIENT_KEY", hide_env_values = true, default_value = None)]
     pub tracing_otlp_client_key: Option<String>,
 
     #[clap(
@@ -364,6 +361,7 @@ pub struct AppConfig {
     #[clap(
         long,
         env = "HUBUUM_DATABASE_URL",
+        hide_env_values = true,
         default_value = "postgres://localhost"
     )]
     pub database_url: String,
@@ -1071,7 +1069,11 @@ pub struct AppConfig {
     pub login_rate_limit_backend: LoginRateLimitBackendKind,
 
     /// Valkey/Redis URL for shared login throttling state.
-    #[clap(long, env = "HUBUUM_LOGIN_RATE_LIMIT_VALKEY_URL")]
+    #[clap(
+        long,
+        env = "HUBUUM_LOGIN_RATE_LIMIT_VALKEY_URL",
+        hide_env_values = true
+    )]
     pub login_rate_limit_valkey_url: Option<String>,
 
     /// Namespace prefix for shared login throttling keys.
@@ -1164,7 +1166,7 @@ pub struct AppConfig {
     pub tls_key_path: Option<String>,
 
     /// Optional passphrase to decrypt an encrypted PEM key
-    #[clap(long, env = "HUBUUM_TLS_KEY_PASSPHRASE", default_value = None)]
+    #[clap(long, env = "HUBUUM_TLS_KEY_PASSPHRASE", hide_env_values = true, default_value = None)]
     pub tls_key_passphrase: Option<String>,
 
     /// Preferred TLS backend when TLS is enabled
@@ -1188,7 +1190,7 @@ pub struct AppConfig {
     pub permission_backend: PermissionBackendKind,
 
     /// Treetop server URL (required when HUBUUM_PERMISSION_BACKEND=treetop).
-    #[clap(long, env = "HUBUUM_TREETOP_URL", default_value = None)]
+    #[clap(long, env = "HUBUUM_TREETOP_URL", hide_env_values = true, default_value = None)]
     pub treetop_url: Option<String>,
 
     /// Treetop client connect timeout in milliseconds.
@@ -1865,7 +1867,6 @@ fn load_config() -> Result<AppConfig, ApiError> {
     }
 }
 
-#[cfg(not(test))]
 static CONFIG: OnceLock<AppConfig> = OnceLock::new();
 
 /// Resolve and install the process configuration before starting async work.
@@ -1898,18 +1899,19 @@ pub(crate) fn initialize_integration_test_config() -> Result<&'static AppConfig,
     Ok(CONFIG.get_or_init(|| config))
 }
 
-#[cfg(test)]
-static TEST_ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-
 #[cfg(any(test, feature = "integration-test-support"))]
-mod test_environment;
+#[doc(hidden)]
+pub mod test_environment;
 #[cfg(any(test, feature = "integration-test-support"))]
 use test_environment::get_config_from_env;
 
 #[cfg(test)]
 pub fn get_config() -> Result<AppConfig, ApiError> {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
-    get_config_from_env()
+    if let Some(config) = CONFIG.get() {
+        return Ok(config.clone());
+    }
+    let config = get_config_from_env()?;
+    Ok(CONFIG.get_or_init(|| config).clone())
 }
 
 #[cfg(test)]

@@ -109,18 +109,6 @@ impl QueryObservationOptions {
         )
         .map_err(|error| ApiError::BadRequest(error.to_string()))
     }
-    #[cfg(any(test, feature = "integration-test-support"))]
-    pub(super) fn from_environment() -> Result<Self, ApiError> {
-        use clap::Parser;
-        #[derive(Parser)]
-        struct Environment {
-            #[command(flatten)]
-            options: QueryObservationOptions,
-        }
-        Environment::try_parse_from(["hubuum-query-observations"])
-            .map(|args| args.options)
-            .map_err(|error| ApiError::BadRequest(error.to_string()))
-    }
 }
 
 #[cfg(test)]
