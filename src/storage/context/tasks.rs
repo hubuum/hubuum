@@ -11,184 +11,82 @@ impl TaskQueueStorage for StorageHandle {
         &self,
         request: StorageTaskCreateRequest,
     ) -> Result<StorageTask, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "create_task",
-            async { dispatch_backend!(self, |backend| backend.create_task(request).await) },
-        )
-        .await
+        observed_backend!(self, TaskQueue, create_task(request))
     }
 
     async fn get_task_access(&self, task_id: TaskId) -> Result<StorageTaskAccess, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "get_task_access",
-            async { dispatch_backend!(self, |backend| { backend.get_task_access(task_id).await }) },
-        )
-        .await
+        observed_backend!(self, TaskQueue, get_task_access(task_id))
     }
 
     async fn task_review_cutoff(&self) -> Result<DateTime<Utc>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "task_review_cutoff",
-            async { dispatch_backend!(self, |backend| backend.task_review_cutoff().await) },
-        )
-        .await
+        observed_backend!(self, TaskQueue, task_review_cutoff())
     }
 
     async fn acknowledge_tasks(&self, targets: Vec<StorageTaskReview>) -> Result<(), StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "acknowledge_tasks",
-            async { dispatch_backend!(self, |backend| backend.acknowledge_tasks(targets).await) },
-        )
-        .await
+        observed_backend!(self, TaskQueue, acknowledge_tasks(targets))
     }
 
     async fn list_tasks(
         &self,
         query: StorageTaskListQuery,
     ) -> Result<StoragePage<StorageTask>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "list_tasks",
-            async { dispatch_backend!(self, |backend| backend.list_tasks(query).await) },
-        )
-        .await
+        observed_backend!(self, TaskQueue, list_tasks(query))
     }
 
     async fn list_task_events(
         &self,
         query: StorageTaskChildListQuery,
     ) -> Result<StoragePage<StorageTaskEvent>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "list_task_events",
-            async { dispatch_backend!(self, |backend| backend.list_task_events(query).await) },
-        )
-        .await
+        observed_backend!(self, TaskQueue, list_task_events(query))
     }
 
     async fn list_import_task_results(
         &self,
         query: StorageTaskChildListQuery,
     ) -> Result<StoragePage<StorageImportTaskResult>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "list_import_task_results",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_import_task_results(query).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, TaskQueue, list_import_task_results(query))
     }
 
     async fn list_export_output_summaries(
         &self,
         task_ids: Vec<TaskId>,
     ) -> Result<Vec<StorageExportOutputSummary>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "list_export_output_summaries",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_export_output_summaries(task_ids).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, TaskQueue, list_export_output_summaries(task_ids))
     }
 
     async fn list_backup_output_summaries(
         &self,
         task_ids: Vec<TaskId>,
     ) -> Result<Vec<StorageBackupOutputSummary>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "list_backup_output_summaries",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.list_backup_output_summaries(task_ids).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, TaskQueue, list_backup_output_summaries(task_ids))
     }
 
     async fn get_export_output_summary(
         &self,
         task_id: TaskId,
     ) -> Result<StorageTaskOutputLookup<StorageExportOutputSummary>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "get_export_output_summary",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.get_export_output_summary(task_id).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, TaskQueue, get_export_output_summary(task_id))
     }
 
     async fn get_backup_output_summary(
         &self,
         task_id: TaskId,
     ) -> Result<StorageTaskOutputLookup<StorageBackupOutputSummary>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "get_backup_output_summary",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.get_backup_output_summary(task_id).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, TaskQueue, get_backup_output_summary(task_id))
     }
 
     async fn get_export_output(
         &self,
         task_id: TaskId,
     ) -> Result<StorageTaskOutputLookup<StorageExportOutput>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "get_export_output",
-            async {
-                dispatch_backend!(self, |backend| { backend.get_export_output(task_id).await })
-            },
-        )
-        .await
+        observed_backend!(self, TaskQueue, get_export_output(task_id))
     }
 
     async fn get_backup_output(
         &self,
         task_id: TaskId,
     ) -> Result<StorageTaskOutputLookup<StorageBackupOutput>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskQueue,
-            "get_backup_output",
-            async {
-                dispatch_backend!(self, |backend| { backend.get_backup_output(task_id).await })
-            },
-        )
-        .await
+        observed_backend!(self, TaskQueue, get_backup_output(task_id))
     }
 }
 
@@ -198,120 +96,52 @@ impl TaskExecutionStorage for StorageHandle {
         &self,
         task_id: TaskId,
     ) -> Result<StorageTaskOutputLookup<StorageSchemaProfileArtifact>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "get_schema_profile_output",
-            async {
-                dispatch_backend!(self, |backend| backend
-                    .get_schema_profile_output(task_id)
-                    .await)
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, get_schema_profile_output(task_id))
     }
     async fn purge_expired_schema_profile_outputs(&self) -> Result<usize, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "purge_expired_schema_profile_outputs",
-            async {
-                dispatch_backend!(self, |backend| backend
-                    .purge_expired_schema_profile_outputs()
-                    .await)
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, purge_expired_schema_profile_outputs())
     }
 
     async fn request_task_cancellation(
         &self,
         request: StorageTaskCancellationRequest,
     ) -> Result<StorageTaskCancellationOutcome, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "request_task_cancellation",
-            async {
-                dispatch_backend!(self, |backend| backend
-                    .request_task_cancellation(request)
-                    .await)
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, request_task_cancellation(request))
     }
 
     async fn admit_task_execution(
         &self,
         request: StorageTaskExecutionAdmission,
     ) -> Result<StorageTaskExecutionObservation, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "admit_task_execution",
-            async {
-                dispatch_backend!(self, |backend| backend.admit_task_execution(request).await)
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, admit_task_execution(request))
     }
 
     async fn poll_task_execution(
         &self,
         lease: StorageTaskLease,
     ) -> Result<StorageTaskExecutionObservation, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "poll_task_execution",
-            async { dispatch_backend!(self, |backend| backend.poll_task_execution(lease).await) },
-        )
-        .await
+        observed_backend!(self, TaskExecution, poll_task_execution(lease))
     }
 
     async fn acknowledge_task_stop(
         &self,
         lease: StorageTaskLease,
     ) -> Result<StorageTask, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "acknowledge_task_stop",
-            async { dispatch_backend!(self, |backend| backend.acknowledge_task_stop(lease).await) },
-        )
-        .await
+        observed_backend!(self, TaskExecution, acknowledge_task_stop(lease))
     }
 
     async fn begin_remote_dispatch(
         &self,
         request: StorageTaskRemoteDispatch,
     ) -> Result<(), StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "begin_remote_dispatch",
-            async {
-                dispatch_backend!(self, |backend| backend.begin_remote_dispatch(request).await)
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, begin_remote_dispatch(request))
     }
 
     async fn claim_next_task(
         &self,
         lease_duration: StorageTaskLeaseDuration,
     ) -> Result<Option<StorageTaskClaim>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "claim_next_task",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.claim_next_task(lease_duration).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, claim_next_task(lease_duration))
     }
 
     async fn renew_task_lease(
@@ -319,112 +149,44 @@ impl TaskExecutionStorage for StorageHandle {
         lease: StorageTaskLease,
         lease_duration: StorageTaskLeaseDuration,
     ) -> Result<bool, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "renew_task_lease",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.renew_task_lease(lease, lease_duration).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, renew_task_lease(lease, lease_duration))
     }
 
     async fn recover_expired_task_leases(
         &self,
         batch_size: usize,
     ) -> Result<Vec<StorageTask>, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "recover_expired_task_leases",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.recover_expired_task_leases(batch_size).await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, recover_expired_task_leases(batch_size))
     }
 
     async fn append_task_event(&self, event: StorageTaskEventAppend) -> Result<(), StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "append_task_event",
-            async { dispatch_backend!(self, |backend| { backend.append_task_event(event).await }) },
-        )
-        .await
+        observed_backend!(self, TaskExecution, append_task_event(event))
     }
 
     async fn update_task_state(
         &self,
         update: StorageTaskActiveUpdate,
     ) -> Result<StorageTask, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "update_task_state",
-            async {
-                dispatch_backend!(self, |backend| { backend.update_task_state(update).await })
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, update_task_state(update))
     }
 
     async fn complete_task(
         &self,
         completion: StorageTaskCompletion,
     ) -> Result<StorageTask, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "complete_task",
-            async {
-                dispatch_backend!(self, |backend| { backend.complete_task(completion).await })
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, complete_task(completion))
     }
 
     async fn fail_task(&self, failure: StorageTaskFailure) -> Result<StorageTask, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "fail_task",
-            async { dispatch_backend!(self, |backend| backend.fail_task(failure).await) },
-        )
-        .await
+        observed_backend!(self, TaskExecution, fail_task(failure))
     }
 
     async fn purge_expired_export_outputs(&self) -> Result<usize, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "purge_expired_export_outputs",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.purge_expired_export_outputs().await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, purge_expired_export_outputs())
     }
 
     async fn purge_expired_backup_outputs(&self) -> Result<usize, StorageError> {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::TaskExecution,
-            "purge_expired_backup_outputs",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.purge_expired_backup_outputs().await
-                })
-            },
-        )
-        .await
+        observed_backend!(self, TaskExecution, purge_expired_backup_outputs())
     }
 }
 
@@ -442,16 +204,10 @@ impl BackupSnapshotStorage for StorageHandle {
             include_history,
             "Capturing backup with configured resource limits"
         );
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::BackupSnapshot,
-            "capture_backup_replay",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.capture_backup_replay(include_history, budget).await
-                })
-            },
+        observed_backend!(
+            self,
+            BackupSnapshot,
+            capture_backup_replay(include_history, budget)
         )
-        .await
     }
 }

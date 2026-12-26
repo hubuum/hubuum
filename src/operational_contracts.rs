@@ -717,6 +717,16 @@ fn storage_operation_values() -> Vec<String> {
         .flat_map(|source| {
             first_quoted_strings_after(source, ".observe_storage_call(")
                 .chain(first_quoted_strings_after(source, "self.call("))
+                .chain(
+                    source
+                        .split("observed_backend!(")
+                        .skip(1)
+                        .filter_map(|call| {
+                            let invocation = call.splitn(3, ',').nth(2)?;
+                            let (method, _) = invocation.split_once('(')?;
+                            Some(method.trim())
+                        }),
+                )
         })
         .map(str::to_string)
         .collect::<BTreeSet<_>>()

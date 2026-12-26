@@ -16,16 +16,10 @@ impl TransactionStorage for StorageHandle {
             + Send,
         R: Send,
     {
-        self.observe_storage_call(
-            self.backend_name(),
-            StorageCapability::Transaction,
-            "with_transaction",
-            async {
-                dispatch_backend!(self, |backend| {
-                    backend.with_transaction(event_context, operation).await
-                })
-            },
+        observed_backend!(
+            self,
+            Transaction,
+            with_transaction(event_context, operation)
         )
-        .await
     }
 }

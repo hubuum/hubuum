@@ -50,9 +50,8 @@ pub(crate) async fn submit_export_task<S: AuthzSubject>(
     let payload = serde_json::to_value(&task_payload)?;
     let hash = request_hash(&payload)?;
 
-    let runtime = prepare_export_runtime(pool, task_payload.export.clone(), template).await?;
-    validate_export_submission(&runtime)?;
-    let task_payload = runtime_to_task_payload(&runtime)?;
+    let runtime = prepare_export_runtime(task_payload.export, template)?;
+    let task_payload = runtime_to_task_payload(runtime)?;
 
     find_or_create_export_task(
         pool,
@@ -65,29 +64,20 @@ pub(crate) async fn submit_export_task<S: AuthzSubject>(
     .await
 }
 
-pub(super) async fn prepare_export_runtime(
-    pool: &impl crate::storage::StorageContext,
+pub(super) fn prepare_export_runtime(
     export: ExportRequest,
     template: Option<ExportTemplate>,
 ) -> Result<ExportRuntime, ApiError> {
     let scope = export.scope.validate()?;
     validate_export_include(&export, scope)?;
 
-    let collection_templates = match &template {
-        Some(template) => {
-            CollectionID::new(template.collection_id)?
-                .export_templates(pool, None)
-                .await?
-        }
-        None => Vec::new(),
-    };
     Ok(ExportRuntime {
         scope,
         missing_data_policy: export
             .missing_data_policy
             .unwrap_or(ExportMissingDataPolicy::Strict),
         template,
-        collection_templates,
+        collection_templates: Vec::new(),
         export,
     })
 }
@@ -106,7 +96,13 @@ pub(super) async fn resolve_template(
         .map(Some)
 }
 
-pub(super) fn validate_export_submission(runtime: &ExportRuntime) -> Result<(), ApiError> {
+#[derive(Debug)]
+pub(super) struct ExportQuery {
+    pub(super) options: QueryOptions,
+    pub(super) hydration: Option<RelationHydrationPlan>,
+}
+
+pub(super) fn validate_export_submission(runtime: &ExportRuntime) -> Result<ExportQuery, ApiError> {
     if runtime.export.relation_context.is_some()
         && runtime
             .export
@@ -121,18 +117,19 @@ pub(super) fn validate_export_submission(runtime: &ExportRuntime) -> Result<(), 
     }
 
     let mut query_options = prepare_query_options(&runtime.export)?;
-    let _ = resolve_relation_hydration_plan(runtime, &mut query_options)?;
-    Ok(())
+    let hydration = resolve_relation_hydration_plan(runtime, &mut query_options)?;
+    Ok(ExportQuery {
+        options: query_options,
+        hydration,
+    })
 }
 
 pub(super) fn runtime_to_task_payload(
-    runtime: &ExportRuntime,
+    runtime: ExportRuntime,
 ) -> Result<StoredExportTaskPayload, ApiError> {
-    validate_export_submission(runtime)?;
-    let mut export = runtime.export.clone();
-    let max_items = prepare_query_options(&export)?
-        .limit()
-        .map(|limit| limit.saturating_sub(1));
+    let query = validate_export_submission(&runtime)?;
+    let mut export = runtime.export;
+    let max_items = query.options.limit().map(|limit| limit.saturating_sub(1));
     let max_output_bytes = export
         .limits
         .as_ref()
