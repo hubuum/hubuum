@@ -27,38 +27,26 @@ fn authorization_context_is_stronger_than_storage_context() {
 
 #[test]
 fn opaque_storage_entrypoints_have_unique_bounded_observation_labels() {
+    use crate::operational_contracts::storage_observation_labels;
     use std::collections::HashSet;
 
     let root = repository_root();
     let context_source = read_rust_module_tree(&root.join("src/storage/context"));
     let observed_source = read_source(&root.join("src/storage/observed.rs"))
         .expect("resource observer should be readable");
-    let mut labels = HashSet::new();
 
-    for (source, marker) in [
-        (&context_source, "observe_storage_call("),
-        (&context_source, "observe_infallible_storage_call("),
-        (&observed_source, "self.call("),
-    ] {
-        for (offset, _) in source.match_indices(marker) {
-            let call = &source[offset + marker.len()..];
-            let capability_marker = "StorageCapability::";
-            let capability_start = call.find(capability_marker).unwrap_or_else(|| {
-                panic!("storage observer must use a typed StorageCapability label")
-            }) + capability_marker.len();
-            let capability = call[capability_start..]
-                .chars()
-                .take_while(|character| character.is_ascii_alphanumeric())
-                .collect::<String>();
+    let mut labels = HashSet::new();
+    let definition = item_body(&context_source, "macro_rules!", "observed_backend");
+    assert_eq!(definition.matches("observe_storage_call(").count(), 1);
+    assert!(definition.contains("StorageCapability::$cap"));
+    assert!(definition.contains("stringify!($op)"));
+    for source in [&context_source, &observed_source] {
+        for (capability, operation) in storage_observation_labels(source) {
             assert!(
-                !capability.is_empty(),
+                !capability.is_empty()
+                    && capability.bytes().all(|byte| byte.is_ascii_alphanumeric()),
                 "storage capability variant is missing"
             );
-            let operation = call[capability_start + capability.len()..]
-                .split('"')
-                .nth(1)
-                .expect("storage observer must use a static operation label")
-                .to_string();
             assert!(
                 !operation.is_empty()
                     && operation
@@ -66,12 +54,9 @@ fn opaque_storage_entrypoints_have_unique_bounded_observation_labels() {
                         .all(|byte| byte.is_ascii_lowercase() || byte == b'_'),
                 "storage operation label must be bounded snake_case: {operation}"
             );
-            let pair = (capability, operation);
             assert!(
-                labels.insert(pair.clone()),
-                "duplicate storage observation label pair: {}/{}",
-                pair.0,
-                pair.1
+                labels.insert((capability, operation)),
+                "duplicate storage observation label pair: {capability}/{operation}"
             );
         }
     }
@@ -119,26 +104,16 @@ fn opaque_storage_entrypoints_have_unique_bounded_observation_labels() {
         for method in methods {
             let body = item_body(implementation, "fn", &method);
             let observer_count = body.matches(observer).count()
-                + body.matches("observe_infallible_storage_call(").count();
+                + body.matches("observe_infallible_storage_call(").count()
+                + body.matches("observed_backend!(").count();
             expected_observations += 1;
             assert_eq!(
                 observer_count, 1,
                 "{trait_name}::{method} must cross exactly one common storage observer"
             );
-            let capability_marker = "StorageCapability::";
-            let capability_start = body.find(capability_marker).unwrap_or_else(|| {
-                panic!("{trait_name}::{method} must use a typed storage capability")
-            }) + capability_marker.len();
-            let capability_len = body[capability_start..]
-                .chars()
-                .take_while(|character| character.is_ascii_alphanumeric())
-                .count();
-            let operation = body[capability_start + capability_len..]
-                .split('"')
-                .nth(1)
-                .unwrap_or_else(|| {
-                    panic!("{trait_name}::{method} must use a static operation label")
-                });
+            let (_,operation) = storage_observation_labels(body).next().unwrap_or_else(|| {
+                panic!("{trait_name}::{method} must have a typed capability and a static operation label")
+            });
             // Preserve the published telemetry label when this capability is renamed.
             let expected_operation = match (trait_name.as_str(), method.as_str()) {
                 ("ExternalIdentityStorage", "record_external_sync_failure") => {
@@ -157,7 +132,7 @@ fn opaque_storage_entrypoints_have_unique_bounded_observation_labels() {
     // becoming a requirement of every selectable StorageBackend.
     let analysis = item_body(&context_source, "fn", "analyze_query_usage");
     assert_eq!(analysis.matches("observe_storage_call(").count(), 1);
-    assert!(labels.contains(&("QueryUsage".to_string(), "analyze_query_usage".to_string())));
+    assert!(labels.contains(&("QueryUsage", "analyze_query_usage")));
     expected_observations += 1;
 
     assert_eq!(

@@ -1407,17 +1407,20 @@ fn metrics_config_parses_from_env() {
     }
 }
 
-#[test]
-fn metrics_path_must_be_absolute_non_root_path() {
-    if !in_test_environment(&[("HUBUUM_METRICS_PATH", Some("metrics"))]) {
-        return;
-    }
-
-    let error = get_config_from_env().unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "metrics_path must be an absolute non-root path"
-    );
+#[rstest]
+#[case("metrics", "metrics_path must be an absolute non-root path")]
+#[case("/{tail}*", "metrics_path must be a literal HTTP path")]
+#[case("/metrics/{id}", "metrics_path must be a literal HTTP path")]
+#[case("/metrics?format=text", "metrics_path must be a literal HTTP path")]
+#[case("/metrics#fragment", "metrics_path must be a literal HTTP path")]
+#[case("/metrics path", "metrics_path must be a literal HTTP path")]
+#[case(
+    "/internal//metrics",
+    "metrics_path must not contain empty path segments"
+)]
+#[case("/metrics/", "metrics_path must not contain empty path segments")]
+fn metrics_path_rejects_invalid_paths(#[case] path: &str, #[case] reason: &str) {
+    assert_invalid_metrics_path(path, reason);
 }
 
 #[rstest]
@@ -1429,42 +1432,23 @@ fn metrics_path_must_be_absolute_non_root_path() {
 #[case("/swagger-ui")]
 #[case("/swagger-ui/index.html")]
 fn metrics_path_must_not_collide_with_existing_routes(#[case] path: &str) {
-    if !in_test_environment(&[("HUBUUM_METRICS_PATH", Some(path))]) {
-        return;
-    }
-    let error = get_config_from_env().unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        format!("metrics_path '{path}' collides with an existing application route")
+    assert_invalid_metrics_path(
+        path,
+        &format!("metrics_path '{path}' collides with an existing application route"),
     );
 }
 
-#[rstest]
-#[case("/{tail}*")]
-#[case("/metrics/{id}")]
-#[case("/metrics?format=text")]
-#[case("/metrics#fragment")]
-#[case("/metrics path")]
-fn metrics_path_must_be_literal(#[case] path: &str) {
+fn assert_invalid_metrics_path(path: &str, reason: &str) {
     if !in_test_environment(&[("HUBUUM_METRICS_PATH", Some(path))]) {
         return;
     }
-    assert_eq!(
-        get_config_from_env().unwrap_err().to_string(),
-        "metrics_path must be a literal HTTP path"
-    );
-}
-
-#[rstest]
-#[case("/internal//metrics")]
-#[case("/metrics/")]
-fn metrics_path_must_not_have_empty_segments(#[case] path: &str) {
-    if !in_test_environment(&[("HUBUUM_METRICS_PATH", Some(path))]) {
-        return;
-    }
-    assert_eq!(
-        get_config_from_env().unwrap_err().to_string(),
-        "metrics_path must not contain empty path segments"
+    // Clap adds argument and usage context around the domain validation error.
+    let message = get_config_from_env().unwrap_err().to_string();
+    assert!(
+        message
+            .lines()
+            .any(|line| line.contains("--metrics-path") && line.ends_with(reason)),
+        "{message}"
     );
 }
 

@@ -170,7 +170,7 @@ pub trait ParsedQueryParamExt {
 
     /// ## Coerce the value into a list of integers
     ///
-    /// Accepts the format given to the [`as_integer`] trait.
+    /// Accepts the formats supported by [`CustomStringExtensions::as_integer`].
     ///
     /// ### Returns
     ///
@@ -182,9 +182,8 @@ pub trait ParsedQueryParamExt {
 
     /// ## Coerce the value into a list of dates
     ///
-    /// Accepts a comma separated list of RFC3339 dates.
-    /// https://www.rfc-editor.org/rfc/rfc3339
-    ///     
+    /// Accepts a comma-separated list of [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) dates.
+    ///
     /// ### Returns
     ///
     /// * A vector of NaiveDateTime or ApiError::BadRequest if the value is invalid

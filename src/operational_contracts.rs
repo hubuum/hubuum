@@ -714,35 +714,39 @@ pub(crate) fn http_method_metric_label(method: &str) -> &str {
 fn storage_operation_values() -> Vec<String> {
     STORAGE_OPERATION_SOURCES
         .iter()
-        .flat_map(|source| {
-            first_quoted_strings_after(source, ".observe_storage_call(")
-                .chain(first_quoted_strings_after(source, "self.call("))
-                .chain(
-                    source
-                        .split("observed_backend!(")
-                        .skip(1)
-                        .filter_map(|call| {
-                            let invocation = call.splitn(3, ',').nth(2)?;
-                            let (method, _) = invocation.split_once('(')?;
-                            Some(method.trim())
-                        }),
-                )
-        })
-        .map(str::to_string)
+        .flat_map(|source| storage_observation_labels(source))
+        .map(|(_, operation)| operation.to_owned())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
 }
 
-fn first_quoted_strings_after<'a>(
-    source: &'a str,
-    marker: &'a str,
-) -> impl Iterator<Item = &'a str> {
-    source.match_indices(marker).filter_map(move |(index, _)| {
-        let remainder = &source[index + marker.len()..];
-        let start = remainder.find('"')? + 1;
-        remainder[start..].split('"').next()
-    })
+/// Read the same capability and operation pairs for the metrics inventory and
+/// the architecture test. Only concrete calls count, never the macro definition.
+pub(crate) fn storage_observation_labels(source: &str) -> impl Iterator<Item = (&str, &str)> {
+    let explicit = [
+        "self.observe_storage_call(",
+        "self.observe_infallible_storage_call(",
+        "self.call(",
+    ]
+    .into_iter()
+    .flat_map(move |marker| source.split(marker).skip(1))
+    .filter_map(|call| {
+        let (_, labels) = call.split_once("StorageCapability::")?;
+        let (capability, arguments) = labels.split_once(',')?;
+        let operation = arguments.split('"').nth(1)?;
+        Some((capability.trim(), operation))
+    });
+    let forwarded = source
+        .split("observed_backend!(")
+        .skip(1)
+        .filter_map(|call| {
+            let (_, arguments) = call.split_once(',')?;
+            let (capability, invocation) = arguments.split_once(',')?;
+            let (operation, _) = invocation.split_once('(')?;
+            Some((capability.trim(), operation.trim()))
+        });
+    explicit.chain(forwarded)
 }
 
 fn validate_metrics(metrics: &[MetricDefinition]) -> Result<(), String> {
