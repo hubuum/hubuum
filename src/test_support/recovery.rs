@@ -1,8 +1,10 @@
 use chrono::{DateTime, Utc};
 use hubuum_domain::{
     ClassId, ClassRelationId, CollectionId, ComputedFieldDefinitionId, PrincipalId, ResourceId,
+    TaskId,
 };
 use hubuum_storage_core::*;
+use hubuum_storage_postgres::test_support::{TestTaskCreate, assign_task_lease, create_task};
 use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint, PostgresPool};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,7 +41,7 @@ pub async fn capture_backup_document(
 pub async fn seed_completed_backup(
     pool: &PostgresPool,
     administrator: i32,
-) -> Result<hubuum_domain::TaskId, ApiError> {
+) -> Result<TaskId, ApiError> {
     let storage = StorageHandle::postgres(pool.clone());
     let request = BackupRequest {
         include_history: false,
@@ -50,29 +52,36 @@ pub async fn seed_completed_backup(
         StorageBackupBudget::new(1024 * 1024, 1_000).unwrap(),
     )
     .await?;
-    let task = storage
-        .create_task(
-            StorageTaskCreateRequest::builder(
-                StorageTaskKind::Backup,
-                PrincipalId::new(administrator)?,
-                serde_json::to_value(request)?,
-                1,
-            )
-            .try_build(10)?,
+    // Insert with a live lease so a concurrent worker cannot start a real backup.
+    let task = create_task(
+        pool,
+        TestTaskCreate::new(
+            StorageTaskKind::Backup,
+            StorageTaskStatus::Running,
+            PrincipalId::new(administrator)?,
         )
-        .await?;
-    let claim = hubuum_storage_postgres::test_support::claim_task_by_id(pool, task.id())
-        .await
-        .map_err(StorageError::from)?;
-    let artifact = StorageBackupTaskArtifact::try_new(
-        serde_json::to_vec(&document)?,
-        Utc::now() + chrono::Duration::hours(1),
+        .request_payload(Some(serde_json::to_value(request)?)),
     )
-    .unwrap();
+    .await
+    .map_err(StorageError::from)?;
+    let token = uuid::Uuid::new_v4();
+    let expires = Utc::now() + chrono::Duration::hours(1);
+    assign_task_lease(
+        pool,
+        task.id(),
+        StorageTaskStatus::Running,
+        token,
+        expires.naive_utc(),
+    )
+    .await
+    .map_err(StorageError::from)?;
+    let lease = StorageTaskLease::new(task.id(), StorageTaskClaimToken::new(token.to_string()));
+    let artifact =
+        StorageBackupTaskArtifact::try_new(serde_json::to_vec(&document)?, expires).unwrap();
     storage
         .complete_task(StorageTaskCompletion::new(
             StorageTaskTerminalUpdate::new(
-                claim.lease().clone(),
+                lease,
                 StorageTaskTerminalStatus::Succeeded,
                 StorageTaskResultCounts::try_new(1, 1, 0).unwrap(),
             ),
