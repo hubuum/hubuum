@@ -7,7 +7,8 @@ use hubuum_storage_core::StorageEventDeliveryDisposition;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use chrono::{NaiveDateTime, Utc};
+use super::database_now;
+use chrono::NaiveDateTime;
 #[cfg(feature = "integration-test-support")]
 use diesel::BoolExpressionMethods;
 use diesel::prelude::{ExpressionMethods, QueryDsl};
@@ -168,15 +169,14 @@ pub async fn claim_event_delivery_batch(
                     return Ok(StorageEventDeliveryBatch::default());
                 }
 
-                let now = Utc::now().naive_utc();
+                let now = database_now(connection).await?;
                 let delivery_ids = select_due_delivery_ids(connection, now, settings).await?;
                 if delivery_ids.is_empty() {
                     let next_wakeup_in = next_wakeup_on_connection(connection, now).await?;
                     return Ok(StorageEventDeliveryBatch::new(Vec::new(), next_wakeup_in));
                 }
 
-                let deliveries =
-                    claim_delivery_ids(connection, &delivery_ids, now, settings).await?;
+                let deliveries = claim_delivery_ids(connection, &delivery_ids, settings).await?;
                 let work_items = load_work_items(connection, deliveries).await?;
                 crate::reach_fault_point(
                     crate::PostgresFaultPoint::EventDeliveryAfterClaim,
@@ -248,8 +248,9 @@ pub(crate) async fn set_event_delivery_status_for_test(
                         .set((
                             status.eq(delivery_status.as_str()),
                             claim_token.eq(Some(Uuid::new_v4())),
-                            locked_until
-                                .eq(Some(Utc::now().naive_utc() + chrono::Duration::minutes(1))),
+                            locked_until.eq(diesel::dsl::sql::<Nullable<Timestamp>>(
+                                "(clock_timestamp() AT TIME ZONE 'UTC') + interval '1 minute'",
+                            )),
                             last_error.eq::<Option<String>>(None),
                         ))
                         .execute(connection)
@@ -293,34 +294,87 @@ async fn select_due_delivery_ids(
     now: NaiveDateTime,
     settings: EventDeliverySettings,
 ) -> Result<Vec<i64>, PostgresStorageError> {
+    use diesel::sql_types::{Array, Integer};
+
     #[derive(QueryableByName)]
     struct Candidate {
         #[diesel(sql_type = BigInt)]
         id: i64,
+        #[diesel(sql_type = Timestamp)]
+        next_attempt_at: NaiveDateTime,
+        #[diesel(sql_type = Nullable<Integer>)]
+        spaced_sink: Option<i32>,
+        #[diesel(sql_type = Nullable<BigInt>)]
+        locked_id: Option<i64>,
     }
-    // The materialized candidates use the statement snapshot. Recheck delivery
-    // eligibility on the row being locked so PostgreSQL can exclude a claim or
-    // deferral committed by another worker after that snapshot was taken.
-    diesel::sql_query("WITH candidates AS MATERIALIZED (
-        SELECT d.id, s.delivery_policy->>'min_interval_ms' IS NOT NULL AS spaced,
-               row_number() OVER (PARTITION BY s.id ORDER BY d.next_attempt_at, d.id) AS position
-        FROM event_deliveries d JOIN event_subscriptions sub ON sub.id=d.subscription_id JOIN event_sinks s ON s.id=sub.sink_id
-        LEFT JOIN event_sink_delivery_state schedule ON schedule.sink_id=s.id
-        WHERE ((d.status IN ('pending','failed') AND d.next_attempt_at <= $1) OR (d.status='in_flight' AND d.locked_until < $1))
-          AND greatest(schedule.blocked_until, CASE WHEN s.delivery_policy->>'min_interval_ms' IS NOT NULL THEN schedule.next_allowed_at END, $1) <= $1
-    ) SELECT d.id FROM candidates c JOIN event_deliveries d ON d.id=c.id
-      WHERE (NOT c.spaced OR c.position=1)
-        AND ((d.status IN ('pending','failed') AND d.next_attempt_at <= $1) OR (d.status='in_flight' AND d.locked_until < $1))
-      ORDER BY d.next_attempt_at, d.id
-      LIMIT $2 FOR UPDATE OF d SKIP LOCKED")
-        .bind::<Timestamp,_>(now).bind::<BigInt,_>(settings.query_batch_size())
-        .load::<Candidate>(connection).await.map(|rows| rows.into_iter().map(|row| row.id).collect()).map_err(PostgresStorageError::from)
+
+    // Seek each partial index separately before joining policies. Carry the
+    // last *examined* key past blocked or locked windows, and remember the
+    // first eligible row of a spaced sink even when another worker owns it.
+    let mut cursor = None;
+    let mut spaced_sinks = Vec::new();
+    let mut selected = Vec::with_capacity(settings.batch_size());
+    let mut window = settings.query_batch_size().clamp(40, 4096);
+    loop {
+        let (at, id) = cursor.unzip();
+        let rows = diesel::sql_query("WITH head AS MATERIALIZED (
+            (SELECT id, subscription_id, next_attempt_at FROM event_deliveries
+             WHERE status IN ('pending','failed') AND next_attempt_at <= $1
+               AND ($3::timestamp IS NULL OR (next_attempt_at, id) > ($3, $4))
+             ORDER BY next_attempt_at, id LIMIT $2)
+            UNION ALL
+            (SELECT id, subscription_id, next_attempt_at FROM event_deliveries
+             WHERE status='in_flight' AND locked_until < $1
+               AND ($3::timestamp IS NULL OR (next_attempt_at, id) > ($3, $4))
+             ORDER BY next_attempt_at, id LIMIT $2)
+            ORDER BY next_attempt_at, id LIMIT $2
+        ), eligible AS MATERIALIZED (
+            SELECT h.*, CASE WHEN s.delivery_policy->>'min_interval_ms' IS NOT NULL THEN s.id END AS spaced_sink
+            FROM head h JOIN event_subscriptions sub ON sub.id=h.subscription_id
+            JOIN event_sinks s ON s.id=sub.sink_id
+            LEFT JOIN event_sink_delivery_state schedule ON schedule.sink_id=s.id
+            WHERE NOT (s.id = ANY($5))
+              AND greatest(schedule.blocked_until, CASE WHEN s.delivery_policy->>'min_interval_ms' IS NOT NULL THEN schedule.next_allowed_at END, $1) <= $1
+        ), candidates AS MATERIALIZED (
+            SELECT * FROM eligible WHERE spaced_sink IS NULL
+            UNION ALL
+            (SELECT DISTINCT ON (spaced_sink) * FROM eligible WHERE spaced_sink IS NOT NULL
+             ORDER BY spaced_sink, next_attempt_at, id)
+        ), locked AS (
+            SELECT d.id FROM candidates c JOIN event_deliveries d ON d.id=c.id
+            WHERE ((d.status IN ('pending','failed') AND d.next_attempt_at <= $1)
+                OR (d.status='in_flight' AND d.locked_until < $1))
+            ORDER BY c.next_attempt_at, c.id LIMIT $6 FOR UPDATE OF d SKIP LOCKED
+        )
+        SELECT h.id, h.next_attempt_at, c.spaced_sink, l.id AS locked_id
+        FROM head h LEFT JOIN candidates c ON c.id=h.id LEFT JOIN locked l ON l.id=h.id
+        ORDER BY h.next_attempt_at, h.id")
+            .bind::<Timestamp, _>(now)
+            .bind::<BigInt, _>(window)
+            .bind::<Nullable<Timestamp>, Option<NaiveDateTime>>(at)
+            .bind::<Nullable<BigInt>, Option<i64>>(id)
+            .bind::<Array<Integer>, _>(&spaced_sinks)
+            .bind::<BigInt, _>(settings.query_batch_size() - selected.len() as i64)
+            .load::<Candidate>(connection).await?;
+        cursor = rows.last().map(|row| (row.next_attempt_at, row.id));
+        for row in &rows {
+            if let Some(sink) = row.spaced_sink {
+                spaced_sinks.push(sink);
+            }
+            if let Some(id) = row.locked_id {
+                selected.push(id);
+            }
+        }
+        if selected.len() == settings.batch_size() || rows.len() < window as usize {
+            return Ok(selected);
+        }
+        window = (window * 2).min(4096);
+    }
 }
 
 async fn claim_delivery_ids(
     connection: &mut PostgresConnection,
     delivery_ids: &[i64],
-    now: NaiveDateTime,
     settings: EventDeliverySettings,
 ) -> Result<Vec<DeliveryRow>, PostgresStorageError> {
     use crate::schema::event_deliveries::dsl::{
@@ -328,11 +382,13 @@ async fn claim_delivery_ids(
         subscription_id,
     };
 
-    let lock_deadline = settings.lock_deadline(now).ok_or_else(|| {
-        PostgresStorageError::database(
-            "Event delivery lock timeout exceeds the PostgreSQL timestamp range",
-        )
-    })?;
+    let lock_deadline = settings
+        .lock_deadline(database_now(connection).await?)
+        .ok_or_else(|| {
+            PostgresStorageError::database(
+                "Event delivery lock timeout exceeds the PostgreSQL timestamp range",
+            )
+        })?;
     let claim = Uuid::new_v4();
     diesel::update(event_deliveries.filter(id.eq_any(delivery_ids)))
         .set((
@@ -680,7 +736,7 @@ pub(super) async fn reconcile_sink_delivery_policy(
         .for_update()
         .load::<i64>(connection)
         .await?;
-    let now = Utc::now().naive_utc();
+    let now = database_now(connection).await?;
     diesel::sql_query(
         "UPDATE event_sink_delivery_state SET next_allowed_at = CASE
         WHEN $2::bigint IS NULL OR $3::bigint IS NULL THEN $4
@@ -800,17 +856,17 @@ pub async fn mark_event_delivery_failed(
     } else {
         EventDeliveryStatus::Failed
     };
-    let next_attempt = settings
-        .retry_deadline(Utc::now().naive_utc(), next_attempts)
-        .ok_or_else(|| {
-            PostgresStorageError::database(
-                "Event delivery retry backoff exceeds the PostgreSQL timestamp range",
-            )
-        })?;
     let error = truncate_delivery_error(error);
 
     runtime
-        .with_connection(async |connection| {
+        .with_connection(async |connection| -> Result<(), PostgresStorageError> {
+            let next_attempt = settings
+                .retry_deadline(database_now(connection).await?, next_attempts)
+                .ok_or_else(|| {
+                    PostgresStorageError::database(
+                        "Event delivery retry backoff exceeds the PostgreSQL timestamp range",
+                    )
+                })?;
             diesel::update(
                 event_deliveries
                     .filter(id.eq(claim.delivery_id().id()))
@@ -832,6 +888,7 @@ pub async fn mark_event_delivery_failed(
             .get_result::<i64>(connection)
             .await
             .map(|_| ())
+            .map_err(PostgresStorageError::from)
         })
         .await
 }
@@ -930,7 +987,9 @@ pub async fn release_event_delivery_for_retry(
                 ))
                 .set((
                     status.eq(EventDeliveryStatus::Pending.as_str()),
-                    next_attempt_at.eq(Utc::now().naive_utc()),
+                    next_attempt_at.eq(diesel::dsl::sql::<Timestamp>(
+                        "clock_timestamp() AT TIME ZONE 'UTC'",
+                    )),
                     locked_until.eq::<Option<NaiveDateTime>>(None),
                     claim_token.eq::<Option<Uuid>>(None),
                     last_error.eq::<Option<String>>(None),
@@ -1113,7 +1172,7 @@ pub async fn claim_event_delivery_by_id(
     runtime
         .with_transaction(
             async |connection| -> Result<StorageEventDeliveryWorkItem, PostgresStorageError> {
-                let now = Utc::now().naive_utc();
+                let now = database_now(connection).await?;
                 let lock_deadline = settings.lock_deadline(now).ok_or_else(|| {
                     PostgresStorageError::database(
                         "Event delivery lock timeout exceeds the PostgreSQL timestamp range",
@@ -1381,6 +1440,7 @@ mod scheduling_tests {
     #[case::failed(true, false, "failed", true)]
     #[case::expired_lease(false, true, "in_flight", true)]
     #[case::disabled_spacing(false, false, "pending", false)]
+    #[case::dominant_spaced_sink(true, false, "pending", false)]
     #[tokio::test]
     async fn selection_and_wakeup_respect_sink_cooldowns(
         #[case] configured: bool,
@@ -1412,13 +1472,13 @@ mod scheduling_tests {
                 .bind::<diesel::sql_types::Jsonb,_>(serde_json::json!({"min_interval_ms": configured.then_some(60_000)}))
                 .execute(connection).await?;
             diesel::sql_query("INSERT INTO event_sink_delivery_state VALUES (1,$1,$2)")
-                .bind::<Timestamp,_>(future)
+                .bind::<Timestamp,_>(if configured && !cooling { now } else { future })
                 .bind::<Timestamp,_>(if provider { future } else { now })
                 .execute(connection).await?;
-            diesel::sql_query("INSERT INTO event_deliveries SELECT n,1,$1,$2,$2 - interval '1 second' FROM generate_series(1,5) n")
+            diesel::sql_query("INSERT INTO event_deliveries SELECT n,1,$1,$2,$2 - interval '1 second' FROM generate_series(1,100) n")
                 .bind::<diesel::sql_types::Text,_>(status).bind::<Timestamp,_>(now)
                 .execute(connection).await?;
-            diesel::sql_query("INSERT INTO event_deliveries VALUES (6,2,'pending',$1,NULL)")
+            diesel::sql_query("INSERT INTO event_deliveries VALUES (101,2,'pending',$1,NULL)")
                 .bind::<Timestamp,_>(now).execute(connection).await?;
             let settings = EventDeliverySettings::builder()
                 .batch_size(10)
@@ -1433,10 +1493,12 @@ mod scheduling_tests {
             let wakeup = next_wakeup_on_connection(connection, now).await?;
 
             if cooling {
-                assert_eq!(ids, vec![6], "a healthy sink remains eligible while the backlog waits");
+                assert_eq!(ids, vec![101], "a healthy sink remains eligible while the backlog waits");
                 assert_eq!(wakeup, Some(Duration::from_secs(60)));
+            } else if configured {
+                assert_eq!(ids, vec![1,101], "only one row from a spaced sink across all windows");
             } else {
-                assert_eq!(ids, vec![1,2,3,4,5,6]);
+                assert_eq!(ids, (1..=10).collect::<Vec<_>>());
                 assert_eq!(wakeup, None);
             }
             Ok(())

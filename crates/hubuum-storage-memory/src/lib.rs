@@ -408,7 +408,7 @@ struct MemoryState {
     event_subscriptions: BTreeMap<i32, StorageEventSubscription>,
     event_deliveries: EventDeliveries,
     event_sink_schedule: BTreeMap<i32, (DateTime<Utc>, DateTime<Utc>)>,
-    event_retention_batches: BTreeMap<Uuid, Vec<i64>>,
+    event_retention: events::EventRetention,
     history: Vec<MemoryHistoryEntry>,
     relation_history: StorageBackupHistorySections,
     remote_call_results: Vec<StorageBackupRow>,

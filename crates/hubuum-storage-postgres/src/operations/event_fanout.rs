@@ -1,8 +1,12 @@
 use hubuum_events_core::EventSubscriptionScope;
 use std::collections::HashSet;
 
-use chrono::{NaiveDateTime, Utc};
+use super::database_now;
+use chrono::NaiveDateTime;
+use diesel::PgExpressionMethods;
+use diesel::dsl::sql;
 use diesel::prelude::{BoolExpressionMethods, ExpressionMethods, JoinOnDsl, QueryDsl};
+use diesel::sql_types::{Nullable, Timestamp};
 use diesel::{QueryResult, Queryable};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{CollectionId, EventDeliveryStatus, EventFanoutSettings, PrincipalId, TaskId};
@@ -230,25 +234,25 @@ pub async fn process_event_fanout_batch(
     runtime: &PostgresRuntime,
     settings: EventFanoutSettings,
 ) -> Result<StorageEventFanoutOutcome, PostgresStorageError> {
-    let event_ids = claim_event_ids(runtime, settings).await?;
-    fanout_events(runtime, &event_ids).await
+    let claim = claim_pending_events(runtime, settings).await?;
+    dispatch_events(runtime, &claim.ids, Some(claim.token)).await
 }
 
-/// Claim pending event identifiers for fan-out.
-///
-/// This narrow entrypoint is public for the adapter's compatibility and
-/// concurrency tests. Application code should use
-/// [`process_event_fanout_batch`].
-#[doc(hidden)]
-pub async fn claim_event_ids(
+struct FanoutClaim {
+    ids: Vec<i64>,
+    token: Uuid,
+}
+
+async fn claim_pending_events(
     runtime: &PostgresRuntime,
     settings: EventFanoutSettings,
-) -> Result<Vec<i64>, PostgresStorageError> {
+) -> Result<FanoutClaim, PostgresStorageError> {
     use crate::schema::events::dsl::{
         dispatched_at, events, fanout_claim_token, fanout_locked_until, id, occurred_at,
     };
 
-    runtime
+    let claim_token = Uuid::new_v4();
+    let ids = runtime
         .with_transaction(
             async |connection| -> Result<Vec<i64>, PostgresStorageError> {
                 if !maintenance_state_on_connection(connection)
@@ -258,7 +262,7 @@ pub async fn claim_event_ids(
                     return Ok(Vec::new());
                 }
 
-                let now = Utc::now().naive_utc();
+                let now = database_now(connection).await?;
                 let event_ids = events
                     .filter(dispatched_at.is_null())
                     .filter(
@@ -266,7 +270,7 @@ pub async fn claim_event_ids(
                             .is_null()
                             .or(fanout_locked_until.lt(now)),
                     )
-                    .order(occurred_at.asc())
+                    .order((occurred_at.asc(), id.asc()))
                     .for_update()
                     .skip_locked()
                     .limit(settings.query_batch_size())
@@ -282,7 +286,7 @@ pub async fn claim_event_ids(
                         "Event fan-out lock timeout exceeds the PostgreSQL timestamp range",
                     )
                 })?;
-                let claim_token = Uuid::new_v4();
+
                 diesel::update(events.filter(id.eq_any(&event_ids)))
                     .set((
                         fanout_locked_until.eq(Some(lock_deadline)),
@@ -294,7 +298,11 @@ pub async fn claim_event_ids(
                     .map_err(PostgresStorageError::from)
             },
         )
-        .await
+        .await?;
+    Ok(FanoutClaim {
+        ids,
+        token: claim_token,
+    })
 }
 
 /// Fan out one event. Intended for adapter integration tests and test support.
@@ -304,16 +312,15 @@ pub async fn fanout_event(
     runtime: &PostgresRuntime,
     event_id: i64,
 ) -> Result<usize, PostgresStorageError> {
-    fanout_events(runtime, &[event_id])
+    dispatch_events(runtime, &[event_id], None)
         .await
         .map(|outcome| outcome.processed())
 }
 
-/// Fan out selected pending events atomically.
-#[doc(hidden)]
-pub async fn fanout_events(
+async fn dispatch_events(
     runtime: &PostgresRuntime,
     event_ids: &[i64],
+    token: Option<Uuid>,
 ) -> Result<StorageEventFanoutOutcome, PostgresStorageError> {
     use crate::schema::events::dsl::{
         action, actor_kind, actor_user_id, after, before, collection_id, correlation_id,
@@ -330,10 +337,30 @@ pub async fn fanout_events(
     runtime
         .with_transaction(
             async |connection| -> Result<StorageEventFanoutOutcome, PostgresStorageError> {
+                if !maintenance_state_on_connection(connection)
+                    .await?
+                    .is_normal()
+                {
+                    return Ok(StorageEventFanoutOutcome::new(0, Vec::new()));
+                }
+                // Lock only work still owned by this worker. An expired batch
+                // can have been reassigned while the first worker was paused.
+                let owned = || {
+                    fanout_claim_token.is_not_distinct_from(token).and(
+                        fanout_locked_until
+                            .is_null()
+                            .and(fanout_claim_token.is_null())
+                            .or(fanout_locked_until.gt(sql::<Nullable<Timestamp>>(
+                                "clock_timestamp() AT TIME ZONE 'UTC'",
+                            ))),
+                    )
+                };
                 let envelopes = events
                     .filter(id.eq_any(event_ids))
                     .filter(dispatched_at.is_null())
+                    .filter(owned())
                     .order(id.asc())
+                    .for_update()
                     .select((
                         id,
                         event_id,
@@ -395,14 +422,25 @@ pub async fn fanout_events(
                     processed_event_ids.push(envelope.id().get());
                 }
 
-                diesel::update(events.filter(id.eq_any(processed_event_ids)))
-                    .set((
-                        dispatched_at.eq(Some(Utc::now().naive_utc())),
-                        fanout_locked_until.eq::<Option<NaiveDateTime>>(None),
-                        fanout_claim_token.eq::<Option<Uuid>>(None),
-                    ))
-                    .execute(connection)
-                    .await?;
+                let updated = diesel::update(
+                    events
+                        .filter(id.eq_any(processed_event_ids))
+                        .filter(owned()),
+                )
+                .set((
+                    dispatched_at.eq(sql::<Nullable<Timestamp>>(
+                        "clock_timestamp() AT TIME ZONE 'UTC'",
+                    )),
+                    fanout_locked_until.eq::<Option<NaiveDateTime>>(None),
+                    fanout_claim_token.eq::<Option<Uuid>>(None),
+                ))
+                .execute(connection)
+                .await?;
+                if updated != processed {
+                    return Err(PostgresStorageError::conflict(
+                        "Event fan-out claim expired during dispatch",
+                    ));
+                }
                 if inserted > 0 {
                     notify_event_delivery(connection).await?;
                 }
@@ -487,4 +525,65 @@ async fn notify_event_delivery(connection: &mut PostgresConnection) -> QueryResu
         .bind::<diesel::sql_types::Text, _>("")
         .execute(connection)
         .await
+}
+
+#[cfg(all(test, feature = "integration-test-support"))]
+mod tests {
+    use super::*;
+    use crate::test_support::integration_test_pool;
+    use diesel_async::SimpleAsyncConnection;
+
+    #[tokio::test]
+    async fn stale_fanout_cannot_dispatch_or_release_a_reclaimed_event() {
+        // One session keeps the test queue isolated from other worker tests.
+        let pool = integration_test_pool(1);
+        let runtime = PostgresRuntime::unobserved(pool.clone());
+        pool.get()
+            .await
+            .unwrap()
+            .batch_execute(
+                "CREATE TEMP TABLE events AS SELECT * FROM public.events WITH NO DATA;
+             INSERT INTO events (id, occurred_at) VALUES (1, clock_timestamp() AT TIME ZONE 'UTC')",
+            )
+            .await
+            .unwrap();
+        let settings = EventFanoutSettings::new(1, 30_000).unwrap();
+        let first = claim_pending_events(&runtime, settings).await.unwrap();
+        assert_eq!(first.ids, vec![1]);
+        assert!(
+            claim_pending_events(&runtime, settings)
+                .await
+                .unwrap()
+                .ids
+                .is_empty()
+        );
+        pool.get().await.unwrap().batch_execute(
+            "UPDATE pg_temp.events SET fanout_locked_until = (clock_timestamp() AT TIME ZONE 'UTC') - interval '1 second'"
+        ).await.unwrap();
+        assert_eq!(
+            dispatch_events(&runtime, &first.ids, Some(first.token))
+                .await
+                .unwrap()
+                .processed(),
+            0
+        );
+        let next = claim_pending_events(&runtime, settings).await.unwrap();
+        assert_eq!(next.ids, first.ids);
+        assert_ne!(next.token, first.token);
+        assert_eq!(
+            dispatch_events(&runtime, &first.ids, Some(first.token))
+                .await
+                .unwrap()
+                .processed(),
+            0
+        );
+        use crate::schema::events::dsl::{dispatched_at, events, fanout_claim_token};
+        let mut connection = pool.get().await.unwrap();
+        let ownership = events
+            .select((dispatched_at, fanout_claim_token))
+            .first::<(Option<NaiveDateTime>, Option<Uuid>)>(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(ownership, (None, Some(next.token)));
+    }
 }

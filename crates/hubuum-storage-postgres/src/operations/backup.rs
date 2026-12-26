@@ -622,6 +622,9 @@ async fn stream_capture_rows(
     logicalize: impl Fn(&mut Value) -> Result<(), PostgresStorageError>,
     mut retain: impl FnMut(StorageBackupRow) -> Result<(), PostgresStorageError>,
 ) -> Result<(), PostgresStorageError> {
+    let started = std::time::Instant::now();
+    let scanned_before = progress.scanned_rows();
+    let bytes_before = progress.retained_bytes();
     let key = snapshot_key(table)?;
     let predicate = filter.sql(table)?.unwrap_or("TRUE");
     let projection = if table == "identity_scopes" {
@@ -675,6 +678,16 @@ async fn stream_capture_rows(
     diesel::sql_query("CLOSE hubuum_backup_rows")
         .execute(conn)
         .await?;
+    let scanned_rows = progress.scanned_rows() - scanned_before;
+    tracing::debug!(
+        table,
+        scanned_rows,
+        // One final empty fetch detects the end of this section.
+        cursor_fetches = scanned_rows + 1,
+        retained_bytes = progress.retained_bytes() - bytes_before,
+        elapsed_us = started.elapsed().as_micros(),
+        "Captured backup section"
+    );
     Ok(())
 }
 

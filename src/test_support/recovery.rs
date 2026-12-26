@@ -34,6 +34,55 @@ pub async fn capture_backup_document(
     Ok(document)
 }
 
+/// A real terminal backup and artifact without capturing the accumulated
+/// contents of the shared integration database for an authorization check.
+pub async fn seed_completed_backup(
+    pool: &PostgresPool,
+    administrator: i32,
+) -> Result<hubuum_domain::TaskId, ApiError> {
+    let storage = StorageHandle::postgres(pool.clone());
+    let request = BackupRequest {
+        include_history: false,
+    };
+    let document = capture_backup_document(
+        &StorageHandle::memory(),
+        &request,
+        StorageBackupBudget::new(1024 * 1024, 1_000).unwrap(),
+    )
+    .await?;
+    let task = storage
+        .create_task(
+            StorageTaskCreateRequest::builder(
+                StorageTaskKind::Backup,
+                PrincipalId::new(administrator)?,
+                serde_json::to_value(request)?,
+                1,
+            )
+            .try_build(10)?,
+        )
+        .await?;
+    let claim = hubuum_storage_postgres::test_support::claim_task_by_id(pool, task.id())
+        .await
+        .map_err(StorageError::from)?;
+    let artifact = StorageBackupTaskArtifact::try_new(
+        serde_json::to_vec(&document)?,
+        Utc::now() + chrono::Duration::hours(1),
+    )
+    .unwrap();
+    storage
+        .complete_task(StorageTaskCompletion::new(
+            StorageTaskTerminalUpdate::new(
+                claim.lease().clone(),
+                StorageTaskTerminalStatus::Succeeded,
+                StorageTaskResultCounts::try_new(1, 1, 0).unwrap(),
+            ),
+            StorageTaskEventInput::new("succeeded", "backup fixture"),
+            StorageTaskCompletionPayload::Backup(artifact),
+        ))
+        .await?;
+    Ok(task.id())
+}
+
 pub struct RestoreContractFixture {
     kind: StorageBackendKind,
     storage: StorageHandle,
@@ -369,6 +418,23 @@ impl RestoreContractFixture {
             Err(error) if error.kind() == StorageErrorKind::AuthenticationRequired => Ok(false),
             Err(error) => Err(error.into()),
         }
+    }
+
+    pub async fn retention_claim(&self) -> StorageEventRetentionBatch {
+        self.storage
+            .claim_event_retention_batch(
+                hubuum_domain::EventRetentionSettings::new(10_000, 10_000, 10).unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    pub async fn complete_retention(
+        &self,
+        id: StorageEventRetentionBatchId,
+    ) -> Result<StorageEventRetentionSummary, StorageError> {
+        self.storage.complete_event_retention_batch(id).await
     }
 
     pub async fn restore_original(&self) -> Result<(), ApiError> {
