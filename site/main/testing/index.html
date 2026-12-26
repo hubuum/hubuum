@@ -5159,6 +5159,10 @@ Only <code>true</code> and <code>false</code> are accepted; an unset flag defaul
 before the Cargo command to provision equivalent isolated restore authority on
 Linux, macOS and Windows. The driver preserves the application database settings
 and test exit status and removes its temporary database and roles on failure.</p>
+<p>Both runners supply synthetic credentials to every worker that can claim a
+remote job. If you run the <code>api_jobs</code> suite directly with Cargo, set
+<code>HUBUUM_REMOTE_SECRET_REMOTE_SHARED_TOKEN=shared-test-credential</code> and
+<code>HUBUUM_REMOTE_SECRET_REMOTE_SUCCESS_TOKEN=expected-token</code> for that command.</p>
 <p>Use Rust's shared fixtures and scoped names for application data. Never replace
 database concurrency or migration coverage with a Python mock.</p>
 <p>The <a href="../regex-testing/">portable regex fuzzing guide</a> covers the separate

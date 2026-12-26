@@ -7856,20 +7856,38 @@ and this project follows <a href="https://semver.org/spec/v2.0.0.html">Semantic 
 </ul>
 <h3 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h3>
 <ul>
-<li>Upgraded OIDC public-key validation and signature verification to <code>rsa</code> 0.10
+<li>
+<p>Server and administrator help now hide secret environment values, including
+  database credentials, telemetry headers and TLS key passphrases.</p>
+</li>
+<li>
+<p>Upgraded OIDC public-key validation and signature verification to <code>rsa</code> 0.10
   to resolve <a href="https://rustsec.org/advisories/RUSTSEC-2023-0071.html">RUSTSEC-2023-0071</a>.
   Hubuum used only public keys in production. Source builds temporarily fetch
   a pinned <a href="https://github.com/ramosbugs/openidconnect-rs/pull/259">OpenID Connect revision</a>
-  from GitHub.</li>
+  from GitHub.</p>
+</li>
 </ul>
 <h3 id="fixed">Fixed<a class="headerlink" href="#fixed" title="Permanent link">&para;</a></h3>
 <ul>
-<li>OIDC discovery now reports a missing UserInfo endpoint when the group
+<li>Restore now invalidates old retention batches so a later purge cannot
+  remove unrelated events with reused identifiers.</li>
+<li>Bulk acknowledgement excludes results still being finalized at review time.</li>
+<li>Event fan-out now respects lease ownership through dispatch. Delivery
+  workers use PostgreSQL time and scan the due queue in bounded windows.</li>
+<li>In-memory retention preserves active deliveries and resumes interrupted
+  batches. Manual retries can reopen exhausted deliveries once per request.</li>
+<li>
+<p>Task filter documentation includes schema profiling and its output state.</p>
+</li>
+<li>
+<p>OIDC discovery now reports a missing UserInfo endpoint when the group
   mapping requires it. Sign-in and renewal reject malformed access and
   refresh tokens. <strong>Compatibility change for OIDC providers.</strong> Return nonblank
   printable ASCII tokens and use RFC 6750 syntax for bearer access tokens.
   Providers that keep the same refresh token must omit <code>refresh_token</code> or
-  return a valid token instead of <code>null</code> or an empty string.</li>
+  return a valid token instead of <code>null</code> or an empty string.</p>
+</li>
 <li>OIDC debug logs distinguish discovery and token verification failures
   without recording credentials, claims or provider responses.</li>
 </ul>

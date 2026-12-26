@@ -5685,7 +5685,10 @@ storage handle, PostgreSQL, memory and the external adapter compile fixture
 use the two new required operations.</p>
 <ul>
 <li>Return a UTC instant from the same clock used for task finishes in
-  <code>task_review_cutoff</code>. The application uses it as an exclusive upper bound.</li>
+  <code>task_review_cutoff</code>. The application uses it as an exclusive upper bound.
+  A result still unpublished at that boundary must receive a finish time at
+  or after the cutoff. PostgreSQL orders publication with a transaction-scoped
+  advisory lock. Memory samples the clock under the state lock.</li>
 <li>Project <code>StorageTaskControl::acknowledged_at</code> on every read. Apply
   <code>StorageTaskSearch::acknowledged</code> before counting, seeking or limiting.
   Preserve the nullable timestamp in terminal task history across restores.</li>

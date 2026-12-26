@@ -5499,8 +5499,10 @@ class rebuild endpoint.</p>
 <li>the submitting user can view the task</li>
 <li>unscoped administrators can view any task under local authorization</li>
 <li>a scoped token can read only tasks submitted by its principal, subject to
-  the configured policy backend and the separate restrictions on schema tasks
-  and output downloads</li>
+  the configured policy backend and the separate restrictions on output downloads</li>
+<li>Schema validation requires administrator access. Schema profiling tasks
+  follow the usual task visibility rules. Report access also requires the
+  permissions described in <a href="../schema_profiling/">schema profiling</a>.</li>
 </ul>
 <h2 id="task-kinds">Task kinds<a class="headerlink" href="#task-kinds" title="Permanent link">&para;</a></h2>
 <p>Current task kinds:</p>
@@ -5801,7 +5803,7 @@ Restore confirmation itself is outside the generic task cancellation protocol.</
 </ul>
 <p>Filters:</p>
 <ul>
-<li><code>kind</code> (optional, comma-separated): <code>import</code>, <code>export</code>, <code>backup</code>, <code>reindex</code>, <code>remote_call</code>, <code>schema_validation</code></li>
+<li><code>kind</code> (optional, comma-separated): <code>import</code>, <code>export</code>, <code>backup</code>, <code>reindex</code>, <code>remote_call</code>, <code>schema_validation</code>, <code>schema_profiling</code></li>
 <li><code>status</code> (optional, comma-separated): <code>queued</code>, <code>validating</code>, <code>running</code>, <code>succeeded</code>, <code>failed</code>, <code>partially_succeeded</code>, <code>cancelled</code></li>
 <li><code>submitted_by</code> (optional): admin-only filter by user ID; non-admin callers are always restricted to their own tasks regardless of this parameter</li>
 <li><code>terminal</code>: <code>true</code> selects succeeded, failed, partially succeeded, or cancelled;
@@ -5895,7 +5897,7 @@ show visible tasks with their import details hidden.</p>
 </tr>
 <tr>
 <td><code>output_state</code></td>
-<td><code>available</code>, <code>expired</code>, <code>not_produced</code>, <code>unknown</code>; exports/backups only</td>
+<td><code>available</code>, <code>expired</code>, <code>not_produced</code>, <code>unknown</code> for exports, backups and schema profiles</td>
 </tr>
 </tbody>
 </table>

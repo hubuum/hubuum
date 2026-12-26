@@ -26869,7 +26869,7 @@
           {
             "name": "output_state",
             "in": "query",
-            "description": "available, expired, not_produced or unknown; exports and backups",
+            "description": "available, expired, not_produced or unknown for exports, backups and schema profiling",
             "required": false,
             "schema": {
               "type": "string"
@@ -26878,7 +26878,7 @@
           {
             "name": "kind",
             "in": "query",
-            "description": "Comma-separated task kinds (import|export|backup|reindex|remote_call|schema_validation; schema tasks require administrator access)",
+            "description": "Comma-separated task kinds (import|export|backup|reindex|remote_call|schema_validation|schema_profiling). Only schema_validation requires administrator access.",
             "required": false,
             "schema": {
               "type": "string"
@@ -27356,7 +27356,7 @@
           {
             "name": "output_state",
             "in": "query",
-            "description": "available, expired, not_produced or unknown; exports and backups",
+            "description": "available, expired, not_produced or unknown for exports, backups and schema profiling",
             "required": false,
             "schema": {
               "type": "string"
@@ -27365,7 +27365,7 @@
           {
             "name": "kind",
             "in": "query",
-            "description": "Comma-separated task kinds (import|export|backup|reindex|remote_call|schema_validation; schema tasks require administrator access)",
+            "description": "Comma-separated task kinds (import|export|backup|reindex|remote_call|schema_validation|schema_profiling). Only schema_validation requires administrator access.",
             "required": false,
             "schema": {
               "type": "string"
