@@ -355,6 +355,7 @@ shared_scenarios = [
     "tests/lifecycle_audit_contract.rs::dispatch_reservations_match_the_sink_catalog",
     "tests/lifecycle_audit_contract.rs::a_missing_or_malformed_name_does_not_reserve_delivery",
     "tests/lifecycle_audit_contract.rs::audit_only_dispatch_still_rejects_invalid_original_scope",
+    "tests/restore_contract/event_authority.rs::physical_recovery_marks_delivery_history_unknown_without_releasing_the_tombstone",
     "tests/restore_contract/event_authority.rs::logical_restore_replaces_lifecycle_review_tokens",
     "tests/restore_contract/event_authority.rs::failed_restore_preserves_lifecycle_review_tokens",
 ]
@@ -365,6 +366,7 @@ native_scenarios = [
     "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::failed_gap_acknowledgement_keeps_previous_evidence",
     "crates/hubuum-storage-memory/src/events/lifecycle.rs::only_sink_eligible_events_consume_capacity_or_advance_gaps",
     "crates/hubuum-storage-memory/src/events/lifecycle.rs::acknowledgement_emits_one_actor_bound_audit_without_recursive_fanout",
+    "crates/hubuum-storage-memory/src/events/lifecycle.rs::delivery_continuity_follows_incarnation_across_reapplication",
 ]
 
 [traits.EventHealthStorage]

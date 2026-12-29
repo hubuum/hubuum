@@ -141,10 +141,8 @@ invalidates access without returning payloads or coverage to the rejected caller
 The original runtime and application fence are rechecked after external
 authorization completes, before admitting a handle or returning a result.
 
-Migration `2026-11-03-000004_history_archive_reads` initially installed the
-protected, fixed-true `hubuum_archive_history_requires_legacy_runtime()` hook.
-The subsequent `2026-11-19-000002_history_lifecycle` migration replaces that
-restriction with the shared history-authority and original publication/producer
+The [Project 3 offline migration](deployment.md#project-3-workload-lifecycle)
+installs the shared history-authority checks and original publication/producer
 entry. Both adapters accept Legacy before retained expiry and OnlineV1 with its
 original history scope. Unknown protocols, schema or permission errors fail
 closed. There is no configuration or TTL bypass. A retained collection-expiry
@@ -153,9 +151,9 @@ restore access through archive fallback.
 
 Production still registers Legacy. These adapter boundaries do not establish
 complete production transport or online-expiry acceptance. Never edit shipped
-migration history to activate expiry. Rollback conservatively refuses any of the
-lifecycle control, expiry-membership or publication tables, even when empty, as
-well as retained catalog records or query pins.
+migration history to activate expiry. Keep matching recovery tools for
+retained history authority, expiry membership, publications, catalog records
+and query pins. Downgrade guards protect retained state.
 
 ## Archive tasks and upgrade
 
@@ -220,10 +218,9 @@ FROM hubuum_control.archive_retrieval_capacity
 WHERE id = 1;
 ```
 
-Stop archive API and worker processes before applying the retrieval settlement
-migration. Back up PostgreSQL, migrate, reconcile runtime grants and restart
-the matching binaries. Downgrade refuses after physical settlements have
-added to cumulative accounting.
+The [Project 3 migration](deployment.md#project-3-workload-lifecycle) installs
+retrieval settlement accounting. Downgrade refuses after physical settlements
+have added to cumulative accounting.
 
 The standard worker processes directly readable sources in its first claim.
 When the provider is still preparing a copy, storage rechecks the original
@@ -270,23 +267,17 @@ The event carries the original principal and download window. A hold can keep th
 artifact or a separate retention worker can already have removed it. Each
 maintenance pass can record one expiry and process one physical cleanup batch.
 
-Stop API, worker and recovery processes before installing
-`2026-12-05-000001_archive_result_expiry`. Back up PostgreSQL and matching
-recovery state, apply the migration and reconcile runtime grants. Every retained
+The [Project 3 offline migration](deployment.md#project-3-workload-lifecycle)
+includes result expiry, retrieval and task output storage. Every retained
 published output needs original attribution from its capture, task or ready
-event. If the available records disagree or all have expired, restore the
-matching evidence or drain the affected outputs with the previous deployment.
+event. If the available records disagree or all have expired, recover the
+matching evidence or drain the affected outputs with their matching deployment.
 When downgrading, let active preparations settle, finish pending download
 windows and run artifact maintenance
 until it records their expiry. The migration protects outstanding records from
 being discarded by rollback.
 
-Stop API, worker and recovery processes before installing
-`2026-12-02-000001_archive_retrieval` and
-`2026-12-02-000002_archive_task_results`. Back up the database and matching
-independent recovery state, run `hubuum-admin --migrate`, reconcile runtime
-grants, and deploy matching binaries. Earlier processes expect the eight-kind
-task policy. The new class inherits the existing export limits and scheduler
+The archive query task class inherits the existing export limits and scheduler
 weight. Before downgrading, drain archive-capable workers, finish or cancel
 tasks with a saved archive checkpoint, clean up retained result copies, and
 settle outstanding accounting, receipts and physical retrieval obligations.
@@ -318,9 +309,8 @@ deadline and the capture's original expiry bound this read.
 
 ## PostgreSQL catalog upgrade
 
-Stop older API, worker and recovery processes and take a database backup.
-Apply `2026-12-01-000001_archive_history_and_erasure` as the migrator, reconcile
-runtime grants, and deploy matching readers and publishers. Existing JSONB
+Complete the [Project 3 upgrade](deployment.md#project-3-workload-lifecycle)
+before starting matching readers and publishers. Existing JSONB
 catalogs remain readable. A successful publication normally converts that
 resource's catalog to the packed representation. Catalogs above the packed
 row ceiling use the bounded JSONB representation. Both go through the same
@@ -330,7 +320,7 @@ A packed row contains the resource and generation, version count, compressed
 metadata, and the complete UUID and SHA-256 commitment of each version.
 The database checks that the envelope matches the row and that its declared
 length covers every commitment. The reader reconstructs and validates the full
-logical catalog. The catalog migration does not rewrite existing query captures.
+logical catalog. The upgrade leaves existing query captures unchanged.
 
 An older reader reports an upgrade error when it encounters a packed row.
 The down migration refuses to proceed while any packed row exists. Roll
@@ -404,11 +394,9 @@ requires another review. After the replacement is verified and becomes
 authoritative, the task can wait for source retirement. Keep the original
 filesystem registered during that wait.
 
-The offline `2026-12-06-000003_lifecycle_audit_and_retrieval_accounting`
-migration installs the task index and the records that preserve migration
-ownership across restarts. Stop writers, back up PostgreSQL and the independent
-recovery repository together, migrate and reconcile runtime grants before
-starting matching workers. Roll forward if any warm migration task, attempt
+The [Project 3 migration](deployment.md#project-3-workload-lifecycle) installs
+the task index and the records that preserve migration ownership across restarts.
+Roll forward if any warm migration task, attempt
 or migrated custody record remains, or if physical retrieval work has been
 settled. The downgrade refuses to discard this evidence.
 
@@ -498,23 +486,15 @@ of the primary from one statement snapshot. Admission charges the original
 encoded row size. Changed data fails verification. The verified archive frame
 still has to match the original full-payload SHA-256 digest before delivery.
 
-For a disposable database provisioned from a draft containing the separate
-archive migrations, recreate the database or use that draft’s migrator to revert
-them in reverse order before applying the combined migration. Preserve retained
-evidence whenever a downgrade guard requires roll-forward recovery.
-
-Apply `2026-12-01-000001_archive_history_and_erasure` before
-starting the updated PostgreSQL reader. The migration scans collection history
-and derives a SHA-256 digest and JSON-encoded byte count for descriptions from
-1 through 4 MiB. The updater selects an offline migration. Stop history writers,
-back up the database, allow time for the scan and backfill, and reconcile role
-grants before restarting the service. Runtime logins have read access under the existing
-history-table grant policy. PostgreSQL updates the facts in the source
+The [Project 3 offline migration](deployment.md#project-3-workload-lifecycle)
+scans collection history and derives a SHA-256 digest and JSON-encoded byte
+count for descriptions from 1 through 4 MiB. Allow time for the scan and
+backfill. Runtime logins have read access under the existing history-table
+grant policy. PostgreSQL updates the facts in the source
 transaction and removes them when the source row is deleted or its description
 leaves that range. A restored history rebuilds them from the restored rows.
 If a matching observation is missing, admission computes both values from
-the primary. For rollback, stop the updated readers. If the archive downgrade guards permit
-reversal, revert the combined migration before restarting the previous readers.
+the primary. The archive changes cannot be rolled back independently.
 
 Upgrade catalog, query-pin and recovery readers before publishing large
 descriptions with the added field. Old descriptors take the full-primary path
@@ -698,9 +678,8 @@ physical copies to the batch, and carries the observed generations forward for
 the catalog handoff. Selected versions with no recorded archive copies still
 participate in dependency checks on surviving frames.
 
-Stop API and worker processes and back up PostgreSQL. Apply
-`2026-12-01-000001_archive_history_and_erasure` with `hubuum-admin --migrate`,
-reconcile runtime grants, and start matching writers. PostgreSQL rejects an unaccounted replacement at commit.
+After the [Project 3 migration](deployment.md#project-3-workload-lifecycle),
+PostgreSQL rejects an unaccounted replacement at commit.
 After the first displaced location is recorded, use roll-forward recovery.
 Earlier catalog replacements cannot be recovered from this migration.
 
@@ -728,66 +707,19 @@ commit response can be confirmed with the same producer evidence. If the
 transaction fails, the reservation stays available for retry or offline recovery.
 Both the primary version and the published bytes survive completion.
 
-Apply `2026-12-01-000001_archive_history_and_erasure` and refresh runtime function
-grants before starting the updated producer. After the first live completion,
-use roll-forward recovery.
+Complete the [Project 3 upgrade](deployment.md#project-3-workload-lifecycle)
+and refresh runtime function grants before starting the updated producer.
+After the first live completion, use roll-forward recovery.
 
-## Upgrading a December 6 project database
+## Upgrading archive databases
 
-**Only for early Project 3 builds.** The original project migration for
-archive result expiry and the released v0.0.25 external authentication
-migration both used Diesel version `20261206000001`. The project now uses
-`20261205000001` for the same archive SQL. Fresh installations and upgrades
-from stable releases need no manual step.
+Apply the [Project 3 workload lifecycle migration](deployment.md#project-3-workload-lifecycle)
+as one offline upgrade. It includes the scheduler's bounded idle check and
+the shared history protocol. Unknown runtime checkpoints fail closed. Older
+archive compatibility checkpoints are not separate deployment targets.
 
-Before upgrading an existing project installation that already applied
-`2026-12-06-000001_archive_result_expiry`, stop every writer and take matching
-backups of PostgreSQL and the independent recovery repository. Run the
-following transaction as the schema owner. It preserves the original
-application time, expiry records and deletion authority. Stop and investigate
-if the database does not match the expected project schema.
-
-```sql
-BEGIN;
-LOCK TABLE public.__diesel_schema_migrations IN ACCESS EXCLUSIVE MODE;
-DO $upgrade$
-BEGIN
-    IF to_regclass('hubuum_control.archive_result_expiries') IS NULL
-       OR to_regprocedure('public.hubuum_due_archive_result_expiry()') IS NULL
-       OR to_regclass('public.security_candidates') IS NOT NULL
-       OR to_regclass('public.auth_interactions') IS NOT NULL THEN
-        RAISE EXCEPTION 'Expected the original Project 3 archive expiry schema';
-    END IF;
-
-    UPDATE public.__diesel_schema_migrations
-    SET version = '20261205000001'
-    WHERE version = '20261206000001';
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'Original archive expiry migration missing';
-    END IF;
-END
-$upgrade$;
-COMMIT;
-```
-
-Run the offline migrator to install external authentication and reconcile
-runtime grants. Verify both versions are present before restarting the matching
-API and worker binaries. Keep all existing recovery checkpoints and keys.
-
-## Synchronizing runtime migrations
-
-Apply `2026-11-11-000001_archive_runtime_compatibility` after bringing the runtime
-settings migrations into the project branch. The subsequent migration
-`2026-11-19-000001_idle_task_scheduling` qualifies its scheduler-only change
-and restores the prior checkpoint on rollback. Each migration updates the exact
-supported checkpoint for unversioned Legacy registrations. Both preserve the fixed
-Legacy restriction and original owner/application checks. Unknown future
-checkpoints still fail closed. Both upgrade and rollback preserve the gate of an
-already installed versioned history protocol. The later history lifecycle
-migration retains the scheduler's bounded idle check and restores Legacy entry at
-the scheduler checkpoint on rollback. Rolling back the scheduler migration then
-restores the November 11 checkpoint.
-Rolling back the November 11 compatibility migration while the newer runtime
-settings remain installed blocks archive calls until that compatibility
-migration is reapplied. Follow the runtime-policy offline upgrade and rollback
-procedure for the combined deployment.
+Earlier project databases, including those that reused an external authentication
+migration number for archive result expiry, have no in-place upgrade path.
+Recreate disposable project fixtures from a clean `main` database.
+Never relabel migration records. Preserve retained data, the matching
+binaries and all independent recovery checkpoints and keys.

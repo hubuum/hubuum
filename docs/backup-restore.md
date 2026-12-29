@@ -299,7 +299,8 @@ Treat a restorable backup as an upgrade prerequisite, especially when adopting
 the split database roles described in
 [PostgreSQL Database Roles](database_roles.md). Stop older producers, preserve
 the database snapshot and independent control repository, and deploy matching
-API, worker and restore binaries with the project migrations and grants. Keep
+API, worker and restore binaries with the [Project 3 migration](deployment.md#project-3-workload-lifecycle)
+and reconciled grants. Keep
 the old binaries and a pre-upgrade backup. Use the updated reader for format 12
 backups. Format 9 introduced portable query usage declarations. Reconcile
 adapter-owned indexes on the restore target.

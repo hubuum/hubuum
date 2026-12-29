@@ -158,6 +158,18 @@ impl LifecycleGap {
     }
 }
 
+/// What the application incarnation establishes about notification history.
+/// Neither variant proves that a subscriber received every event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LifecycleDeliveryContinuity {
+    /// No recovery boundary has been identified. Other history loss is possible.
+    #[default]
+    Unassessed,
+    /// The application incarnation changed. Earlier coverage is unknown,
+    /// even if the current slot has no visible omissions.
+    RecoveryGap,
+}
+
 /// The slot survives configuration changes and deletion until both the
 /// tombstone and any retained delivery obligations have been purged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +181,7 @@ pub struct LifecycleDeliverySlot {
     gap_id: ResourceIdentity,
     source_generation: ResourceIdentity,
     acknowledged: Option<LifecycleGapReview>,
+    continuity: LifecycleDeliveryContinuity,
 }
 
 impl LifecycleDeliverySlot {
@@ -219,6 +232,7 @@ impl LifecycleDeliverySlot {
             gap_id: history.gap_id,
             source_generation: history.source_generation,
             acknowledged: history.acknowledged,
+            continuity: LifecycleDeliveryContinuity::Unassessed,
         })
     }
 
@@ -248,6 +262,19 @@ impl LifecycleDeliverySlot {
             None,
             None,
         )
+    }
+
+    /// Attach the assessment from the same snapshot as the slot read.
+    /// This projection does not change the persisted gap or its review tokens.
+    #[must_use]
+    pub fn with_continuity(mut self, continuity: LifecycleDeliveryContinuity) -> Self {
+        self.continuity = continuity;
+        self
+    }
+
+    /// Recovery evidence is independent of gap visibility and acknowledgement.
+    pub fn continuity(self) -> LifecycleDeliveryContinuity {
+        self.continuity
     }
 
     pub fn scope(self) -> LifecycleDeliveryScope {
@@ -433,6 +460,35 @@ mod tests {
         slot.record_omission(now, None).unwrap();
         let updated = slot.visible_gap(now).unwrap();
         assert_eq!((updated.revision(), updated.omitted()), (4, expected));
+    }
+
+    #[test]
+    fn recovery_projection_does_not_create_an_omission_or_rotate_review_tokens() {
+        let slot =
+            LifecycleDeliverySlot::try_new(LifecycleDeliveryScope::System, 5, None, None).unwrap();
+        let projected = slot.with_continuity(LifecycleDeliveryContinuity::RecoveryGap);
+        assert_eq!(slot.continuity(), LifecycleDeliveryContinuity::Unassessed);
+        assert_eq!(
+            projected.continuity(),
+            LifecycleDeliveryContinuity::RecoveryGap
+        );
+        assert_eq!(projected.gap(), None);
+        assert_eq!(projected.gap_id(), slot.gap_id());
+        assert_eq!(projected.source_generation(), slot.source_generation());
+    }
+
+    #[rstest]
+    #[case::original(LifecycleDeliveryContinuity::Unassessed)]
+    #[case::recovered(LifecycleDeliveryContinuity::RecoveryGap)]
+    fn source_purge_preserves_continuity(#[case] continuity: LifecycleDeliveryContinuity) {
+        let mut slot =
+            LifecycleDeliverySlot::try_new(LifecycleDeliveryScope::System, 5, None, None)
+                .unwrap()
+                .with_continuity(continuity);
+        let before = slot.source_generation();
+        slot.invalidate_source();
+        assert_ne!(slot.source_generation(), before);
+        assert_eq!(slot.continuity(), continuity);
     }
 
     #[test]

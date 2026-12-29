@@ -1,6 +1,9 @@
 use hubuum_domain::ResourceIdentity;
 use hubuum_storage_core::StorageHistoryCollectionScope;
-use hubuum_storage_core::{LifecycleDeliveryChange, LifecycleDeliveryScope, LifecycleDeliverySlot};
+use hubuum_storage_core::{
+    LifecycleDeliveryChange, LifecycleDeliveryContinuity, LifecycleDeliveryScope,
+    LifecycleDeliverySlot,
+};
 mod audit_filters;
 mod lifecycle;
 use super::*;
@@ -1488,14 +1491,12 @@ impl EventFanoutStorage for MemoryStorage {
         &self,
         subscription: ResourceIdentity,
     ) -> Result<Option<LifecycleDeliverySlot>, StorageError> {
-        Ok(self
-            .state
-            .read()
-            .await?
-            .lifecycle_capacity
-            .slots
-            .get(&subscription)
-            .copied())
+        let state = self.state.read().await?;
+        let slot = state.lifecycle_capacity.slots.get(&subscription).copied();
+        if state.application_control.fence().incarnation() == state.lifecycle_baseline_incarnation {
+            return Ok(slot);
+        }
+        Ok(slot.map(|slot| slot.with_continuity(LifecycleDeliveryContinuity::RecoveryGap)))
     }
 
     async fn process_event_fanout_batch(

@@ -397,6 +397,8 @@ struct MemoryState {
     history_lifecycle: HistoryLifecycleControl,
     history_publications: HistoryPublicationRegistry,
     application_control: ApplicationControlState,
+    // Local to this installation, even when a logical restore replaces the slots.
+    lifecycle_baseline_incarnation: Uuid,
     pending_restore: bool,
     runtime_registrations: BTreeMap<Uuid, MemoryRuntimeRegistration>,
     task_capacity: task_capacity::MemoryTaskCapacity,

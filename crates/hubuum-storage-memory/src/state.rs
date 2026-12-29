@@ -83,6 +83,7 @@ impl MemoryState {
             logical_identities.history(&root_history, StorageHistoryOperation::Create, None);
         let deletion_control = DeletionControlState::empty(Uuid::new_v4(), Uuid::new_v4())
             .expect("generated control identities");
+        let application_control = ApplicationControlState::initial(&deletion_control);
         let mut state = Self {
             history_lifecycle: HistoryLifecycleControl::empty(),
             history_publications: HistoryPublicationRegistry::default(),
@@ -101,7 +102,8 @@ impl MemoryState {
             artifacts: Default::default(),
             history_archive: Default::default(),
             archive_waits: Default::default(),
-            application_control: ApplicationControlState::initial(&deletion_control),
+            lifecycle_baseline_incarnation: application_control.fence().incarnation(),
+            application_control,
             pending_restore: false,
             deletion_control,
             runtime_registrations: BTreeMap::new(),

@@ -41,8 +41,9 @@ available. Keep implementation prerequisites distinct from acceptance evidence.
 Consolidate related changes when it avoids repeating schema/interface work;
 independent foundations do not belong in one large PR just to share CI. Use a
 GitHub stack only for a strict linear dependency with independently reviewable
-layers. Each PR has at most one new migration version; never rewrite merged
-migrations.
+layers. The [Project 3 upgrade](deployment.md#project-3-workload-lifecycle)
+consolidates the project-only schema changes into one offline migration.
+Preserve the contents and versions of all migrations on `main` or in a release.
 
 ## Crate and trait ownership
 

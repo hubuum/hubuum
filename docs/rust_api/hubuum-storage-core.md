@@ -452,6 +452,12 @@ writing limits, including readers of historical revisions. See the
 [adapter contract](../storage_adapter_sdk.md#lifecycle-delivery-settings)
 for the retained-row, byte and gap-slot calculations.
 
+SDK 0.20 adds `LifecycleDeliveryContinuity` and the
+`LifecycleDeliverySlot::continuity` and `with_continuity` methods.
+A recovered slot can carry an exact omission count while earlier notification
+history remains unknown. See the [adapter guidance](../storage_adapter_sdk.md#lifecycle-delivery-settings)
+for the required snapshot and compatibility rules.
+
 ## Reviewed hot-copy deletion
 
 For a new reviewed `HotObjectHistoryDeletion`, use

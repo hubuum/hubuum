@@ -461,14 +461,45 @@ script ref even when you change the server tag. For subsequent upgrades run
 the installed updater with the target tags. Running it without arguments
 refreshes the saved versions.
 
-### Project 3 lifecycle delivery gaps
+### Project 3 workload lifecycle
 
-Stop all writers and retain a matching snapshot of PostgreSQL and the independent
-recovery repository. Apply `2026-12-19-000001_lifecycle_gap_acknowledgement`
-with the target build's migrator before restarting matching replicas. Existing
-delivery slots receive fresh gap IDs and source generations. Existing omissions
-remain open. The reverse migration refuses to discard retained acknowledgements.
-The migration leaves lifecycle delivery, public gap review and catch-up disabled.
+Project 3 adds **one offline migration** to the `main` schema.
+`2026-12-29-000001_workload_lifecycle` (Diesel version `20261229000001`)
+includes task admission and scheduling, artifact storage, deletion recovery,
+history, archive retrieval and lifecycle delivery. The migrations already on
+`main`, including class ownership, independent object collections and shared
+task acknowledgements, keep their original versions.
+
+Use a fresh database or a supported `main` database. **Earlier Project 3
+development databases cannot upgrade in place.** Recreate disposable test
+databases from a clean `main` baseline. If a development database holds data
+you need, keep it offline with its matching binaries, backups, recovery
+repository and keys. Plan recovery before replacing anything. Never change
+Diesel migration records, apply individual project SQL sections or discard
+a newer deletion decision to make an older snapshot usable.
+
+1. Drain and stop all writers, including API replicas, workers, restore
+   executors and administrative jobs. Keep the previous binaries, configuration
+   and credentials. Take a verified PostgreSQL snapshot and preserve any
+   independent recovery material, keys and managed artifacts.
+2. For split roles, reconcile owner permissions first so the owner can create
+   the protected control schema. Run the target build's `hubuum-admin --migrate`
+   once with migration credentials. Allow time for history scans, indexes and
+   [identity backfill](logical_identity.md#upgrade-and-backup-compatibility).
+3. Keep writers offline until the migrator finishes the resumable backfills and
+   grant reconciliation. After an interruption, resolve the cause and rerun
+   the same command. Start only matching binaries and verify readiness.
+
+If recovery is needed, keep writers stopped. Restoring the pre-upgrade snapshot
+loses subsequent writes. Preserve the latest independent authority and follow
+[deletion recovery](deletion_recovery.md) before exposing restored data. Where
+retained evidence requires the new schema, roll forward with matching binaries.
+There is no supported per-feature downgrade.
+
+Receipt protection requires [explicit activation](task_retention.md#upgrade-and-activation).
+The reverse migration refuses to discard retained delivery acknowledgements.
+The upgrade does not enable live lifecycle delivery, public gap review,
+catch-up or production history expiry.
 
 ### Shared task acknowledgements
 
@@ -482,28 +513,20 @@ they find the new migration version. Plan a maintenance window.
 3. Run the new `hubuum-admin --migrate` and restart only matching binaries.
    Existing tasks start unacknowledged.
 
-For Project 3, preserve the independent recovery repository with the
-snapshot and apply the complete migration set. The follow-up
-`2026-12-17-000002_task_review_identity_clock` keeps the original task
-timestamps during authorized identity backfill and shared review. Keep
-the application offline until both migrations have run.
+The [Project 3 migration](#project-3-workload-lifecycle) preserves the original
+task timestamps during authorized identity backfill and shared review. Keep
+writers offline until the target build's migration command completes.
 
-Early development builds of #761 used the acknowledgement version number
-for delivery capacity. If a disposable database used that build, recreate
-it from a clean fixture. For retained data, stop before upgrading and use
-a verified pre-test backup with matching recovery material. Never relabel
-migration records or bypass later deletion decisions.
-
-To roll back an upgrade **from v0.0.27**, stop all writers and restore the
-pre-upgrade snapshot before restarting the previous release. **Restoring the snapshot discards
-all writes made after it was taken.**
+To return to v0.0.27 after upgrading only shared task acknowledgements, stop
+all writers and restore the pre-upgrade snapshot before restarting the
+previous release. **Restoring the snapshot discards all subsequent writes.**
 
 ### Independent object collections
 
 For v0.0.27 and Project 3 builds, stop all writers, including workers
 and restore executors. Back up PostgreSQL, the configuration
-and the independent recovery repository together. For an existing Project 3
-database, also check the [archive expiry version](history_archive_reads.md#upgrading-a-december-6-project-database).
+and the independent recovery repository together. For a Project 3 target,
+check the [supported upgrade paths](#project-3-workload-lifecycle) first.
 Run the **target build's** `hubuum-admin --migrate` and restart only
 matching binaries. Upgrading from v0.0.26 removes the constraint that forced
 objects into the class collection. Both original deletion cascades remain.
@@ -552,11 +575,10 @@ objects automatically. Allow time for an index build and constraint validation.
 
 ### Revert only the class ownership migration
 
-This procedure applies only to earlier project databases whose migration
+Use this procedure only for the published v0.0.26 schema whose migration
 history ends at `20261212000001`. After [independent object collections](#independent-object-collections)
 are installed, use the matching backup and restore procedure above.
-**Do not start v0.0.25 on a Project 3 database.** The lifecycle migrations
-remain in place after this command.
+**Do not start v0.0.25 on a Project 3 database.**
 A failed ownership check rolls back the whole migration. If the migration
 never committed, skip the revert and verify the schema before retrying.
 
@@ -575,7 +597,7 @@ never committed, skip the revert and verify the schema before retrying.
    ```
 
 3. Keep writers stopped until the schema matches your selected build.
-   Reapply the migration before starting the current project servers.
+   Reapply the migration before restarting v0.0.26.
    For full recovery, follow the [restore procedure](backup-restore.md)
    and preserve the independent deletion authority.
 4. If the command fails, keep writers stopped. Check the migration history

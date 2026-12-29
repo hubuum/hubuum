@@ -7,6 +7,11 @@
 # backend-neutral errors named by the profile; adapters must not silently
 # ignore either case.
 
+# Point read EventFanoutStorage::lifecycle_delivery_slot uses one snapshot for
+# slot evidence and application incarnation. A change since ledger installation
+# yields RecoveryGap, including for new reservations. Unassessed is not a
+# completeness assertion. See contract.md for the recovery boundary.
+
 [query_profiles.group]
 shape = "page"
 filters = ["id", "name/groupname", "identity_scope", "description", "created_at", "updated_at", "revision"]

@@ -136,9 +136,8 @@ allows another worker to reclaim the task if the current worker stops. Completio
 rechecks the task, policy, version, removal receipt and absence of the hot row
 before recording one success.
 
-During the coordinated offline upgrade, stop API, worker and recovery processes
-and back up PostgreSQL and its matching recovery state. Apply the source
-retirement migration and reconcile runtime grants before starting matching
+The [Project 3 offline migration](deployment.md#project-3-workload-lifecycle)
+includes source retirement. Reconcile runtime grants before starting matching
 binaries. Existing warm waits take their initial wait time from the last task
 update. Roll forward after a confirmed removal.
 
@@ -173,11 +172,11 @@ the hot row or erasing its authorization changes the inventory fingerprint.
 Reviewed hot-only cleanup requires all such authorization records to be erased.
 A catalog entry alone cannot make a missing or restored row readable.
 
-The migration indexes handoffs by exact version and by stable task UUID. It waits
-up to two seconds for a lock and allows thirty seconds per statement. Apply it
-during a quiet period on installations with a large handoff history. A timeout
-rolls back the migration. Downgrade requires that no version 3 task, capture,
-or settled handoff remains and that no source retirement has been confirmed.
+The migration indexes handoffs by exact version and by stable task UUID.
+The handoff index builds allow two seconds to acquire a lock and thirty
+seconds per statement. A timeout rolls back the whole project migration.
+Downgrade requires that no version 3 task, capture or settled handoff
+remains and that no source retirement has been confirmed.
 
 ## Scope and original clocks
 
@@ -747,16 +746,13 @@ new application incarnation leaves the completed batch without a cleanup task.
 This case uses a drained worker. Crash retirement and external-claim
 reconciliation remain separate qualification gates.
 
-The history lifecycle migration appends the new per-kind capacity and weight in one
-policy revision while preserving all existing limits, lanes and reservations.
-Persisted eighth-kind work prevents downgrade. Stop older API, worker, restore
-and administrator processes, back up the database, apply the migration and
-refresh grants, then start matching eight-kind binaries. Include the new entries
-in policy edits; preserve recovery evidence and roll
-forward after new work is retained. Production workers still advertise their
-existing seven kinds. Production manual/periodic admission and execution remain
-gated until the remaining qualifications pass; configuring an expiry policy alone
-does not enable either path.
+The [Project 3 migration](deployment.md#project-3-workload-lifecycle) installs
+capacity and scheduling weights for history expiry and archive queries.
+Use matching binaries and supply all nine kinds in policy edits. Retained
+history expiry work prevents downgrade. Preserve recovery evidence and roll
+forward after new work is retained. Production manual and periodic admission
+and execution remain gated until the remaining qualifications pass.
+Configuring an expiry policy alone does not enable either path.
 
 The gated administrator `POST /api/v1/admin/history-lifecycle/runs` operation
 accepts the same bounded family/scope/limit request as inspection. It returns 202
@@ -862,9 +858,8 @@ This is a breaking storage SDK capability change. Custom complete adapters must
 implement `HistoryLifecycleStorage`, atomic canonical audit, bounded source
 inspection, compare-and-swap fencing, restore isolation and quarantine-only
 recovery. Upgrade all exact SDK dependencies together to the coordinated
-incompatible 0.20 release. Deploy migration
-`2026-11-19-000002_history_lifecycle` after the idle scheduler migration and
-refresh runtime grants. The combined archive adapter accepts both registered
+incompatible 0.20 release. Apply the [Project 3 migration](deployment.md#project-3-workload-lifecycle)
+and refresh runtime grants. The combined archive adapter accepts both registered
 protocols through original publication/producer ownership; retained collection
 expiry makes archive capture unavailable. Production still registers Legacy and
 does not enable physical expiry.

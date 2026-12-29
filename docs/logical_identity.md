@@ -150,8 +150,8 @@ that those features have been implemented.
 
 ## Upgrade and backup compatibility
 
-This change requires an offline upgrade. Stop API and worker replicas running an
-older binary and take a database backup before applying the migration. For split
+Identity backfill runs as part of the [Project 3 offline upgrade](deployment.md#project-3-workload-lifecycle).
+Stop all writers and take a database backup before applying the migration. For split
 roles, first reapply the generated setup or grants SQL through the database
 administrator so the owner can create the protected control schema. Run
 `hubuum-admin --migrate` with the migration credentials. The command reconciles

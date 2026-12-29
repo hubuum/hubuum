@@ -12,10 +12,21 @@ async fn with_fixture(kind: StorageBackendKind, test: impl AsyncFnOnce(&RestoreC
     let _guard = RESTORE_TEST_LOCK.lock().await;
     let pool = postgres_test_pool_with_timeout(&database_url(), 2, DEFAULT_DB_STATEMENT_TIMEOUT_MS);
     let fixture = RestoreContractFixture::new(kind, pool).await.unwrap();
+    let result = preserving_event_settings(&fixture, test).await;
+    fixture.restore_original().await.unwrap();
+    if let Err(panic) = result {
+        resume_unwind(panic);
+    }
+}
+
+async fn preserving_event_settings(
+    fixture: &RestoreContractFixture,
+    test: impl AsyncFnOnce(&RestoreContractFixture),
+) -> std::thread::Result<()> {
     let storage = fixture.storage();
     let group = StorageRuntimeSettingsGroup::Events;
     let original = storage.load_runtime_settings().await.unwrap();
-    let result = AssertUnwindSafe(test(&fixture)).catch_unwind().await;
+    let result = AssertUnwindSafe(test(fixture)).catch_unwind().await;
     // Runtime policy is deployment state and survives even a successful restore.
     let current = storage.load_runtime_settings().await.unwrap();
     if original.record(group).assignment() != current.record(group).assignment() {
@@ -28,10 +39,7 @@ async fn with_fixture(kind: StorageBackendKind, test: impl AsyncFnOnce(&RestoreC
             .await
             .unwrap();
     }
-    fixture.restore_original().await.unwrap();
-    if let Err(panic) = result {
-        resume_unwind(panic);
-    }
+    result
 }
 
 // Keep two different genuine audit facts, one per image, at the same integer
@@ -173,6 +181,74 @@ async fn reserve(
         .unwrap()
 }
 
+#[cfg(unix)]
+#[rstest]
+#[tokio::test]
+async fn physical_recovery_marks_delivery_history_unknown_without_releasing_the_tombstone(
+    #[values(StorageBackendKind::Postgres, StorageBackendKind::Memory)] kind: StorageBackendKind,
+) {
+    use hubuum::test_support::prepare_history_read_fixture;
+
+    super::history_expiry::with_control_recovery(kind, async |fixture, directory, key| {
+        let result = preserving_event_settings(fixture, async |fixture| {
+            let storage = fixture.storage();
+            configure_limits(storage).await;
+            let subscription = ResourceIdentity::generate();
+            reserve(storage, subscription).await;
+            storage
+                .change_lifecycle_delivery(subscription, LifecycleDeliveryChange::Retire)
+                .await
+                .unwrap();
+            let slot = async || {
+                storage
+                    .lifecycle_delivery_slot(subscription)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+            let before = slot().await;
+            assert!(before.retire_at().is_some());
+            assert!(before.gap().is_none());
+
+            // Recover and reapply the same authority without replacing the event stream.
+            let history = storage.capture_history_lifecycle().await.unwrap();
+            prepare_history_read_fixture(
+                storage,
+                history.control().authority().clone(),
+                directory,
+                key,
+            )
+            .await
+            .unwrap();
+            let recovered = storage.read_application_control().await.unwrap();
+            assert_ne!(
+                recovered.fence().incarnation(),
+                history.fence().incarnation()
+            );
+            let after = slot().await;
+            assert_eq!(after.continuity(), LifecycleDeliveryContinuity::RecoveryGap);
+            assert_eq!(after.gap_id(), before.gap_id());
+            assert_eq!(after.gap(), before.gap());
+            assert_eq!(after.retire_at(), before.retire_at());
+            assert_eq!(slot().await, after);
+            let extra = storage
+                .change_lifecycle_delivery(
+                    ResourceIdentity::generate(),
+                    LifecycleDeliveryChange::Reserve {
+                        scope: LifecycleDeliveryScope::System,
+                    },
+                )
+                .await;
+            assert_eq!(extra.unwrap_err().kind(), StorageErrorKind::RateLimited);
+        })
+        .await;
+        if let Err(panic) = result {
+            resume_unwind(panic);
+        }
+    })
+    .await;
+}
+
 #[rstest]
 #[tokio::test]
 async fn logical_restore_replaces_lifecycle_review_tokens(
@@ -196,6 +272,15 @@ async fn logical_restore_replaces_lifecycle_review_tokens(
         let fresh = reserve(storage, subscription).await;
         assert_ne!(old.gap_id(), fresh.gap_id());
         assert_ne!(old.source_generation(), fresh.source_generation());
+        // Even without a retained omission, re-reserving the same subscription
+        // cannot establish coverage for the replaced event stream.
+        assert!(fresh.gap().is_none());
+        assert_eq!(fresh.continuity(), LifecycleDeliveryContinuity::RecoveryGap);
+        assert_eq!(
+            storage.lifecycle_delivery_slot(subscription).await.unwrap(),
+            Some(fresh)
+        );
+        assert_eq!(reserve(storage, subscription).await, fresh);
     })
     .await;
 }
@@ -210,8 +295,18 @@ async fn failed_restore_preserves_lifecycle_review_tokens(
         configure_limits(storage).await;
         let subscription = ResourceIdentity::generate();
         let before = reserve(storage, subscription).await;
+        // Memory starts fresh. The shared PostgreSQL restore database may have
+        // crossed an earlier recovery boundary in another test.
+        if kind == StorageBackendKind::Memory {
+            assert_eq!(before.continuity(), LifecycleDeliveryContinuity::Unassessed);
+        }
+        let fence = storage.read_application_control().await.unwrap().fence();
         let snapshot = fixture.capture(true).await.unwrap();
         fixture.fail_restore(snapshot).await.unwrap_err();
+        assert_eq!(
+            storage.read_application_control().await.unwrap().fence(),
+            fence
+        );
         assert_eq!(
             storage.lifecycle_delivery_slot(subscription).await.unwrap(),
             Some(before)

@@ -108,9 +108,9 @@ expiry; the submission receipt response above is a separate typed contract.
 
 ## Upgrade and activation
 
-Stop older API, worker, restore and administrator binaries. Apply migration
-`2026-10-31-000008_task_retention`, reconcile database grants, and deploy matching
-binaries with the same independent control repository and authentication key.
+Complete the [Project 3 offline migration](deployment.md#project-3-workload-lifecycle),
+reconcile grants and deploy matching binaries with the same independent
+control repository and authentication key.
 Keep these outside supported database rollback, following
 [deletion recovery](deletion_recovery.md). The migration leaves receipt protection
 disabled until explicit activation; existing behavior remains available during
@@ -344,9 +344,9 @@ After the deadline, an independently protected sweep releases the reservation.
 An intentional new admission gets a fresh generation. An erase command naming
 the old generation cannot erase the replacement.
 
-Before deploying, stop older API, worker, administration and recovery binaries.
-Apply migration `2026-12-06-000002_erased_task_receipt_keys`, reconcile runtime
-grants, and upgrade every checkpoint reader before the first targeted erasure.
+The [Project 3 migration](deployment.md#project-3-workload-lifecycle) includes
+erased-key reservations. Reconcile runtime grants and upgrade every checkpoint
+reader before the first targeted erasure.
 Downgrade requires completing interrupted erasures and sweeping all reservations
 after their original deadlines. Keep a compatible reader for signed checkpoints
 containing reservations.

@@ -25,33 +25,19 @@ const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
 
 const CLASS_OWNERSHIP_VERSION: &str = "20261212000001";
 const INDEPENDENT_COLLECTIONS_VERSION: &str = "20261215000001";
+const WORKLOAD_LIFECYCLE_VERSION: &str = "20261229000001";
 
 // Keep this set aligned with the hash-pinned offline migration reviews.
 const OFFLINE_MIGRATIONS: &[&str] = &[
     "20261001000001",
     "20261005000001",
     "20261021000002",
-    "20261027000001",
-    "20261027000003",
-    "20261029000001",
-    "20261029000005",
-    "20261029000006",
-    "20261030000001",
-    "20261031000001",
-    "20261031000008",
     "20261110000001",
-    "20261119000002",
-    "20261201000001",
-    "20261202000001",
-    "20261203000001",
-    "20261203000003",
-    "20261205000001",
     "20261206000001",
-    "20261206000002",
-    "20261206000003",
     CLASS_OWNERSHIP_VERSION,
     INDEPENDENT_COLLECTIONS_VERSION,
     "20261216000001",
+    WORKLOAD_LIFECYCLE_VERSION,
 ];
 
 /// Whether pending migrations permit the previous API to remain online.
@@ -147,7 +133,7 @@ fn applied_versions(connection: &mut PgConnection) -> Result<Vec<String>, Postgr
 }
 
 /// Undo only the additive class ownership migration. All writers must be
-/// stopped, including any other migration runner. Lifecycle migrations remain.
+/// stopped, including any other migration runner. Later versions block this operation.
 pub fn revert_class_ownership(
     connection_url: &str,
     roles: Option<&DatabaseRoleNames>,
@@ -466,60 +452,49 @@ fn run_embedded_migrations_with_roles(
 mod tests {
     use super::{
         CLASS_OWNERSHIP_VERSION, INDEPENDENT_COLLECTIONS_VERSION, MigrationMode,
-        OFFLINE_MIGRATIONS, embedded_migration_versions, migration_mode_for_versions,
-        require_ownership_schema,
+        OFFLINE_MIGRATIONS, WORKLOAD_LIFECYCLE_VERSION, embedded_migration_versions,
+        migration_mode_for_versions, require_ownership_schema,
     };
     use rstest::rstest;
 
     #[rstest]
-    #[case::fresh(vec![], MigrationMode::Offline)]
-    #[case::previous(vec!["20260919000001"], MigrationMode::Offline)]
-    #[case::before_collection_sinks(vec!["20260919000001", "20261001000001"], MigrationMode::Offline)]
-    #[case::before_interactive_sessions(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001"], MigrationMode::Offline)]
-    #[case::before_identities(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002"], MigrationMode::Offline)]
-    #[case::before_capacity(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261027000001"], MigrationMode::Offline)]
-    #[case::before_artifact_outputs(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261027000001", "20261027000003"], MigrationMode::Offline)]
-    #[case::before_managed_cleanup(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261027000001", "20261027000003", "20261029000001", "20261029000002", "20261029000003", "20261029000004"], MigrationMode::Offline)]
-    #[case::before_application_reapplication(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261027000001", "20261027000003", "20261029000001", "20261029000002", "20261029000003", "20261029000004", "20261029000005"], MigrationMode::Offline)]
-    #[case::before_protected_audit(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261027000001", "20261027000003", "20261029000001", "20261029000002", "20261029000003", "20261029000004", "20261029000005", "20261029000006"], MigrationMode::Offline)]
-    #[case::before_scheduling(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261027000001", "20261027000003", "20261029000001", "20261029000002", "20261029000003", "20261029000004", "20261029000005", "20261029000006", "20261030000001"], MigrationMode::Offline)]
-    #[case::before_task_retention(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261027000001", "20261027000003", "20261029000001", "20261029000002", "20261029000003", "20261029000004", "20261029000005", "20261029000006", "20261030000001", "20261031000001"], MigrationMode::Offline)]
-    #[case::before_waiting(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261027000001", "20261027000003", "20261029000001", "20261029000002", "20261029000003", "20261029000004", "20261029000005", "20261029000006", "20261030000001", "20261031000001", "20261031000008"], MigrationMode::Offline)]
-    #[case::before_runtime_policies(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261027000001", "20261027000003", "20261029000001", "20261029000002", "20261029000003", "20261029000004", "20261029000005", "20261029000006", "20261030000001", "20261031000001", "20261031000008", "20261101000001"], MigrationMode::Offline)]
-    #[case::before_history_lifecycle(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261027000001", "20261027000003", "20261029000001", "20261029000002", "20261029000003", "20261029000004", "20261029000005", "20261029000006", "20261030000001", "20261031000001", "20261031000008", "20261101000001", "20261103000002", "20261103000004", "20261106000001", "20261110000001", "20261111000001", "20261119000001"], MigrationMode::Offline)]
-    #[case::before_archive_history_and_erasure(vec!["20260919000001", "20261001000001", "20261005000001", "20261021000001", "20261021000002", "20261027000001", "20261027000003", "20261029000001", "20261029000002", "20261029000003", "20261029000004", "20261029000005", "20261029000006", "20261030000001", "20261031000001", "20261031000008", "20261101000001", "20261103000002", "20261103000004", "20261106000001", "20261110000001", "20261111000001", "20261119000001", "20261119000002"], MigrationMode::Offline)]
-    fn pending_offline_migrations_determine_mode(
-        #[case] applied: Vec<&str>,
-        #[case] expected: MigrationMode,
-    ) {
-        let applied = applied.into_iter().map(str::to_owned).collect::<Vec<_>>();
-        let known = embedded_migration_versions().unwrap();
-        assert_eq!(
-            migration_mode_for_versions(&applied, &known).unwrap(),
-            expected
-        );
-    }
-
-    #[rstest]
-    #[case::segment_readers("20261203000003")]
-    #[case::result_expiry("20261205000001")]
-    #[case::external_authentication("20261206000001")]
-    #[case::class_ownership(CLASS_OWNERSHIP_VERSION)]
-    #[case::independent_collections(INDEPENDENT_COLLECTIONS_VERSION)]
-    #[case::task_acknowledgements("20261216000001")]
-    #[case::receipt_erasure("20261206000002")]
-    #[case::audit_and_retrieval_accounting("20261206000003")]
-    fn pending_lifecycle_migration_requires_an_offline_upgrade(#[case] pending: &str) {
+    #[case::fresh(None)]
+    #[case::before_runtime_settings(Some("20261026000001"))]
+    #[case::runtime_settings(Some("20261106000001"))]
+    #[case::runtime_policies(Some("20261110000001"))]
+    #[case::external_authentication(Some("20261206000001"))]
+    #[case::class_ownership(Some(CLASS_OWNERSHIP_VERSION))]
+    #[case::independent_collections(Some(INDEPENDENT_COLLECTIONS_VERSION))]
+    #[case::task_acknowledgements(Some("20261216000001"))]
+    fn released_histories_require_an_offline_upgrade(#[case] through: Option<&str>) {
         let known = embedded_migration_versions().unwrap();
         let applied = known
             .iter()
-            .filter(|version| version.as_str() != pending)
+            .filter(|version| through.is_some_and(|last| version.as_str() <= last))
             .cloned()
             .collect::<Vec<_>>();
+        assert_eq!(applied.iter().map(String::as_str).max(), through);
         assert_eq!(
             migration_mode_for_versions(&applied, &known).unwrap(),
             MigrationMode::Offline
         );
+    }
+
+    #[test]
+    fn every_reviewed_checkpoint_independently_requires_an_offline_upgrade() {
+        let known = embedded_migration_versions().unwrap();
+        for &pending in OFFLINE_MIGRATIONS {
+            let applied = known
+                .iter()
+                .filter(|version| version.as_str() != pending)
+                .cloned()
+                .collect::<Vec<_>>();
+            assert_eq!(
+                migration_mode_for_versions(&applied, &known).unwrap(),
+                MigrationMode::Offline,
+                "missing {pending}"
+            );
+        }
     }
 
     #[test]
@@ -531,9 +506,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unknown_applied_migrations_reject_downgrades() {
-        let error = migration_mode_for_versions(&["20990101000001".to_string()], &[])
+    #[rstest]
+    #[case::early_project("20261027000001")]
+    #[case::interleaved_project("20261119000002")]
+    #[case::last_project("20261219000001")]
+    #[case::future("20990101000001")]
+    fn unknown_applied_migrations_reject_downgrades(#[case] version: &str) {
+        let known = embedded_migration_versions().unwrap();
+        // An unknown version must reject the upgrade even when a known
+        // offline migration remains pending.
+        let mut applied = known.clone();
+        applied.retain(|v| v != WORKLOAD_LIFECYCLE_VERSION);
+        applied.push(version.to_owned());
+        let error = migration_mode_for_versions(&applied, &known)
             .expect_err("unknown database history must fail closed");
         assert!(
             error

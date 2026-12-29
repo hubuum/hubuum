@@ -307,8 +307,9 @@ their original audit metadata. Keep pressure
 progress out of history read revisions because it changes no exclusion or
 permission. Return `HistorySizeObservation` for independent protection by the
 trusted service before acknowledgement. This capability authorizes no deletion.
-Upgrade matching adapters, binaries, the history lifecycle migration and grants
-together; older decoders cannot retain pressure evidence. See the
+Upgrade matching adapters, binaries and grants during the
+[Project 3 offline migration](deployment.md#project-3-workload-lifecycle).
+Older decoders cannot retain pressure evidence. See the
 [accounting contract](history_retention.md#scope-and-original-clocks).
 
 **Breaking size-selection/recovery contract:** initial size-bearing passes use
@@ -582,17 +583,14 @@ gains `policy`, and `TaskMetadataDetails::HistoryExpiry` gains `admission_scope`
 Use `None` for legacy origins/metadata; new periodic requests should use
 `HistoryExpiryTaskSubmission::periodic` with their retained policy record.
 
-Stop older API, worker, restore and administrator processes, back up the database,
-and apply the history lifecycle migration with refreshed grants before starting
-matching binaries. The policy revision adds the eighth kind and weight without
-resetting existing configuration. The archive retrieval migration adds
-`archive_query` as the ninth kind. Supply a capacity and a scheduling weight
-for each of the nine kinds when updating policy on this release.
-Rollback is refused after eighth-kind task/accounting/receipt evidence is retained; preserve
-independent recovery evidence and roll forward. Production manual/periodic admission and physical removal remain gated pending qualification.
-
-Upgrade complete adapters and refresh runtime grants from the existing new
-migration. Production registration, physical removal and scheduling stay gated.
+Complete the [Project 3 offline upgrade](deployment.md#project-3-workload-lifecycle)
+before starting matching binaries. The policy includes history expiry as
+the eighth kind and `archive_query` as the ninth kind. Supply a capacity and
+a scheduling weight for each of the nine kinds when updating policy.
+Retained history expiry tasks, accounting and receipts prevent downgrade.
+Preserve independent recovery evidence and roll forward. Upgrade complete
+adapters and refresh runtime grants. Production registration, manual and
+periodic admission, physical removal and scheduling stay gated.
 
 **Breaking error contract:** `ArtifactError` no longer implements `Clone`, `Eq`
 or `PartialEq`. Move errors rather than copying protected causes. Its neutral
@@ -630,13 +628,12 @@ protected HTTP/export owners after actual exclusive process isolation and native
 application fencing. Parent-only HTTP/export owners and external publication
 claims stay charged; process death does not reconcile a provider outcome.
 
-Deploy `2026-11-19-000002_history_lifecycle` after the idle scheduler migration,
-refresh runtime grants, and retain independent format-3 recovery material.
-Never rewrite the shipped admission/archive migrations. Once retained expiry
-exists, preserve its original authority and roll forward rather than downgrade.
+Apply the [Project 3 migration](deployment.md#project-3-workload-lifecycle),
+refresh runtime grants and retain independent format-3 recovery material.
+Once retained expiry exists, preserve its original authority and roll forward.
 
-The new migration replaces the archive-only Legacy entry with the combined
-history publication/producer entry. Both adapters accept registered OnlineV1
+The migration installs the combined history publication/producer entry.
+Both adapters accept registered OnlineV1
 owners; Legacy archive owners remain valid only before retained expiry. Archive
 capture refuses resources with retained collection-expiry membership, including
 archive fallback. This compatibility change is not deployment activation:
@@ -688,15 +685,11 @@ observed match can create a verified read pin. Full captures and publication
 must still read the original row. Upgrade exhaustive matches on
 `HistoryArchiveInput` for `ObservedPrimary` and `CorruptPrimary`.
 
-Deploy migrations through `2026-11-19-000001_idle_task_scheduling` and refresh
-runtime function grants before running this server. The archive migrations
-install a protected fixed-true
-`hubuum_archive_history_requires_legacy_runtime()` hook. A combined runtime must
-refuse OnlineV1 registration while this hook is true; this archive slice cannot
-participate in retained online expiry until a later reviewed migration integrates
-and qualifies the actual lifecycle read/publication/restore gate. Do not toggle
-or remove the hook to activate expiry. Catalogs and pins survive logical restore;
-old application fences invalidate access. Rollback refuses retained catalog/pins.
+The [Project 3 migration](deployment.md#project-3-workload-lifecycle) installs
+the archive read and lifecycle gates together. Refresh runtime function grants
+and preserve the original owner checks. Never bypass runtime gates to activate
+expiry. Catalogs and pins survive logical restore. Old application fences
+invalidate access. Rollback refuses retained catalogs and pins.
 
 Public archive tasks/API routes and primary-copy retirement remain disabled.
 Broader families, durable task activation and full #514 performance qualification
@@ -717,6 +710,24 @@ both row ceilings and both byte ceilings using whole 8 KiB reservations.
 tombstones. The calculations grant no reservation. Future admission must read
 usage and the current policy and persist each decision in one transaction.
 Lifecycle delivery stays disabled.
+
+SDK 0.20 adds `LifecycleDeliverySlot::continuity()` and
+`with_continuity(...)` without changing trait signatures or the stored slot
+format. The existing PostgreSQL and memory implementations of
+`EventFanoutStorage::lifecycle_delivery_slot` project this evidence on reads.
+Other adapters should read the slot and compare the current application
+incarnation with its original value in one snapshot. Preserve that original
+value across logical restores and supported physical recovery. PostgreSQL
+installs it in the [Project 3 migration](deployment.md#project-3-workload-lifecycle).
+
+Newly constructed or hydrated slots default to
+`LifecycleDeliveryContinuity::Unassessed`. This supplies no assurance of
+complete history. After an incarnation change, return
+`LifecycleDeliveryContinuity::RecoveryGap` even for slots reserved after the
+change. Report earlier coverage as unknown with reason `recovery_gap`.
+An empty slot, acknowledgement or ordinary audit purge cannot resolve that
+uncertainty. Compute the assessment independently of gap visibility, counts,
+review receipts and source generations.
 
 ## Runtime settings integration in the 0.19 train
 
@@ -1799,7 +1810,7 @@ that has ever assigned a producer, also keep full-revision fencing. A control
 owner whose full epoch changed cannot subsequently admit a producer. Native
 adapters must retain and compare the captured proof atomically, rather than
 recompute and substitute a current epoch for the original owner. Deploy matching
-adapters and the history lifecycle migration together during the offline upgrade.
+adapters during the [Project 3 offline upgrade](deployment.md#project-3-workload-lifecycle).
 
 ### Unreleased producer slot contract
 

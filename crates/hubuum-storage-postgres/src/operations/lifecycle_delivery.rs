@@ -12,9 +12,9 @@ use diesel_async::RunQueryDsl;
 use hubuum_domain::{CollectionId, PrincipalIdentity, ResourceIdentity, ResourceRevision};
 use hubuum_events_core::{EntityType, EventEnvelope};
 use hubuum_storage_core::{
-    LifecycleDeliveryBudget, LifecycleDeliveryChange, LifecycleDeliveryScope,
-    LifecycleDeliverySlot, LifecycleGap, LifecycleGapAcknowledgement, LifecycleGapHistory,
-    LifecycleGapReview, LifecycleGapTarget, lifecycle_visibility_deadline,
+    LifecycleDeliveryBudget, LifecycleDeliveryChange, LifecycleDeliveryContinuity,
+    LifecycleDeliveryScope, LifecycleDeliverySlot, LifecycleGap, LifecycleGapAcknowledgement,
+    LifecycleGapHistory, LifecycleGapReview, LifecycleGapTarget, lifecycle_visibility_deadline,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -142,7 +142,28 @@ pub(crate) async fn read(
     subscription: ResourceIdentity,
 ) -> Result<Option<LifecycleDeliverySlot>, PostgresStorageError> {
     runtime
-        .with_read_connection(async |conn| lookup(conn, uuid(subscription)).await)
+        .with_read_connection(async |conn| {
+            // One snapshot pairs the slot with its application history. Never expose
+            // the private incarnation or infer continuity from a missing control row.
+            slots::table
+                .find(uuid(subscription))
+                .select((
+                    Slot::as_select(),
+                    diesel::dsl::sql::<Bool>("public.hubuum_lifecycle_delivery_recovery_gap()"),
+                ))
+                .first::<(Slot, bool)>(conn)
+                .await
+                .optional()?
+                .map(|(row, recovered)| {
+                    let continuity = if recovered {
+                        LifecycleDeliveryContinuity::RecoveryGap
+                    } else {
+                        LifecycleDeliveryContinuity::Unassessed
+                    };
+                    row.decode().map(|slot| slot.with_continuity(continuity))
+                })
+                .transpose()
+        })
         .await
 }
 
