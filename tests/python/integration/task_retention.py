@@ -17,7 +17,8 @@ import time
 import urllib.request
 import uuid
 
-from integration.corpus import Api, Deployment, POSTGRES_IMAGE, wait_for
+from integration.corpus import Api, Deployment, POSTGRES_IMAGE, require, wait_for
+from integration.scheduling_benchmark import cpu_limit
 from support import ROOT
 from support.task_effects import EffectFixture
 
@@ -293,7 +294,47 @@ class Monitor:
         self.thread.join()
 
 
+class ContainerSnapshots:
+    """For shared diagnostics when the Docker engine owns a separate Linux VM."""
+
+    def __init__(self, deployment):
+        self.deployment = deployment
+        self.at_start = {}
+        self.at_end = {}
+        self.errors = []
+
+    def add(self, container):
+        self.at_start[container] = self.deployment.resources(container)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for name in self.at_start:
+            try:
+                self.at_end[name] = self.deployment.resources(name)
+            except (RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                self.errors.append(str(error))
+
+
+def monitor_report(monitor):
+    if isinstance(monitor, ContainerSnapshots):
+        # Never substitute snapshots for the qualification runner's host trace.
+        return {"monitor": "container_snapshots", "measurement_valid": False,
+                "monitor_errors": monitor.errors, "initial_cgroups": monitor.at_start,
+                "final_cgroups": monitor.at_end}
+    return {"sample_interval_ms": 20, "processes": monitor.peaks, "samples": monitor.samples,
+            "monitor_errors": monitor.errors, "measurement_valid": not monitor.errors and monitor.samples > 0,
+            "enforced_resources": monitor.enforcement,
+            "repository_peak_sampled_bytes": monitor.repository_peak_bytes,
+            "repository_peak_sampled_files": monitor.repository_peak_files,
+            "publication_lock_samples_by_unix_second": monitor.lock_samples_by_second}
+
+
 class RetentionDeployment(Deployment):
+    postgres_options = ()
+    startup_poll_seconds = 0.5
+
     def __init__(self, image, root, profile="diagnostic", recovery_probes=False, affinity=False,
                  safety_probes=False, *, direct_container_network=False):
         super().__init__(image, POSTGRES_IMAGE)
@@ -343,7 +384,8 @@ class RetentionDeployment(Deployment):
                         "--memory-swap", "4g" if self.profile == "shared" else "2g",
                         "--env", "POSTGRES_USER=corpus", "--env", f"POSTGRES_PASSWORD={self.password}",
                         "--env", "POSTGRES_DB=source", *database_command,
-                        "-c", "log_min_messages=fatal", "-c", "log_min_error_statement=panic")
+                        "-c", "log_min_messages=fatal", "-c", "log_min_error_statement=panic",
+                        *self.postgres_options)
             wait_for("PostgreSQL", lambda: self.docker("exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "corpus", "-d", "source", check=False).returncode == 0)
             networks = json.loads(self.docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", name).stdout)
             address = ipaddress.ip_address(networks[self.name]["IPAddress"])
@@ -399,7 +441,7 @@ class RetentionDeployment(Deployment):
             "HUBUUM_CONTROL_RECOVERY_KEY": "/control.key",
             "HUBUUM_CONTROL_CHECKPOINT_MEASURE": "true",
             "HUBUUM_RUNTIME_ROLE": self.role,
-            "HUBUUM_TASK_WORKERS": "2" if self.profile == "shared" else "1",
+            "HUBUUM_TASK_WORKERS": str(self.worker_count),
             "HUBUUM_DB_POOL_SIZE": "8",
             "HUBUUM_METRICS_ENABLED": "true",
             "HUBUUM_LOGIN_RATE_LIMIT_ENABLED": "false",
@@ -418,6 +460,23 @@ class RetentionDeployment(Deployment):
             config.update({"HUBUUM_REMOTE_CALL_TIMEOUT_MS": "900000",
                            "HUBUUM_TASK_REMOTE_CALL_EXECUTION_TIMEOUT_SECONDS": "900"})
         return values + [part for key, value in config.items() for part in ("--env", f"{key}={value}")]
+
+    @property
+    def worker_count(self):
+        return 2 if self.profile == "shared" else 1
+
+    def resources(self, container):
+        raw = self.docker("exec", container, "sh", "-ec", """
+            cd /sys/fs/cgroup
+            cat cpu.max memory.max memory.peak
+            grep '^usage_usec ' cpu.stat
+            grep '^oom_kill ' memory.events
+        """).stdout.splitlines()
+        require(int(raw[1]) == self.memory_limit(container), "Unmatched memory ceiling")
+        require(raw[4] == "oom_kill 0", "Out-of-memory kill during measurement")
+        return {"cpu": cpu_limit(raw[0], self.cpu_limit(container)),
+                "memory_bytes": int(raw[1]), "peak_bytes": int(raw[2]),
+                "usage_us": int(raw[3].split()[1])}
 
     def memory_limit(self, container):
         if container.endswith("-db"):
@@ -554,7 +613,7 @@ class RetentionDeployment(Deployment):
                 return False
 
         try:
-            wait_for("application readiness", ready)
+            wait_for("application readiness", ready, interval=self.startup_poll_seconds)
             completed = True
         finally:
             write_json(self.root / f"startup-{name.removeprefix(self.name + '-')}.json", {
@@ -740,7 +799,8 @@ def measured_run(arguments, root, run_index):
         tokens.chmod(0o600)
         metrics = root / "metrics"
         metrics.mkdir()
-        monitor = Monitor(deployment, deployment.repository)
+        monitor = (ContainerSnapshots(deployment) if arguments.container_snapshots
+                   else Monitor(deployment, deployment.repository))
         completed = False
         try:
             with monitor:
@@ -792,16 +852,12 @@ def measured_run(arguments, root, run_index):
         finally:
             write_json(root / "resources.json", {
                 "profile": ("task-retention-diagnostic-v1" if arguments.profile == "diagnostic"
-                            else f"lifecycle-{arguments.profile}-v1"), "sample_interval_ms": 20,
-                "processes": monitor.peaks, "samples": monitor.samples,
-                "monitor_errors": monitor.errors, "measurement_valid": not monitor.errors and monitor.samples > 0,
-                "enforced_resources": monitor.enforcement, "cpu_affinity_plan": deployment.cpu_plan,
+                            else f"lifecycle-{arguments.profile}-v1"),
+                **monitor_report(monitor),
+                "cpu_affinity_plan": deployment.cpu_plan,
                 "container_engine": deployment.engine,
                 "direct_container_network": arguments.direct_container_network,
                 "workload_completed": completed,
-                "repository_peak_sampled_bytes": monitor.repository_peak_bytes,
-                "repository_peak_sampled_files": monitor.repository_peak_files,
-                "publication_lock_samples_by_unix_second": monitor.lock_samples_by_second,
                 "application_limits": {"cpu": 2, "memory_bytes": 536870912, "pool": 8},
                 "database_limits": {"cpu": 4 if arguments.profile == "shared" else 2,
                                     "memory_bytes": 4294967296 if arguments.profile == "shared" else 2147483648},
@@ -840,6 +896,8 @@ def main(argv=None):
     parser.add_argument("--timeout", type=int, default=1200)
     parser.add_argument("--admission-only", action="store_true")
     parser.add_argument("--profile", choices=("diagnostic", "local", "shared"), default="diagnostic")
+    parser.add_argument("--container-snapshots", action="store_true",
+                        help="Shared diagnostics only. Check cgroups inside Docker without a Linux host trace.")
     parser.add_argument("--steady-seconds", type=int, default=0)
     parser.add_argument("--refill-max-batch", type=int, default=256,
                         help="Maximum actual submissions per refill (1..1000); concurrency remains in the workload recipe")
@@ -855,6 +913,10 @@ def main(argv=None):
     parser.add_argument("--safety-probes", action="store_true",
                         help="Exercise held/dependent details, large child cleanup, and an interrupted external effect")
     arguments = parser.parse_args(argv)
+    if arguments.container_snapshots and (arguments.profile != "shared" or arguments.cpu_affinity
+                                          or arguments.recovery_probes or arguments.physical_recovery_probes
+                                          or arguments.safety_probes or arguments.output_probe):
+        parser.error("container snapshots require a shared diagnostic with CPU quotas and no recovery/output probes")
     if not 1 <= arguments.refill_max_batch <= 1000:
         parser.error("refill-max-batch must be 1..1000")
     if arguments.physical_recovery_probes:

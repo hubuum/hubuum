@@ -1,0 +1,539 @@
+# Task admission and worker scaling
+
+[Issue #785](https://github.com/hubuum/hubuum/issues/785) measures how quickly workers
+can finish tasks while clients make replacements ready and cleanup retires old
+receipts. Base changes on `project/workload-lifecycle`. These experiments add no
+Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
+[scheduler acceptance runs](../task_scheduling.md#measurement) have their own
+targets and fixtures.
+
+- [Shared service](#isolated-shared-baseline) measures the replacement
+  shortfall when the first receipts expire.
+- [Mixed imports and exports](#mixed-service-runs-on-december-29) compare
+  the PostgreSQL activation change with the original service.
+- [C83 results](#local-results-and-decision) isolate the effect of two
+  submitters using the same capacity grant and ordered activator.
+
+## Start with the shared expiry wave
+
+The [handoff](https://github.com/hubuum/hubuum/issues/785#issuecomment-8195937561)
+points to seconds 120–240 of the shared workload. An occupancy improvement
+can come from removing fewer expired receipts. Check new reservations, physical
+retirements and completions of **original** tasks in the same interval.
+
+Build the baseline image as shown below. Use the existing shared profile
+on that revision. Keep the original 10,000 protected dry runs, 32 callers,
+two APIs, two worker processes with two slots each and 30/120-second detail
+and receipt lifetimes. The shared run uses the unchanged observer with no
+SQL timing probes. Each producer may request up to 1,000 replacements.
+The shorter experiment below varies concurrent requests to one HTTP API.
+
+```bash
+cargo build --release --locked -p hubuum-scale-benchmark
+cargo build --release --locked --features embedded-migrations --bin hubuum-admin
+python3 -I -S tests/python/run.py integration task-retention \
+  --image hubuum-server:baseline --profile shared --steady-seconds 360 \
+  --refill-max-batch 1000 --timeout 3600 \
+  --scale-binary target/release/hubuum-scale-benchmark \
+  --admin-binary target/release/hubuum-admin \
+  --output-directory target/shared-base
+python3 -I -S tests/python/run.py integration task-scaling \
+  --retention-run target/shared-base/run-1 --output-directory target/shared-waves
+```
+
+On a separate Docker VM, add `--container-snapshots` to the shared command.
+This diagnostic reads each container's effective CPU quota, memory limit,
+peak memory and CPU usage at registration and before shutdown. It cannot
+observe the Linux host's process tree, repository high-water mark or
+publication lock samples. It leaves `measurement_valid` false for qualification.
+Keep the entire run directory private. Only share the aggregate `waves.json`.
+
+The offline reader takes one or more existing run directories. It matches
+original task UUIDs to terminal clocks and joins each producer to its decision
+and registration. Keep database, producer and observer clocks aligned. For each
+half-open window, it reports bounds on physical arrivals and retirements.
+Producer entry and registration bracket arrivals. The original expiry deadline
+and first observed absence bracket a retirement. Each physical snapshot
+constrains both counts because the initial population plus arrivals minus
+retirements equals the number still present. HTTP retries add no arrivals.
+The time-weighted occupancy estimate carries each observed count forward to
+the next sample. Inspect the largest gap, unknown clocks, censored deadlines,
+expiry p95 and drain outcome before comparing runs.
+
+### Replaying the archived shared runs
+
+[Run 50532686833](https://github.com/hubuum/hubuum/actions/runs/50532686833)
+used `1e9c2b6b` on December 19. Each row sums the first wave over five runs.
+See [per-run counts, expiry lags and drain status](task_scaling.json).
+
+| Series | Original completions | At most this many fresh admissions | At least this many retirements |
+| --- | ---: | ---: | ---: |
+| [Shared](https://github.com/hubuum/hubuum/actions/runs/50532686833/artifacts/17334175763) | 5,843 | 6,641 | 13,462 |
+| [Shared repeat](https://github.com/hubuum/hubuum/actions/runs/50532686833/artifacts/17336951266) | 10,133 | 7,960 | 17,692 |
+
+All ten runs drained. In every first wave, even the upper bound on new
+receipts fell short of the lower bound on retirements. The repeat finished
+more original work during that window while its population fell faster.
+The first series exceeded the database round-trip budget in run four. See the
+[original review](task_retention_measurement.md#19-december-2026-qualification-review)
+for the machine and sampling limitations. The
+[December 29 diagnostics](https://github.com/hubuum/hubuum/issues/561#issuecomment-8194706578)
+on `9f5b7f5f` used different hardware and a newer revision.
+
+### Local environment on December 29
+
+The host was an Apple M4 Pro with 14 cores and 48 GiB of memory running
+macOS 27.2.1. Docker Desktop ran Linux 7.0.14 on ARM64 with engine 29.9.2,
+14 virtual CPUs, 23.4 GiB of memory and cgroup v2. The service measurements
+used PostgreSQL 18.7, a host bind mount for the checkpoint repository and a
+native HTTP client on loopback. Each of the four shared application containers
+had two CPUs and 512 MiB. The database had four CPUs and 4 GiB. Use the
+[aggregate results](task_scaling.json) for image and workload digests.
+
+### First local attempt
+
+The first local shared run on `9f5b7f5f` admitted all 10,000 initial tasks in
+113.6 seconds without an HTTP 503 retry. It registered 7,838 replacements in
+33 complete batches. In the last batch, 76 of 77 requests succeeded and one
+exceeded the 15-second API allowance, returning HTTP 422 after 16.468 seconds.
+The client failed the batch. The observer exited without a final physical
+occupancy report or a verified drain. One API also reported unsettled HTTP
+work at shutdown. Exclude this attempt from timing comparisons. Other
+compilation and tests were running on this host.
+
+### Isolated shared baseline
+
+The repeat used the same image and limits after the other work finished.
+The initial 10,000 requests took 83.4 seconds without a 503 response.
+Workers finished 117 originals before the observer started its clock.
+The 16 replacement batches admitted 11,918 new tasks with 555 HTTP 503
+retries. The bounds account for a final batch that straddled the cutoff.
+
+| Seconds | Mean occupancy | Minimum receipts | Fresh admissions | Retirements | Original completions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0–120 | 100.00% | 9,976 | 0–24 | 24–78 | 8,865 |
+| 120–240 | 83.52% | 7,144 | 5,779–5,918 | 8,564–8,618 | 1,018 |
+| 240–360 | 73.75% | 6,823 | 5,751–6,115 | 5,112–5,131 | 0 |
+| 120–360 | 78.63% | 6,823 | 11,645–11,918 | 13,676–13,749 | 1,018 |
+| 0–360 | 85.76% | 6,823 | 11,669–11,918 | 13,754–13,773 | 9,883 |
+
+At most 69.1% of first-wave retirements were replaced, leaving a deficit
+of at least 2,646 receipts. The last 120 seconds recovered some ground,
+but the refill period as a whole replaced at most 87.2% of retirements.
+Each range bounds its own window, so adjacent upper bounds need not sum
+to the combined upper bound. The largest gap between samples was 2.397 s.
+
+All 21,918 tasks completed and both kinds of cleanup drained after 529.8 s
+on the observer clock. No application reported unsettled work at shutdown.
+Among deadlines in the steady interval, verification lag p95 was 11.481 s
+for 17,489 detail removals and 11.200 s for 13,773 receipt retirements.
+All eligible deadlines were observed. The local result reproduces the
+first-wave shortfall. Sustained 10,000-task operation remains unqualified.
+
+## Compare shorter workloads
+
+Use a Docker engine with CPU quotas, cgroup v2 and a writable bind mount for
+the checkpoint repository. Run the native client with Python 3.11 or later.
+Build the two production images from the revisions under test, giving them
+different local tags. Build the measurement client once from this checkout
+and use that same binary for both images.
+
+```bash
+docker build --build-arg 'CARGO_BUILD_FLAGS=-F tls-rustls -F tls-openssl --locked --release' \
+  --tag hubuum-server:baseline .
+cargo build --locked --release -p hubuum-scale-benchmark
+python3 -I -S tests/python/run.py integration task-scaling \
+  --image hubuum-server:baseline --workload mixed --runs 3 \
+  --output-directory target/scaling-base
+```
+
+After building the candidate as `hubuum-server:candidate`, repeat the matrix.
+
+```bash
+python3 -I -S tests/python/run.py integration task-scaling \
+  --image hubuum-server:candidate --workload mixed --runs 3 \
+  --baseline target/scaling-base/report.json --output-directory target/scaling-next
+```
+
+Each repetition compares one and two concurrent submissions to the same API
+at 1, 2, 4 and 8 configured worker slots. Even repetitions reverse the client
+order. The first two slot counts both support one ordinary task at a time.
+A single worker shares capacity with internal tasks. Larger pools reserve one
+worker for internal work, leaving 1, 3 and 7 ordinary slots. The report includes
+the actual scheduling mode and registered capacity. See
+[worker reservations](../task_scheduling.md#worker-availability-and-reservations).
+
+For a shorter iteration, use `--slots 1 4` and one run. Keep the one-slot
+case to detect regressions. Use `--seed` to change the initial backlog and
+`--count` to extend the stream. A run without both physical detail removal
+and receipt retirement during overlap fails and retains its observations.
+Increase the count on both sides if the stream finished too soon.
+
+## Workload examples
+
+| Workload | Requests | What to look for |
+| --- | --- | --- |
+| `small` | One dry-run collection per import | Admission delay and time workers spend without a ready task |
+| `mixed` | Every third task exports classes. Other tasks create a unique collection each. | Real effects, class rotation and principal wait times |
+| `large` | Each dry run plans 128 collections with 512-byte descriptions | Request size, validation time and the worker drain after admission stops |
+| `replay` | Repeat every small import and change the body for every second key | Duplicate recognition and conflict response cost under load |
+
+```bash
+for workload in small mixed large replay
+do
+  python3 -I -S tests/python/run.py integration task-scaling \
+    --image hubuum-server:baseline --workload "$workload" --slots 1 4 \
+    --output-directory "target/scaling-$workload"
+done
+```
+
+The default seed has 60 protected tasks submitted at concurrency eight before
+worker startup. Refill sends 180 fresh requests as fast as the selected number
+of clients permits. Each client waits for the original HTTP response, resolves
+the stable identity and completes any replay probes before taking another
+request. Refill is independent of the rate of receipt retirement. The seed
+and refill use the same recipe with disjoint keys. The first sequence number
+is zero. Every ten requests assign eight to one principal and one each to two
+others. Except in `replay`, every tenth request also checks an exact duplicate
+and a changed body. The Rust client checks the original ID and UUID and requires
+the specific HTTP 409 conflict reason. Those retries follow the original response.
+Concurrent same-key admission is exercised separately in the PostgreSQL tests.
+
+Each case creates fresh PostgreSQL, API and worker containers. PostgreSQL gets
+two CPUs and 2 GiB. Each application gets two CPUs, 512 MiB and an eight-connection
+main pool. The driver checks kernel limits and reads CPU usage and memory peaks.
+Keep the host, Docker configuration, storage and client placement fixed across
+images. Avoid competing builds during measurements. The client runs outside
+the application quotas. CPU and WAL deltas bracket worker startup through the
+terminal drain and include observation overhead. Memory peaks include setup.
+
+The driver enables real protected publication and sets detail and receipt
+lifetimes to one and two seconds respectively. Worker polling uses 250 ms.
+After starting the container, the driver retries its readiness check every
+10 ms by default. The first refill transaction may lag the first worker
+selection. Compare the measured offset and unfinished seed count across
+runs. Export outputs have a one-hour lifetime, so the short run exercises detail
+cleanup through imports. The benchmark never advances the database clock.
+It samples authorized task discovery and administrator capacity during refill.
+
+## Reading the evidence
+
+The driver writes the generated recipes, HTTP client results, database marks
+and read latencies into a new directory per case. If a task fails,
+`worker-failures.json` retains the worker's reported error and task kind
+when available. Keep these files local.
+Share the aggregate `report.json`, which uses synthetic principal ordinals
+and contains no task UUIDs, bearer tokens, request bodies or protected keys.
+`comparison.json` gives each case's median before, after and percentage change.
+It rejects failed or incomplete matrices, different workload and probe inputs,
+different client binaries and mismatched resource ceilings. Read the individual
+runs for variability. A positive change in latency or resource use is a cost.
+
+| Field | Interpretation |
+| --- | --- |
+| `completion_per_s` | All successful tasks including the seed, from the first successful scheduler call's start to the last terminal commit |
+| `ready_per_s` | Fresh replacements divided by the time from the first replacement's admission transaction start through the last activation commit |
+| `paired_per_s` | Replacements divided by the union of the two overlapping windows, charging both worker startup work and the final drain |
+| `overlap` | Completions and replacement activations committed in the intersection, divided by that same interval. Includes separate physical purge and receipt retirement counts. |
+| `overlap.queue` | Time-weighted mean, peak, empty fraction and maximum age of ready, unclaimed tasks. Work already ready at the start keeps its original age. |
+| `refill_offset_us`, `seed_unfinished_at_refill` | Delay from the first successful selection's start to the first refill transaction and the remaining seed backlog then |
+| `pending_protection` | Fresh reservations waiting for activation during refill. The concurrent fraction measures time with at least two pending reservations. |
+| `p95_us.ready` | Replacement reservation commit to protected activation commit. Includes checkpoint publication and any contention. |
+| `p95_us.pre_activation` | Reservation commit to the start of the activation transaction for the same task. Compute each interval before taking the percentile. |
+| `p95_us.activation` | Only the final activation transaction, from transaction start to commit |
+| `api_checkpoint` | Changes in API counters between client scrapes bracketing refill. Verification, publication and coalescing durations are cumulative and can overlap. |
+| `fresh_http_p95_ms` | Client-observed fresh response, including retries and backoff |
+| `refill_fairness` | Replacement starts during overlap, total starts and ready-to-claim p95 and maximum wait by kind and synthetic principal. Seed startup delays are excluded. |
+| `p95_us.discovery`, `p95_us.capacity` | Client latency for the first queued-task page and administrator status |
+
+The [SQL probe](../../crates/hubuum-storage-postgres/src/scale_benchmark/task_scaling.sql)
+runs only in the disposable database. It calls the original functions, records
+unlogged marks inside their transactions and resolves the commit timestamp
+from each mark's inserting transaction. Rolled-back marks disappear. The driver
+requires one preparation, activation, selection, lease, execution fence and success
+per fresh task. It checks that the claim stages commit together and rejects
+observed removals before their deadlines. PostgreSQL timestamps precede any
+remaining commit flush and client response time.
+
+The service's [publication code](../../src/services/deletion_recovery/task_receipts.rs)
+gives other requests 10 ms to join a batch when it is below the batch limit.
+The admission coalescing timer spans the wait for the result, including time
+spent on checkpoint work and activation. Adding the three checkpoint counters
+would double count elapsed time. To isolate publication delay, inspect the
+individual durations and the two database commit clocks.
+
+Lock call time includes the authority read. Capacity wait includes scheduler
+input checks. Selection includes the capacity lock call. Lease update time runs
+from scheduler return to the task row's after-trigger, including probe overhead.
+Execution fence time covers the separate durable claim function. The reported
+claim hold fraction sums the time from return of the outer retention lock call
+to commit, clipped to the window. It includes empty polls. This undercounts
+time before the function returns and the interval between the commit timestamp
+and lock release. Probe writes, worker registration and HTTP observations add
+work. Compare like-for-like runs and avoid treating these values as exact
+kernel wait time or a proof of scheduler fairness.
+
+## PostgreSQL activation change
+
+An ordinary fresh import previously required four task reads during activation.
+The adapter loaded the visible task, checked its legacy flag, retrieved its
+identity evidence and looked for a pending invocation. It also read and locked
+the same principal twice when the submitter initiated the task.
+
+The candidate projects the legacy flag, identity evidence and presence of an
+invocation alongside the visible task. For an import with one principal and
+no invocation this reduces six reads to two. A query budget test covers that
+case. A single `FOR SHARE` lock covers both references only when their integer
+IDs and captured UUIDs agree. A different initiator still requires a separate
+lock. If an invocation exists, the adapter reads and consumes it only after a
+successful transition. The transaction still checks the receipt generation,
+checkpoint lineage and execution fence and appends the original provenance.
+
+No schema, migration, client or configuration change is required. The previous
+binary can use the same records. The in-memory adapter and shared storage
+contract are unchanged.
+
+### Mixed service runs on December 29
+
+The first baseline matrix completed seven cases. With eight slots and
+two clients, one of 80 exports failed, leaving 239 successful tasks.
+The failure committed 535 ms after the first selection started. The first
+detail purge committed at 1,197 ms. The original probe did not retain the
+worker error, so the cause is unknown. Exclude the entire matrix. The
+driver now saves the worker's reported reason on unsuccessful runs.
+
+The repeat starts with eight slots, followed by four, two and one. It uses
+the same workload, quotas and success checks. To reproduce its original
+readiness polling interval, set `--startup-poll-ms 500` on each image.
+
+```bash
+python3 -I -S tests/python/run.py integration task-scaling \
+  --image hubuum-server:baseline --workload mixed --slots 8 4 2 1 --startup-poll-ms 500 \
+  --output-directory target/mixed-base
+python3 -I -S tests/python/run.py integration task-scaling \
+  --image hubuum-server:candidate --workload mixed --slots 8 4 2 1 --startup-poll-ms 500 \
+  --baseline target/mixed-base/report.json --output-directory target/mixed-next
+```
+
+The arrows show the original image followed by the activation change.
+Each case ran once per image. All 3,840 tasks succeeded. The clients
+checked 384 duplicates and 384 changed requests. Every case overlapped
+physical purge and retirement, though only two purges occurred with two
+slots and two clients on each image. The [individual results](task_scaling.json)
+include all resource and wait measurements.
+
+| Slots | Clients | Finished/s | Ready/s | Pairs/s | Ready p95 ms | Activation p95 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 27.97 → 29.94 | 22.56 → 22.63 | 20.98 → 22.45 | 26.26 → 27.15 | 6.97 → 7.70 |
+| 1 | 2 | 31.36 → 31.85 | 41.16 → 43.01 | 23.52 → 23.88 | 33.40 → 31.61 | 9.47 → 9.02 |
+| 2 | 1 | 27.37 → 29.48 | 22.06 → 22.31 | 20.53 → 22.11 | 27.99 → 27.94 | 8.19 → 6.90 |
+| 2 | 2 | 32.82 → 30.98 | 40.68 → 42.23 | 24.62 → 23.23 | 32.70 → 32.37 | 8.62 → 8.09 |
+| 4 | 1 | 29.72 → 30.13 | 22.51 → 22.82 | 22.29 → 22.60 | 27.05 → 29.47 | 9.71 → 8.46 |
+| 4 | 2 | 46.44 → 46.17 | 35.34 → 39.31 | 34.83 → 34.62 | 38.98 → 36.45 | 14.45 → 11.44 |
+| 8 | 1 | 28.90 → 29.52 | 22.04 → 24.00 | 21.68 → 22.14 | 27.14 → 25.54 | 9.56 → 8.58 |
+| 8 | 2 | 44.09 → 44.37 | 37.49 → 33.99 | 33.07 → 33.28 | 43.06 → 64.11 | 11.57 → 11.88 |
+
+Activation p95 fell in six cases. It rose by 0.73 ms with one slot and one
+client and by 0.31 ms with eight slots and two clients. One-slot paired
+throughput increased under both client counts. At four and eight slots with
+two clients it changed by less than 1% in either direction.
+
+With eight slots and two clients the candidate finished 45.13 tasks/s
+during overlap and made 33.99 replacements/s ready. The queue was empty
+63.6% of the time. The claim lock was held for an estimated 23.25% of
+overlap. Successful claim calls to the outer lock took 41.84 ms at p95,
+selection took 2.40 ms, lease recording 0.71 ms and the execution fence
+0.08 ms. Total container CPU time went from 13.93 to 14.04 seconds and WAL
+from 11.05 to 12.02 MiB. The client sampled discovery and administrator
+status 226 times each across the candidate runs.
+
+All three principals started every replacement. With two slots and two
+clients, the busy principal waited 4.98 s at p95 for an import to start
+on the candidate. The two lighter principals waited 0.82 and 0.68 s.
+Their samples contain just 12 imports and six exports each. Inspect the
+maximum waits and starts within overlap alongside those percentiles.
+
+### Controlling the start of refill
+
+The harness originally retried the worker readiness probe every 500 ms.
+Workers could process much of the seed during one retry. For eight slots
+and two clients, refill began 611 ms after the first selection on the
+baseline and 92 ms after it on the candidate. They had 20 and 60 tasks
+left respectively. The corresponding 43.06 and 64.11 ms readiness p95
+measurements include that difference in workload. The same timing issue
+affects several rows, including the single-worker comparisons.
+
+The follow-up used the new 10 ms default with `--slots 8 1` and reversed
+the image order. Run the candidate first, then the baseline, each in a
+fresh directory. The table keeps the same baseline to candidate order as
+above. Only the driver's container readiness retry interval changed. Worker
+polling, queue policy, request schedule and resource limits stayed fixed.
+
+| Slots | Clients | Offset ms | Seed unfinished | Pairs/s | Ready p95 ms | Activation p95 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 46.2 → 50.3 | 60 → 60 | 22.65 → 22.64 | 28.11 → 28.42 | 7.55 → 7.38 |
+| 1 | 2 | 53.4 → 65.3 | 60 → 59 | 24.85 → 24.97 | 32.73 → 33.84 | 8.60 → 8.04 |
+| 8 | 1 | 83.5 → 131.1 | 60 → 59 | 22.08 → 22.19 | 28.29 → 26.46 | 8.94 → 8.28 |
+| 8 | 2 | 98.7 → 106.7 | 60 → 60 | 34.64 → 34.76 | 50.79 → 58.97 | 32.28 → 19.43 |
+
+All 1,920 additional tasks succeeded. Both images began refill with 59 or
+60 seed tasks unfinished. In the eight-slot, two-client case the baseline
+purged 108 details and retired 153 receipts during overlap. The candidate
+purged 108 and retired 152. With one slot and two clients the purge counts
+were 2 and 44 respectively. Cleanup pressure can still differ at similar
+admission rates.
+
+### Adoption decision
+
+**Keep the smaller activation query set.** It removes four round trips
+on the common path and shortens the time spent holding the activation lock
+after acquisition. In the repeat, p95 for that hold fell from 3.54 to
+3.00 ms with one slot and one client, and from 3.45 to 2.86 ms with eight
+slots and two clients. Activation p95 fell in all four cases. Paired
+throughput changed by at most 0.5%. These short runs provide no evidence
+of a sustained throughput gain.
+
+At eight slots with two clients, p95 between reservation commit and the
+start of activation rose from 32.40 to 38.98 ms. The API recorded 44
+contended checkpoint lock attempts on the baseline and 66 on the candidate.
+Readiness p95 rose by 8.18 ms even with the faster activation transaction.
+The per-task clocks isolate the earlier delay. They cannot determine which
+publisher caused it. Percentiles from separate stages do not add up.
+
+Next, separate the time waiting to form an admission batch, acquiring the
+publication session, verifying the checkpoint and activating its covered
+tickets. Compare those clocks against maintenance during the first shared
+expiry wave. Keep deadlines, durable publication, retry semantics and the
+existing release gates fixed. Run multiple counterbalanced repetitions and
+investigate any failed task before a rollout recommendation. The one-off
+export failure remains unexplained.
+
+## C83 prototype comparison
+
+The supplied `hubuum-785-prototypes.zip` has SHA-256
+`e51064d3a6bbf1db1c798f486ede0564f9075e0a9111a5d15fdc3413176f8da6`.
+Its `indexes` layout uses separate execution state. It simulates dry-run
+imports by one principal without HTTP, checkpoint publication or physical
+cleanup. A pair is one original finish and one replacement made ready. Do
+not compare these rates directly with the HTTP runs.
+
+The local diagnostic retains the eight receipt partitions, two pending
+slots, one ordered activator, original SQL locks, joined task check and
+three-second countdown. Adjacent tickets either advance to different
+partitions or share a partition in pairs. It extends the archived worker
+count checks to two workers using the same SQL specialization as the
+other counts. Reconstruct the pinned SQL fingerprints before execution.
+
+The separate `hubuum-785-c83-adapter.zip` contains the local driver, five
+round summaries and their comparison. Its SHA-256 is
+`bda84246ae0cd39f19679fc98bf55fc88d24aaf65f6c6fcddabb786b63e5ef8f`.
+Extract it into its own directory. From there, recompute the medians or
+run a fresh diagnostic against the original handoff archive.
+
+```bash
+python3 -BIS report.py results
+python3 -BIS run.py /path/to/hubuum-785-prototypes.zip /tmp/local-785
+python3 -BIS report.py /tmp/local-785/diagnostic
+```
+
+The original safety proofs for all three layouts, duplicate and conflict
+tests, byte limits, recovery and all seven discovery plans passed. First
+run the original seven smoke trials, then 16 local smoke trials of 128
+pairs. Use four counterbalanced rounds of 16 fresh clones, with 4,096
+originals and 2,048 pairs per measured trial. Each round uses a new
+PostgreSQL 18.7 cluster with a 3 GiB ceiling, no swap and twelve virtual
+CPUs on ARM64 Docker Desktop. A shell inside the container samples the
+cgroup and process counts every 50 ms. The controller runs on macOS.
+These are local measurements. The original Linux machine used distinct
+physical cores and a separate controller affinity. The Rust test suite
+ran on this host during the prototype diagnostics.
+
+For each worker count, exclude both sides of a pair if either side misses
+the two-second overlap requirement or a clock check. Use common rounds
+when comparing worker counts. Include simultaneous client intervals only
+once in the wall clock and preserve each client's cumulative wait time.
+The capacity call includes work inside the helper. A higher call duration
+does not directly measure time asleep waiting for a lock.
+
+### Local results and decision
+
+The following medians compare one and two submitters at a **fixed** worker count.
+Readiness runs from the beginning of submission to activation commit.
+Nine trials missed the two-second overlap floor, leaving 27 of 32 matched
+comparisons. All four single-worker pairs on distinct partitions and the
+last two-worker pair on distinct partitions lacked a valid comparison.
+No invalid trial was replaced.
+
+| Partitions | Workers | Pairs of trials | One, pairs/s | Two, pairs/s | Change | One, p95 ms | Two, p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Distinct | 1 | 0 | — | — | — | — | — |
+| Distinct | 2 | 3 | 242.82 | 239.21 | -1.49% | 1.87 | 2.83 |
+| Distinct | 4 | 4 | 486.42 | 484.96 | -0.30% | 2.10 | 2.92 |
+| Distinct | 8 | 4 | 871.00 | 838.17 | -3.77% | 2.24 | 3.16 |
+| Colliding | 1 | 4 | 110.82 | 111.13 | +0.28% | 1.43 | 2.31 |
+| Colliding | 2 | 4 | 237.90 | 239.85 | +0.82% | 1.75 | 2.47 |
+| Colliding | 4 | 4 | 490.36 | 488.27 | -0.43% | 2.11 | 2.94 |
+| Colliding | 8 | 4 | 764.07 | 700.78 | -8.28% | 2.36 | 3.27 |
+
+Use the [common-round medians](task_scaling.json) for scaling comparisons.
+With distinct partitions and one submitter, four workers delivered 486.65
+pairs/s and eight delivered 867.05 in the three rounds common to two,
+four and eight workers. This differs from the original Linux result.
+The local host sustained a higher refill rate. The single-worker collision
+test shows a 0.28% difference with wins in both directions.
+
+**Keep one submitter in this prototype.** At eight workers the second
+submitter reduced paired throughput in all eight matched comparisons.
+On distinct partitions, the two submissions overlapped for 55.5% of the
+common worker and refill interval. Cumulative capacity call time per pair
+rose from 32 to 508 microseconds. The claim lock was already held during
+about 86% of the worker interval. Both pending slots were full for only
+3.1% of the overlap with two submitters. With collisions and two submitters,
+858.3 tasks finished each second during overlap while just 663.7 became ready.
+
+Next, measure the cost of preparing a private candidate before acquiring
+capacity. Keep writes inside the grant until trigger, foreign-key and
+maintenance lock order is proven safe. Preserve the locked row comparisons,
+recheck all capacity and identity facts after acquiring the grant and keep
+a single ordered activator. No prototype layout, index, runtime selector or
+scheduler change is proposed for production.
+
+## Correctness checks
+
+Run the [PostgreSQL suite](../testing.md) alongside a proposed change. Keep
+fault injection separate from timed throughput. The native
+[retention tests](../../crates/hubuum-storage-postgres/tests/task_retention.rs)
+pause one same-key reservation before commit and require a competing backend
+to be blocked by it. They test both commit and loss of the first connection,
+then retry without using either outcome. One receipt generation must consume
+one capacity reservation. A separate rollback followed by two activation
+attempts must emit exactly one queued event.
+
+The same suite checks the effect of a restored initiator whose integer ID
+matches the submitter but whose UUID differs, recovery of a nonterminal
+admission, receipt holds and purge deadlines. The
+[submission tests](../../src/services/tasks/submission/tests/http.rs) cover
+independent receipt and task read permissions. The
+[worker fencing tests](../../src/tasks/tests/fencing.rs) race cancellation
+against claiming and finalization, roll back an expired claim and recover an
+import committed before the worker disappeared. For a packaged restore with
+a real external effect, run the separate
+[recovery probes](task_retention_measurement.md) on a suitable Linux host.
+
+## What operators can see
+
+The administrator's `GET /api/v1/admin/task-capacity` and
+`GET /api/v1/admin/config` show registration, reservations, unsupported kinds
+and successful or promoted starts. `hubuum-admin --task-retention status` shows
+retention state. Check the [task queue runbook](../../observability/runbooks/task-queue.md)
+and the [Hubuum tasks and workers](../../observability/dashboards/tasks.json)
+dashboard for oldest queued age, worker
+iterations, queue wait and execution p95, terminal outcomes and lease recoveries.
+
+Prometheus exposes `hubuum_task_claims_total`, `hubuum_task_completions_total`,
+`hubuum_task_queue_wait_duration_seconds` and
+`hubuum_task_execution_duration_seconds` by kind and applicable outcome.
+The `hubuum_control_checkpoint_` series cover publication, verification, lock
+contention and admission timeouts. Per-stage SQL timings, commit-based readiness
+and principal comparisons belong to the isolated diagnostic. No principal,
+worker, task or key identifiers are added to metric labels.

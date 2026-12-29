@@ -172,6 +172,7 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             deployment = RETENTION.RetentionDeployment.__new__(RETENTION.RetentionDeployment)
             deployment.root, deployment.name = Path(temporary), "fixture"
+            deployment.startup_poll_seconds = 0.01
             deployment.host_endpoint = MagicMock(return_value="127.0.0.1:12345")
             deployment.docker = MagicMock(return_value=SimpleNamespace(stdout=json.dumps({
                 "Status": "running", "Running": True,
@@ -179,8 +180,9 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
             response = MagicMock()
             response.__enter__.return_value.status = 200
             with patch.object(RETENTION.urllib.request, "urlopen", side_effect=[ConnectionRefusedError(), response]) as request, \
-                    patch.object(RETENTION.time, "sleep"):
+                    patch.object(RETENTION.time, "sleep") as pause:
                 deployment.wait_for_startup("fixture-worker-0", "/metrics")
+            pause.assert_called_once_with(0.01)
             self.assertEqual(request.call_count, 2)
             request.assert_called_with("http://127.0.0.1:12345/metrics", timeout=1)
             self.assertTrue(json.loads((deployment.root / "startup-worker-0.json").read_text())["completed"])
@@ -390,6 +392,27 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
             2: {"admin": 1, "other": 1, "not_observed": 1, "unavailable": 1},
         })
 
+    def test_snapshot_diagnostics_cannot_stand_in_for_the_host_trace(self):
+        deployment = MagicMock()
+        deployment.resources.side_effect = [{"usage_us": 3}, {"usage_us": 7}]
+        with RETENTION.ContainerSnapshots(deployment) as monitor:
+            monitor.add("worker")
+        report = RETENTION.monitor_report(monitor)
+        self.assertFalse(report["measurement_valid"])
+        self.assertEqual(report["initial_cgroups"]["worker"]["usage_us"], 3)
+        self.assertEqual(report["final_cgroups"]["worker"]["usage_us"], 7)
+        self.assertNotIn("samples", report)
+
+    def test_container_resources_require_the_declared_ceilings_and_no_oom(self):
+        deployment = MagicMock()
+        deployment.cpu_limit.return_value = 2
+        deployment.memory_limit.return_value = 536870912
+        for cpu, memory, kills in (("max", 536870912, 0), ("200000", 1073741824, 0), ("200000", 536870912, 1)):
+            deployment.docker.return_value.stdout = (
+                f"{cpu} 100000\n{memory}\n256000\nusage_usec 23\noom_kill {kills}\n")
+            with self.subTest(cpu=cpu, memory=memory, kills=kills), self.assertRaises(ValueError):
+                RETENTION.RetentionDeployment.resources(deployment, "worker")
+
     def test_exited_container_cannot_be_registered_as_pid_zero(self):
         deployment = MagicMock()
         deployment.docker.return_value.stdout = "0\n"
@@ -406,7 +429,7 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
                 admin_binary=Path("admin"), timeout=30, admission_only=True,
                 profile="diagnostic", steady_seconds=0, refill_max_batch=256,
                 recovery_probes=False,
-                cpu_affinity=False,
+                cpu_affinity=False, container_snapshots=False,
                 direct_container_network=False,
                 output_probe=False,
                 physical_recovery_probes=False,

@@ -1,0 +1,413 @@
+"""Compare task scaling runs with PostgreSQL commit clocks and bounded API counters."""
+
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
+from statistics import median
+
+from integration.corpus import read_json, require
+from integration.scheduling_benchmark import percentile
+
+
+def checkpoint_deltas(report):
+    """Preserve the native client's scrape boundaries and reject counter resets."""
+    before, = report["api_before"]
+    after, = report["api_after"]
+    require(before["process_start_seconds"] and before["process_start_seconds"] == after["process_start_seconds"],
+            "Cannot verify one API process across refill")
+    result = {}
+    for key in ("verify_seconds", "publish_seconds", "coalescing_wait_seconds",
+                "admission_lock_timeouts", "contended_lock_attempts"):
+        require(before[key] is not None and after[key] is not None and after[key] >= before[key],
+                f"Missing or reset API counter {key}")
+        result[key] = round(after[key] - before[key], 6)
+    return result
+
+
+def queue_summary(intervals, start, end):
+    """Clip already ready work and the worker tail to the same observation window."""
+    changes = defaultdict(int)
+    oldest = 0
+    for ready, claim in intervals:
+        require(ready <= claim, "Claim before readiness")
+        left, right = max(start, ready), min(end, claim)
+        if left < right:
+            changes[left] += 1
+            changes[right] -= 1
+            oldest = max(oldest, right - ready)
+    previous = start
+    depth = peak = integral = empty = concurrent = 0
+    for at, delta in sorted(changes.items()):
+        integral += depth * (at - previous)
+        if not depth:
+            empty += at - previous
+        if depth >= 2:
+            concurrent += at - previous
+        depth += delta
+        peak = max(peak, depth)
+        previous = at
+    empty += end - previous
+    return {"mean": round(integral / (end - start), 3), "peak": peak, "oldest_us": oldest,
+            "empty_fraction": round(empty / (end - start), 4),
+            "concurrent_fraction": round(concurrent / (end - start), 4)}
+
+
+def rate(count, elapsed_us):
+    require(elapsed_us > 0, "Empty measurement window")
+    return round(count * 1_000_000 / elapsed_us, 2)
+
+
+def comparison(baseline, candidate):
+    """Keep absolute medians beside deltas, including the one-slot result."""
+    def groups(report):
+        require(not report.get("failed"), "Cannot compare a failed measurement")
+        grouped = defaultdict(list)
+        for result in report["results"]:
+            overlap = result["overlap"]
+            require(overlap["purged"] and overlap["retired"], "Missing cleanup overlap")
+            resources = result["resources"]
+            limits = tuple((role, r["cpu"], r["memory_bytes"]) for role, r in sorted(resources.items()))
+            grouped[result["slots"], result["submitters"]].append((result, limits))
+        return grouped
+
+    for key in ("format_version", "postgres_image", "workload", "recipe_sha256", "probe_sha256",
+                "scale_sha256", "startup_poll_ms", "seed", "count", "runs", "slots"):
+        require(baseline[key] == candidate[key], f"Different measurement setting {key}")
+    before, after = groups(baseline), groups(candidate)
+    expected = {(slot, clients) for slot in candidate["slots"] for clients in (1, 2)}
+    require(before.keys() == after.keys() == expected, "Incomplete measurement matrix")
+    fields = {
+        "completion_per_s": lambda r: r["completion_per_s"],
+        "ready_per_s": lambda r: r["ready_per_s"],
+        "paired_per_s": lambda r: r["paired_per_s"],
+        "overlap_completion_per_s": lambda r: r["overlap"]["completion_per_s"],
+        "overlap_ready_per_s": lambda r: r["overlap"]["ready_per_s"],
+        "ready_p95_us": lambda r: r["p95_us"]["ready"],
+        "pre_activation_p95_us": lambda r: r["p95_us"]["pre_activation"],
+        "activation_p95_us": lambda r: r["p95_us"]["activation"],
+        "cpu_us": lambda r: sum(x["usage_us"] for x in r["resources"].values()),
+        "wal_bytes": lambda r: r["wal_bytes"],
+    }
+    changes = []
+    for key in sorted(expected):
+        for cohort in (before[key], after[key]):
+            require(sorted(row["run"] for row, _ in cohort) == list(range(1, candidate["runs"] + 1)),
+                    "Incomplete or repeated measurement")
+            require(all(limits == before[key][0][1] for _, limits in cohort), "Different resource ceilings")
+        delta = {"slots": key[0], "submitters": key[1]}
+        for name, field in fields.items():
+            a, b = (median(field(row) for row, _ in group) for group in (before[key], after[key]))
+            delta[name] = {"before": a, "after": b, "percent": round(100 * (b - a) / a, 2) if a else None}
+        changes.append(delta)
+    return {"baseline": baseline["image"], "candidate": candidate["image"], "medians": changes}
+
+
+def claim_occupancy(polls, locks, start, end):
+    """Include unsuccessful polls, even those that straddle either boundary."""
+    held = empty = 0
+    for poll in polls:
+        lock = locks[poll["xid"]]
+        require(lock["end_us"] <= poll["start_us"] <= poll["end_us"] <= poll["commit_us"],
+                "Incomplete scheduler timing")
+        held += max(0, min(end, poll["commit_us"]) - max(start, lock["end_us"]))
+        if poll["task"] is None and start <= poll["commit_us"] <= end:
+            empty += 1
+    return {"hold_fraction": round(held / (end - start), 4), "empty_polls": empty}
+
+
+def summarize(seed, refill, marks, reads):
+    admissions = seed + refill
+    tasks = {a["task_id"]: a for a in admissions}
+    require(len(tasks) == len(admissions), "Repeated fresh task")
+    by_phase = defaultdict(list)
+    for mark in marks:
+        require(mark["commit_us"] is not None, "Missing transaction commit clock")
+        by_phase[mark["phase"]].append(mark)
+
+    def indexed(phase):
+        rows = [row for row in by_phase[phase] if row["task"] is not None]
+        result = {row["task"]: row for row in rows}
+        require(len(rows) == len(result) and result.keys() == tasks.keys(),
+                f"Missing, unexpected or repeated {phase} transition")
+        return result
+
+    prepared = indexed("prepared")
+    ready = indexed("ready")
+    selection = indexed("selection")
+    leases = indexed("lease")
+    fences = indexed("fence")
+    finished = indexed("succeeded")
+    replacements = {a["task_id"] for a in refill}
+    producer_start = min(prepared[i]["start_us"] for i in replacements)
+    producer_end = max(ready[i]["commit_us"] for i in replacements)
+    worker_start = min(row["start_us"] for row in selection.values())
+    worker_end = max(row["commit_us"] for row in finished.values())
+    start, end = max(producer_start, worker_start), min(producer_end, worker_end)
+    require(start < end, "No overlap between workers and admission")
+
+    def during(rows):
+        return sum(start <= row["commit_us"] <= end for row in rows)
+
+    def first_locks(phase):
+        # A nested re-acquisition is already part of the first lock hold.
+        result = {}
+        for row in sorted(by_phase[phase], key=lambda row: row["start_us"]):
+            result.setdefault(row["xid"], row)
+        return result
+
+    locks = first_locks("lock")
+    activation_locks = first_locks("activation_lock")
+    timings = defaultdict(list)
+    waits = defaultdict(list)
+    starts = defaultdict(int)
+    intervals = []
+    for i, task in tasks.items():
+        queued = ready[i]["commit_us"]
+        chosen, lease, fence = selection[i], leases[i], fences[i]
+        lock = locks[chosen["xid"]]
+        claim = chosen["commit_us"]
+        require(lease["xid"] == fence["xid"] == chosen["xid"]
+                and prepared[i]["commit_us"] <= queued <= claim <= finished[i]["commit_us"]
+                and lock["start_us"] <= lock["end_us"] <= chosen["start_us"] <= chosen["end_us"]
+                <= lease["end_us"] <= fence["start_us"] <= fence["end_us"] <= claim,
+                "Incomplete or out-of-order claim")
+        timings["claim_lock_call"].append(lock["end_us"] - lock["start_us"])
+        timings["claim_lock_hold"].append(claim - lock["end_us"])
+        timings["selection"].append(chosen["end_us"] - chosen["start_us"])
+        timings["capacity_wait"].append(chosen["capacity_wait_us"])
+        timings["lease_update"].append(lease["end_us"] - chosen["end_us"])
+        timings["execution_fence"].append(fence["end_us"] - fence["start_us"])
+        intervals.append((queued, claim))
+        if i in replacements:
+            group = f'{prepared[i]["kind"]}_p{task["principal_index"]}'
+            waits[group].append(claim - queued)
+            starts[group] += start <= claim <= end
+    for i in replacements:
+        for name, event, lookup in (("admission", prepared[i], locks), ("activation", ready[i], activation_locks)):
+            lock = lookup[event["xid"]]
+            require(event["start_us"] <= lock["start_us"] <= lock["end_us"] <= event["commit_us"]
+                    and lock["commit_us"] == event["commit_us"], f"Invalid {name} lock timing")
+            timings[name + "_lock_call"].append(lock["end_us"] - lock["start_us"])
+            timings[name + "_lock_hold"].append(lock["commit_us"] - lock["end_us"])
+        require(prepared[i]["commit_us"] <= ready[i]["start_us"], "Invalid activation window")
+        timings["ready"].append(ready[i]["commit_us"] - prepared[i]["commit_us"])
+        timings["pre_activation"].append(ready[i]["start_us"] - prepared[i]["commit_us"])
+        timings["activation"].append(ready[i]["commit_us"] - ready[i]["start_us"])
+    for phase in ("purged", "retired"):
+        for row in by_phase[phase]:
+            require(row["start_us"] is not None and row["commit_us"] >= row["start_us"],
+                    f"Missing deadline or early {phase} commit")
+
+    completions = during(finished.values())
+    arrivals = during(ready[i] for i in replacements)
+    require(completions and arrivals, "No committed work in overlap")
+    return {
+        "paired_per_s": rate(len(replacements), max(worker_end, producer_end) - min(worker_start, producer_start)),
+        "worker_us": worker_end - worker_start,
+        "refill_us": producer_end - producer_start,
+        "refill_offset_us": producer_start - worker_start,
+        "pending_protection": queue_summary(
+            ((prepared[i]["commit_us"], ready[i]["commit_us"]) for i in replacements),
+            producer_start, producer_end),
+        "seed_unfinished_at_refill": sum(finished[a["task_id"]]["commit_us"] > producer_start for a in seed),
+        "completion_per_s": rate(len(tasks), worker_end - worker_start),
+        "ready_per_s": rate(len(refill), producer_end - producer_start),
+        "overlap": {"us": end - start, "completions": completions, "replacements": arrivals,
+                    "completion_per_s": rate(completions, end - start),
+                    "ready_per_s": rate(arrivals, end - start),
+                    "purged": during(by_phase["purged"]), "retired": during(by_phase["retired"]),
+                    "claim": claim_occupancy(by_phase["selection"], locks, start, end),
+                    "queue": queue_summary(intervals, start, end)},
+        "p95_us": {name: percentile(values, 95) for name, values in {**timings, **reads}.items()},
+        "reads": {name: len(values) for name, values in reads.items()},
+        "fresh_http_p95_ms": percentile([a["admission_ms"] for a in refill], 95),
+        "retries_503": sum(a["unavailable_attempts"] for a in admissions),
+        "duplicate_checks": sum(a["duplicate_ms"] is not None for a in admissions),
+        "conflict_checks": sum(a["conflict_ms"] is not None for a in admissions),
+        "claim": claim_occupancy(by_phase["selection"], locks, worker_start, worker_end),
+        "refill_fairness": {key: {"starts": len(values), "overlap_starts": starts[key],
+                                  "wait_p95_us": percentile(values, 95), "wait_max_us": max(values)}
+                            for key, values in sorted(waits.items())},
+    }
+
+
+def _wave_inputs(root, cleanup):
+    """Join the observer to successful, distinct admissions without counting HTTP retries."""
+    initial = read_json(root / "admission.json")
+    target = initial["requested"]
+    require(1 <= target <= 10_000 and initial["origins"] in (1, 2) and initial["cohort"] == cleanup["cohort"],
+            "Mismatched initial cohort")
+
+    def identities(report, expected):
+        rows = report["admissions"]
+        ids = {row["task_identity"] for row in rows}
+        require(len(ids) == len(rows) == expected == report["requested"] == report["completed"]
+                and not report["failures"] and report["origins"] == initial["origins"]
+                and all(isinstance(key, str) and key for key in ids), "Invalid admission evidence")
+        return ids
+
+    original = identities(initial, target)
+    arrivals = {}
+    retries = 0
+    require("refill_timings" in cleanup, "This run lacks producer registration timestamps")
+    timings = {row["pass"]: row["registered_at_ms"] for row in cleanup["refill_timings"]}
+    require(len(timings) == len(cleanup["refill_timings"]), "Repeated producer registration")
+    previous = cleanup["steady_started_ms"]
+    for decision in cleanup["refill_decisions"]:
+        number, count = decision["pass"], decision["requested"]
+        require(type(number) is int and number >= 0 and number in timings and 1 <= count <= 1000
+                and decision["registered_tasks"] == target + len(arrivals)
+                and decision["observed_receipts"] + count <= decision["target"] == target
+                and decision["registered_tasks"] + count <= 60_000, "Invalid refill decision")
+        report = read_json(root / "cleanup-processes" / f"refill-{number}.json")
+        entered, registered = report.get("producer_entered_ms", decision["at_ms"]), timings.pop(number)
+        require(previous <= decision["at_ms"] <= entered <= registered, "Invalid producer timing")
+        previous = registered
+        batch = identities(report, count)
+        require(batch.isdisjoint(original) and batch.isdisjoint(arrivals), "Repeated receipt generation")
+        # The producer never reports individual arrival times. Registration is
+        # rounded down, and an earlier terminal clock also proves admission.
+        for key in batch:
+            terminal = cleanup["raw_lifetimes"].get(key, {}).get("terminal_at_ms")
+            upper = registered if terminal is None else min(terminal, registered)
+            require(entered <= upper, "Terminal clock predates producer")
+            arrivals[key] = (entered, upper + 1)
+        retries += sum(row["unavailable_attempts"] for row in report["admissions"])
+    require(not timings and len(original) + len(arrivals) == cleanup["count"]
+            and original | arrivals.keys() == cleanup["raw_lifetimes"].keys(), "Incomplete cohort")
+    return original, arrivals, retries, initial["origins"]
+
+
+def _wave_bounds(events, samples, target, cuts):
+    """Bound cumulative physical admissions and retirements strictly before each cut."""
+    earliest = [sorted(lo for lo, _ in group) for group in events]
+    latest = [sorted(hi for _, hi in group) for group in events]
+    lower = {t: [bisect_right(times, t) for times in latest] for t in cuts}
+    upper = {t: [bisect_left(times, t) for times in earliest] for t in cuts}
+    previous = cuts[0]
+    for sample in samples:
+        start, end = sample["started_ms"], sample["completed_ms"]
+        count, registered = sample["receipts"], sample["registered_tasks"]
+        require(previous <= start + 1 <= end and sample["target"] == target
+                and 0 <= count <= target <= registered <= target + len(events[0]),
+                "Invalid physical occupancy sample")
+        previous = end
+        # At a snapshot, all admissions including the seed equal physical
+        # receipts plus retirements. During a refill there can also be
+        # unregistered admissions. Never place a straddling query on one side.
+        low = max(registered, target + bisect_right(latest[0], start),
+                  count + bisect_right(latest[1], start))
+        high = min(target + bisect_left(earliest[0], end), count + bisect_left(earliest[1], end))
+        if not sample["producer_pending"]:
+            high = min(high, registered)
+        require(low <= high, "Physical receipt count contradicts admission or expiry evidence")
+        for cut in cuts:
+            for i, offset in enumerate((target, count)):
+                if end <= cut:
+                    lower[cut][i] = max(lower[cut][i], low - offset)
+                elif start >= cut:
+                    upper[cut][i] = min(upper[cut][i], high - offset)
+    require(all(lower[t][i] <= upper[t][i] for t in cuts for i in (0, 1)), "Inconsistent wave bounds")
+
+    def between(start, end):
+        result = {}
+        for i, name in enumerate(("fresh", "retired")):
+            certain = sum(start <= lo and hi <= end for lo, hi in events[i])
+            result[name] = {"lower": max(certain, lower[end][i] - upper[start][i]),
+                            "upper": upper[end][i] - lower[start][i]}
+            require(result[name]["lower"] <= result[name]["upper"], "Inconsistent flow bounds")
+        return result
+    return between
+
+
+def _wave_population(points, target, start, end):
+    # The left-held mean is an estimate, never a count at a window boundary.
+    spans = [(n, min(end, right) - max(start, left))
+             for (left, n), (right, _) in zip(points, points[1:])
+             if min(end, right) > max(start, left)]
+    mean = sum(n * dt for n, dt in spans) / (end - start)
+    return {"mean_receipts": round(mean, 2), "mean_pct": round(100 * mean / target, 3),
+            "minimum": min(n for n, _ in spans), "largest_gap_ms": max(dt for _, dt in spans)}
+
+
+def _wave_expiry(rows, start, end, *, inclusive=False):
+    result = {}
+    for name, deadline, verified in (("detail", "details_expires_at_ms", "detail_removal_observed_ms"),
+                                     ("receipt", "receipt_expires_at_ms", "receipt_retirement_observed_ms")):
+        lags = []
+        unknown = censored = 0
+        for row in rows:
+            due = row[deadline]
+            if due is None:
+                unknown += not _nonterminal_through(row, end)
+            elif start <= due < end or (inclusive and due == end):
+                if row[verified] is None:
+                    censored += 1
+                else:
+                    require(row[verified] >= due, "Verified removal predates expiry")
+                    lags.append(row[verified] - due)
+        result[name] = {"eligible": len(lags) + censored, "unknown_deadlines": unknown, "censored": censored,
+                        "p95_ms": percentile(lags, 95) if lags and not (unknown or censored) else None}
+    return result
+
+
+def _nonterminal_through(row, end):
+    last = row["last_observed_nonterminal_ms"]
+    return row["terminal_at_ms"] is None and last is not None and last >= end and last == row["last_observed_ms"]
+
+
+def shared_waves(root):
+    """Analyze an isolated run-N directory with aligned database, producer and observer clocks.
+
+    Windows include the start and exclude the end. UUIDs are used only for local
+    joins. A missing expiry clock never implies that a receipt stayed resident.
+    """
+    cleanup = read_json(root / "cleanup.json")
+    base = cleanup["steady_started_ms"]
+    cuts = [base + offset for offset in (0, 120_000, 240_000, 360_000)]
+    samples = cleanup["physical_occupancy"]
+    require(cleanup["phase"] == "steady_refill_and_drain" and cleanup["steady_seconds"] == 360
+            and cleanup["steady_until_ms"] == cuts[-1] and samples, "Expected 360 seconds of physical samples")
+    original, arrivals, retries, origins = _wave_inputs(root, cleanup)
+    target = len(original)
+    lifetimes = cleanup["raw_lifetimes"]
+    rows = lifetimes.values()
+    require(type(cleanup["completed"]) is bool and (not cleanup["completed"] or all(
+        row["detail_removal_observed_ms"] is not None and row["receipt_retirement_observed_ms"] is not None
+        for row in rows)), "Inconsistent drain evidence")
+    # Expiry permits retirement, and first physical absence proves that it
+    # happened. A later administrator verification can only widen this gap.
+    retired = []
+    for key, row in lifetimes.items():
+        earliest = row["receipt_expires_at_ms"]
+        if earliest is None:
+            # Without a deadline an initial receipt could have disappeared
+            # before the observer started. A refill must at least have begun.
+            earliest = arrivals[key][0] if key in arrivals else 0
+        latest = row["first_receipt_absence_ms"] or row["receipt_retirement_observed_ms"] or float("inf")
+        require(earliest < latest, "Physical absence before receipt expiry")
+        retired.append((earliest, latest))
+    bounds = _wave_bounds((arrivals.values(), retired), samples, target, cuts)
+    points = [(base, target)] + [(s["completed_ms"], s["receipts"]) for s in samples]
+    points.append((cuts[-1], 0))
+    windows = {}
+    for a, b in ((0, 1), (1, 2), (2, 3), (1, 3), (0, 3)):
+        start, end = cuts[a], cuts[b]
+        completed = outstanding = unknown = 0
+        for key in original:
+            row = lifetimes[key]
+            terminal = row["terminal_at_ms"]
+            if terminal is not None:
+                completed += start <= terminal < end
+                outstanding += terminal >= end
+            elif _nonterminal_through(row, end):
+                outstanding += 1
+            else:
+                unknown += 1
+        windows[f"{120 * a}-{120 * b}"] = {
+            **_wave_population(points, target, start, end), **bounds(start, end),
+            "original_completed": completed, "original_outstanding": outstanding,
+            "original_unknown": unknown, "expiry": _wave_expiry(rows, start, end)}
+    # The production observer includes deadlines exactly on the steady cutoff.
+    return {"format_version": 1, "origins": origins, "initial": target, "admitted": len(lifetimes),
+            "refill_retries_503": retries, "full_drain": cleanup["completed"],
+            "steady_expiry": _wave_expiry(rows, base, cuts[-1], inclusive=True), "windows": windows}

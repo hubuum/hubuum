@@ -1,0 +1,290 @@
+"""Production task timing must separate the two windows and reject gaps."""
+
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from integration import task_scaling as driver
+from integration.corpus import write_json
+from support.task_scaling import checkpoint_deltas, claim_occupancy, comparison, queue_summary, shared_waves, summarize
+
+
+def admission(task):
+    return {"task_id": task, "principal_index": task % 2, "admission_ms": 15,
+            "unavailable_attempts": 0, "duplicate_ms": None, "conflict_ms": None}
+
+
+def marks(task, prepared, ready, claim, finished):
+    def mark(phase, commit, start=None, end=None):
+        return {"phase": phase, "task": task, "kind": "import", "xid": str(commit),
+                "start_us": start, "end_us": end, "commit_us": commit, "capacity_wait_us": 2}
+
+    return [mark("prepared", prepared, prepared - 10), mark("ready", ready, ready - 5),
+            mark("activation_lock", ready, ready - 4, ready - 3),
+            mark("lock", prepared, prepared - 8, prepared - 6),
+            mark("lock", claim, claim - 40, claim - 35),
+            mark("selection", claim, claim - 30, claim - 20),
+            mark("lease", claim, end=claim - 15), mark("fence", claim, claim - 10, claim - 8),
+            mark("succeeded", finished)]
+
+
+class TaskScalingTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = (marks(1, 10, 20, 100, 170) + marks(2, 130, 150, 200, 290)
+                     + marks(3, 160, 220, 300, 400))
+
+    def report(self):
+        return summarize([admission(1)], [admission(2), admission(3)], self.rows, {})
+
+    def test_overlap_excludes_seed_readiness_and_worker_tail(self):
+        overlap = self.report()["overlap"]
+        self.assertEqual((overlap["us"], overlap["completions"], overlap["replacements"]),
+                         (100, 1, 2))
+        self.assertEqual(overlap["completion_per_s"], 10_000)
+        self.assertEqual(overlap["ready_per_s"], 20_000)
+
+    def test_readiness_excludes_http_response_and_duplicate_time(self):
+        self.assertEqual(self.report()["p95_us"]["ready"], 60)
+
+    def test_pre_activation_pairs_each_reservation_with_its_own_transaction(self):
+        # One task waits 15 us then spends 45 us activating. The other waits
+        # 35 us then spends 5 us activating. Subtracting p95s gives 15, not 35.
+        self.rows = (marks(1, 10, 20, 100, 170) + marks(2, 130, 190, 240, 290)
+                     + marks(3, 160, 200, 300, 400))
+        ready = next(m for m in self.rows if m["phase"] == "ready" and m["task"] == 2)
+        ready["start_us"] = 145
+        self.assertEqual(self.report()["p95_us"]["pre_activation"], 35)
+
+    def test_refill_offset_uses_first_selection_and_first_replacement_transaction(self):
+        self.assertEqual(self.report()["refill_offset_us"], 50)
+
+    def test_publication_counters_exclude_setup_and_detect_restarts(self):
+        start = dict(verify_seconds=1, publish_seconds=2, coalescing_wait_seconds=3,
+                     process_start_seconds=4, admission_lock_timeouts=0, contended_lock_attempts=1)
+        end = dict(start, publish_seconds=2.75)
+        report = {"api_before": [start], "api_after": [end]}
+        self.assertEqual(checkpoint_deltas(report)["publish_seconds"], 0.75)
+        for change in ({"process_start_seconds": 5}, {"admission_lock_timeouts": None}, {"publish_seconds": 0}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                checkpoint_deltas({**report, "api_after": [{**end, **change}]})
+
+    def test_queue_preserves_age_before_window_and_clips_both_ends(self):
+        self.assertEqual(queue_summary([(1, 13), (11, 14), (17, 30), (25, 33)], 10, 20),
+                         {"mean": 0.9, "peak": 2, "oldest_us": 12, "empty_fraction": 0.3,
+                          "concurrent_fraction": 0.2})
+
+    def test_pending_window_counts_two_reserved_tasks_until_first_activation(self):
+        self.rows = (marks(1, 10, 20, 100, 170) + marks(2, 130, 180, 200, 290)
+                     + marks(3, 160, 220, 300, 400))
+        pending = self.report()["pending_protection"]
+        self.assertEqual((pending["peak"], pending["concurrent_fraction"]), (2, 0.2))
+
+    def test_nested_activation_lock_does_not_shorten_the_outer_hold(self):
+        lock = next(m for m in self.rows if m["phase"] == "activation_lock" and m["task"] == 2)
+        self.rows.insert(0, dict(lock, start_us=148, end_us=149))
+        self.rows.append(dict(lock, task=3, xid="220", start_us=218, end_us=219, commit_us=220))
+        self.assertEqual(self.report()["p95_us"]["activation_lock_hold"], 3)
+
+    def test_empty_polls_and_partial_holds_are_clipped_to_overlap(self):
+        polls = [{"xid": i, "task": None, "start_us": i - 4, "end_us": i - 2, "commit_us": i}
+                 for i in (13, 22, 33)]
+        locks = {i: {"end_us": i - 6} for i in (13, 22, 33)}
+        self.assertEqual(claim_occupancy(polls, locks, 10, 20),
+                         {"hold_fraction": 0.7, "empty_polls": 1})
+
+    def test_missing_or_duplicate_commit_cannot_become_a_rate(self):
+        for phase in ("prepared", "ready", "lease", "selection", "fence", "succeeded"):
+            row = next(row for row in self.rows if row["phase"] == phase)
+            for count in (0, 2):
+                with self.subTest(phase=phase, count=count), self.assertRaises(ValueError):
+                    rows = [r for r in self.rows if r != row] + [row] * count
+                    summarize([admission(1)], [admission(2), admission(3)], rows, {})
+
+    def test_failed_task_rejects_run_and_retains_only_local_failure_fields(self):
+        deployment = Mock()
+        deployment.docker.return_value.stdout = 'startup\n{"message":"ready","error":"irrelevant"}'
+        deployment.docker.return_value.stderr = (
+            '{"message":"Claimed task failed","task_id":123,"task_kind":"export","error":"stale snapshot"}')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(ValueError, "1 unsuccessful"):
+                driver.check_outcomes(deployment, "worker", root, [{"phase": "failed"}, {"phase": "succeeded"}])
+            self.assertEqual(driver.read_json(root / "worker-failures.json"),
+                             [{"task_kind": "export", "error": "stale snapshot"}])
+
+    def test_worker_fence_from_another_transaction_is_rejected(self):
+        next(row for row in self.rows if row["phase"] == "fence")["xid"] = "other"
+        with self.assertRaisesRegex(ValueError, "claim"):
+            self.report()
+
+    def test_deadlines_are_checked_outside_overlap_too(self):
+        for phase in ("purged", "retired"):
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, phase):
+                self.rows.append({"phase": phase, "start_us": 501, "commit_us": 500})
+                try:
+                    self.report()
+                finally:
+                    self.rows.pop()
+
+    def test_matched_requests_change_only_concurrency(self):
+        for workload in driver.WORKLOADS:
+            with self.subTest(workload=workload):
+                first = driver.recipe(workload, 120, 1)
+                second = driver.recipe(workload, 120, 2)
+                self.assertEqual({**first, "concurrency": 2}, second)
+
+    def test_matrix_reverses_submitter_order_and_retains_incomplete_runs(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(driver, "measure") as measure:
+            measure.return_value = {"overlap": {"retired": 0, "purged": 1}}
+            root = Path(directory) / "reports"
+            with self.assertRaises(ExceptionGroup), patch("builtins.print"), \
+                    patch.object(driver.subprocess, "check_output", return_value="pinned"):
+                driver.main(["--image", "fixture", "--scale-binary", __file__,
+                             "--output-directory", str(root), "--runs", "2", "--slots", "4"])
+            self.assertEqual([call.args[2:] for call in measure.call_args_list],
+                             [(4, 1), (4, 2), (4, 2), (4, 1)])
+            self.assertEqual(len(driver.read_json(root / "report.json")["failed"]), 4)
+
+    def matrix(self):
+        results = []
+        for clients in (1, 2):
+            for run, paired in enumerate((100, 110, 900), 1):
+                row = self.report()
+                row["overlap"].update(purged=1, retired=1)
+                row.update(submitters=clients, slots=1, run=run, paired_per_s=paired,
+                           wal_bytes=4000, resources={"worker": {"cpu": 2, "memory_bytes": 8, "usage_us": 4}})
+                results.append(row)
+        return {"format_version": 1, "slots": [1], "runs": 3, "count": 2, "seed": 1, "startup_poll_ms": 10,
+                "workload": "mixed", "scale_sha256": "a", "probe_sha256": "b",
+                "recipe_sha256": "c", "image": "test", "postgres_image": "postgres", "results": results}
+
+    def test_comparison_keeps_per_case_medians(self):
+        candidate = self.matrix()
+        candidate["results"][1]["paired_per_s"] = 121
+        results = comparison(self.matrix(), candidate)["medians"]
+        self.assertEqual(results[0]["paired_per_s"], {"before": 110, "after": 121, "percent": 10})
+        self.assertEqual(results[1]["paired_per_s"]["percent"], 0)
+
+    def test_unmatched_runs_are_never_reported_as_gains(self):
+        for mismatch in ("recipe", "startup", "limits", "missing", "failed"):
+            with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):
+                candidate = self.matrix()
+                if mismatch == "recipe":
+                    candidate["recipe_sha256"] = "other"
+                elif mismatch == "startup":
+                    candidate["startup_poll_ms"] = 500
+                elif mismatch == "limits":
+                    candidate["results"][0]["resources"]["worker"]["cpu"] = 8
+                elif mismatch == "missing":
+                    candidate["results"].pop()
+                else:
+                    candidate["failed"] = ["1"]
+                comparison(self.matrix(), candidate)
+
+
+class SharedWaveTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "cleanup-processes").mkdir()
+
+        def lifetime(terminal, absent):
+            return {"terminal_at_ms": terminal, "receipt_expires_at_ms": terminal + 120_000,
+                    "details_expires_at_ms": terminal + 30_000, "first_receipt_absence_ms": absent,
+                    "receipt_retirement_observed_ms": absent + 3000, "detail_removal_observed_ms": terminal + 31_000,
+                    "last_observed_nonterminal_ms": None, "last_observed_ms": 600_000}
+
+        def report(keys):
+            return {"origins": 2, "requested": len(keys), "completed": len(keys),
+                    "cohort": "private-cohort", "failures": [],
+                    "admissions": [{"task_identity": key, "unavailable_attempts": 3} for key in keys]}
+
+        def sample(at, registered, receipts, pending=False):
+            return {"started_ms": at - 1, "completed_ms": at, "receipts": receipts, "target": 4,
+                    "registered_tasks": registered, "producer_pending": pending}
+
+        write_json(self.root / "admission.json", report(["private-task", "b", "c", "d"]))
+        self.cleanup = {
+            "phase": "steady_refill_and_drain", "steady_seconds": 360, "steady_started_ms": 0,
+            "steady_until_ms": 360_000, "completed": True, "count": 6, "cohort": "private-cohort",
+            "raw_lifetimes": {"private-task": lifetime(0, 125_000), "b": lifetime(100_000, 260_000),
+                              "c": lifetime(240_000, 365_000), "d": lifetime(400_000, 525_000),
+                              "e": lifetime(300_000, 421_000), "f": lifetime(390_000, 511_000)},
+            "physical_occupancy": [sample(140_000, 4, 3), sample(180_000, 5, 4),
+                                   sample(255_000, 5, 3), sample(310_000, 5, 3, True)],
+            "refill_decisions": [], "refill_timings": []}
+        for number, key, at, registered in [(4, "e", 140_000, 150_000), (5, "f", 255_000, 360_000)]:
+            self.cleanup["refill_decisions"].append({"pass": number, "requested": 1, "target": 4,
+                "observed_receipts": 3, "registered_tasks": number, "at_ms": at})
+            self.cleanup["refill_timings"].append({"pass": number, "registered_at_ms": registered})
+            write_json(self.root / "cleanup-processes" / f"refill-{number}.json",
+                       dict(report([key]), producer_entered_ms=at + 1))
+
+    def report(self):
+        write_json(self.root / "cleanup.json", self.cleanup)
+        return shared_waves(self.root)
+
+    def test_clips_left_held_occupancy_at_both_boundaries(self):
+        windows = self.report()["windows"]
+        self.assertEqual(windows["120-240"]["mean_receipts"], 3.67)
+        self.assertEqual(windows["240-360"]["mean_receipts"], 3.12)
+        self.assertEqual(windows["120-360"]["mean_pct"], 84.896)
+
+    def test_distinct_admission_intervals_exclude_retries_and_hide_identifiers(self):
+        report = self.report()
+        self.assertNotIn("private-", str(report))
+        self.assertEqual(report["refill_retries_503"], 6)
+        self.assertEqual(report["windows"]["120-240"]["fresh"], {"lower": 1, "upper": 1})
+        self.assertEqual(report["windows"]["240-360"]["fresh"], {"lower": 0, "upper": 1})
+
+    def test_only_a_query_entirely_before_the_cut_proves_an_early_retirement(self):
+        samples = self.cleanup["physical_occupancy"]
+        samples.insert(2, dict(samples[2], started_ms=239_000, completed_ms=240_001))
+        self.assertEqual(self.report()["windows"]["120-240"]["retired"], {"lower": 1, "upper": 2})
+        samples[2]["completed_ms"] = 240_000
+        self.assertEqual(self.report()["windows"]["120-240"]["retired"], {"lower": 2, "upper": 2})
+
+    def test_originals_and_expiry_use_half_open_windows_and_inclusive_steady_cutoff(self):
+        report = self.report()
+        windows = report["windows"]
+        self.assertEqual([windows[key]["original_completed"] for key in ("0-120", "120-240", "240-360")],
+                         [2, 0, 1])
+        self.assertEqual(windows["120-360"]["original_outstanding"], 1)
+        self.assertEqual(windows["120-360"]["expiry"]["receipt"]["eligible"], 2)
+        self.assertEqual(report["steady_expiry"]["receipt"]["eligible"], 3)
+        self.assertEqual(report["steady_expiry"]["receipt"]["p95_ms"], 43_000)
+
+    def test_unknown_deadline_is_neither_a_completion_nor_a_proven_retirement(self):
+        self.cleanup["completed"] = False
+        self.cleanup["raw_lifetimes"]["b"].update(terminal_at_ms=None, receipt_expires_at_ms=None,
+                                                  first_receipt_absence_ms=None, receipt_retirement_observed_ms=None)
+        report = self.report()
+        self.assertFalse(report["full_drain"])
+        self.assertEqual(report["windows"]["120-240"]["original_unknown"], 1)
+        self.assertIsNone(report["steady_expiry"]["receipt"]["p95_ms"])
+
+    def test_censored_expiry_does_not_become_a_passing_percentile(self):
+        self.cleanup["completed"] = False
+        self.cleanup["raw_lifetimes"]["b"]["receipt_retirement_observed_ms"] = None
+        expiry = self.report()["steady_expiry"]["receipt"]
+        self.assertEqual(expiry, {"eligible": 3, "censored": 1, "unknown_deadlines": 0, "p95_ms": None})
+
+    def test_older_producer_may_lack_entry_time_but_registration_is_required(self):
+        path = self.root / "cleanup-processes" / "refill-4.json"
+        report = driver.read_json(path)
+        del report["producer_entered_ms"]
+        write_json(path, report)
+        self.assertEqual(self.report()["windows"]["120-240"]["fresh"], {"lower": 1, "upper": 1})
+        del self.cleanup["refill_timings"]
+        with self.assertRaisesRegex(ValueError, "registration"):
+            self.report()
+
+    def test_duplicate_admissions_are_rejected(self):
+        path = self.root / "cleanup-processes" / "refill-5.json"
+        report = driver.read_json(path)
+        report["admissions"][0]["task_identity"] = "private-task"
+        write_json(path, report)
+        with self.assertRaisesRegex(ValueError, "Repeated receipt"):
+            self.report()

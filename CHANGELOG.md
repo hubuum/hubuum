@@ -746,6 +746,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Protected task activation on PostgreSQL needs fewer database round trips
+  for imports and exports. When the submitter and initiator share both an
+  ID and a stable identity, one lock now protects both references (#785).
+
 - A waiting task retention status command can reserve the next checkpoint
   session ahead of new worker maintenance and task admission attempts. This
   reduces repeated busy responses during sustained cleanup (#561).

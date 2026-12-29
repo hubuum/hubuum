@@ -1,0 +1,5264 @@
+{
+  "format_version": 1,
+  "branch": "project/workload-lifecycle",
+  "base": "9f5b7f5f186fb3aabbf1669d1906f16a90f830e7",
+  "change": "Read the visible task and admission metadata together. Reuse the exact principal lock. Skip the absent invocation read.",
+  "p6_acceptance": false,
+  "archived_shared": {
+    "base": "1e9c2b6b5b9a02f4741503f16f95de2edb82ec13",
+    "workflow_run": 50532686833,
+    "series": [
+      {
+        "artifact": 17334175763,
+        "runs": [
+          {
+            "run": 1,
+            "original_completed": 1107,
+            "original_unknown": 0,
+            "original_outstanding": 6118,
+            "fresh": {
+              "lower": 1211,
+              "upper": 1256
+            },
+            "retired": {
+              "lower": 2561,
+              "upper": 2747
+            },
+            "first_wave_occupancy_pct": 92.874,
+            "refill_occupancy_pct": 89.237,
+            "full_drain": true,
+            "steady_expiry": {
+              "detail": {
+                "eligible": 5029,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 47384
+              },
+              "receipt": {
+                "eligible": 4120,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 30477
+              }
+            }
+          },
+          {
+            "run": 2,
+            "original_completed": 1231,
+            "original_unknown": 0,
+            "original_outstanding": 5906,
+            "fresh": {
+              "lower": 1246,
+              "upper": 1326
+            },
+            "retired": {
+              "lower": 2773,
+              "upper": 2833
+            },
+            "first_wave_occupancy_pct": 92.486,
+            "refill_occupancy_pct": 88.519,
+            "full_drain": true,
+            "steady_expiry": {
+              "detail": {
+                "eligible": 5327,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 29645
+              },
+              "receipt": {
+                "eligible": 4336,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 24389
+              }
+            }
+          },
+          {
+            "run": 3,
+            "original_completed": 1219,
+            "original_unknown": 0,
+            "original_outstanding": 5873,
+            "fresh": {
+              "lower": 1254,
+              "upper": 1324
+            },
+            "retired": {
+              "lower": 2857,
+              "upper": 2901
+            },
+            "first_wave_occupancy_pct": 91.921,
+            "refill_occupancy_pct": 87.556,
+            "full_drain": true,
+            "steady_expiry": {
+              "detail": {
+                "eligible": 5409,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 47590
+              },
+              "receipt": {
+                "eligible": 4372,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 26891
+              }
+            }
+          },
+          {
+            "run": 4,
+            "original_completed": 1177,
+            "original_unknown": 0,
+            "original_outstanding": 5953,
+            "fresh": {
+              "lower": 1289,
+              "upper": 1369
+            },
+            "retired": {
+              "lower": 2674,
+              "upper": 2865
+            },
+            "first_wave_occupancy_pct": 92.26,
+            "refill_occupancy_pct": 88.104,
+            "full_drain": true,
+            "steady_expiry": {
+              "detail": {
+                "eligible": 5341,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 28235
+              },
+              "receipt": {
+                "eligible": 4300,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 27563
+              }
+            }
+          },
+          {
+            "run": 5,
+            "original_completed": 1109,
+            "original_unknown": 0,
+            "original_outstanding": 6101,
+            "fresh": {
+              "lower": 1297,
+              "upper": 1366
+            },
+            "retired": {
+              "lower": 2597,
+              "upper": 2787
+            },
+            "first_wave_occupancy_pct": 93.245,
+            "refill_occupancy_pct": 89.596,
+            "full_drain": true,
+            "steady_expiry": {
+              "detail": {
+                "eligible": 5112,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 55429
+              },
+              "receipt": {
+                "eligible": 4155,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 25773
+              }
+            }
+          }
+        ]
+      },
+      {
+        "artifact": 17336951266,
+        "runs": [
+          {
+            "run": 1,
+            "original_completed": 1956,
+            "original_unknown": 0,
+            "original_outstanding": 4046,
+            "fresh": {
+              "lower": 1602,
+              "upper": 1728
+            },
+            "retired": {
+              "lower": 3553,
+              "upper": 3853
+            },
+            "first_wave_occupancy_pct": 89.106,
+            "refill_occupancy_pct": 81.961,
+            "full_drain": true,
+            "steady_expiry": {
+              "detail": {
+                "eligible": 7955,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 21913
+              },
+              "receipt": {
+                "eligible": 6279,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 24863
+              }
+            }
+          },
+          {
+            "run": 2,
+            "original_completed": 2006,
+            "original_unknown": 0,
+            "original_outstanding": 4058,
+            "fresh": {
+              "lower": 1435,
+              "upper": 1600
+            },
+            "retired": {
+              "lower": 3533,
+              "upper": 3909
+            },
+            "first_wave_occupancy_pct": 88.425,
+            "refill_occupancy_pct": 80.913,
+            "full_drain": true,
+            "steady_expiry": {
+              "detail": {
+                "eligible": 7896,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 19303
+              },
+              "receipt": {
+                "eligible": 6235,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 21264
+              }
+            }
+          },
+          {
+            "run": 3,
+            "original_completed": 2118,
+            "original_unknown": 0,
+            "original_outstanding": 3899,
+            "fresh": {
+              "lower": 1362,
+              "upper": 1618
+            },
+            "retired": {
+              "lower": 3741,
+              "upper": 3953
+            },
+            "first_wave_occupancy_pct": 87.226,
+            "refill_occupancy_pct": 79.198,
+            "full_drain": true,
+            "steady_expiry": {
+              "detail": {
+                "eligible": 8021,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 32901
+              },
+              "receipt": {
+                "eligible": 6375,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 32895
+              }
+            }
+          },
+          {
+            "run": 4,
+            "original_completed": 1987,
+            "original_unknown": 0,
+            "original_outstanding": 4137,
+            "fresh": {
+              "lower": 1486,
+              "upper": 1553
+            },
+            "retired": {
+              "lower": 3326,
+              "upper": 3876
+            },
+            "first_wave_occupancy_pct": 88.503,
+            "refill_occupancy_pct": 81.317,
+            "full_drain": true,
+            "steady_expiry": {
+              "detail": {
+                "eligible": 7675,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 18342
+              },
+              "receipt": {
+                "eligible": 6153,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 19487
+              }
+            }
+          },
+          {
+            "run": 5,
+            "original_completed": 2066,
+            "original_unknown": 0,
+            "original_outstanding": 4145,
+            "fresh": {
+              "lower": 1373,
+              "upper": 1461
+            },
+            "retired": {
+              "lower": 3539,
+              "upper": 3786
+            },
+            "first_wave_occupancy_pct": 88.258,
+            "refill_occupancy_pct": 80.685,
+            "full_drain": true,
+            "steady_expiry": {
+              "detail": {
+                "eligible": 7748,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 16199
+              },
+              "receipt": {
+                "eligible": 6124,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 17410
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "incomplete_matrices": [
+    {
+      "image_arm": "baseline",
+      "workload": "mixed",
+      "slots": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "seed": 60,
+      "count": 180,
+      "completed_cells": 7,
+      "failed_cell": {
+        "slots": 8,
+        "submitters": 2,
+        "activated": 240,
+        "succeeded": 239,
+        "failed_exports": 1,
+        "failure_time_ms_from_first_selection": 535.05,
+        "first_purge_ms_from_first_selection": 1196.982,
+        "cause": "unknown"
+      }
+    }
+  ],
+  "shared_baseline": {
+    "runs": [
+      {
+        "format_version": 1,
+        "origins": 2,
+        "initial": 10000,
+        "admitted": 21918,
+        "refill_retries_503": 555,
+        "full_drain": true,
+        "steady_expiry": {
+          "detail": {
+            "eligible": 17489,
+            "unknown_deadlines": 0,
+            "censored": 0,
+            "p95_ms": 11481
+          },
+          "receipt": {
+            "eligible": 13773,
+            "unknown_deadlines": 0,
+            "censored": 0,
+            "p95_ms": 11200
+          }
+        },
+        "windows": {
+          "0-120": {
+            "mean_receipts": 9999.92,
+            "mean_pct": 99.999,
+            "minimum": 9976,
+            "largest_gap_ms": 2127,
+            "fresh": {
+              "lower": 0,
+              "upper": 24
+            },
+            "retired": {
+              "lower": 24,
+              "upper": 78
+            },
+            "original_completed": 8865,
+            "original_outstanding": 1018,
+            "original_unknown": 0,
+            "expiry": {
+              "detail": {
+                "eligible": 6880,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 8003
+              },
+              "receipt": {
+                "eligible": 117,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 5054
+              }
+            }
+          },
+          "120-240": {
+            "mean_receipts": 8351.67,
+            "mean_pct": 83.517,
+            "minimum": 7144,
+            "largest_gap_ms": 2397,
+            "fresh": {
+              "lower": 5779,
+              "upper": 5918
+            },
+            "retired": {
+              "lower": 8564,
+              "upper": 8618
+            },
+            "original_completed": 1018,
+            "original_outstanding": 0,
+            "original_unknown": 0,
+            "expiry": {
+              "detail": {
+                "eligible": 5906,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 12737
+              },
+              "receipt": {
+                "eligible": 8865,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 11481
+              }
+            }
+          },
+          "240-360": {
+            "mean_receipts": 7374.99,
+            "mean_pct": 73.75,
+            "minimum": 6823,
+            "largest_gap_ms": 2038,
+            "fresh": {
+              "lower": 5751,
+              "upper": 6115
+            },
+            "retired": {
+              "lower": 5112,
+              "upper": 5131
+            },
+            "original_completed": 0,
+            "original_outstanding": 0,
+            "original_unknown": 0,
+            "expiry": {
+              "detail": {
+                "eligible": 4703,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 12262
+              },
+              "receipt": {
+                "eligible": 4791,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 10557
+              }
+            }
+          },
+          "120-360": {
+            "mean_receipts": 7863.33,
+            "mean_pct": 78.633,
+            "minimum": 6823,
+            "largest_gap_ms": 2397,
+            "fresh": {
+              "lower": 11645,
+              "upper": 11918
+            },
+            "retired": {
+              "lower": 13676,
+              "upper": 13749
+            },
+            "original_completed": 1018,
+            "original_outstanding": 0,
+            "original_unknown": 0,
+            "expiry": {
+              "detail": {
+                "eligible": 10609,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 12490
+              },
+              "receipt": {
+                "eligible": 13656,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 11217
+              }
+            }
+          },
+          "0-360": {
+            "mean_receipts": 8575.53,
+            "mean_pct": 85.755,
+            "minimum": 6823,
+            "largest_gap_ms": 2397,
+            "fresh": {
+              "lower": 11669,
+              "upper": 11918
+            },
+            "retired": {
+              "lower": 13754,
+              "upper": 13773
+            },
+            "original_completed": 9883,
+            "original_outstanding": 0,
+            "original_unknown": 0,
+            "expiry": {
+              "detail": {
+                "eligible": 17489,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 11481
+              },
+              "receipt": {
+                "eligible": 13773,
+                "unknown_deadlines": 0,
+                "censored": 0,
+                "p95_ms": 11200
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "baseline": {
+    "format_version": 1,
+    "postgres_image": "postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+    "image": "sha256:988dec09293f7ab414006b0930cf178a378c619fa680080cdb3590df3270ba5d",
+    "workload": "mixed",
+    "recipe_sha256": "aab670b401aba13a4054c004c6c79ef6fea015b133711fa925fb878c9dcc1b16",
+    "scale_sha256": "d76f450d251289fcf0aa46b58ce4333bfbcee67c7b2bd4a42496c1d99586f3a2",
+    "probe_sha256": "45d4ea615d096b8e018f0a66d1c305a6d430fe81bf21b26012ad50508dfe2ce4",
+    "slots": [
+      8,
+      4,
+      2,
+      1
+    ],
+    "runs": 1,
+    "seed": 60,
+    "count": 180,
+    "results": [
+      {
+        "run": 1,
+        "slots": 8,
+        "submitters": 1,
+        "wal_bytes": 11477856,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 442396672,
+            "usage_us": 7787300
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 109645824,
+            "usage_us": 1995814
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24977408,
+            "usage_us": 3231106
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 8,
+          "internal_capable_slots": 8,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.026922,
+          "publish_seconds": 0.367189,
+          "coalescing_wait_seconds": 4.611864,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 68.0
+        },
+        "paired_per_s": 21.68,
+        "worker_us": 8304151,
+        "refill_us": 8165601,
+        "pending_protection": {
+          "mean": 0.497,
+          "peak": 1,
+          "oldest_us": 132767,
+          "empty_fraction": 0.5033,
+          "concurrent_fraction": 0.0
+        },
+        "seed_unfinished_at_refill": 59,
+        "completion_per_s": 28.9,
+        "ready_per_s": 22.04,
+        "overlap": {
+          "us": 8165601,
+          "completions": 238,
+          "replacements": 180,
+          "completion_per_s": 29.15,
+          "ready_per_s": 22.04,
+          "purged": 128,
+          "retired": 191,
+          "claim": {
+            "hold_fraction": 0.137,
+            "empty_polls": 249
+          },
+          "queue": {
+            "mean": 2.658,
+            "peak": 53,
+            "oldest_us": 1168349,
+            "empty_fraction": 0.8119,
+            "concurrent_fraction": 0.0857
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 37167,
+          "claim_lock_hold": 5316,
+          "selection": 1918,
+          "capacity_wait": 49,
+          "lease_update": 669,
+          "execution_fence": 63,
+          "admission_lock_call": 1538,
+          "admission_lock_hold": 3304,
+          "activation_lock_call": 5946,
+          "activation_lock_hold": 3458,
+          "ready": 27144,
+          "activation": 9559,
+          "discovery": 12312,
+          "capacity": 10303,
+          "pre_activation": 21471
+        },
+        "reads": {
+          "discovery": 38,
+          "capacity": 38
+        },
+        "fresh_http_p95_ms": 64,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.1477,
+          "empty_polls": 251
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 8664,
+            "wait_max_us": 301534
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 5057,
+            "wait_max_us": 5057
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 6740,
+            "wait_max_us": 6740
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 10780,
+            "wait_max_us": 357529
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 12,
+            "wait_p95_us": 13353,
+            "wait_max_us": 13353
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 12187,
+            "wait_max_us": 12187
+          }
+        },
+        "refill_offset_us": 116479
+      },
+      {
+        "run": 1,
+        "slots": 8,
+        "submitters": 2,
+        "wal_bytes": 11586224,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 441757696,
+            "usage_us": 8011078
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110473216,
+            "usage_us": 2291887
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24686592,
+            "usage_us": 3625441
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 8,
+          "internal_capable_slots": 8,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.02226,
+          "publish_seconds": 0.327734,
+          "coalescing_wait_seconds": 5.110949,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 50.0
+        },
+        "paired_per_s": 33.07,
+        "worker_us": 5443335,
+        "refill_us": 4801378,
+        "pending_protection": {
+          "mean": 0.961,
+          "peak": 2,
+          "oldest_us": 148863,
+          "empty_fraction": 0.3254,
+          "concurrent_fraction": 0.2862
+        },
+        "seed_unfinished_at_refill": 20,
+        "completion_per_s": 44.09,
+        "ready_per_s": 37.49,
+        "overlap": {
+          "us": 4801378,
+          "completions": 197,
+          "replacements": 180,
+          "completion_per_s": 41.03,
+          "ready_per_s": 37.49,
+          "purged": 101,
+          "retired": 156,
+          "claim": {
+            "hold_fraction": 0.2074,
+            "empty_polls": 205
+          },
+          "queue": {
+            "mean": 0.594,
+            "peak": 14,
+            "oldest_us": 1137922,
+            "empty_fraction": 0.7494,
+            "concurrent_fraction": 0.1034
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 35148,
+          "claim_lock_hold": 5539,
+          "selection": 1965,
+          "capacity_wait": 51,
+          "lease_update": 676,
+          "execution_fence": 66,
+          "admission_lock_call": 7481,
+          "admission_lock_hold": 3718,
+          "activation_lock_call": 6790,
+          "activation_lock_hold": 3661,
+          "ready": 43064,
+          "activation": 11568,
+          "discovery": 11712,
+          "capacity": 10363,
+          "pre_activation": 31917
+        },
+        "reads": {
+          "discovery": 22,
+          "capacity": 22
+        },
+        "fresh_http_p95_ms": 80,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.2364,
+          "empty_polls": 208
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 9711,
+            "wait_max_us": 12269
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 11405,
+            "wait_max_us": 11405
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 11678,
+            "wait_max_us": 11678
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 16295,
+            "wait_max_us": 108553
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 15387,
+            "wait_max_us": 15387
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 16131,
+            "wait_max_us": 16131
+          }
+        },
+        "refill_offset_us": 611018
+      },
+      {
+        "run": 1,
+        "slots": 4,
+        "submitters": 1,
+        "wal_bytes": 11395224,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 441638912,
+            "usage_us": 7704493
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110129152,
+            "usage_us": 2038770
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24510464,
+            "usage_us": 3165100
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 4,
+          "internal_capable_slots": 4,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.02697,
+          "publish_seconds": 0.396711,
+          "coalescing_wait_seconds": 4.506524,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 63.0
+        },
+        "paired_per_s": 22.29,
+        "worker_us": 8074425,
+        "refill_us": 7997277,
+        "pending_protection": {
+          "mean": 0.491,
+          "peak": 1,
+          "oldest_us": 54044,
+          "empty_fraction": 0.5092,
+          "concurrent_fraction": 0.0
+        },
+        "seed_unfinished_at_refill": 60,
+        "completion_per_s": 29.72,
+        "ready_per_s": 22.51,
+        "overlap": {
+          "us": 7997277,
+          "completions": 239,
+          "replacements": 180,
+          "completion_per_s": 29.89,
+          "ready_per_s": 22.51,
+          "purged": 132,
+          "retired": 190,
+          "claim": {
+            "hold_fraction": 0.138,
+            "empty_polls": 215
+          },
+          "queue": {
+            "mean": 4.657,
+            "peak": 57,
+            "oldest_us": 1369163,
+            "empty_fraction": 0.7618,
+            "concurrent_fraction": 0.1417
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 8917,
+          "claim_lock_hold": 5092,
+          "selection": 1812,
+          "capacity_wait": 46,
+          "lease_update": 628,
+          "execution_fence": 61,
+          "admission_lock_call": 5848,
+          "admission_lock_hold": 3173,
+          "activation_lock_call": 5784,
+          "activation_lock_hold": 3537,
+          "ready": 27053,
+          "activation": 9707,
+          "discovery": 12567,
+          "capacity": 10199,
+          "pre_activation": 21735
+        },
+        "reads": {
+          "discovery": 37,
+          "capacity": 37
+        },
+        "fresh_http_p95_ms": 56,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.1432,
+          "empty_polls": 218
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 301882,
+            "wait_max_us": 632674
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 8968,
+            "wait_max_us": 8968
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 10232,
+            "wait_max_us": 10232
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 562796,
+            "wait_max_us": 857915
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 12,
+            "wait_p95_us": 36450,
+            "wait_max_us": 36450
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 10236,
+            "wait_max_us": 10236
+          }
+        },
+        "refill_offset_us": 56043
+      },
+      {
+        "run": 1,
+        "slots": 4,
+        "submitters": 2,
+        "wal_bytes": 12788456,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 471977984,
+            "usage_us": 8229285
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110407680,
+            "usage_us": 2303853
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24997888,
+            "usage_us": 3547791
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 4,
+          "internal_capable_slots": 4,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.022308,
+          "publish_seconds": 0.41716,
+          "coalescing_wait_seconds": 5.616921,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 53.0
+        },
+        "paired_per_s": 34.83,
+        "worker_us": 5167634,
+        "refill_us": 5094019,
+        "pending_protection": {
+          "mean": 1.0,
+          "peak": 2,
+          "oldest_us": 215405,
+          "empty_fraction": 0.2622,
+          "concurrent_fraction": 0.2622
+        },
+        "seed_unfinished_at_refill": 60,
+        "completion_per_s": 46.44,
+        "ready_per_s": 35.34,
+        "overlap": {
+          "us": 5094019,
+          "completions": 238,
+          "replacements": 180,
+          "completion_per_s": 46.72,
+          "ready_per_s": 35.34,
+          "purged": 125,
+          "retired": 156,
+          "claim": {
+            "hold_fraction": 0.2376,
+            "empty_polls": 195
+          },
+          "queue": {
+            "mean": 10.228,
+            "peak": 57,
+            "oldest_us": 1561960,
+            "empty_fraction": 0.5397,
+            "concurrent_fraction": 0.3304
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 12708,
+          "claim_lock_hold": 5632,
+          "selection": 2043,
+          "capacity_wait": 48,
+          "lease_update": 688,
+          "execution_fence": 86,
+          "admission_lock_call": 10166,
+          "admission_lock_hold": 4114,
+          "activation_lock_call": 10393,
+          "activation_lock_hold": 3838,
+          "ready": 38980,
+          "activation": 14447,
+          "discovery": 13198,
+          "capacity": 9757,
+          "pre_activation": 31408
+        },
+        "reads": {
+          "discovery": 23,
+          "capacity": 23
+        },
+        "fresh_http_p95_ms": 84,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.2442,
+          "empty_polls": 198
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 547540,
+            "wait_max_us": 667289
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 21192,
+            "wait_max_us": 21192
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 14925,
+            "wait_max_us": 14925
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 940047,
+            "wait_max_us": 1120719
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 12,
+            "wait_p95_us": 149486,
+            "wait_max_us": 149486
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 31255,
+            "wait_max_us": 31255
+          }
+        },
+        "refill_offset_us": 49308
+      },
+      {
+        "run": 1,
+        "slots": 2,
+        "submitters": 1,
+        "wal_bytes": 11439392,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 401682432,
+            "usage_us": 7840671
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110673920,
+            "usage_us": 2198918
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24727552,
+            "usage_us": 3368005
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 2,
+          "internal_capable_slots": 2,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.033012,
+          "publish_seconds": 0.443628,
+          "coalescing_wait_seconds": 4.384161,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 46.0
+        },
+        "paired_per_s": 20.53,
+        "worker_us": 8769206,
+        "refill_us": 8158242,
+        "pending_protection": {
+          "mean": 0.495,
+          "peak": 1,
+          "oldest_us": 86501,
+          "empty_fraction": 0.5045,
+          "concurrent_fraction": 0.0
+        },
+        "seed_unfinished_at_refill": 45,
+        "completion_per_s": 27.37,
+        "ready_per_s": 22.06,
+        "overlap": {
+          "us": 8158242,
+          "completions": 224,
+          "replacements": 180,
+          "completion_per_s": 27.46,
+          "ready_per_s": 22.06,
+          "purged": 124,
+          "retired": 188,
+          "claim": {
+            "hold_fraction": 0.1313,
+            "empty_polls": 216
+          },
+          "queue": {
+            "mean": 17.01,
+            "peak": 45,
+            "oldest_us": 3314611,
+            "empty_fraction": 0.2709,
+            "concurrent_fraction": 0.6702
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 5943,
+          "claim_lock_hold": 4483,
+          "selection": 1611,
+          "capacity_wait": 47,
+          "lease_update": 625,
+          "execution_fence": 70,
+          "admission_lock_call": 5273,
+          "admission_lock_hold": 3342,
+          "activation_lock_call": 3929,
+          "activation_lock_hold": 3556,
+          "ready": 27992,
+          "activation": 8190,
+          "discovery": 12201,
+          "capacity": 9395,
+          "pre_activation": 21539
+        },
+        "reads": {
+          "discovery": 37,
+          "capacity": 37
+        },
+        "fresh_http_p95_ms": 57,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.134,
+          "empty_polls": 220
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 895863,
+            "wait_max_us": 1014333
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 60858,
+            "wait_max_us": 60858
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 56381,
+            "wait_max_us": 56381
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 2289136,
+            "wait_max_us": 2362722
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 12,
+            "wait_p95_us": 70108,
+            "wait_max_us": 70108
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 93675,
+            "wait_max_us": 93675
+          }
+        },
+        "refill_offset_us": 589215
+      },
+      {
+        "run": 1,
+        "slots": 2,
+        "submitters": 2,
+        "wal_bytes": 12133160,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 421269504,
+            "usage_us": 7750173
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110518272,
+            "usage_us": 2119440
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24760320,
+            "usage_us": 2935331
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 2,
+          "internal_capable_slots": 2,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.023262,
+          "publish_seconds": 0.359259,
+          "coalescing_wait_seconds": 4.625925,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 29.0
+        },
+        "paired_per_s": 24.62,
+        "worker_us": 7311775,
+        "refill_us": 4424544,
+        "pending_protection": {
+          "mean": 0.975,
+          "peak": 2,
+          "oldest_us": 43665,
+          "empty_fraction": 0.3364,
+          "concurrent_fraction": 0.3111
+        },
+        "seed_unfinished_at_refill": 59,
+        "completion_per_s": 32.82,
+        "ready_per_s": 40.68,
+        "overlap": {
+          "us": 4424544,
+          "completions": 114,
+          "replacements": 180,
+          "completion_per_s": 25.77,
+          "ready_per_s": 40.68,
+          "purged": 2,
+          "retired": 54,
+          "claim": {
+            "hold_fraction": 0.1747,
+            "empty_polls": 194
+          },
+          "queue": {
+            "mean": 93.315,
+            "peak": 123,
+            "oldest_us": 4840049,
+            "empty_fraction": 0.0,
+            "concurrent_fraction": 1.0
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 6138,
+          "claim_lock_hold": 5079,
+          "selection": 1961,
+          "capacity_wait": 41,
+          "lease_update": 626,
+          "execution_fence": 62,
+          "admission_lock_call": 6585,
+          "admission_lock_hold": 3710,
+          "activation_lock_call": 4720,
+          "activation_lock_hold": 3962,
+          "ready": 32697,
+          "activation": 8618,
+          "discovery": 12949,
+          "capacity": 9633,
+          "pre_activation": 26873
+        },
+        "reads": {
+          "discovery": 20,
+          "capacity": 20
+        },
+        "fresh_http_p95_ms": 69,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.1562,
+          "empty_polls": 217
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 26,
+            "wait_p95_us": 2142129,
+            "wait_max_us": 2173245
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 219164,
+            "wait_max_us": 219164
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 391079,
+            "wait_max_us": 391079
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 0,
+            "wait_p95_us": 4873675,
+            "wait_max_us": 4908288
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 811816,
+            "wait_max_us": 811816
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 607965,
+            "wait_max_us": 607965
+          }
+        },
+        "refill_offset_us": 56137
+      },
+      {
+        "run": 1,
+        "slots": 1,
+        "submitters": 1,
+        "wal_bytes": 11188240,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 379822080,
+            "usage_us": 7343645
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110194688,
+            "usage_us": 2125605
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 25505792,
+            "usage_us": 2995707
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "shared",
+            "reason": "single_slot"
+          },
+          "eligible_slots": 1,
+          "internal_capable_slots": 1,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.032989,
+          "publish_seconds": 0.432195,
+          "coalescing_wait_seconds": 4.397113,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 50.0
+        },
+        "paired_per_s": 20.98,
+        "worker_us": 8580135,
+        "refill_us": 7979715,
+        "pending_protection": {
+          "mean": 0.498,
+          "peak": 1,
+          "oldest_us": 91404,
+          "empty_fraction": 0.5019,
+          "concurrent_fraction": 0.0
+        },
+        "seed_unfinished_at_refill": 45,
+        "completion_per_s": 27.97,
+        "ready_per_s": 22.56,
+        "overlap": {
+          "us": 7979715,
+          "completions": 224,
+          "replacements": 180,
+          "completion_per_s": 28.07,
+          "ready_per_s": 22.56,
+          "purged": 126,
+          "retired": 184,
+          "claim": {
+            "hold_fraction": 0.1001,
+            "empty_polls": 69
+          },
+          "queue": {
+            "mean": 15.308,
+            "peak": 45,
+            "oldest_us": 3107501,
+            "empty_fraction": 0.3244,
+            "concurrent_fraction": 0.6246
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 2302,
+          "claim_lock_hold": 4463,
+          "selection": 1787,
+          "capacity_wait": 45,
+          "lease_update": 619,
+          "execution_fence": 57,
+          "admission_lock_call": 3952,
+          "admission_lock_hold": 3381,
+          "activation_lock_call": 3284,
+          "activation_lock_hold": 3433,
+          "ready": 26263,
+          "activation": 6970,
+          "discovery": 11573,
+          "capacity": 9538,
+          "pre_activation": 21857
+        },
+        "reads": {
+          "discovery": 37,
+          "capacity": 37
+        },
+        "fresh_http_p95_ms": 55,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.1036,
+          "empty_polls": 69
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 851290,
+            "wait_max_us": 994865
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 57899,
+            "wait_max_us": 57899
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 53169,
+            "wait_max_us": 53169
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 2026245,
+            "wait_max_us": 2166019
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 12,
+            "wait_p95_us": 65689,
+            "wait_max_us": 65689
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 55631,
+            "wait_max_us": 55631
+          }
+        },
+        "refill_offset_us": 575250
+      },
+      {
+        "run": 1,
+        "slots": 1,
+        "submitters": 2,
+        "wal_bytes": 12380232,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 407019520,
+            "usage_us": 7459910
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110325760,
+            "usage_us": 2126328
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24956928,
+            "usage_us": 2631944
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "shared",
+            "reason": "single_slot"
+          },
+          "eligible_slots": 1,
+          "internal_capable_slots": 1,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.022864,
+          "publish_seconds": 0.385637,
+          "coalescing_wait_seconds": 4.625467,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 24.0
+        },
+        "paired_per_s": 23.52,
+        "worker_us": 7652343,
+        "refill_us": 4373051,
+        "pending_protection": {
+          "mean": 0.993,
+          "peak": 2,
+          "oldest_us": 81978,
+          "empty_fraction": 0.3052,
+          "concurrent_fraction": 0.2986
+        },
+        "seed_unfinished_at_refill": 60,
+        "completion_per_s": 31.36,
+        "ready_per_s": 41.16,
+        "overlap": {
+          "us": 4373051,
+          "completions": 115,
+          "replacements": 180,
+          "completion_per_s": 26.3,
+          "ready_per_s": 41.16,
+          "purged": 43,
+          "retired": 57,
+          "claim": {
+            "hold_fraction": 0.0946,
+            "empty_polls": 0
+          },
+          "queue": {
+            "mean": 95.051,
+            "peak": 124,
+            "oldest_us": 4770013,
+            "empty_fraction": 0.0,
+            "concurrent_fraction": 1.0
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 3992,
+          "claim_lock_hold": 4887,
+          "selection": 1960,
+          "capacity_wait": 49,
+          "lease_update": 634,
+          "execution_fence": 65,
+          "admission_lock_call": 6148,
+          "admission_lock_hold": 3599,
+          "activation_lock_call": 5010,
+          "activation_lock_hold": 3702,
+          "ready": 33402,
+          "activation": 9472,
+          "discovery": 11871,
+          "capacity": 8860,
+          "pre_activation": 25856
+        },
+        "reads": {
+          "discovery": 20,
+          "capacity": 20
+        },
+        "fresh_http_p95_ms": 60,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.1015,
+          "empty_polls": 0
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 25,
+            "wait_p95_us": 2167538,
+            "wait_max_us": 2170898
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 296858,
+            "wait_max_us": 296858
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 407295,
+            "wait_max_us": 407295
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 0,
+            "wait_p95_us": 4794372,
+            "wait_max_us": 4850752
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 883189,
+            "wait_max_us": 883189
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 722488,
+            "wait_max_us": 722488
+          }
+        },
+        "refill_offset_us": 43448
+      }
+    ],
+    "startup_poll_ms": 500
+  },
+  "candidate": {
+    "format_version": 1,
+    "postgres_image": "postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+    "image": "sha256:cc7e3dad77f30fe26222c13973a9aa532775b2df7fa4ce55b053d8ed591898da",
+    "workload": "mixed",
+    "recipe_sha256": "aab670b401aba13a4054c004c6c79ef6fea015b133711fa925fb878c9dcc1b16",
+    "scale_sha256": "d76f450d251289fcf0aa46b58ce4333bfbcee67c7b2bd4a42496c1d99586f3a2",
+    "probe_sha256": "45d4ea615d096b8e018f0a66d1c305a6d430fe81bf21b26012ad50508dfe2ce4",
+    "slots": [
+      8,
+      4,
+      2,
+      1
+    ],
+    "runs": 1,
+    "seed": 60,
+    "count": 180,
+    "results": [
+      {
+        "run": 1,
+        "slots": 8,
+        "submitters": 1,
+        "wal_bytes": 12375344,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 471842816,
+            "usage_us": 7800609
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 109961216,
+            "usage_us": 1931285
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24477696,
+            "usage_us": 3194688
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 8,
+          "internal_capable_slots": 8,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.024146,
+          "publish_seconds": 0.384761,
+          "coalescing_wait_seconds": 4.093343,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 40.0
+        },
+        "paired_per_s": 22.14,
+        "worker_us": 8130561,
+        "refill_us": 7498671,
+        "pending_protection": {
+          "mean": 0.494,
+          "peak": 1,
+          "oldest_us": 89998,
+          "empty_fraction": 0.5058,
+          "concurrent_fraction": 0.0
+        },
+        "seed_unfinished_at_refill": 21,
+        "completion_per_s": 29.52,
+        "ready_per_s": 24.0,
+        "overlap": {
+          "us": 7498671,
+          "completions": 200,
+          "replacements": 180,
+          "completion_per_s": 26.67,
+          "ready_per_s": 24.0,
+          "purged": 134,
+          "retired": 189,
+          "claim": {
+            "hold_fraction": 0.1264,
+            "empty_polls": 246
+          },
+          "queue": {
+            "mean": 0.284,
+            "peak": 15,
+            "oldest_us": 1108061,
+            "empty_fraction": 0.8661,
+            "concurrent_fraction": 0.0183
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 32279,
+          "claim_lock_hold": 5676,
+          "selection": 2318,
+          "capacity_wait": 51,
+          "lease_update": 667,
+          "execution_fence": 80,
+          "admission_lock_call": 1251,
+          "admission_lock_hold": 3454,
+          "activation_lock_call": 5578,
+          "activation_lock_hold": 2965,
+          "ready": 25543,
+          "activation": 8579,
+          "discovery": 18178,
+          "capacity": 9987,
+          "pre_activation": 21085
+        },
+        "reads": {
+          "discovery": 34,
+          "capacity": 34
+        },
+        "fresh_http_p95_ms": 55,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.153,
+          "empty_polls": 248
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 5952,
+            "wait_max_us": 8751
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 4619,
+            "wait_max_us": 4619
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 5037,
+            "wait_max_us": 5037
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 9952,
+            "wait_max_us": 12083
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 12,
+            "wait_p95_us": 12254,
+            "wait_max_us": 12254
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 13352,
+            "wait_max_us": 13352
+          }
+        },
+        "refill_offset_us": 609926
+      },
+      {
+        "run": 1,
+        "slots": 8,
+        "submitters": 2,
+        "wal_bytes": 12602800,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 467783680,
+            "usage_us": 8196278
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 109858816,
+            "usage_us": 2179041
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24977408,
+            "usage_us": 3665833
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 8,
+          "internal_capable_slots": 8,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.026855,
+          "publish_seconds": 0.317894,
+          "coalescing_wait_seconds": 5.857698,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 79.0
+        },
+        "paired_per_s": 33.28,
+        "worker_us": 5408747,
+        "refill_us": 5295848,
+        "pending_protection": {
+          "mean": 0.97,
+          "peak": 2,
+          "oldest_us": 171131,
+          "empty_fraction": 0.3123,
+          "concurrent_fraction": 0.2822
+        },
+        "seed_unfinished_at_refill": 60,
+        "completion_per_s": 44.37,
+        "ready_per_s": 33.99,
+        "overlap": {
+          "us": 5295848,
+          "completions": 239,
+          "replacements": 180,
+          "completion_per_s": 45.13,
+          "ready_per_s": 33.99,
+          "purged": 110,
+          "retired": 161,
+          "claim": {
+            "hold_fraction": 0.2325,
+            "empty_polls": 202
+          },
+          "queue": {
+            "mean": 5.163,
+            "peak": 54,
+            "oldest_us": 1211303,
+            "empty_fraction": 0.636,
+            "concurrent_fraction": 0.2215
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 41839,
+          "claim_lock_hold": 6789,
+          "selection": 2395,
+          "capacity_wait": 50,
+          "lease_update": 711,
+          "execution_fence": 80,
+          "admission_lock_call": 22766,
+          "admission_lock_hold": 3898,
+          "activation_lock_call": 8863,
+          "activation_lock_hold": 3114,
+          "ready": 64114,
+          "activation": 11877,
+          "discovery": 12201,
+          "capacity": 10412,
+          "pre_activation": 44570
+        },
+        "reads": {
+          "discovery": 24,
+          "capacity": 24
+        },
+        "fresh_http_p95_ms": 128,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.2447,
+          "empty_polls": 204
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 31153,
+            "wait_max_us": 358427
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 11979,
+            "wait_max_us": 11979
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 15457,
+            "wait_max_us": 15457
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 238452,
+            "wait_max_us": 622001
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 12,
+            "wait_p95_us": 13352,
+            "wait_max_us": 13352
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 16736,
+            "wait_max_us": 16736
+          }
+        },
+        "refill_offset_us": 91821
+      },
+      {
+        "run": 1,
+        "slots": 4,
+        "submitters": 1,
+        "wal_bytes": 12505896,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 477278208,
+            "usage_us": 7890749
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110006272,
+            "usage_us": 2019781
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 25182208,
+            "usage_us": 3115945
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 4,
+          "internal_capable_slots": 4,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.02493,
+          "publish_seconds": 0.394106,
+          "coalescing_wait_seconds": 4.345469,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 53.0
+        },
+        "paired_per_s": 22.6,
+        "worker_us": 7965049,
+        "refill_us": 7888785,
+        "pending_protection": {
+          "mean": 0.511,
+          "peak": 1,
+          "oldest_us": 135770,
+          "empty_fraction": 0.4886,
+          "concurrent_fraction": 0.0
+        },
+        "seed_unfinished_at_refill": 60,
+        "completion_per_s": 30.13,
+        "ready_per_s": 22.82,
+        "overlap": {
+          "us": 7888785,
+          "completions": 239,
+          "replacements": 180,
+          "completion_per_s": 30.3,
+          "ready_per_s": 22.82,
+          "purged": 135,
+          "retired": 180,
+          "claim": {
+            "hold_fraction": 0.1448,
+            "empty_polls": 215
+          },
+          "queue": {
+            "mean": 4.543,
+            "peak": 58,
+            "oldest_us": 1352375,
+            "empty_fraction": 0.7608,
+            "concurrent_fraction": 0.1355
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 7850,
+          "claim_lock_hold": 5500,
+          "selection": 1924,
+          "capacity_wait": 47,
+          "lease_update": 630,
+          "execution_fence": 79,
+          "admission_lock_call": 4816,
+          "admission_lock_hold": 3685,
+          "activation_lock_call": 5412,
+          "activation_lock_hold": 3105,
+          "ready": 29471,
+          "activation": 8459,
+          "discovery": 11826,
+          "capacity": 10061,
+          "pre_activation": 24546
+        },
+        "reads": {
+          "discovery": 36,
+          "capacity": 36
+        },
+        "fresh_http_p95_ms": 65,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.1496,
+          "empty_polls": 216
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 292515,
+            "wait_max_us": 585782
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 5356,
+            "wait_max_us": 5356
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 19807,
+            "wait_max_us": 19807
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 509107,
+            "wait_max_us": 815712
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 12,
+            "wait_p95_us": 7457,
+            "wait_max_us": 7457
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 14531,
+            "wait_max_us": 14531
+          }
+        },
+        "refill_offset_us": 53873
+      },
+      {
+        "run": 1,
+        "slots": 4,
+        "submitters": 2,
+        "wal_bytes": 11575104,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 440246272,
+            "usage_us": 7883416
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110432256,
+            "usage_us": 2148266
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24989696,
+            "usage_us": 3391517
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 4,
+          "internal_capable_slots": 4,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.021592,
+          "publish_seconds": 0.334663,
+          "coalescing_wait_seconds": 4.852984,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 46.0
+        },
+        "paired_per_s": 34.62,
+        "worker_us": 5198738,
+        "refill_us": 4578630,
+        "pending_protection": {
+          "mean": 0.962,
+          "peak": 2,
+          "oldest_us": 171117,
+          "empty_fraction": 0.3346,
+          "concurrent_fraction": 0.2968
+        },
+        "seed_unfinished_at_refill": 26,
+        "completion_per_s": 46.17,
+        "ready_per_s": 39.31,
+        "overlap": {
+          "us": 4578630,
+          "completions": 205,
+          "replacements": 180,
+          "completion_per_s": 44.77,
+          "ready_per_s": 39.31,
+          "purged": 110,
+          "retired": 149,
+          "claim": {
+            "hold_fraction": 0.2172,
+            "empty_polls": 198
+          },
+          "queue": {
+            "mean": 1.546,
+            "peak": 24,
+            "oldest_us": 1301159,
+            "empty_fraction": 0.7076,
+            "concurrent_fraction": 0.1678
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 10153,
+          "claim_lock_hold": 5252,
+          "selection": 2039,
+          "capacity_wait": 50,
+          "lease_update": 634,
+          "execution_fence": 66,
+          "admission_lock_call": 7034,
+          "admission_lock_hold": 3841,
+          "activation_lock_call": 8559,
+          "activation_lock_hold": 2854,
+          "ready": 36454,
+          "activation": 11436,
+          "discovery": 11464,
+          "capacity": 10351,
+          "pre_activation": 26930
+        },
+        "reads": {
+          "discovery": 21,
+          "capacity": 21
+        },
+        "fresh_http_p95_ms": 78,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.235,
+          "empty_polls": 204
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 12349,
+            "wait_max_us": 33145
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 5410,
+            "wait_max_us": 5410
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 14422,
+            "wait_max_us": 14422
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 152520,
+            "wait_max_us": 316822
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 12,
+            "wait_p95_us": 15213,
+            "wait_max_us": 15213
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 14602,
+            "wait_max_us": 14602
+          }
+        },
+        "refill_offset_us": 598175
+      },
+      {
+        "run": 1,
+        "slots": 2,
+        "submitters": 1,
+        "wal_bytes": 12383888,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 432009216,
+            "usage_us": 7932853
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110411776,
+            "usage_us": 2257949
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24846336,
+            "usage_us": 3129818
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 2,
+          "internal_capable_slots": 2,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.034695,
+          "publish_seconds": 0.467492,
+          "coalescing_wait_seconds": 4.252801,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 40.0
+        },
+        "paired_per_s": 22.11,
+        "worker_us": 8141824,
+        "refill_us": 8066833,
+        "pending_protection": {
+          "mean": 0.5,
+          "peak": 1,
+          "oldest_us": 102479,
+          "empty_fraction": 0.5005,
+          "concurrent_fraction": 0.0
+        },
+        "seed_unfinished_at_refill": 60,
+        "completion_per_s": 29.48,
+        "ready_per_s": 22.31,
+        "overlap": {
+          "us": 8066833,
+          "completions": 239,
+          "replacements": 180,
+          "completion_per_s": 29.63,
+          "ready_per_s": 22.31,
+          "purged": 134,
+          "retired": 183,
+          "claim": {
+            "hold_fraction": 0.1409,
+            "empty_polls": 213
+          },
+          "queue": {
+            "mean": 28.918,
+            "peak": 59,
+            "oldest_us": 3490581,
+            "empty_fraction": 0.1053,
+            "concurrent_fraction": 0.8678
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 5662,
+          "claim_lock_hold": 4851,
+          "selection": 1757,
+          "capacity_wait": 44,
+          "lease_update": 613,
+          "execution_fence": 79,
+          "admission_lock_call": 4432,
+          "admission_lock_hold": 3818,
+          "activation_lock_call": 3607,
+          "activation_lock_hold": 2995,
+          "ready": 27941,
+          "activation": 6896,
+          "discovery": 14929,
+          "capacity": 9518,
+          "pre_activation": 24530
+        },
+        "reads": {
+          "discovery": 37,
+          "capacity": 37
+        },
+        "fresh_http_p95_ms": 54,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.1428,
+          "empty_polls": 215
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 1339535,
+            "wait_max_us": 1500769
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 54216,
+            "wait_max_us": 54216
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 138352,
+            "wait_max_us": 138352
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 3007125,
+            "wait_max_us": 3084527
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 12,
+            "wait_p95_us": 552244,
+            "wait_max_us": 552244
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 160151,
+            "wait_max_us": 160151
+          }
+        },
+        "refill_offset_us": 47241
+      },
+      {
+        "run": 1,
+        "slots": 2,
+        "submitters": 2,
+        "wal_bytes": 12633616,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 427945984,
+            "usage_us": 7823871
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110198784,
+            "usage_us": 2099374
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 25022464,
+            "usage_us": 3108377
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "reserved"
+          },
+          "eligible_slots": 2,
+          "internal_capable_slots": 2,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.022791,
+          "publish_seconds": 0.374074,
+          "coalescing_wait_seconds": 4.448451,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 28.0
+        },
+        "paired_per_s": 23.23,
+        "worker_us": 7747182,
+        "refill_us": 4262073,
+        "pending_protection": {
+          "mean": 0.987,
+          "peak": 2,
+          "oldest_us": 43727,
+          "empty_fraction": 0.3131,
+          "concurrent_fraction": 0.2998
+        },
+        "seed_unfinished_at_refill": 60,
+        "completion_per_s": 30.98,
+        "ready_per_s": 42.23,
+        "overlap": {
+          "us": 4262073,
+          "completions": 110,
+          "replacements": 180,
+          "completion_per_s": 25.81,
+          "ready_per_s": 42.23,
+          "purged": 2,
+          "retired": 52,
+          "claim": {
+            "hold_fraction": 0.1729,
+            "empty_polls": 193
+          },
+          "queue": {
+            "mean": 94.951,
+            "peak": 128,
+            "oldest_us": 4681468,
+            "empty_fraction": 0.0,
+            "concurrent_fraction": 1.0
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 6049,
+          "claim_lock_hold": 4569,
+          "selection": 1747,
+          "capacity_wait": 43,
+          "lease_update": 615,
+          "execution_fence": 70,
+          "admission_lock_call": 6356,
+          "admission_lock_hold": 3556,
+          "activation_lock_call": 4754,
+          "activation_lock_hold": 2899,
+          "ready": 32373,
+          "activation": 8088,
+          "discovery": 12377,
+          "capacity": 13116,
+          "pre_activation": 26277
+        },
+        "reads": {
+          "discovery": 19,
+          "capacity": 19
+        },
+        "fresh_http_p95_ms": 62,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.1517,
+          "empty_polls": 221
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 23,
+            "wait_p95_us": 2206026,
+            "wait_max_us": 2252473
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 276900,
+            "wait_max_us": 276900
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 404045,
+            "wait_max_us": 404045
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 0,
+            "wait_p95_us": 4980533,
+            "wait_max_us": 5030866
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 814937,
+            "wait_max_us": 814937
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 679655,
+            "wait_max_us": 679655
+          }
+        },
+        "refill_offset_us": 50676
+      },
+      {
+        "run": 1,
+        "slots": 1,
+        "submitters": 1,
+        "wal_bytes": 11223720,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 379338752,
+            "usage_us": 7290031
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110428160,
+            "usage_us": 2193616
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 24690688,
+            "usage_us": 2675118
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "shared",
+            "reason": "single_slot"
+          },
+          "eligible_slots": 1,
+          "internal_capable_slots": 1,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.036284,
+          "publish_seconds": 0.490639,
+          "coalescing_wait_seconds": 4.248659,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 37.0
+        },
+        "paired_per_s": 22.45,
+        "worker_us": 8016638,
+        "refill_us": 7954093,
+        "pending_protection": {
+          "mean": 0.502,
+          "peak": 1,
+          "oldest_us": 112412,
+          "empty_fraction": 0.4981,
+          "concurrent_fraction": 0.0
+        },
+        "seed_unfinished_at_refill": 60,
+        "completion_per_s": 29.94,
+        "ready_per_s": 22.63,
+        "overlap": {
+          "us": 7954093,
+          "completions": 239,
+          "replacements": 180,
+          "completion_per_s": 30.05,
+          "ready_per_s": 22.63,
+          "purged": 136,
+          "retired": 185,
+          "claim": {
+            "hold_fraction": 0.1028,
+            "empty_polls": 42
+          },
+          "queue": {
+            "mean": 29.427,
+            "peak": 60,
+            "oldest_us": 3658804,
+            "empty_fraction": 0.1843,
+            "concurrent_fraction": 0.7863
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 2249,
+          "claim_lock_hold": 4578,
+          "selection": 1736,
+          "capacity_wait": 49,
+          "lease_update": 633,
+          "execution_fence": 58,
+          "admission_lock_call": 4073,
+          "admission_lock_hold": 3363,
+          "activation_lock_call": 4155,
+          "activation_lock_hold": 2796,
+          "ready": 27154,
+          "activation": 7701,
+          "discovery": 14985,
+          "capacity": 9029,
+          "pre_activation": 21989
+        },
+        "reads": {
+          "discovery": 36,
+          "capacity": 36
+        },
+        "fresh_http_p95_ms": 53,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.1039,
+          "empty_polls": 42
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 48,
+            "wait_p95_us": 1569273,
+            "wait_max_us": 1653759
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 65554,
+            "wait_max_us": 65554
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 151221,
+            "wait_max_us": 151221
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 96,
+            "wait_p95_us": 3159308,
+            "wait_max_us": 3266565
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 12,
+            "wait_p95_us": 623505,
+            "wait_max_us": 623505
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 222439,
+            "wait_max_us": 222439
+          }
+        },
+        "refill_offset_us": 41684
+      },
+      {
+        "run": 1,
+        "slots": 1,
+        "submitters": 2,
+        "wal_bytes": 11236912,
+        "resources": {
+          "postgres": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 2147483648,
+            "peak_bytes": 377286656,
+            "usage_us": 7200960
+          },
+          "api": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 110305280,
+            "usage_us": 2058020
+          },
+          "worker": {
+            "cpu": {
+              "quota_us": 200000,
+              "period_us": 100000
+            },
+            "memory_bytes": 536870912,
+            "peak_bytes": 25391104,
+            "usage_us": 2831484
+          }
+        },
+        "scheduling": {
+          "mode": {
+            "mode": "shared",
+            "reason": "single_slot"
+          },
+          "eligible_slots": 1,
+          "internal_capable_slots": 1,
+          "unsupported_kinds": [
+            "history_expiry"
+          ],
+          "successful_claims": 240,
+          "promoted_claims": 0,
+          "ordinary_position": 1
+        },
+        "api_checkpoint": {
+          "verify_seconds": 0.024368,
+          "publish_seconds": 0.370046,
+          "coalescing_wait_seconds": 4.399856,
+          "admission_lock_timeouts": 0.0,
+          "contended_lock_attempts": 25.0
+        },
+        "paired_per_s": 23.88,
+        "worker_us": 7536132,
+        "refill_us": 4184721,
+        "pending_protection": {
+          "mean": 1.001,
+          "peak": 2,
+          "oldest_us": 89075,
+          "empty_fraction": 0.3234,
+          "concurrent_fraction": 0.3246
+        },
+        "seed_unfinished_at_refill": 46,
+        "completion_per_s": 31.85,
+        "ready_per_s": 43.01,
+        "overlap": {
+          "us": 4184721,
+          "completions": 109,
+          "replacements": 180,
+          "completion_per_s": 26.05,
+          "ready_per_s": 43.01,
+          "purged": 43,
+          "retired": 65,
+          "claim": {
+            "hold_fraction": 0.0893,
+            "empty_polls": 0
+          },
+          "queue": {
+            "mean": 82.252,
+            "peak": 116,
+            "oldest_us": 5037061,
+            "empty_fraction": 0.0,
+            "concurrent_fraction": 1.0
+          }
+        },
+        "p95_us": {
+          "claim_lock_call": 2428,
+          "claim_lock_hold": 4460,
+          "selection": 1756,
+          "capacity_wait": 47,
+          "lease_update": 605,
+          "execution_fence": 55,
+          "admission_lock_call": 4176,
+          "admission_lock_hold": 3457,
+          "activation_lock_call": 5811,
+          "activation_lock_hold": 2989,
+          "ready": 31606,
+          "activation": 9023,
+          "discovery": 15844,
+          "capacity": 9816,
+          "pre_activation": 25755
+        },
+        "reads": {
+          "discovery": 19,
+          "capacity": 19
+        },
+        "fresh_http_p95_ms": 58,
+        "retries_503": 0,
+        "duplicate_checks": 24,
+        "conflict_checks": 24,
+        "claim": {
+          "hold_fraction": 0.102,
+          "empty_polls": 0
+        },
+        "refill_fairness": {
+          "export_p0": {
+            "starts": 48,
+            "overlap_starts": 30,
+            "wait_p95_us": 1724782,
+            "wait_max_us": 1733524
+          },
+          "export_p1": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 69722,
+            "wait_max_us": 69722
+          },
+          "export_p2": {
+            "starts": 6,
+            "overlap_starts": 6,
+            "wait_p95_us": 71856,
+            "wait_max_us": 71856
+          },
+          "import_p0": {
+            "starts": 96,
+            "overlap_starts": 0,
+            "wait_p95_us": 4535966,
+            "wait_max_us": 4607059
+          },
+          "import_p1": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 223779,
+            "wait_max_us": 223779
+          },
+          "import_p2": {
+            "starts": 12,
+            "overlap_starts": 11,
+            "wait_p95_us": 111880,
+            "wait_max_us": 111880
+          }
+        },
+        "refill_offset_us": 586267
+      }
+    ],
+    "startup_poll_ms": 500
+  },
+  "startup_repeat": {
+    "candidate": {
+      "format_version": 1,
+      "postgres_image": "postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+      "image": "sha256:cc7e3dad77f30fe26222c13973a9aa532775b2df7fa4ce55b053d8ed591898da",
+      "workload": "mixed",
+      "recipe_sha256": "aab670b401aba13a4054c004c6c79ef6fea015b133711fa925fb878c9dcc1b16",
+      "scale_sha256": "d76f450d251289fcf0aa46b58ce4333bfbcee67c7b2bd4a42496c1d99586f3a2",
+      "probe_sha256": "45d4ea615d096b8e018f0a66d1c305a6d430fe81bf21b26012ad50508dfe2ce4",
+      "startup_poll_ms": 10,
+      "slots": [
+        8,
+        1
+      ],
+      "runs": 1,
+      "seed": 60,
+      "count": 180,
+      "results": [
+        {
+          "run": 1,
+          "slots": 8,
+          "submitters": 1,
+          "wal_bytes": 11483456,
+          "resources": {
+            "postgres": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 2147483648,
+              "peak_bytes": 443240448,
+              "usage_us": 7639780
+            },
+            "api": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 110030848,
+              "usage_us": 1954295
+            },
+            "worker": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 24764416,
+              "usage_us": 3176531
+            }
+          },
+          "scheduling": {
+            "mode": {
+              "mode": "reserved"
+            },
+            "eligible_slots": 8,
+            "internal_capable_slots": 8,
+            "unsupported_kinds": [
+              "history_expiry"
+            ],
+            "successful_claims": 240,
+            "promoted_claims": 0,
+            "ordinary_position": 1
+          },
+          "api_checkpoint": {
+            "verify_seconds": 0.026623,
+            "publish_seconds": 0.384864,
+            "coalescing_wait_seconds": 4.537392,
+            "admission_lock_timeouts": 0.0,
+            "contended_lock_attempts": 68.0
+          },
+          "paired_per_s": 22.19,
+          "worker_us": 8113446,
+          "refill_us": 7960475,
+          "refill_offset_us": 131101,
+          "pending_protection": {
+            "mean": 0.51,
+            "peak": 1,
+            "oldest_us": 137290,
+            "empty_fraction": 0.4903,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 59,
+          "completion_per_s": 29.58,
+          "ready_per_s": 22.61,
+          "overlap": {
+            "us": 7960475,
+            "completions": 238,
+            "replacements": 180,
+            "completion_per_s": 29.9,
+            "ready_per_s": 22.61,
+            "purged": 130,
+            "retired": 184,
+            "claim": {
+              "hold_fraction": 0.1378,
+              "empty_polls": 243
+            },
+            "queue": {
+              "mean": 3.017,
+              "peak": 53,
+              "oldest_us": 1243518,
+              "empty_fraction": 0.8001,
+              "concurrent_fraction": 0.0915
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 37938,
+            "claim_lock_hold": 5383,
+            "selection": 2222,
+            "capacity_wait": 50,
+            "lease_update": 644,
+            "execution_fence": 61,
+            "admission_lock_call": 4399,
+            "admission_lock_hold": 3222,
+            "activation_lock_call": 5465,
+            "activation_lock_hold": 2671,
+            "ready": 26465,
+            "activation": 8283,
+            "discovery": 12647,
+            "capacity": 10298,
+            "pre_activation": 21676
+          },
+          "reads": {
+            "discovery": 37,
+            "capacity": 37
+          },
+          "fresh_http_p95_ms": 56,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.1474,
+            "empty_polls": 245
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 6928,
+              "wait_max_us": 369027
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 5091,
+              "wait_max_us": 5091
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 5130,
+              "wait_max_us": 5130
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 96,
+              "wait_p95_us": 11785,
+              "wait_max_us": 411889
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 12,
+              "wait_p95_us": 6961,
+              "wait_max_us": 6961
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 12646,
+              "wait_max_us": 12646
+            }
+          }
+        },
+        {
+          "run": 1,
+          "slots": 8,
+          "submitters": 2,
+          "wal_bytes": 11636624,
+          "resources": {
+            "postgres": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 2147483648,
+              "peak_bytes": 461148160,
+              "usage_us": 7918530
+            },
+            "api": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 110592000,
+              "usage_us": 2174182
+            },
+            "worker": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 25096192,
+              "usage_us": 3640000
+            }
+          },
+          "scheduling": {
+            "mode": {
+              "mode": "reserved"
+            },
+            "eligible_slots": 8,
+            "internal_capable_slots": 8,
+            "unsupported_kinds": [
+              "history_expiry"
+            ],
+            "successful_claims": 240,
+            "promoted_claims": 0,
+            "ordinary_position": 1
+          },
+          "api_checkpoint": {
+            "verify_seconds": 0.021808,
+            "publish_seconds": 0.313138,
+            "coalescing_wait_seconds": 5.405928,
+            "admission_lock_timeouts": 0.0,
+            "contended_lock_attempts": 66.0
+          },
+          "paired_per_s": 34.76,
+          "worker_us": 5177766,
+          "refill_us": 5045068,
+          "refill_offset_us": 106743,
+          "pending_protection": {
+            "mean": 0.99,
+            "peak": 2,
+            "oldest_us": 168054,
+            "empty_fraction": 0.3578,
+            "concurrent_fraction": 0.3479
+          },
+          "seed_unfinished_at_refill": 60,
+          "completion_per_s": 46.35,
+          "ready_per_s": 35.68,
+          "overlap": {
+            "us": 5045068,
+            "completions": 239,
+            "replacements": 180,
+            "completion_per_s": 47.37,
+            "ready_per_s": 35.68,
+            "purged": 108,
+            "retired": 152,
+            "claim": {
+              "hold_fraction": 0.2346,
+              "empty_polls": 198
+            },
+            "queue": {
+              "mean": 5.355,
+              "peak": 53,
+              "oldest_us": 1236009,
+              "empty_fraction": 0.6538,
+              "concurrent_fraction": 0.2421
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 38368,
+            "claim_lock_hold": 6003,
+            "selection": 1919,
+            "capacity_wait": 49,
+            "lease_update": 703,
+            "execution_fence": 67,
+            "admission_lock_call": 13977,
+            "admission_lock_hold": 3831,
+            "activation_lock_call": 15943,
+            "activation_lock_hold": 2864,
+            "ready": 58971,
+            "activation": 19426,
+            "discovery": 15133,
+            "capacity": 10171,
+            "pre_activation": 38979
+          },
+          "reads": {
+            "discovery": 23,
+            "capacity": 23
+          },
+          "fresh_http_p95_ms": 119,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.2475,
+            "empty_polls": 201
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 58977,
+              "wait_max_us": 374750
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 13139,
+              "wait_max_us": 13139
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 8795,
+              "wait_max_us": 8795
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 96,
+              "wait_p95_us": 157073,
+              "wait_max_us": 604828
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 12,
+              "wait_p95_us": 13999,
+              "wait_max_us": 13999
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 17321,
+              "wait_max_us": 17321
+            }
+          }
+        },
+        {
+          "run": 1,
+          "slots": 1,
+          "submitters": 1,
+          "wal_bytes": 11863968,
+          "resources": {
+            "postgres": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 2147483648,
+              "peak_bytes": 401854464,
+              "usage_us": 7343436
+            },
+            "api": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 110141440,
+              "usage_us": 2155041
+            },
+            "worker": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 24920064,
+              "usage_us": 2993040
+            }
+          },
+          "scheduling": {
+            "mode": {
+              "mode": "shared",
+              "reason": "single_slot"
+            },
+            "eligible_slots": 1,
+            "internal_capable_slots": 1,
+            "unsupported_kinds": [
+              "history_expiry"
+            ],
+            "successful_claims": 240,
+            "promoted_claims": 0,
+            "ordinary_position": 1
+          },
+          "api_checkpoint": {
+            "verify_seconds": 0.035483,
+            "publish_seconds": 0.46189,
+            "coalescing_wait_seconds": 4.227907,
+            "admission_lock_timeouts": 0.0,
+            "contended_lock_attempts": 38.0
+          },
+          "paired_per_s": 22.64,
+          "worker_us": 7950457,
+          "refill_us": 7878286,
+          "refill_offset_us": 50318,
+          "pending_protection": {
+            "mean": 0.509,
+            "peak": 1,
+            "oldest_us": 92621,
+            "empty_fraction": 0.4909,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 60,
+          "completion_per_s": 30.19,
+          "ready_per_s": 22.85,
+          "overlap": {
+            "us": 7878286,
+            "completions": 239,
+            "replacements": 180,
+            "completion_per_s": 30.34,
+            "ready_per_s": 22.85,
+            "purged": 123,
+            "retired": 169,
+            "claim": {
+              "hold_fraction": 0.0992,
+              "empty_polls": 5
+            },
+            "queue": {
+              "mean": 32.434,
+              "peak": 60,
+              "oldest_us": 3558885,
+              "empty_fraction": 0.0252,
+              "concurrent_fraction": 0.9585
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 1963,
+            "claim_lock_hold": 4504,
+            "selection": 1782,
+            "capacity_wait": 46,
+            "lease_update": 595,
+            "execution_fence": 58,
+            "admission_lock_call": 4269,
+            "admission_lock_hold": 3573,
+            "activation_lock_call": 3405,
+            "activation_lock_hold": 3004,
+            "ready": 28422,
+            "activation": 7375,
+            "discovery": 13482,
+            "capacity": 12476,
+            "pre_activation": 24696
+          },
+          "reads": {
+            "discovery": 36,
+            "capacity": 36
+          },
+          "fresh_http_p95_ms": 54,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.1001,
+            "empty_polls": 5
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 1488204,
+              "wait_max_us": 1562983
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 24124,
+              "wait_max_us": 24124
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 161746,
+              "wait_max_us": 161746
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 96,
+              "wait_p95_us": 3024149,
+              "wait_max_us": 3108423
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 12,
+              "wait_p95_us": 602369,
+              "wait_max_us": 602369
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 225366,
+              "wait_max_us": 225366
+            }
+          }
+        },
+        {
+          "run": 1,
+          "slots": 1,
+          "submitters": 2,
+          "wal_bytes": 11105352,
+          "resources": {
+            "postgres": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 2147483648,
+              "peak_bytes": 377274368,
+              "usage_us": 7111349
+            },
+            "api": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 110243840,
+              "usage_us": 2071032
+            },
+            "worker": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 24821760,
+              "usage_us": 2523784
+            }
+          },
+          "scheduling": {
+            "mode": {
+              "mode": "shared",
+              "reason": "single_slot"
+            },
+            "eligible_slots": 1,
+            "internal_capable_slots": 1,
+            "unsupported_kinds": [
+              "history_expiry"
+            ],
+            "successful_claims": 240,
+            "promoted_claims": 0,
+            "ordinary_position": 1
+          },
+          "api_checkpoint": {
+            "verify_seconds": 0.024795,
+            "publish_seconds": 0.406718,
+            "coalescing_wait_seconds": 4.635275,
+            "admission_lock_timeouts": 0.0,
+            "contended_lock_attempts": 32.0
+          },
+          "paired_per_s": 24.97,
+          "worker_us": 7209286,
+          "refill_us": 4319424,
+          "refill_offset_us": 65280,
+          "pending_protection": {
+            "mean": 1.015,
+            "peak": 2,
+            "oldest_us": 91533,
+            "empty_fraction": 0.2747,
+            "concurrent_fraction": 0.2895
+          },
+          "seed_unfinished_at_refill": 59,
+          "completion_per_s": 33.29,
+          "ready_per_s": 41.67,
+          "overlap": {
+            "us": 4319424,
+            "completions": 116,
+            "replacements": 180,
+            "completion_per_s": 26.86,
+            "ready_per_s": 41.67,
+            "purged": 44,
+            "retired": 60,
+            "claim": {
+              "hold_fraction": 0.095,
+              "empty_polls": 0
+            },
+            "queue": {
+              "mean": 92.276,
+              "peak": 121,
+              "oldest_us": 4730722,
+              "empty_fraction": 0.0,
+              "concurrent_fraction": 1.0
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 2999,
+            "claim_lock_hold": 4425,
+            "selection": 1646,
+            "capacity_wait": 46,
+            "lease_update": 602,
+            "execution_fence": 54,
+            "admission_lock_call": 4773,
+            "admission_lock_hold": 3505,
+            "activation_lock_call": 4663,
+            "activation_lock_hold": 2817,
+            "ready": 33835,
+            "activation": 8040,
+            "discovery": 13678,
+            "capacity": 11333,
+            "pre_activation": 27320
+          },
+          "reads": {
+            "discovery": 20,
+            "capacity": 20
+          },
+          "fresh_http_p95_ms": 66,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.1039,
+            "empty_polls": 0
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 27,
+              "wait_p95_us": 2031324,
+              "wait_max_us": 2052065
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 204808,
+              "wait_max_us": 204808
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 351393,
+              "wait_max_us": 351393
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 0,
+              "wait_p95_us": 4680749,
+              "wait_max_us": 4738942
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 766244,
+              "wait_max_us": 766244
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 597408,
+              "wait_max_us": 597408
+            }
+          }
+        }
+      ]
+    },
+    "baseline": {
+      "format_version": 1,
+      "postgres_image": "postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+      "image": "sha256:988dec09293f7ab414006b0930cf178a378c619fa680080cdb3590df3270ba5d",
+      "workload": "mixed",
+      "recipe_sha256": "aab670b401aba13a4054c004c6c79ef6fea015b133711fa925fb878c9dcc1b16",
+      "scale_sha256": "d76f450d251289fcf0aa46b58ce4333bfbcee67c7b2bd4a42496c1d99586f3a2",
+      "probe_sha256": "45d4ea615d096b8e018f0a66d1c305a6d430fe81bf21b26012ad50508dfe2ce4",
+      "startup_poll_ms": 10,
+      "slots": [
+        8,
+        1
+      ],
+      "runs": 1,
+      "seed": 60,
+      "count": 180,
+      "results": [
+        {
+          "run": 1,
+          "slots": 8,
+          "submitters": 1,
+          "wal_bytes": 11638096,
+          "resources": {
+            "postgres": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 2147483648,
+              "peak_bytes": 460812288,
+              "usage_us": 7593279
+            },
+            "api": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 110170112,
+              "usage_us": 1968832
+            },
+            "worker": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 24727552,
+              "usage_us": 3135405
+            }
+          },
+          "scheduling": {
+            "mode": {
+              "mode": "reserved"
+            },
+            "eligible_slots": 8,
+            "internal_capable_slots": 8,
+            "unsupported_kinds": [
+              "history_expiry"
+            ],
+            "successful_claims": 240,
+            "promoted_claims": 0,
+            "ordinary_position": 1
+          },
+          "api_checkpoint": {
+            "verify_seconds": 0.024302,
+            "publish_seconds": 0.383957,
+            "coalescing_wait_seconds": 4.576951,
+            "admission_lock_timeouts": 0.0,
+            "contended_lock_attempts": 67.0
+          },
+          "paired_per_s": 22.08,
+          "worker_us": 8152067,
+          "refill_us": 8048243,
+          "refill_offset_us": 83543,
+          "pending_protection": {
+            "mean": 0.498,
+            "peak": 1,
+            "oldest_us": 97525,
+            "empty_fraction": 0.5018,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 60,
+          "completion_per_s": 29.44,
+          "ready_per_s": 22.37,
+          "overlap": {
+            "us": 8048243,
+            "completions": 239,
+            "replacements": 180,
+            "completion_per_s": 29.7,
+            "ready_per_s": 22.37,
+            "purged": 130,
+            "retired": 183,
+            "claim": {
+              "hold_fraction": 0.1396,
+              "empty_polls": 245
+            },
+            "queue": {
+              "mean": 2.896,
+              "peak": 55,
+              "oldest_us": 1187175,
+              "empty_fraction": 0.8062,
+              "concurrent_fraction": 0.0913
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 35000,
+            "claim_lock_hold": 5452,
+            "selection": 1949,
+            "capacity_wait": 50,
+            "lease_update": 691,
+            "execution_fence": 57,
+            "admission_lock_call": 2917,
+            "admission_lock_hold": 3209,
+            "activation_lock_call": 5304,
+            "activation_lock_hold": 3265,
+            "ready": 28285,
+            "activation": 8937,
+            "discovery": 13485,
+            "capacity": 10221,
+            "pre_activation": 21838
+          },
+          "reads": {
+            "discovery": 37,
+            "capacity": 37
+          },
+          "fresh_http_p95_ms": 54,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.1478,
+            "empty_polls": 248
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 6253,
+              "wait_max_us": 393424
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 4458,
+              "wait_max_us": 4458
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 5006,
+              "wait_max_us": 5006
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 96,
+              "wait_p95_us": 11124,
+              "wait_max_us": 291806
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 12,
+              "wait_p95_us": 5675,
+              "wait_max_us": 5675
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 11606,
+              "wait_max_us": 11606
+            }
+          }
+        },
+        {
+          "run": 1,
+          "slots": 8,
+          "submitters": 2,
+          "wal_bytes": 11667320,
+          "resources": {
+            "postgres": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 2147483648,
+              "peak_bytes": 458432512,
+              "usage_us": 7915343
+            },
+            "api": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 110100480,
+              "usage_us": 2194502
+            },
+            "worker": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 25018368,
+              "usage_us": 3648860
+            }
+          },
+          "scheduling": {
+            "mode": {
+              "mode": "reserved"
+            },
+            "eligible_slots": 8,
+            "internal_capable_slots": 8,
+            "unsupported_kinds": [
+              "history_expiry"
+            ],
+            "successful_claims": 240,
+            "promoted_claims": 0,
+            "ordinary_position": 1
+          },
+          "api_checkpoint": {
+            "verify_seconds": 0.020161,
+            "publish_seconds": 0.339318,
+            "coalescing_wait_seconds": 5.344782,
+            "admission_lock_timeouts": 0.0,
+            "contended_lock_attempts": 44.0
+          },
+          "paired_per_s": 34.64,
+          "worker_us": 5196964,
+          "refill_us": 5065273,
+          "refill_offset_us": 98702,
+          "pending_protection": {
+            "mean": 0.984,
+            "peak": 2,
+            "oldest_us": 158675,
+            "empty_fraction": 0.3454,
+            "concurrent_fraction": 0.3293
+          },
+          "seed_unfinished_at_refill": 60,
+          "completion_per_s": 46.18,
+          "ready_per_s": 35.54,
+          "overlap": {
+            "us": 5065273,
+            "completions": 237,
+            "replacements": 180,
+            "completion_per_s": 46.79,
+            "ready_per_s": 35.54,
+            "purged": 108,
+            "retired": 153,
+            "claim": {
+              "hold_fraction": 0.2274,
+              "empty_polls": 191
+            },
+            "queue": {
+              "mean": 5.79,
+              "peak": 53,
+              "oldest_us": 1272778,
+              "empty_fraction": 0.6302,
+              "concurrent_fraction": 0.2408
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 40840,
+            "claim_lock_hold": 5721,
+            "selection": 1999,
+            "capacity_wait": 48,
+            "lease_update": 723,
+            "execution_fence": 61,
+            "admission_lock_call": 31293,
+            "admission_lock_hold": 3778,
+            "activation_lock_call": 28572,
+            "activation_lock_hold": 3445,
+            "ready": 50791,
+            "activation": 32282,
+            "discovery": 14485,
+            "capacity": 10938,
+            "pre_activation": 32399
+          },
+          "reads": {
+            "discovery": 23,
+            "capacity": 23
+          },
+          "fresh_http_p95_ms": 104,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.2412,
+            "empty_polls": 193
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 99787,
+              "wait_max_us": 383709
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 8098,
+              "wait_max_us": 8098
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 26054,
+              "wait_max_us": 26054
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 96,
+              "wait_p95_us": 362842,
+              "wait_max_us": 660379
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 15310,
+              "wait_max_us": 15310
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 16266,
+              "wait_max_us": 16266
+            }
+          }
+        },
+        {
+          "run": 1,
+          "slots": 1,
+          "submitters": 1,
+          "wal_bytes": 11286232,
+          "resources": {
+            "postgres": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 2147483648,
+              "peak_bytes": 378236928,
+              "usage_us": 7285832
+            },
+            "api": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 110465024,
+              "usage_us": 2176485
+            },
+            "worker": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 24920064,
+              "usage_us": 2584184
+            }
+          },
+          "scheduling": {
+            "mode": {
+              "mode": "shared",
+              "reason": "single_slot"
+            },
+            "eligible_slots": 1,
+            "internal_capable_slots": 1,
+            "unsupported_kinds": [
+              "history_expiry"
+            ],
+            "successful_claims": 240,
+            "promoted_claims": 0,
+            "ordinary_position": 1
+          },
+          "api_checkpoint": {
+            "verify_seconds": 0.032486,
+            "publish_seconds": 0.465357,
+            "coalescing_wait_seconds": 4.243218,
+            "admission_lock_timeouts": 0.0,
+            "contended_lock_attempts": 31.0
+          },
+          "paired_per_s": 22.65,
+          "worker_us": 7948341,
+          "refill_us": 7881363,
+          "refill_offset_us": 46193,
+          "pending_protection": {
+            "mean": 0.52,
+            "peak": 1,
+            "oldest_us": 99063,
+            "empty_fraction": 0.4798,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 60,
+          "completion_per_s": 30.19,
+          "ready_per_s": 22.84,
+          "overlap": {
+            "us": 7881363,
+            "completions": 239,
+            "replacements": 180,
+            "completion_per_s": 30.32,
+            "ready_per_s": 22.84,
+            "purged": 138,
+            "retired": 184,
+            "claim": {
+              "hold_fraction": 0.1048,
+              "empty_polls": 44
+            },
+            "queue": {
+              "mean": 27.021,
+              "peak": 60,
+              "oldest_us": 3412775,
+              "empty_fraction": 0.2029,
+              "concurrent_fraction": 0.7629
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 2101,
+            "claim_lock_hold": 4343,
+            "selection": 1864,
+            "capacity_wait": 47,
+            "lease_update": 616,
+            "execution_fence": 58,
+            "admission_lock_call": 3141,
+            "admission_lock_hold": 3492,
+            "activation_lock_call": 3790,
+            "activation_lock_hold": 3535,
+            "ready": 28109,
+            "activation": 7554,
+            "discovery": 13610,
+            "capacity": 11690,
+            "pre_activation": 21892
+          },
+          "reads": {
+            "discovery": 36,
+            "capacity": 36
+          },
+          "fresh_http_p95_ms": 47,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.1057,
+            "empty_polls": 44
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 1349978,
+              "wait_max_us": 1495959
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 59174,
+              "wait_max_us": 59174
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 170508,
+              "wait_max_us": 170508
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 96,
+              "wait_p95_us": 2857937,
+              "wait_max_us": 2951757
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 12,
+              "wait_p95_us": 576027,
+              "wait_max_us": 576027
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 184391,
+              "wait_max_us": 184391
+            }
+          }
+        },
+        {
+          "run": 1,
+          "slots": 1,
+          "submitters": 2,
+          "wal_bytes": 10963384,
+          "resources": {
+            "postgres": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 2147483648,
+              "peak_bytes": 380526592,
+              "usage_us": 7120003
+            },
+            "api": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 110014464,
+              "usage_us": 2119656
+            },
+            "worker": {
+              "cpu": {
+                "quota_us": 200000,
+                "period_us": 100000
+              },
+              "memory_bytes": 536870912,
+              "peak_bytes": 25137152,
+              "usage_us": 2548943
+            }
+          },
+          "scheduling": {
+            "mode": {
+              "mode": "shared",
+              "reason": "single_slot"
+            },
+            "eligible_slots": 1,
+            "internal_capable_slots": 1,
+            "unsupported_kinds": [
+              "history_expiry"
+            ],
+            "successful_claims": 240,
+            "promoted_claims": 0,
+            "ordinary_position": 1
+          },
+          "api_checkpoint": {
+            "verify_seconds": 0.027036,
+            "publish_seconds": 0.414703,
+            "coalescing_wait_seconds": 4.657347,
+            "admission_lock_timeouts": 0.0,
+            "contended_lock_attempts": 31.0
+          },
+          "paired_per_s": 24.85,
+          "worker_us": 7244423,
+          "refill_us": 4331324,
+          "refill_offset_us": 53406,
+          "pending_protection": {
+            "mean": 1.013,
+            "peak": 2,
+            "oldest_us": 40102,
+            "empty_fraction": 0.2612,
+            "concurrent_fraction": 0.2747
+          },
+          "seed_unfinished_at_refill": 60,
+          "completion_per_s": 33.13,
+          "ready_per_s": 41.56,
+          "overlap": {
+            "us": 4331324,
+            "completions": 118,
+            "replacements": 180,
+            "completion_per_s": 27.24,
+            "ready_per_s": 41.56,
+            "purged": 2,
+            "retired": 54,
+            "claim": {
+              "hold_fraction": 0.0967,
+              "empty_polls": 0
+            },
+            "queue": {
+              "mean": 93.23,
+              "peak": 121,
+              "oldest_us": 4726298,
+              "empty_fraction": 0.0,
+              "concurrent_fraction": 1.0
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 3977,
+            "claim_lock_hold": 4499,
+            "selection": 1683,
+            "capacity_wait": 46,
+            "lease_update": 613,
+            "execution_fence": 56,
+            "admission_lock_call": 6104,
+            "admission_lock_hold": 3604,
+            "activation_lock_call": 4044,
+            "activation_lock_hold": 3630,
+            "ready": 32732,
+            "activation": 8598,
+            "discovery": 12596,
+            "capacity": 8376,
+            "pre_activation": 27074
+          },
+          "reads": {
+            "discovery": 20,
+            "capacity": 20
+          },
+          "fresh_http_p95_ms": 58,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.1042,
+            "empty_polls": 0
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 27,
+              "wait_p95_us": 2047002,
+              "wait_max_us": 2057368
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 223866,
+              "wait_max_us": 223866
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 356035,
+              "wait_max_us": 356035
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 0,
+              "wait_p95_us": 4734833,
+              "wait_max_us": 4805011
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 793666,
+              "wait_max_us": 793666
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 641656,
+              "wait_max_us": 641656
+            }
+          }
+        }
+      ]
+    }
+  },
+  "shared_environment": {
+    "monitor": "container_snapshots",
+    "measurement_valid": false,
+    "workload_completed": true,
+    "application_limits": {
+      "cpu": 2,
+      "memory_bytes": 536870912,
+      "pool": 8
+    },
+    "database_limits": {
+      "cpu": 4,
+      "memory_bytes": 4294967296
+    },
+    "postgres_image": "postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+    "workload_sha256": "31364792b0e337bbb04df30c9b5c9e3efe621c6ee09911e1aa40f27c626e22eb",
+    "steady_seconds": 360,
+    "refill_max_batch": 1000,
+    "p6_acceptance": false,
+    "image": "sha256:988dec09293f7ab414006b0930cf178a378c619fa680080cdb3590df3270ba5d",
+    "initial_elapsed_ms": 83434
+  },
+  "incomplete_shared_attempts": [
+    {
+      "cpu_limits_checked": true,
+      "initial_completed": 10000,
+      "completed_batches": 33,
+      "registered_replacements": 7838,
+      "last_batch_requested": 77,
+      "last_batch_completed": 76,
+      "failure_http": 422,
+      "request_duration_limit_ms": 15000,
+      "failed_request_elapsed_ms": 16468,
+      "shutdown_unsettled_http": true,
+      "final_occupancy_observed": false,
+      "drain_verified": false
+    }
+  ],
+  "local_c83": {
+    "source_sha256": "e51064d3a6bbf1db1c798f486ede0564f9075e0a9111a5d15fdc3413176f8da6",
+    "profile": "indexes",
+    "smoke": 7,
+    "adapter_smoke": 16,
+    "measured_trials": 64,
+    "pairs_per_trial": 2048,
+    "initial": 4096,
+    "memory_bytes": 3221225472,
+    "cpu_set": "2-13",
+    "matched_by_worker": [
+      {
+        "workers": 1,
+        "routing": "distinct",
+        "matched_rounds": []
+      },
+      {
+        "workers": 2,
+        "routing": "distinct",
+        "matched_rounds": [
+          1,
+          2,
+          3
+        ],
+        "one": {
+          "pairs_s": 242.819,
+          "finish_s": 242.831,
+          "ready_s": 1016.74,
+          "ready_p95_us": 1867,
+          "wal_bytes_per_pair": 20784.992,
+          "overlap_finish_s": 252.728,
+          "overlap_ready_s": 1016.869,
+          "overlap_claim_hold_pct": 22.73,
+          "worker_claim_hold_pct": 20.654,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 0.702,
+          "sampled_cpu_us_per_pair": 3224.826,
+          "cpu_coverage_pct": 99.59,
+          "capacity_us_per_pair": 28.013,
+          "partition_us_per_pair": 39.857,
+          "submit_retries": 0,
+          "activation_retries": 1
+        },
+        "two": {
+          "pairs_s": 239.208,
+          "finish_s": 239.261,
+          "ready_s": 975.612,
+          "ready_p95_us": 2828,
+          "wal_bytes_per_pair": 21086.68,
+          "overlap_finish_s": 244.754,
+          "overlap_ready_s": 975.612,
+          "overlap_claim_hold_pct": 23.785,
+          "worker_claim_hold_pct": 21.298,
+          "concurrent_submission_pct": 61.329,
+          "both_pending_pct": 1.825,
+          "sampled_cpu_us_per_pair": 3443.285,
+          "cpu_coverage_pct": 99.608,
+          "capacity_us_per_pair": 571.134,
+          "partition_us_per_pair": 49.653,
+          "submit_retries": 944,
+          "activation_retries": 46
+        },
+        "change_pct": -1.49,
+        "round_changes_pct": [
+          -1.04,
+          -1.7,
+          -1.49
+        ]
+      },
+      {
+        "workers": 4,
+        "routing": "distinct",
+        "matched_rounds": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "one": {
+          "pairs_s": 486.42,
+          "finish_s": 486.802,
+          "ready_s": 958.778,
+          "ready_p95_us": 2101.0,
+          "wal_bytes_per_pair": 20976.166,
+          "overlap_finish_s": 492.602,
+          "overlap_ready_s": 958.778,
+          "overlap_claim_hold_pct": 44.849,
+          "worker_claim_hold_pct": 43.49,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 1.027,
+          "sampled_cpu_us_per_pair": 3339.476,
+          "cpu_coverage_pct": 99.375,
+          "capacity_us_per_pair": 29.46,
+          "partition_us_per_pair": 61.146,
+          "submit_retries": 0.0,
+          "activation_retries": 1.0
+        },
+        "two": {
+          "pairs_s": 484.956,
+          "finish_s": 485.036,
+          "ready_s": 947.553,
+          "ready_p95_us": 2923.5,
+          "wal_bytes_per_pair": 21253.025,
+          "overlap_finish_s": 488.458,
+          "overlap_ready_s": 948.123,
+          "overlap_claim_hold_pct": 46.945,
+          "worker_claim_hold_pct": 44.603,
+          "concurrent_submission_pct": 56.885,
+          "both_pending_pct": 2.639,
+          "sampled_cpu_us_per_pair": 3548.708,
+          "cpu_coverage_pct": 99.078,
+          "capacity_us_per_pair": 536.713,
+          "partition_us_per_pair": 68.049,
+          "submit_retries": 1041.5,
+          "activation_retries": 71.0
+        },
+        "change_pct": -0.3,
+        "round_changes_pct": [
+          0.07,
+          -0.78,
+          -0.96,
+          2.19
+        ]
+      },
+      {
+        "workers": 8,
+        "routing": "distinct",
+        "matched_rounds": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "one": {
+          "pairs_s": 871.004,
+          "finish_s": 871.575,
+          "ready_s": 884.667,
+          "ready_p95_us": 2239.0,
+          "wal_bytes_per_pair": 21268.383,
+          "overlap_finish_s": 872.086,
+          "overlap_ready_s": 884.896,
+          "overlap_claim_hold_pct": 86.049,
+          "worker_claim_hold_pct": 85.743,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 1.34,
+          "sampled_cpu_us_per_pair": 3558.025,
+          "cpu_coverage_pct": 98.094,
+          "capacity_us_per_pair": 31.851,
+          "partition_us_per_pair": 72.811,
+          "submit_retries": 0.0,
+          "activation_retries": 0.5
+        },
+        "two": {
+          "pairs_s": 838.172,
+          "finish_s": 838.916,
+          "ready_s": 872.456,
+          "ready_p95_us": 3155.5,
+          "wal_bytes_per_pair": 21598.584,
+          "overlap_finish_s": 840.093,
+          "overlap_ready_s": 872.456,
+          "overlap_claim_hold_pct": 87.29,
+          "worker_claim_hold_pct": 86.835,
+          "concurrent_submission_pct": 55.539,
+          "both_pending_pct": 3.092,
+          "sampled_cpu_us_per_pair": 3847.761,
+          "cpu_coverage_pct": 99.095,
+          "capacity_us_per_pair": 508.081,
+          "partition_us_per_pair": 154.986,
+          "submit_retries": 1278.5,
+          "activation_retries": 25.0
+        },
+        "change_pct": -3.77,
+        "round_changes_pct": [
+          -3.33,
+          -3.31,
+          -4.2,
+          -3.02
+        ]
+      },
+      {
+        "workers": 1,
+        "routing": "colliding",
+        "matched_rounds": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "one": {
+          "pairs_s": 110.818,
+          "finish_s": 110.833,
+          "ready_s": 925.981,
+          "ready_p95_us": 1433.0,
+          "wal_bytes_per_pair": 20772.855,
+          "overlap_finish_s": 125.204,
+          "overlap_ready_s": 926.452,
+          "overlap_claim_hold_pct": 11.104,
+          "worker_claim_hold_pct": 11.699,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 0.137,
+          "sampled_cpu_us_per_pair": 3965.568,
+          "cpu_coverage_pct": 99.849,
+          "capacity_us_per_pair": 27.61,
+          "partition_us_per_pair": 29.444,
+          "submit_retries": 1027.5,
+          "activation_retries": 1113.5
+        },
+        "two": {
+          "pairs_s": 111.129,
+          "finish_s": 111.15,
+          "ready_s": 848.048,
+          "ready_p95_us": 2307.0,
+          "wal_bytes_per_pair": 21495.256,
+          "overlap_finish_s": 126.255,
+          "overlap_ready_s": 849.261,
+          "overlap_claim_hold_pct": 11.703,
+          "worker_claim_hold_pct": 11.88,
+          "concurrent_submission_pct": 36.326,
+          "both_pending_pct": 0.559,
+          "sampled_cpu_us_per_pair": 4266.333,
+          "cpu_coverage_pct": 99.858,
+          "capacity_us_per_pair": 432.741,
+          "partition_us_per_pair": 30.146,
+          "submit_retries": 3776.0,
+          "activation_retries": 1420.5
+        },
+        "change_pct": 0.28,
+        "round_changes_pct": [
+          -0.57,
+          -0.61,
+          1.19,
+          2.2
+        ]
+      },
+      {
+        "workers": 2,
+        "routing": "colliding",
+        "matched_rounds": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "one": {
+          "pairs_s": 237.904,
+          "finish_s": 238.001,
+          "ready_s": 876.216,
+          "ready_p95_us": 1749.5,
+          "wal_bytes_per_pair": 20937.371,
+          "overlap_finish_s": 249.796,
+          "overlap_ready_s": 876.85,
+          "overlap_claim_hold_pct": 22.653,
+          "worker_claim_hold_pct": 21.194,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 0.214,
+          "sampled_cpu_us_per_pair": 3412.389,
+          "cpu_coverage_pct": 99.383,
+          "capacity_us_per_pair": 28.752,
+          "partition_us_per_pair": 37.14,
+          "submit_retries": 1026.0,
+          "activation_retries": 1128.0
+        },
+        "two": {
+          "pairs_s": 239.846,
+          "finish_s": 239.939,
+          "ready_s": 804.117,
+          "ready_p95_us": 2471.5,
+          "wal_bytes_per_pair": 21684.113,
+          "overlap_finish_s": 249.048,
+          "overlap_ready_s": 804.745,
+          "overlap_claim_hold_pct": 22.946,
+          "worker_claim_hold_pct": 21.398,
+          "concurrent_submission_pct": 34.724,
+          "both_pending_pct": 0.892,
+          "sampled_cpu_us_per_pair": 3644.071,
+          "cpu_coverage_pct": 99.585,
+          "capacity_us_per_pair": 433.677,
+          "partition_us_per_pair": 37.078,
+          "submit_retries": 3917.0,
+          "activation_retries": 1477.0
+        },
+        "change_pct": 0.82,
+        "round_changes_pct": [
+          -0.27,
+          -0.31,
+          3.03,
+          0.72
+        ]
+      },
+      {
+        "workers": 4,
+        "routing": "colliding",
+        "matched_rounds": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "one": {
+          "pairs_s": 490.356,
+          "finish_s": 490.472,
+          "ready_s": 834.106,
+          "ready_p95_us": 2110.5,
+          "wal_bytes_per_pair": 21171.306,
+          "overlap_finish_s": 500.643,
+          "overlap_ready_s": 834.106,
+          "overlap_claim_hold_pct": 45.507,
+          "worker_claim_hold_pct": 43.296,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 0.56,
+          "sampled_cpu_us_per_pair": 3409.753,
+          "cpu_coverage_pct": 98.994,
+          "capacity_us_per_pair": 29.581,
+          "partition_us_per_pair": 49.113,
+          "submit_retries": 1030.0,
+          "activation_retries": 1164.5
+        },
+        "two": {
+          "pairs_s": 488.268,
+          "finish_s": 488.756,
+          "ready_s": 759.243,
+          "ready_p95_us": 2945.0,
+          "wal_bytes_per_pair": 21953.273,
+          "overlap_finish_s": 493.856,
+          "overlap_ready_s": 759.892,
+          "overlap_claim_hold_pct": 45.752,
+          "worker_claim_hold_pct": 44.135,
+          "concurrent_submission_pct": 33.52,
+          "both_pending_pct": 1.105,
+          "sampled_cpu_us_per_pair": 3713.051,
+          "cpu_coverage_pct": 99.451,
+          "capacity_us_per_pair": 433.723,
+          "partition_us_per_pair": 54.373,
+          "submit_retries": 4119.0,
+          "activation_retries": 1519.5
+        },
+        "change_pct": -0.43,
+        "round_changes_pct": [
+          -1.35,
+          0.74,
+          -0.49,
+          -1.51
+        ]
+      },
+      {
+        "workers": 8,
+        "routing": "colliding",
+        "matched_rounds": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "one": {
+          "pairs_s": 764.074,
+          "finish_s": 868.875,
+          "ready_s": 765.332,
+          "ready_p95_us": 2357.0,
+          "wal_bytes_per_pair": 21450.0,
+          "overlap_finish_s": 870.125,
+          "overlap_ready_s": 740.54,
+          "overlap_claim_hold_pct": 85.815,
+          "worker_claim_hold_pct": 85.84,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 0.856,
+          "sampled_cpu_us_per_pair": 3686.363,
+          "cpu_coverage_pct": 98.79,
+          "capacity_us_per_pair": 31.535,
+          "partition_us_per_pair": 73.005,
+          "submit_retries": 1026.5,
+          "activation_retries": 1244.0
+        },
+        "two": {
+          "pairs_s": 700.784,
+          "finish_s": 858.155,
+          "ready_s": 701.348,
+          "ready_p95_us": 3267.5,
+          "wal_bytes_per_pair": 22216.179,
+          "overlap_finish_s": 858.325,
+          "overlap_ready_s": 663.685,
+          "overlap_claim_hold_pct": 85.621,
+          "worker_claim_hold_pct": 85.62,
+          "concurrent_submission_pct": 32.008,
+          "both_pending_pct": 1.809,
+          "sampled_cpu_us_per_pair": 3999.468,
+          "cpu_coverage_pct": 99.121,
+          "capacity_us_per_pair": 449.19,
+          "partition_us_per_pair": 80.615,
+          "submit_retries": 4165.5,
+          "activation_retries": 1542.0
+        },
+        "change_pct": -8.28,
+        "round_changes_pct": [
+          -9.41,
+          -4.54,
+          -8.34,
+          -8.12
+        ]
+      }
+    ],
+    "common_rounds_by_route": [
+      {
+        "workers": 1,
+        "routing": "distinct",
+        "matched_rounds": []
+      },
+      {
+        "workers": 2,
+        "routing": "distinct",
+        "matched_rounds": [
+          1,
+          2,
+          3
+        ],
+        "one": {
+          "pairs_s": 242.819,
+          "finish_s": 242.831,
+          "ready_s": 1016.74,
+          "ready_p95_us": 1867,
+          "wal_bytes_per_pair": 20784.992,
+          "overlap_finish_s": 252.728,
+          "overlap_ready_s": 1016.869,
+          "overlap_claim_hold_pct": 22.73,
+          "worker_claim_hold_pct": 20.654,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 0.702,
+          "sampled_cpu_us_per_pair": 3224.826,
+          "cpu_coverage_pct": 99.59,
+          "capacity_us_per_pair": 28.013,
+          "partition_us_per_pair": 39.857,
+          "submit_retries": 0,
+          "activation_retries": 1
+        },
+        "two": {
+          "pairs_s": 239.208,
+          "finish_s": 239.261,
+          "ready_s": 975.612,
+          "ready_p95_us": 2828,
+          "wal_bytes_per_pair": 21086.68,
+          "overlap_finish_s": 244.754,
+          "overlap_ready_s": 975.612,
+          "overlap_claim_hold_pct": 23.785,
+          "worker_claim_hold_pct": 21.298,
+          "concurrent_submission_pct": 61.329,
+          "both_pending_pct": 1.825,
+          "sampled_cpu_us_per_pair": 3443.285,
+          "cpu_coverage_pct": 99.608,
+          "capacity_us_per_pair": 571.134,
+          "partition_us_per_pair": 49.653,
+          "submit_retries": 944,
+          "activation_retries": 46
+        },
+        "change_pct": -1.49,
+        "round_changes_pct": [
+          -1.04,
+          -1.7,
+          -1.49
+        ]
+      },
+      {
+        "workers": 4,
+        "routing": "distinct",
+        "matched_rounds": [
+          1,
+          2,
+          3
+        ],
+        "one": {
+          "pairs_s": 486.651,
+          "finish_s": 486.899,
+          "ready_s": 956.359,
+          "ready_p95_us": 2114,
+          "wal_bytes_per_pair": 20985.926,
+          "overlap_finish_s": 490.454,
+          "overlap_ready_s": 956.359,
+          "overlap_claim_hold_pct": 45.148,
+          "worker_claim_hold_pct": 44.147,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 0.87,
+          "sampled_cpu_us_per_pair": 3364.937,
+          "cpu_coverage_pct": 99.531,
+          "capacity_us_per_pair": 29.721,
+          "partition_us_per_pair": 60.786,
+          "submit_retries": 0,
+          "activation_retries": 0
+        },
+        "two": {
+          "pairs_s": 482.919,
+          "finish_s": 483.08,
+          "ready_s": 945.224,
+          "ready_p95_us": 2925,
+          "wal_bytes_per_pair": 21248.867,
+          "overlap_finish_s": 485.152,
+          "overlap_ready_s": 945.224,
+          "overlap_claim_hold_pct": 46.923,
+          "worker_claim_hold_pct": 45.194,
+          "concurrent_submission_pct": 57.44,
+          "both_pending_pct": 2.605,
+          "sampled_cpu_us_per_pair": 3560.399,
+          "cpu_coverage_pct": 99.149,
+          "capacity_us_per_pair": 542.758,
+          "partition_us_per_pair": 68.5,
+          "submit_retries": 1021,
+          "activation_retries": 67
+        },
+        "change_pct": -0.77,
+        "round_changes_pct": [
+          0.07,
+          -0.78,
+          -0.96
+        ]
+      },
+      {
+        "workers": 8,
+        "routing": "distinct",
+        "matched_rounds": [
+          1,
+          2,
+          3
+        ],
+        "one": {
+          "pairs_s": 867.055,
+          "finish_s": 867.055,
+          "ready_s": 884.507,
+          "ready_p95_us": 2236,
+          "wal_bytes_per_pair": 21271.297,
+          "overlap_finish_s": 867.417,
+          "overlap_ready_s": 884.826,
+          "overlap_claim_hold_pct": 86.378,
+          "worker_claim_hold_pct": 86.037,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 1.194,
+          "sampled_cpu_us_per_pair": 3563.029,
+          "cpu_coverage_pct": 98.075,
+          "capacity_us_per_pair": 31.899,
+          "partition_us_per_pair": 74.51,
+          "submit_retries": 0,
+          "activation_retries": 1
+        },
+        "two": {
+          "pairs_s": 838.17,
+          "finish_s": 838.869,
+          "ready_s": 870.133,
+          "ready_p95_us": 3164,
+          "wal_bytes_per_pair": 21609.375,
+          "overlap_finish_s": 840.007,
+          "overlap_ready_s": 870.133,
+          "overlap_claim_hold_pct": 87.885,
+          "worker_claim_hold_pct": 87.373,
+          "concurrent_submission_pct": 55.599,
+          "both_pending_pct": 3.115,
+          "sampled_cpu_us_per_pair": 3869.894,
+          "cpu_coverage_pct": 99.176,
+          "capacity_us_per_pair": 517.789,
+          "partition_us_per_pair": 157.307,
+          "submit_retries": 1347,
+          "activation_retries": 25
+        },
+        "change_pct": -3.33,
+        "round_changes_pct": [
+          -3.33,
+          -3.31,
+          -4.2
+        ]
+      },
+      {
+        "workers": 1,
+        "routing": "colliding",
+        "matched_rounds": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "one": {
+          "pairs_s": 110.818,
+          "finish_s": 110.833,
+          "ready_s": 925.981,
+          "ready_p95_us": 1433.0,
+          "wal_bytes_per_pair": 20772.855,
+          "overlap_finish_s": 125.204,
+          "overlap_ready_s": 926.452,
+          "overlap_claim_hold_pct": 11.104,
+          "worker_claim_hold_pct": 11.699,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 0.137,
+          "sampled_cpu_us_per_pair": 3965.568,
+          "cpu_coverage_pct": 99.849,
+          "capacity_us_per_pair": 27.61,
+          "partition_us_per_pair": 29.444,
+          "submit_retries": 1027.5,
+          "activation_retries": 1113.5
+        },
+        "two": {
+          "pairs_s": 111.129,
+          "finish_s": 111.15,
+          "ready_s": 848.048,
+          "ready_p95_us": 2307.0,
+          "wal_bytes_per_pair": 21495.256,
+          "overlap_finish_s": 126.255,
+          "overlap_ready_s": 849.261,
+          "overlap_claim_hold_pct": 11.703,
+          "worker_claim_hold_pct": 11.88,
+          "concurrent_submission_pct": 36.326,
+          "both_pending_pct": 0.559,
+          "sampled_cpu_us_per_pair": 4266.333,
+          "cpu_coverage_pct": 99.858,
+          "capacity_us_per_pair": 432.741,
+          "partition_us_per_pair": 30.146,
+          "submit_retries": 3776.0,
+          "activation_retries": 1420.5
+        },
+        "change_pct": 0.28,
+        "round_changes_pct": [
+          -0.57,
+          -0.61,
+          1.19,
+          2.2
+        ]
+      },
+      {
+        "workers": 2,
+        "routing": "colliding",
+        "matched_rounds": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "one": {
+          "pairs_s": 237.904,
+          "finish_s": 238.001,
+          "ready_s": 876.216,
+          "ready_p95_us": 1749.5,
+          "wal_bytes_per_pair": 20937.371,
+          "overlap_finish_s": 249.796,
+          "overlap_ready_s": 876.85,
+          "overlap_claim_hold_pct": 22.653,
+          "worker_claim_hold_pct": 21.194,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 0.214,
+          "sampled_cpu_us_per_pair": 3412.389,
+          "cpu_coverage_pct": 99.383,
+          "capacity_us_per_pair": 28.752,
+          "partition_us_per_pair": 37.14,
+          "submit_retries": 1026.0,
+          "activation_retries": 1128.0
+        },
+        "two": {
+          "pairs_s": 239.846,
+          "finish_s": 239.939,
+          "ready_s": 804.117,
+          "ready_p95_us": 2471.5,
+          "wal_bytes_per_pair": 21684.113,
+          "overlap_finish_s": 249.048,
+          "overlap_ready_s": 804.745,
+          "overlap_claim_hold_pct": 22.946,
+          "worker_claim_hold_pct": 21.398,
+          "concurrent_submission_pct": 34.724,
+          "both_pending_pct": 0.892,
+          "sampled_cpu_us_per_pair": 3644.071,
+          "cpu_coverage_pct": 99.585,
+          "capacity_us_per_pair": 433.677,
+          "partition_us_per_pair": 37.078,
+          "submit_retries": 3917.0,
+          "activation_retries": 1477.0
+        },
+        "change_pct": 0.82,
+        "round_changes_pct": [
+          -0.27,
+          -0.31,
+          3.03,
+          0.72
+        ]
+      },
+      {
+        "workers": 4,
+        "routing": "colliding",
+        "matched_rounds": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "one": {
+          "pairs_s": 490.356,
+          "finish_s": 490.472,
+          "ready_s": 834.106,
+          "ready_p95_us": 2110.5,
+          "wal_bytes_per_pair": 21171.306,
+          "overlap_finish_s": 500.643,
+          "overlap_ready_s": 834.106,
+          "overlap_claim_hold_pct": 45.507,
+          "worker_claim_hold_pct": 43.296,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 0.56,
+          "sampled_cpu_us_per_pair": 3409.753,
+          "cpu_coverage_pct": 98.994,
+          "capacity_us_per_pair": 29.581,
+          "partition_us_per_pair": 49.113,
+          "submit_retries": 1030.0,
+          "activation_retries": 1164.5
+        },
+        "two": {
+          "pairs_s": 488.268,
+          "finish_s": 488.756,
+          "ready_s": 759.243,
+          "ready_p95_us": 2945.0,
+          "wal_bytes_per_pair": 21953.273,
+          "overlap_finish_s": 493.856,
+          "overlap_ready_s": 759.892,
+          "overlap_claim_hold_pct": 45.752,
+          "worker_claim_hold_pct": 44.135,
+          "concurrent_submission_pct": 33.52,
+          "both_pending_pct": 1.105,
+          "sampled_cpu_us_per_pair": 3713.051,
+          "cpu_coverage_pct": 99.451,
+          "capacity_us_per_pair": 433.723,
+          "partition_us_per_pair": 54.373,
+          "submit_retries": 4119.0,
+          "activation_retries": 1519.5
+        },
+        "change_pct": -0.43,
+        "round_changes_pct": [
+          -1.35,
+          0.74,
+          -0.49,
+          -1.51
+        ]
+      },
+      {
+        "workers": 8,
+        "routing": "colliding",
+        "matched_rounds": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "one": {
+          "pairs_s": 764.074,
+          "finish_s": 868.875,
+          "ready_s": 765.332,
+          "ready_p95_us": 2357.0,
+          "wal_bytes_per_pair": 21450.0,
+          "overlap_finish_s": 870.125,
+          "overlap_ready_s": 740.54,
+          "overlap_claim_hold_pct": 85.815,
+          "worker_claim_hold_pct": 85.84,
+          "concurrent_submission_pct": 0.0,
+          "both_pending_pct": 0.856,
+          "sampled_cpu_us_per_pair": 3686.363,
+          "cpu_coverage_pct": 98.79,
+          "capacity_us_per_pair": 31.535,
+          "partition_us_per_pair": 73.005,
+          "submit_retries": 1026.5,
+          "activation_retries": 1244.0
+        },
+        "two": {
+          "pairs_s": 700.784,
+          "finish_s": 858.155,
+          "ready_s": 701.348,
+          "ready_p95_us": 3267.5,
+          "wal_bytes_per_pair": 22216.179,
+          "overlap_finish_s": 858.325,
+          "overlap_ready_s": 663.685,
+          "overlap_claim_hold_pct": 85.621,
+          "worker_claim_hold_pct": 85.62,
+          "concurrent_submission_pct": 32.008,
+          "both_pending_pct": 1.809,
+          "sampled_cpu_us_per_pair": 3999.468,
+          "cpu_coverage_pct": 99.121,
+          "capacity_us_per_pair": 449.19,
+          "partition_us_per_pair": 80.615,
+          "submit_retries": 4165.5,
+          "activation_retries": 1542.0
+        },
+        "change_pct": -8.28,
+        "round_changes_pct": [
+          -9.41,
+          -4.54,
+          -8.34,
+          -8.12
+        ]
+      }
+    ],
+    "excluded_trials": [
+      {
+        "round": 1,
+        "workers": 1,
+        "routing": "distinct",
+        "submitters": 1,
+        "status": "timing"
+      },
+      {
+        "round": 2,
+        "workers": 1,
+        "routing": "distinct",
+        "submitters": 1,
+        "status": "timing"
+      },
+      {
+        "round": 2,
+        "workers": 1,
+        "routing": "distinct",
+        "submitters": 2,
+        "status": "timing"
+      },
+      {
+        "round": 3,
+        "workers": 1,
+        "routing": "distinct",
+        "submitters": 2,
+        "status": "timing"
+      },
+      {
+        "round": 3,
+        "workers": 1,
+        "routing": "distinct",
+        "submitters": 1,
+        "status": "timing"
+      },
+      {
+        "round": 4,
+        "workers": 1,
+        "routing": "distinct",
+        "submitters": 1,
+        "status": "timing"
+      },
+      {
+        "round": 4,
+        "workers": 1,
+        "routing": "distinct",
+        "submitters": 2,
+        "status": "timing"
+      },
+      {
+        "round": 4,
+        "workers": 2,
+        "routing": "distinct",
+        "submitters": 2,
+        "status": "timing"
+      },
+      {
+        "round": 4,
+        "workers": 2,
+        "routing": "distinct",
+        "submitters": 1,
+        "status": "timing"
+      }
+    ]
+  }
+}

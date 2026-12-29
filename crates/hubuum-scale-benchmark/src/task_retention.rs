@@ -2,6 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -69,6 +70,39 @@ struct Workload {
     endpoint: String,
     body: Value,
     conflict_body: Value,
+    interleave: Option<InterleavedRequest>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InterleavedRequest {
+    every: NonZeroUsize,
+    endpoint: String,
+    body: Value,
+    conflict_body: Value,
+}
+
+impl Workload {
+    // Choose by logical sequence so changing concurrency keeps the same
+    // principal, request, duplicate and conflict schedule.
+    fn request(&self, sequence: usize) -> (&str, &Value, &Value) {
+        if let Some(other) = &self.interleave
+            && sequence.is_multiple_of(other.every.get())
+        {
+            return (&other.endpoint, &other.body, &other.conflict_body);
+        }
+        (&self.endpoint, &self.body, &self.conflict_body)
+    }
+
+    fn valid_requests(&self) -> bool {
+        let valid = |endpoint: &str, body: &Value, conflict: &Value| {
+            endpoint.starts_with("/api/v1/") && body.is_object() && body != conflict
+        };
+        valid(&self.endpoint, &self.body, &self.conflict_body)
+            && self.interleave.as_ref().is_none_or(|other| {
+                other.every.get() > 1 && valid(&other.endpoint, &other.body, &other.conflict_body)
+            })
+    }
 }
 
 #[derive(Serialize)]
@@ -202,9 +236,10 @@ async fn one(
         1 + sequence % (tokens.len() - 1)
     };
     let origin_index = sequence % origins.len();
-    let url = format!("{}{}", origins[origin_index], workload.endpoint);
+    let (endpoint, body, conflict_body) = workload.request(sequence);
+    let url = format!("{}{endpoint}", origins[origin_index]);
     let key = format!("{cohort}-{sequence}");
-    let body = instantiate(&workload.body, sequence, cohort);
+    let body = instantiate(body, sequence, cohort);
     let started = Instant::now();
     let (status, response, fresh_retries) = submit_until(
         client,
@@ -231,11 +266,10 @@ async fn one(
         .filter(|(id, _)| *id == native_id)
         .map(|(_, identity)| *identity)
         .ok_or("Admitted task identity is missing")?;
-    let retry_url = format!(
-        "{}{}",
-        origins[(origin_index + 1) % origins.len()],
-        workload.endpoint
-    );
+    if response.get("task_identity") != Some(&json!(task_identity)) {
+        return Err("Admission returned a different task generation".into());
+    }
+    let retry_url = format!("{}{endpoint}", origins[(origin_index + 1) % origins.len()]);
     let (duplicate_ms, duplicate_retries) = if sequence.is_multiple_of(workload.duplicate_every) {
         let started = Instant::now();
         let (status, duplicate, unavailable) = submit_until(
@@ -249,6 +283,7 @@ async fn one(
         .await?;
         if status != StatusCode::ACCEPTED
             || duplicate.get("id").and_then(Value::as_i64) != Some(task_id)
+            || duplicate.get("task_identity") != response.get("task_identity")
         {
             return Err(
                 "Duplicate admission did not recognize the original task generation".into(),
@@ -259,9 +294,9 @@ async fn one(
         (None, None)
     };
     let (conflict_ms, conflict_retries) = if sequence.is_multiple_of(workload.conflict_every) {
-        let changed = instantiate(&workload.conflict_body, sequence, cohort);
+        let changed = instantiate(conflict_body, sequence, cohort);
         let started = Instant::now();
-        let (status, _, unavailable) = submit_until(
+        let (status, conflict, unavailable) = submit_until(
             client,
             &retry_url,
             &tokens[principal_index],
@@ -270,10 +305,11 @@ async fn one(
             started + Duration::from_secs(workload.timeout_seconds),
         )
         .await?;
-        if status != StatusCode::CONFLICT {
-            return Err(
-                format!("Changed request returned HTTP {status}, expected conflict").into(),
-            );
+        if status != StatusCode::CONFLICT || conflict["reason"] != "idempotency_key_conflict" {
+            return Err(format!(
+                "Changed request returned HTTP {status}, expected idempotency key conflict"
+            )
+            .into());
         }
         (Some(started.elapsed().as_millis()), Some(unavailable))
     } else {
@@ -376,9 +412,7 @@ pub async fn run(options: TaskRetentionArgs) -> Result<()> {
         || workload.timeout_seconds > 600
         || workload.duplicate_every == 0
         || workload.conflict_every == 0
-        || !workload.endpoint.starts_with("/api/v1/")
-        || !workload.body.is_object()
-        || workload.body == workload.conflict_body
+        || !workload.valid_requests()
         || tokens.is_empty()
         || tokens.len() > 32
         || tokens.iter().any(String::is_empty)
@@ -488,6 +522,52 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    fn recipe() -> Value {
+        json!({
+            "version": 1, "count": 10, "concurrency": 2, "timeout_seconds": 5,
+            "duplicate_every": 2, "conflict_every": 2,
+            "endpoint": "/api/v1/imports", "body": {"a": 0}, "conflict_body": {"a": 1},
+        })
+    }
+
+    #[rstest]
+    #[case::original(None, 0, "/api/v1/imports", "a")]
+    #[case::primary(Some(3), 2, "/api/v1/imports", "a")]
+    #[case::alternate(Some(3), 3, "/api/v1/exports", "b")]
+    fn logical_sequence_selects_one_endpoint_and_both_bodies(
+        #[case] every: Option<usize>,
+        #[case] sequence: usize,
+        #[case] endpoint: &str,
+        #[case] field: &str,
+    ) {
+        let mut value = recipe();
+        if let Some(every) = every {
+            value["interleave"] = json!({
+                "every": every, "endpoint": "/api/v1/exports",
+                "body": {"b": 0}, "conflict_body": {"b": 1},
+            });
+        }
+        let workload: Workload = serde_json::from_value(value).unwrap();
+        assert!(workload.valid_requests());
+        let (path, body, conflict) = workload.request(sequence);
+        assert_eq!(
+            (path, &body[field], &conflict[field]),
+            (endpoint, &json!(0), &json!(1))
+        );
+    }
+
+    #[rstest]
+    #[case::zero(0, "/api/v1/exports")]
+    #[case::only_alternate(1, "/api/v1/exports")]
+    #[case::outside_api(3, "/metrics")]
+    fn rejects_invalid_alternate_requests(#[case] every: usize, #[case] path: &str) {
+        let mut value = recipe();
+        value["interleave"] = json!({
+            "every": every, "endpoint": path, "body": {"b": 0}, "conflict_body": {"b": 1}
+        });
+        assert!(!serde_json::from_value::<Workload>(value).is_ok_and(|w| w.valid_requests()));
+    }
 
     #[rstest]
     #[case::missing("", Value::Null)]

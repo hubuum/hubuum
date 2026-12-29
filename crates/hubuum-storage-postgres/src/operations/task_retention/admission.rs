@@ -1,4 +1,6 @@
 use super::*;
+use crate::backend::deletion_control::read_application_on;
+use crate::operations::task_queue::emit_queued_on;
 use hubuum_domain::{CollectionId, PrincipalId, PrincipalIdentity, TaskId};
 use hubuum_events_core::{
     Action, AuditDocument, EntityType, EventContext, EventEntityId, NewEvent,
@@ -69,6 +71,22 @@ pub(crate) async fn capture_invocation_on(
     Ok(())
 }
 
+async fn lock_principal(
+    connection: &mut PostgresConnection,
+    id: PrincipalId,
+    identity: PrincipalIdentity,
+) -> Result<(), PostgresStorageError> {
+    diesel::sql_query(
+        "SELECT logical_identity AS material FROM public.principals
+         WHERE id=$1 AND logical_identity #>> '{subject,identity,identity}'=$2 FOR SHARE",
+    )
+    .bind::<Integer, _>(id.id())
+    .bind::<Text, _>(identity.to_string())
+    .get_result::<MaterialRow>(connection)
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn emit_invocation_on(
     connection: &mut PostgresConnection,
     task_id: i32,
@@ -82,8 +100,7 @@ pub(crate) async fn emit_invocation_on(
     };
     let pending: PendingInvocation = decode(material)?;
     for (id, identity) in &pending.principals {
-        diesel::sql_query("SELECT logical_identity AS material FROM public.principals WHERE id=$1 AND logical_identity #>> '{subject,identity,identity}'=$2 FOR SHARE")
-            .bind::<Integer,_>(id.id()).bind::<Text,_>(identity.to_string()).get_result::<MaterialRow>(connection).await?;
+        lock_principal(connection, *id, *identity).await?;
     }
     // Delayed activation must not rebind an old integer reference. Keep original
     // display/provenance; pin only its captured current identity before append.
@@ -116,58 +133,117 @@ pub(crate) async fn emit_invocation_on(
     Ok(())
 }
 
+async fn lock_activation_principals(
+    connection: &mut PostgresConnection,
+    task: &TaskRow,
+    identity: Value,
+    owner: PrincipalIdentity,
+) -> Result<(), PostgresStorageError> {
+    let submitter = PrincipalId::new(task.submitted_by.ok_or_else(|| {
+        PostgresStorageError::conflict("Original task submitter is unavailable")
+    })?)?;
+    lock_principal(connection, submitter, owner).await?;
+    if let Some(initiator) = task.initiator_user_id {
+        let initiator = PrincipalId::new(initiator)?;
+        let evidence: StorageIdentityEvidence = decode(identity)?;
+        let expected = evidence
+            .principal_reference("/initiator_principal_id")
+            .ok_or_else(|| {
+                PostgresStorageError::conflict("Original task initiator identity is unresolved")
+            })?;
+        // The first FOR SHARE pins this exact pair through commit. A reused
+        // integer alone never authorizes the captured initiator.
+        if initiator != submitter || expected != owner {
+            lock_principal(connection, initiator, expected).await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn activate_task_submission(
     runtime: &PostgresRuntime,
     request: ProtectedTaskAdmission,
 ) -> Result<TaskActivationOutcome, PostgresStorageError> {
-    runtime.with_transaction(async move |connection| {
-        let header: ControlHeader = decode(
-            diesel::sql_query("SELECT public.hubuum_task_admission_lock() AS material")
-                .get_result::<MaterialRow>(connection).await?.material,
-        )?;
-        let ticket=request.ticket();
-        let receipt=receipt_on(connection,ticket.receipt().submission()).await?
-            .ok_or_else(||PostgresStorageError::conflict("Task admission generation no longer exists"))?;
-        if receipt.ticket()!=ticket || header.lineage!=request.checkpoint().lineage()
-            || header.epoch!=request.checkpoint().epoch() {
-            return Err(PostgresStorageError::conflict("Task admission generation or lineage changed"));
-        }
-        let application=crate::backend::deletion_control::read_application_on(connection).await?;
-        if application.fence()!=request.execution_fence() {
-            return Err(PostgresStorageError::conflict("Task admission application generation changed"));
-        }
-        let Some(task)=find_task_identity_on(connection,ticket.receipt().task()).await? else {
-            return Ok(TaskActivationOutcome::DetailsExpired(receipt.expired_projection()));
-        };
-        let legacy=diesel::sql_query("SELECT receipt_legacy AS changed FROM public.tasks WHERE id=$1")
-            .bind::<Integer,_>(task.id).get_result::<ChangedRow>(connection).await?.changed;
-        // Fresh activation appends original provenance; a legacy acknowledgement
-        // emits no new creation event and needs no live submitter row.
-        if !legacy { diesel::sql_query("SELECT p.logical_identity AS material FROM public.principals p WHERE p.id=$1 AND p.logical_identity #>> '{subject,identity,identity}'=$2 FOR SHARE")
-            .bind::<Integer,_>(task.submitted_by.ok_or_else(||PostgresStorageError::conflict("Original task submitter is unavailable"))?)
-            .bind::<Text,_>(ticket.receipt().submission().principal().to_string())
-            .get_result::<MaterialRow>(connection).await?;
-            if let Some(initiator)=task.initiator_user_id {
-                let identity=diesel::sql_query("SELECT logical_identity AS material FROM public.tasks WHERE id=$1").bind::<Integer,_>(task.id).get_result::<MaterialRow>(connection).await?;
-                let evidence:StorageIdentityEvidence=decode(identity.material)?;
-                let expected=evidence.principal_reference("/initiator_principal_id").ok_or_else(||PostgresStorageError::conflict("Original task initiator identity is unresolved"))?;
-                diesel::sql_query("SELECT logical_identity AS material FROM public.principals WHERE id=$1 AND logical_identity #>> '{subject,identity,identity}'=$2 FOR SHARE").bind::<Integer,_>(initiator).bind::<Text,_>(expected.to_string()).get_result::<MaterialRow>(connection).await?;
+    runtime
+        .with_transaction(async move |connection| {
+            let header: ControlHeader = decode(
+                diesel::sql_query("SELECT public.hubuum_task_admission_lock() AS material")
+                    .get_result::<MaterialRow>(connection)
+                    .await?
+                    .material,
+            )?;
+            let ticket = request.ticket();
+            let receipt = receipt_on(connection, ticket.receipt().submission())
+                .await?
+                .ok_or_else(|| {
+                    PostgresStorageError::conflict("Task admission generation no longer exists")
+                })?;
+            if receipt.ticket() != ticket
+                || header.lineage != request.checkpoint().lineage()
+                || header.epoch != request.checkpoint().epoch()
+            {
+                return Err(PostgresStorageError::conflict(
+                    "Task admission generation or lineage changed",
+                ));
             }
-        }
-        let changed=diesel::sql_query("SELECT public.hubuum_task_receipt_activate($1,$2,$3,$4,$5,$6,$7,$8) AS changed")
-            .bind::<Integer,_>(task.id).bind::<SqlUuid,_>(ticket.receipt().generation().value())
-            .bind::<SqlUuid,_>(ticket.admitted_incarnation()).bind::<BigInt,_>(ticket.created_revision().value())
-            .bind::<BigInt,_>(request.checkpoint().task_revision().value())
-            .bind::<SqlUuid,_>(header.lineage).bind::<SqlUuid,_>(header.epoch)
-            .bind::<Text,_>(request.checkpoint().checkpoint().as_str()).get_result::<ChangedRow>(connection).await?.changed;
-        if changed {
+            let application = read_application_on(connection).await?;
+            if application.fence() != request.execution_fence() {
+                return Err(PostgresStorageError::conflict(
+                    "Task admission application generation changed",
+                ));
+            }
+            // Matching the stable identity excludes a null logical_identity.
+            // Only a successful activation may consume an invocation intent.
+            let Some((task, legacy, identity, has_invocation)) =
+                visible_task(ticket.receipt().task())
+                    .select((
+                        TaskRow::as_select(),
+                        tasks::receipt_legacy,
+                        tasks::logical_identity.assume_not_null(),
+                        tasks::admission_event.is_not_null(),
+                    ))
+                    .first::<(TaskRow, bool, Value, bool)>(connection)
+                    .await
+                    .optional()?
+            else {
+                return Ok(TaskActivationOutcome::DetailsExpired(
+                    receipt.expired_projection(),
+                ));
+            };
+            // Legacy acknowledgement emits no new creation event and needs no live submitter.
             if !legacy {
-                crate::operations::task_queue::emit_queued_on(connection,&task).await?;
-                emit_invocation_on(connection,task.id).await?;
+                lock_activation_principals(
+                    connection,
+                    &task,
+                    identity,
+                    ticket.receipt().submission().principal(),
+                )
+                .await?;
+            }
+            let changed = diesel::sql_query(
+                "SELECT public.hubuum_task_receipt_activate($1,$2,$3,$4,$5,$6,$7,$8) AS changed",
+            )
+            .bind::<Integer, _>(task.id)
+            .bind::<SqlUuid, _>(ticket.receipt().generation().value())
+            .bind::<SqlUuid, _>(ticket.admitted_incarnation())
+            .bind::<BigInt, _>(ticket.created_revision().value())
+            .bind::<BigInt, _>(request.checkpoint().task_revision().value())
+            .bind::<SqlUuid, _>(header.lineage)
+            .bind::<SqlUuid, _>(header.epoch)
+            .bind::<Text, _>(request.checkpoint().checkpoint().as_str())
+            .get_result::<ChangedRow>(connection)
+            .await?
+            .changed;
+            if !changed {
+                return Ok(TaskActivationOutcome::AlreadyActive(task.into_storage()?));
+            }
+            if !legacy {
+                emit_queued_on(connection, &task).await?;
+                if has_invocation {
+                    emit_invocation_on(connection, task.id).await?;
+                }
             }
             Ok(TaskActivationOutcome::Activated(task.into_storage()?))
-        } else {
-            Ok(TaskActivationOutcome::AlreadyActive(task.into_storage()?))
-        }
-    }).await
+        })
+        .await
 }

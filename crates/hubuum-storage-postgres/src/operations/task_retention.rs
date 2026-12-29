@@ -1,5 +1,6 @@
 //! Protected task receipts and bounded, exact-identity detail retention.
 
+use diesel::pg::Pg;
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Bool, Integer, Jsonb, Nullable, Text, Uuid as SqlUuid};
 use diesel_async::RunQueryDsl;
@@ -9,7 +10,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::task_rows::TaskRow;
+use super::task_rows::{TaskRow, identity_expression};
+use crate::schema::tasks;
 use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 
 mod admission;
@@ -171,24 +173,13 @@ pub(crate) async fn receipt_for_task_on(
     row.material.map(decode).transpose()
 }
 
-pub(crate) async fn find_task_identity_on(
-    connection: &mut PostgresConnection,
-    identity: TaskIdentity,
-) -> Result<Option<TaskRow>, PostgresStorageError> {
-    use crate::schema::tasks::dsl as tasks;
-    tasks::tasks
-        .filter(
-            diesel::dsl::sql::<Bool>("logical_identity #>> '{subject,identity,identity}' = ")
-                .bind::<Text, _>(identity.to_string()),
-        )
+fn visible_task(identity: TaskIdentity) -> tasks::BoxedQuery<'static, Pg> {
+    tasks::table
+        .filter(identity_expression().eq(identity.to_string()))
         .filter(diesel::dsl::sql::<Bool>(
             "public.hubuum_task_details_visible(id)",
         ))
-        .select(TaskRow::as_select())
-        .first(connection)
-        .await
-        .optional()
-        .map_err(PostgresStorageError::from)
+        .into_boxed()
 }
 
 pub(crate) async fn resolve_on(
@@ -249,7 +240,12 @@ pub(crate) async fn resolve_on(
         Some(connection),
     )
     .await?;
-    let Some(task) = find_task_identity_on(connection, receipt.reference().task()).await? else {
+    let Some(task) = visible_task(receipt.reference().task())
+        .select(TaskRow::as_select())
+        .first::<TaskRow>(connection)
+        .await
+        .optional()?
+    else {
         return Ok(TaskSubmissionResolution::DetailsExpired(
             receipt.expired_projection(),
         ));

@@ -922,6 +922,93 @@ async fn native_adapter_satisfies_shared_protected_admission_contract() {
     result.unwrap();
 }
 
+#[rstest]
+#[case::commit(false)]
+#[case::connection_loss_before_commit(true)]
+#[tokio::test]
+async fn contending_protected_submissions_reserve_one_generation(#[case] disconnect: bool) {
+    use std::time::Duration;
+
+    use hubuum_storage_core::StorageTaskSubmissionOutcome::{
+        DuplicatePendingProtection, PendingProtection,
+    };
+    use hubuum_storage_core::{
+        StorageErrorKind, TaskCapacityStorage, TaskQueueStorage, TaskRetentionStorage,
+    };
+    use hubuum_storage_postgres::test_support::terminate_backend;
+    use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint, with_connection};
+    use tokio::time::timeout;
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let observer = integration_test_pool(1);
+    let request = fixture.request();
+    let before = storage.task_capacity_snapshot().await.unwrap();
+    let pause = PostgresFaultController::pausing(PostgresFaultPoint::TransactionBeforeCommit);
+    let first = pause.run(storage.create_task(request.clone()));
+    let contender = async {
+        let pid = pause.wait_until_reached().await.backend_pid().unwrap();
+        let release = async {
+            // Require a real lock wait on the first, still uncommitted admission.
+            // A pair of sequential requests cannot establish this property.
+            loop {
+                let waiting = with_connection(&observer, async |connection| {
+                    sql_query(
+                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                         WHERE datname=current_database() AND usename=current_user
+                           AND $1=ANY(pg_blocking_pids(pid))) AS allowed",
+                    )
+                    .bind::<Integer, _>(pid)
+                    .get_result::<Flag>(connection)
+                    .await
+                })
+                .await
+                .unwrap();
+                if waiting.allowed {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            if disconnect {
+                terminate_backend(&observer, pid).await.unwrap();
+            }
+            pause.resume();
+        };
+        tokio::join!(storage.create_task(request.clone()), release).0
+    };
+    let race = timeout(Duration::from_secs(15), async {
+        tokio::join!(first, contender)
+    })
+    .await;
+    // Retry the same key without relying on either caller's outcome.
+    let retry = storage.create_task(request).await;
+    let control = storage.read_task_control().await;
+    let after = storage.task_capacity_snapshot().await;
+    fixture.finish().await;
+
+    let (first, second) = race.expect("the competing submission must block and then finish");
+    let ticket = match (disconnect, first, second.unwrap()) {
+        (true, Err(error), PendingProtection(ticket)) => {
+            assert_eq!(error.kind(), StorageErrorKind::Backend);
+            ticket
+        }
+        (false, Ok(PendingProtection(ticket)), DuplicatePendingProtection(same)) => {
+            assert_eq!(ticket, same);
+            ticket
+        }
+        outcomes => panic!("expected only the first committed submission to reserve: {outcomes:?}"),
+    };
+    let control = control.unwrap();
+    assert_eq!(control.receipts().len(), 1);
+    assert_eq!(control.receipts()[0].ticket(), &ticket);
+    assert_eq!(retry.unwrap(), DuplicatePendingProtection(ticket));
+    assert_eq!(
+        after.unwrap().ordinary().outstanding(),
+        before.ordinary().outstanding() + 1
+    );
+}
+
 async fn protected_admission(
     storage: &PostgresStorage,
     request: StorageTaskCreateRequest,
@@ -946,6 +1033,113 @@ async fn protected_admission(
     .unwrap();
     let fence = storage.read_application_control().await.unwrap().fence();
     ProtectedTaskAdmission::new(ticket, checkpoint, fence).unwrap()
+}
+
+#[cfg(feature = "query-capture")]
+#[tokio::test]
+async fn fresh_activation_loads_one_task_and_locks_a_shared_submitter_and_initiator_once() {
+    use hubuum_storage_core::{TaskActivationOutcome, TaskQueueStorage};
+    use hubuum_storage_postgres::capture_queries;
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let admission = protected_admission(&storage, fixture.request()).await;
+    let (result, queries) = capture_queries(storage.activate_task_submission(admission)).await;
+    fixture.finish().await;
+
+    assert!(matches!(
+        result.unwrap(),
+        TaskActivationOutcome::Activated(_)
+    ));
+    assert_eq!(
+        queries.queries_matching("FROM \"tasks\"") + queries.queries_matching("FROM public.tasks"),
+        1,
+        "{queries:?}"
+    );
+    assert_eq!(
+        queries.queries_matching("FROM public.principals"),
+        1,
+        "{queries:?}"
+    );
+}
+
+#[tokio::test]
+async fn activation_rejects_a_reused_initiator_id_despite_matching_submitter_id() {
+    use hubuum_storage_core::{StorageErrorKind, TaskQueueStorage};
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let admission = protected_admission(&storage, fixture.request()).await;
+    // Simulate restored references that agree on the integer but differ in stable identity.
+    let changed = with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        connection.batch_execute("SET LOCAL hubuum.restore_identities='on'").await?;
+        let updated = sql_query(
+            "UPDATE public.tasks SET logical_identity = jsonb_set(
+                 logical_identity, '{references,/initiator_principal_id,reference,identity}',
+                 to_jsonb(gen_random_uuid()), false)
+             WHERE submitted_by=$1 AND initiator_user_id=$1
+               AND logical_identity #>> '{references,/initiator_principal_id,reference,identity}'=$2",
+        )
+        .bind::<Integer, _>(fixture.principal)
+        .bind::<Text, _>(fixture.owner.to_string())
+        .execute(connection).await?;
+        Ok::<_, PostgresStorageError>(updated)
+    }).await.unwrap();
+    let result = storage.activate_task_submission(admission).await;
+    fixture.finish().await;
+
+    assert_eq!(changed, 1);
+    assert_eq!(result.unwrap_err().kind(), StorageErrorKind::NotFound);
+}
+
+#[tokio::test]
+async fn concurrent_activation_retries_after_rollback_emit_one_queued_event() {
+    use hubuum_storage_core::{TaskActivationOutcome, TaskQueueStorage};
+    use hubuum_storage_postgres::{PostgresFaultController, PostgresFaultPoint};
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let admission = protected_admission(&storage, fixture.request()).await;
+    let fault = PostgresFaultController::failing(PostgresFaultPoint::TransactionBeforeCommit);
+    let aborted = fault
+        .run(storage.activate_task_submission(admission.clone()))
+        .await;
+    let (left, right) = tokio::join!(
+        storage.activate_task_submission(admission.clone()),
+        storage.activate_task_submission(admission),
+    );
+    let queued = with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        let row = sql_query(
+            "SELECT count(*) AS count FROM public.events e
+             JOIN public.tasks t ON t.id=e.entity_id
+             WHERE t.submitted_by=$1 AND e.entity_type='task' AND e.action='queued'",
+        )
+        .bind::<Integer, _>(fixture.principal)
+        .get_result::<Count>(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(row.count)
+    })
+    .await
+    .unwrap();
+    fixture.finish().await;
+
+    assert!(aborted.is_err());
+    assert!(matches!(
+        (left.unwrap(), right.unwrap()),
+        (
+            TaskActivationOutcome::Activated(_),
+            TaskActivationOutcome::AlreadyActive(_)
+        ) | (
+            TaskActivationOutcome::AlreadyActive(_),
+            TaskActivationOutcome::Activated(_)
+        )
+    ));
+    assert_eq!(queued, 1);
 }
 
 #[tokio::test]

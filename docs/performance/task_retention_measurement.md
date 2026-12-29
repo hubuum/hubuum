@@ -1,6 +1,9 @@
 # Task retention measurement
 
-P6 qualification is tracked in [#561](https://github.com/hubuum/hubuum/issues/561).
+[Issue #561](https://github.com/hubuum/hubuum/issues/561) closed on 29 December 2026
+with sustained P6 performance still unqualified. The
+[task scaling investigation](task_scaling.md) continues separately under
+[#785](https://github.com/hubuum/hubuum/issues/785).
 On 2026-11-01, the maintainer approved completing the functional implementation
 in [#544](https://github.com/hubuum/hubuum/pull/544) with P6 explicitly deferred,
 after reviewing the final diagnostic's failed timing bounds and complete drain.

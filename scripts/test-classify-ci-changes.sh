@@ -778,7 +778,8 @@ for lifecycle_input in \
   crates/hubuum-scale-benchmark/src/task_retention_safety.rs \
   crates/hubuum-scale-core/src/lifecycle.rs \
   crates/hubuum-storage-postgres/src/scale_benchmark/lifecycle.rs \
-  crates/hubuum-storage-postgres/src/scale_benchmark/task_retention.rs; do
+  crates/hubuum-storage-postgres/src/scale_benchmark/task_retention.rs \
+  crates/hubuum-storage-postgres/src/scale_benchmark/task_scaling.sql; do
   lifecycle_output="$(bash "$classifier" "$lifecycle_input")"
   assert_flag "$lifecycle_output" rust true
   assert_flag "$lifecycle_output" scale_benchmark true
@@ -786,6 +787,7 @@ for lifecycle_input in \
 done
 
 for retention_driver in .github/workflows/task-retention-qualification.yml tests/python/integration/task_retention.py \
+  tests/python/integration/task_scaling.py tests/python/support/task_scaling.py \
   tests/python/support/task_effects.py tests/python/support/task_retention_recovery.py \
   tests/python/support/task_retention_safety.py; do
   retention_driver_output="$(bash "$classifier" "$retention_driver")"
@@ -937,7 +939,7 @@ for adapter_change_path in \
 done
 
 
-for scheduler_report in scheduling_acceptance scheduling_integration; do
+for scheduler_report in scheduling_acceptance scheduling_integration task_scaling; do
   scheduler_report_output="$(bash "$classifier" "docs/performance/$scheduler_report.json")"
   assert_flag "$scheduler_report_output" documentation true
   for scheduler_report_flag in code rust container artifacts benchmarks; do

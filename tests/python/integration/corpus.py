@@ -218,12 +218,12 @@ class Api:
             seen.add(cursor)
 
 
-def wait_for(description, operation, timeout=180):
+def wait_for(description, operation, timeout=180, *, interval=0.5):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if operation():
             return
-        time.sleep(0.5)
+        time.sleep(interval)
     raise TimeoutError(f"Timed out waiting for {description}")
 
 

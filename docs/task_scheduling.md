@@ -135,6 +135,10 @@ adapters to `StorageTaskClaimRequest`; see the
 
 ## Measurement
 
+For concurrent protected submissions and cleanup, see the
+[task scaling comparison](performance/task_scaling.md). It measures the
+production HTTP and worker paths separately from scheduler acceptance.
+
 The acceptance profiles and P3/P4 targets are defined in
 [lifecycle budgets](performance/lifecycle_budgets.md). The constrained matrix below
 supports the eight-claim default for those workloads. A warm SQL selection probe alone does
