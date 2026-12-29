@@ -458,6 +458,6 @@ for ordinary selection and overdue promotion.
 
 This layer advances the SDK train from scheduling's 0.15 to 0.16. Upgrade all ten
 SDK crates together and implement the complete retention and combined recovery
-proof contracts. The earlier scheduler P3/P4 report measures the source before
-retention; it does not qualify retention's additional receipt checks. P6 remains
-a separate open acceptance gate.
+proof contracts. The earlier scheduler P3/P4 report predates retention's
+additional receipt checks. The [Project 3 scope decision](performance/task_retention_measurement.md#29-december-2026-scope-decision)
+accepts the implementation while P6 remains unqualified.

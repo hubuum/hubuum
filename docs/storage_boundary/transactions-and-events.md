@@ -946,7 +946,8 @@ pressure receipt and canonical audit. Incomplete, ambiguous and over-budget
 scans cannot publish a partial gauge or mutate pressure. Intermediate gauges are
 no-ops; terminal capacity is reserved for active episodes. Independent recovery
 publication and read-back are required before service acknowledgement. Pressure
-observation authorizes no physical expiry, and P6 remains deferred.
+observation authorizes no physical expiry. [P6 qualification](../performance/task_retention_measurement.md#29-december-2026-scope-decision)
+remains outstanding.
 
 `RuntimeSettingsStorage::create_security_candidate` and
 `RuntimeSettingsStorage::verify_security_candidate` write only short-lived

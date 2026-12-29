@@ -15,6 +15,11 @@ records #545's feature-specific submission outcomes and proposed preview/apply
 boundary. Its examples do not advertise unimplemented policy routes; audit and
 sink contracts remain coordinated separately in #550.
 
+The [29 December 2026 scope decision](performance/task_retention_measurement.md#29-december-2026-scope-decision)
+accepts task retention for Project 3. P6 remains unqualified. The performance
+sign-offs for #513 and #515 remain outstanding. [#785](https://github.com/hubuum/hubuum/issues/785)
+tracks further task scaling work.
+
 ## Delivery order
 
 | Step | Issues | Review scope and acceptance gate |

@@ -481,7 +481,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Empty passes independently protect pressure transitions before task success.
   Administrator operation evidence shows size selection witnesses without
   exposing retained object names or payloads.
-  Production activation remains gated and P6 remains deferred.
+  Production activation remains gated. Sustained 10,000-receipt performance
+  remains unqualified under P6.
 - **Breaking storage SDK 0.20 size admission/recovery:** complete adapters must
   preserve `HistoryExpirySizeAuthorization` with exact membership and enforce
   complete two-pass selection budgets. `HistoryExpiryAdmissionResult::scanned`
@@ -495,7 +496,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   sets using compact JSON v1 logical bytes and records independently protected
   pressure start/end transitions with durable hysteresis and audit evidence.
   Partial, ambiguous and over-budget scans fail closed. Size-driven deletion
-  and production expiry remain gated; P6 remains deferred.
+  and production expiry remain gated. P6 performance sign-off is outstanding.
 - **Breaking storage SDK 0.20 accounting capability:** complete adapters must
   implement `HistoryLifecycleStorage::observe_history_size` and preserve pressure
   transition lineage and reserved terminal capacity through recovery. Deploy

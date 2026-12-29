@@ -345,7 +345,8 @@ JSON v1 measure normalizes decimal numbers before compression. Preserve the
 append-only `HistorySizeTransition` journal and its terminal capacity reserves
 through independent checkpoints and restore. `HistorySizeObservation` requires
 service-side independent publication/readback before acknowledgement. It grants
-no physical expiry permission; P6 remains deferred.
+no physical expiry permission. [P6 qualification](../performance/task_retention_measurement.md#29-december-2026-scope-decision)
+remains outstanding.
 
 Size-bearing admission uses `HistorySizeCensus::for_family`, positive exhaustion
 and `HistoryExpirySizeSelection` for a second unchanged family pass. Preserve the

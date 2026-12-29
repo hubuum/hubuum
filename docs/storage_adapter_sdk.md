@@ -504,7 +504,8 @@ baseline or maximum-count policy, hold and pending-journal populations. Neither 
 qualifies the combined maximum-census worker envelope. Remove the investigation
 label after recording the tested commit and results.
 Restore/replay must preserve
-first receipts and release quarantine. P6 sustained-load acceptance remains #561.
+first receipts and release quarantine. [P6 sustained-load qualification](performance/task_retention_measurement.md#29-december-2026-scope-decision)
+remains outstanding.
 
 **Breaking recovery capability:**
 `HistoryLifecycleStorage::reapply_history_expiry` is a required, trusted recovery

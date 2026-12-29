@@ -162,7 +162,7 @@ replay evidence. Raw samples retain
 20 ms RSS and kernel high-water measurements, including process baseline, and
 reject unexpected child processes. Build features and binary digests accompany
 the results. These finite runs do not establish P6's steady-state lag or orphan
-cleanup target, which remains explicitly deferred to #561.
+cleanup target.
 
 The `census` shape additionally keeps 100,800 unselected collection-history
 versions (100,400 closed and 400 open) beside the ordinary scoped workload.
@@ -275,9 +275,11 @@ On 2026-11-01, the maintainer approved completing the functional task-retention
 implementation in [#544](https://github.com/hubuum/hubuum/pull/544) while deferring
 P6 qualification to [#561](https://github.com/hubuum/hubuum/issues/561), after
 reviewing the failed diagnostic bounds and successful full drain/resource checks.
-This changes that PR's delivery scope, not P6's targets or any resource ceiling.
-Dependent lifecycle performance acceptance still requires qualifying P6 evidence;
-the [measurement guide](task_retention_measurement.md) retains the failures.
+
+On 2026-12-29, the maintainer [closed #561 by scope](https://github.com/hubuum/hubuum/issues/561#issuecomment-8194706578)
+and accepted task retention for Project 3. P6 remains unqualified. Its targets
+and resource ceilings still apply. The [latest diagnostics](task_retention_measurement.md#29-december-2026-scope-decision)
+leave the performance sign-offs for #513 and #515 outstanding.
 
 P4 proposes an eight-claim promotion interval for evaluation, not shipped defaults.
 Catalog/segment limits reflect bounded block reads and an initial 5% online

@@ -421,7 +421,8 @@ persistent pressure observation are available to administrators. Size-driven
 oldest-first selection and protected cleanup are implemented in the gated executor;
 broader concurrency and resource/liveness qualification remain activation gates;
 inspection results and pressure receipts are not executable membership manifests.
-P6 remains deferred under #561, and production expiry remains disabled.
+P6 remains unqualified after the [Project 3 scope decision](performance/task_retention_measurement.md#29-december-2026-scope-decision).
+Production expiry remains disabled.
 
 ### Request ownership and publication lifetime
 
@@ -794,7 +795,7 @@ fleet continues to register Legacy and does not enable them.
 | Cancellation | Stop new selection and settle execution ownership while retaining every committed exclusion, pending copy obligation and original receipt. Terminal task cancellation does not prove physical cleanup complete. |
 | Workers and downgrade | Advertise support only with the implemented payload/checkpoint reader. Older workers must leave unsupported work unclaimed. Upgrade SDK adapters and all producers/workers before enabling the kind; do not silently reinterpret or discard it on downgrade. |
 | Metadata and discovery | Bounded payload-free progress identifies scope, run/batch, actual governing revisions, blockers and remaining obligations. Advertise enabled/configured state and effective limits only when supported; regenerate OpenAPI/classifier coverage with the kind. |
-| Qualification | Require all nine native families, current/deleted/moved owners, held and changed-policy races, interval gaps, cancellation/restart/restore descendants, publication body lifetimes, split-role authority and measured H1/H4 plus affected scheduler/performance scopes. Preserve the #561 P6 deferral. |
+| Qualification | Require all nine native families, current/deleted/moved owners, held and changed-policy races, interval gaps, cancellation/restart/restore descendants, publication body lifetimes, split-role authority and measured H1/H4 plus affected scheduler/performance scopes. Keep P6 performance sign-off separate from Project 3 delivery. |
 
 The confirmed #521 helper split is an integration boundary, not an unmerged
 compile dependency. No broader CI labels or deployment activation follow from
