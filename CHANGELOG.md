@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- The existing checkpoint operation and duration metrics now distinguish
+  admission batching, session acquisition, publication and activation (#785).
+  Dashboards that total all operations should filter by stage to avoid
+  counting nested work twice. See the [task queue runbook](observability/runbooks/task-queue.md).
+
 - Guard individual task actions, event and result pages, and downloads with
   `X-Hubuum-Expected-Task-Identity` after checking lifecycle capabilities.
   OpenAPI documents submission keys, accepted task locations, export warning

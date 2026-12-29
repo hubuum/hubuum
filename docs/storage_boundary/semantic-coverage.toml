@@ -737,7 +737,7 @@ native_scenarios = ["src/tests/storage_contract/artifacts.rs::artifact_publicati
 source = "crates/hubuum-storage-core/src/artifacts/mod.rs"
 methods = ["bind_task", "abort_task", "cleanup_batch"]
 effects = { workflow_mutation = ["bind_task", "abort_task", "cleanup_batch"] }
-shared_scenarios = ["src/tests/storage_contract/task_control.rs::stopped_task_cleanup_uses_only_the_exact_original_binding", "src/tests/storage_contract/artifacts.rs::published_bytes_are_immutable_and_repeatedly_verifiable", "src/tests/storage_contract/artifacts.rs::admitted_artifact_cannot_be_rebound_to_another_task", "src/tests/storage_contract/artifacts.rs::replica_can_verify_and_atomically_publish_without_the_producer_spool", "src/tests/storage_contract/artifacts.rs::lost_worker_fails_without_replaying_and_reconciles_its_bytes"]
+shared_scenarios = ["src/tests/storage_contract/task_control.rs::stopped_task_cleanup_uses_only_the_exact_original_binding", "src/tests/storage_contract/artifacts.rs::published_bytes_are_immutable_and_repeatedly_verifiable", "src/tests/storage_contract/artifacts.rs::admitted_artifact_cannot_be_rebound_to_another_task", "src/tests/storage_contract/artifacts.rs::concurrent_export_reservations_share_the_principal_resident_limit", "src/tests/storage_contract/artifacts.rs::replica_can_verify_and_atomically_publish_without_the_producer_spool", "src/tests/storage_contract/artifacts.rs::lost_worker_fails_without_replaying_and_reconciles_its_bytes"]
 native_scenarios = ["crates/hubuum-storage-postgres/tests/artifacts.rs::discarding_an_empty_attempt_reports_cleanup_progress"]
 [traits.TaskRetentionStorage]
 source = "crates/hubuum-storage-core/src/task_retention/capability.rs"

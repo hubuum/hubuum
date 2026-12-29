@@ -242,6 +242,7 @@ runs for variability. A positive change in latency or resource use is a cost.
 | `p95_us.pre_activation` | Reservation commit to the start of the activation transaction for the same task. Compute each interval before taking the percentile. |
 | `p95_us.activation` | Only the final activation transaction, from transaction start to commit |
 | `api_checkpoint` | Changes in API counters between client scrapes bracketing refill. Verification, publication and coalescing durations are cumulative and can overlap. |
+| `admission_stages` | Calls and cumulative seconds by stage and outcome for each API, including the number of complete and crossing batches |
 | `fresh_http_p95_ms` | Client-observed fresh response, including retries and backoff |
 | `refill_fairness` | Replacement starts during overlap, total starts and ready-to-claim p95 and maximum wait by kind and synthetic principal. Seed startup delays are excluded. |
 | `p95_us.discovery`, `p95_us.capacity` | Client latency for the first queued-task page and administrator status |
@@ -256,11 +257,24 @@ observed removals before their deadlines. PostgreSQL timestamps precede any
 remaining commit flush and client response time.
 
 The service's [publication code](../../src/services/deletion_recovery/task_receipts.rs)
-gives other requests 10 ms to join a batch when it is below the batch limit.
+allows up to 10 ms for other requests to join a batch of at most 32 tickets.
 The admission coalescing timer spans the wait for the result, including time
-spent on checkpoint work and activation. Adding the three checkpoint counters
-would double count elapsed time. To isolate publication delay, inspect the
-individual durations and the two database commit clocks.
+spent on checkpoint work and activation. Use the [four publisher timers](../../observability/runbooks/task-queue.md)
+to distinguish this delay from time spent in the database. A session can
+activate tickets that another publisher has already protected. It can also
+publish once and activate the remaining tickets as a second group. Divide
+each duration by its own call count. Never add these times to the verification,
+publication or coalescing totals.
+
+The offline reader uses the client's existing before and after scrapes.
+Shared reports separate `initial_stages` from the replacement batches.
+The `summary` under `admission_stages` includes the last producer even when
+it finishes after the 360-second cutoff. Each window includes only producers
+that both started and registered their results inside it. A batch that crosses
+a boundary contributes to the physical bounds but its timings are excluded
+from that window. The reader rejects incomplete scrape pairs, process
+restarts between refill samples and counter resets. Older JSON snapshots
+preserve only selected totals. Missing stages and call counts are unknown.
 
 Lock call time includes the authority read. Capacity wait includes scheduler
 input checks. Selection includes the capacity lock call. Lease update time runs

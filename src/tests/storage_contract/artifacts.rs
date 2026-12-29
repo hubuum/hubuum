@@ -1,12 +1,15 @@
 use super::task_control::Fixture;
 use super::*;
+use crate::config::{DEFAULT_EXPORT_MAX_OUTPUT_BYTES, artifacts::ArtifactOptions};
 use chrono::Utc;
 use hubuum_storage_core::artifacts::*;
 use hubuum_storage_core::{
     StorageExportTaskArtifactContent, StorageExportTemplateRunDefaults,
-    StorageExportTemplateRunTarget, TaskCapacityStorage,
+    StorageExportTemplateRunTarget, TaskCapacityRejection, TaskCapacityStorage,
 };
+use hubuum_storage_postgres::test_support::delete_tasks;
 use rstest::rstest;
+use uuid::Uuid;
 
 async fn stage(
     fixture: &Fixture,
@@ -81,17 +84,12 @@ async fn drain(store: &dyn TaskArtifactStore, reference: &ArtifactReference) -> 
     result
 }
 
-#[actix_web::test]
-async fn an_empty_output_still_retains_manifest_space() {
-    let fixture = Fixture::new(
-        BackendTestEnvironment::Memory {
-            storage: MemoryStorage::new(),
-        },
-        StorageTaskKind::Export,
-    )
-    .await;
-    let lease = fixture.claim().await;
-    let (identity, limits) = stage(&fixture, &lease, 0).await;
+async fn publish_empty_export(
+    fixture: &Fixture,
+    lease: StorageTaskLease,
+    identity: ArtifactIdentity,
+    limits: ArtifactLimits,
+) {
     let store = fixture.backend.artifact_store();
     let writer = ArtifactWriter::new(store.as_ref(), identity, limits)
         .await
@@ -103,6 +101,20 @@ async fn an_empty_output_still_retains_manifest_space() {
         .complete_task(completion(lease, proof))
         .await
         .unwrap();
+}
+
+#[actix_web::test]
+async fn an_empty_output_still_retains_manifest_space() {
+    let fixture = Fixture::new(
+        BackendTestEnvironment::Memory {
+            storage: MemoryStorage::new(),
+        },
+        StorageTaskKind::Export,
+    )
+    .await;
+    let lease = fixture.claim().await;
+    let (identity, limits) = stage(&fixture, &lease, 0).await;
+    publish_empty_export(&fixture, lease, identity, limits).await;
     assert_eq!(
         fixture
             .backend
@@ -114,6 +126,106 @@ async fn an_empty_output_still_retains_manifest_space() {
         117 + 4 // Empty manifest plus retained {} metadata and [] warnings.
     );
     fixture.cleanup().await;
+}
+
+#[actix_web::test]
+async fn concurrent_export_reservations_share_the_principal_resident_limit() {
+    let _permit = postgres_permit().await;
+    let options = ArtifactOptions::default();
+    let limits = ArtifactLimits::builder()
+        .artifact_bytes(DEFAULT_EXPORT_MAX_OUTPUT_BYTES as u64)
+        .blocks(1)
+        .build()
+        .unwrap();
+    for environment in available_backend_environments() {
+        let fixture = Fixture::new(environment.clone(), StorageTaskKind::Export).await;
+        let store = fixture.backend.artifact_store();
+        let destination =
+            Destination::new(DestinationId::generate(), prefix("export_cap")).unwrap();
+        store.register_destination(&destination).await.unwrap();
+        let reservation = ArtifactReservation::new(
+            *Uuid::new_v4().as_bytes(),
+            options.max_spool_bytes,
+            options.worker_resident_bytes,
+        )
+        .unwrap();
+        let expires = Utc::now() + chrono::Duration::hours(1);
+        let prepare = async || {
+            let identity = ArtifactIdentity::new(destination.id());
+            store.stage(&identity, limits).await.unwrap();
+            identity
+        };
+        let bind = async |identity: &ArtifactIdentity, lease: &StorageTaskLease| {
+            store
+                .bind_task(identity, lease, reservation.clone(), expires)
+                .await
+        };
+
+        // Four 256 MiB spools plus output and manifest space exceed one
+        // principal's 1 GiB allowance. Keep three bound without writing bytes.
+        let retry = fixture.claim().await;
+        let mut extra = Vec::new();
+        let mut held = Vec::new();
+        for _ in 0..3 {
+            let task = fixture
+                .backend
+                .create_task(
+                    StorageTaskCreateRequest::builder(
+                        StorageTaskKind::Export,
+                        fixture.task.submitted_by().unwrap(),
+                        serde_json::json!({}),
+                        1,
+                    )
+                    .try_build()
+                    .unwrap(),
+                )
+                .await
+                .map(expect_legacy_task)
+                .unwrap();
+            extra.push(task.id());
+            let lease = fixture.claim_task(&task).await;
+            let identity = prepare().await;
+            bind(&identity, &lease).await.unwrap();
+            held.push((lease, identity));
+        }
+        let rejected = prepare().await;
+        let Err(ArtifactError::Source(cause)) = bind(&rejected, &retry).await else {
+            panic!("expected a typed resident-byte rejection");
+        };
+        assert_eq!(
+            cause
+                .downcast_ref::<StorageError>()
+                .unwrap()
+                .task_capacity_rejection(),
+            Some(TaskCapacityRejection::ResidentBytes)
+        );
+
+        // The same worker can still reserve for a different principal.
+        let peer = Fixture::new(environment, StorageTaskKind::Export).await;
+        let peer_lease = peer.claim().await;
+        let peer_identity = prepare().await;
+        bind(&peer_identity, &peer_lease).await.unwrap();
+
+        // Publishing releases the spool. The rejected attempt must still be
+        // unbound and reusable with the original lease.
+        let (lease, identity) = held.pop().unwrap();
+        publish_empty_export(&fixture, lease, identity, limits).await;
+        bind(&rejected, &retry).await.unwrap();
+        publish_empty_export(&peer, peer_lease, peer_identity, limits).await;
+        held.push((retry, rejected));
+        for (lease, identity) in held {
+            publish_empty_export(&fixture, lease, identity, limits).await;
+        }
+        if let BackendTestEnvironment::Postgres { pool } = &fixture.environment {
+            delete_tasks(pool, &extra).await.unwrap();
+        }
+        peer.cleanup().await;
+        fixture.cleanup().await;
+        // One cleanup batch per published output, including both fixtures.
+        for _ in 0..extra.len() + 2 {
+            store.cleanup().await.unwrap();
+        }
+    }
 }
 
 #[actix_web::test]

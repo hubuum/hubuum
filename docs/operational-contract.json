@@ -413,7 +413,11 @@
             "fsync_directory",
             "publish",
             "gc",
-            "coalescing_wait"
+            "coalescing_wait",
+            "admission_gather",
+            "admission_session",
+            "admission_publish",
+            "admission_activate"
           ]
         },
         {
@@ -465,7 +469,11 @@
             "fsync_directory",
             "publish",
             "gc",
-            "coalescing_wait"
+            "coalescing_wait",
+            "admission_gather",
+            "admission_session",
+            "admission_publish",
+            "admission_activate"
           ]
         },
         {

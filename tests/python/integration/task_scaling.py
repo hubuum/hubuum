@@ -15,6 +15,7 @@ from integration.task_retention import (
     RetentionDeployment, configure_api_request_policy, run_native, workload_principals,
 )
 from support import ROOT
+from support.admission_stages import admission_stages
 from support.task_scaling import checkpoint_deltas, comparison, shared_waves, summarize
 
 
@@ -175,6 +176,7 @@ def measure(args, root, slots, submitters):
         return {"slots": slots, "submitters": submitters, "wal_bytes": wal_bytes,
                 "resources": resources, "scheduling": scheduling,
                 "api_checkpoint": checkpoint_deltas(refill_report),
+                "admission_stages": admission_stages(refill_report, deployment.root),
                 **summarize(seed, refill, marks, samples)}
 
 

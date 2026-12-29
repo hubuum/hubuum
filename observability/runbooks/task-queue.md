@@ -10,6 +10,37 @@ The oldest queued task of a kind has exceeded five minutes for ten minutes. Data
 
 Check worker readiness, configured worker counts, active long-running jobs, database connectivity and lease recovery. Inspect authorized task records for the affected kind.
 
+If submissions are slow while workers have little queued work, check protected
+admission on each API replica. The following query gives the mean duration
+in seconds per operation over five minutes, including a separate series for
+failures. A missing series may mean the process has never run that operation.
+
+```promql
+sum by (deployment, instance, operation, outcome) (
+  rate(hubuum_control_checkpoint_operation_duration_seconds_sum{operation=~"admission_.*"}[5m])
+)
+/
+sum by (deployment, instance, operation, outcome) (
+  rate(hubuum_control_checkpoint_operation_duration_seconds_count{operation=~"admission_.*"}[5m])
+)
+```
+
+| Operation | What the API publisher measures |
+| --- | --- |
+| `admission_gather` | Time allowed for concurrent reservations to join before trying to open the repository |
+| `admission_session` | Opening and authenticating a session, including retries while another process owns the lock |
+| `admission_publish` | Capturing current database authority and publishing it when the session does not already cover the tickets |
+| `admission_activate` | Checking the application fence and activating one group of tickets, including the slowest transaction |
+
+Check `hubuum_control_checkpoint_admission_timeouts_total` and contended lock
+attempts alongside session duration. A timeout counts refused callers. The
+operation counter counts publisher attempts. One session may activate an
+already protected prefix and a newly published suffix in separate groups.
+An activation group reports failure if any activation fails. A caller can
+disconnect while a group completes. Keep the existing `coalescing_wait`,
+`verify` and `publish` series separate because their intervals overlap these
+stages. Never add their durations to estimate time spent by one request.
+
 ## Recover
 
 Restore workers or capacity. Cancel only work whose consequences you understand; remote calls may already have external effects. Do not delete task rows to clear the alert.

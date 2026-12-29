@@ -6,6 +6,7 @@ from statistics import median
 
 from integration.corpus import read_json, require
 from integration.scheduling_benchmark import percentile
+from support.admission_stages import admission_stages, refill_stages
 
 
 def checkpoint_deltas(report):
@@ -274,7 +275,7 @@ def _wave_inputs(root, cleanup):
         retries += sum(row["unavailable_attempts"] for row in report["admissions"])
     require(not timings and len(original) + len(arrivals) == cleanup["count"]
             and original | arrivals.keys() == cleanup["raw_lifetimes"].keys(), "Incomplete cohort")
-    return original, arrivals, retries, initial["origins"]
+    return original, arrivals, retries, initial
 
 
 def _wave_bounds(events, samples, target, cuts):
@@ -367,7 +368,7 @@ def shared_waves(root):
     samples = cleanup["physical_occupancy"]
     require(cleanup["phase"] == "steady_refill_and_drain" and cleanup["steady_seconds"] == 360
             and cleanup["steady_until_ms"] == cuts[-1] and samples, "Expected 360 seconds of physical samples")
-    original, arrivals, retries, origins = _wave_inputs(root, cleanup)
+    original, arrivals, retries, initial = _wave_inputs(root, cleanup)
     target = len(original)
     lifetimes = cleanup["raw_lifetimes"]
     rows = lifetimes.values()
@@ -408,6 +409,8 @@ def shared_waves(root):
             "original_completed": completed, "original_outstanding": outstanding,
             "original_unknown": unknown, "expiry": _wave_expiry(rows, start, end)}
     # The production observer includes deadlines exactly on the steady cutoff.
-    return {"format_version": 1, "origins": origins, "initial": target, "admitted": len(lifetimes),
+    return {"format_version": 1, "origins": initial["origins"], "initial": target, "admitted": len(lifetimes),
             "refill_retries_503": retries, "full_drain": cleanup["completed"],
+            "initial_stages": admission_stages(initial, root / "metrics"),
+            "admission_stages": refill_stages(root, cleanup),
             "steady_expiry": _wave_expiry(rows, base, cuts[-1], inclusive=True), "windows": windows}

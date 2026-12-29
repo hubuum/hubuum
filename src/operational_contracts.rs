@@ -13,6 +13,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Number;
 
 use crate::config::TracingSamplingMode;
+use crate::observability::metrics::CheckpointOperation;
 use crate::observability::tracing::SAMPLE_RATIO_BOUNDS;
 
 use crate::config::environment::{
@@ -336,17 +337,7 @@ fn metric_label_contract(metric: &str, label: &'static str) -> MetricLabelContra
             "hubuum_control_checkpoint_operations_total"
             | "hubuum_control_checkpoint_operation_duration_seconds",
             "operation",
-        ) => strings(&[
-            "read",
-            "write",
-            "encode_sign",
-            "verify",
-            "fsync_file",
-            "fsync_directory",
-            "publish",
-            "gc",
-            "coalescing_wait",
-        ]),
+        ) => strings(&CheckpointOperation::ALL.map(CheckpointOperation::as_str)),
         (
             "hubuum_control_checkpoint_operations_total"
             | "hubuum_control_checkpoint_operation_duration_seconds",

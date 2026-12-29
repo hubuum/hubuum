@@ -18,10 +18,14 @@ pub(crate) enum CheckpointOperation {
     Publish,
     Gc,
     CoalescingWait,
+    AdmissionGather,
+    AdmissionSession,
+    AdmissionPublish,
+    AdmissionActivate,
 }
 
 impl CheckpointOperation {
-    const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Read,
         Self::Write,
         Self::EncodeSign,
@@ -31,9 +35,13 @@ impl CheckpointOperation {
         Self::Publish,
         Self::Gc,
         Self::CoalescingWait,
+        Self::AdmissionGather,
+        Self::AdmissionSession,
+        Self::AdmissionPublish,
+        Self::AdmissionActivate,
     ];
 
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Read => "read",
             Self::Write => "write",
@@ -44,6 +52,10 @@ impl CheckpointOperation {
             Self::Publish => "publish",
             Self::Gc => "gc",
             Self::CoalescingWait => "coalescing_wait",
+            Self::AdmissionGather => "admission_gather",
+            Self::AdmissionSession => "admission_session",
+            Self::AdmissionPublish => "admission_publish",
+            Self::AdmissionActivate => "admission_activate",
         }
     }
 }
@@ -71,9 +83,9 @@ struct Totals {
     write_bytes: AtomicU64,
     gc_files: AtomicU64,
     gc_bytes: AtomicU64,
-    calls: [AtomicU64; 9],
-    failures: [AtomicU64; 9],
-    duration_ns: [AtomicU64; 9],
+    calls: [AtomicU64; CheckpointOperation::ALL.len()],
+    failures: [AtomicU64; CheckpointOperation::ALL.len()],
+    duration_ns: [AtomicU64; CheckpointOperation::ALL.len()],
     lock_calls: [AtomicU64; 3],
     lock_duration_ns: [AtomicU64; 3],
 }
@@ -83,9 +95,9 @@ static TOTALS: Totals = Totals {
     write_bytes: AtomicU64::new(0),
     gc_files: AtomicU64::new(0),
     gc_bytes: AtomicU64::new(0),
-    calls: [const { AtomicU64::new(0) }; 9],
-    failures: [const { AtomicU64::new(0) }; 9],
-    duration_ns: [const { AtomicU64::new(0) }; 9],
+    calls: [const { AtomicU64::new(0) }; CheckpointOperation::ALL.len()],
+    failures: [const { AtomicU64::new(0) }; CheckpointOperation::ALL.len()],
+    duration_ns: [const { AtomicU64::new(0) }; CheckpointOperation::ALL.len()],
     lock_calls: [const { AtomicU64::new(0) }; 3],
     lock_duration_ns: [const { AtomicU64::new(0) }; 3],
 };

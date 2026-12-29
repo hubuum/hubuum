@@ -359,15 +359,15 @@ impl Fixture {
         ))
     }
     pub(super) async fn claim(&self) -> StorageTaskLease {
-        self.claim_with_duration(60_000).await
+        self.claim_task(&self.task).await
     }
-    async fn claim_with_duration(&self, millis: i64) -> StorageTaskLease {
-        let duration = StorageTaskLeaseDuration::from_milliseconds(millis).unwrap();
+    pub(super) async fn claim_task(&self, task: &StorageTask) -> StorageTaskLease {
+        let duration = StorageTaskLeaseDuration::from_milliseconds(60_000).unwrap();
         let claim = match &self.environment {
             BackendTestEnvironment::Postgres { pool } => {
                 hubuum_storage_postgres::test_support::claim_task_by_id_with_lease(
                     pool,
-                    self.task.id(),
+                    task.id(),
                     duration,
                 )
                 .await
@@ -377,13 +377,13 @@ impl Fixture {
                 .backend
                 .claim_next_task(
                     StorageTaskClaimRequest::new(TaskWorkerId::generate(), duration)
-                        .with_kinds(TaskWorkerKinds::new(&[self.task.kind()]).unwrap()),
+                        .with_kinds(TaskWorkerKinds::new(&[task.kind()]).unwrap()),
                 )
                 .await
                 .unwrap()
                 .unwrap(),
         };
-        assert_eq!(claim.task().id(), self.task.id());
+        assert_eq!(claim.task().id(), task.id());
         claim.lease().clone()
     }
     async fn events(&self) -> Vec<String> {

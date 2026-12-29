@@ -232,6 +232,18 @@ class SharedWaveTests(unittest.TestCase):
         self.assertEqual(windows["240-360"]["mean_receipts"], 3.12)
         self.assertEqual(windows["120-360"]["mean_pct"], 84.896)
 
+    def test_seed_publisher_time_is_separate_from_refill(self):
+        path = self.root / "admission.json"
+        initial = driver.read_json(path)
+        before = dict(process_start_seconds=100, admission_lock_timeouts=0, contended_lock_attempts=0,
+                      verify_seconds=0, publish_seconds=0, coalescing_wait_seconds=0)
+        write_json(path, dict(initial, api_before=[before, before],
+                              api_after=[dict(before, publish_seconds=i) for i in (3, 4)]))
+        report = self.report()
+        self.assertEqual([api["operations"]["publish"]["success"]["seconds"]
+                          for api in report["initial_stages"]["apis"]], [3, 4])
+        self.assertEqual(report["admission_stages"]["summary"]["apis"], [])
+
     def test_distinct_admission_intervals_exclude_retries_and_hide_identifiers(self):
         report = self.report()
         self.assertNotIn("private-", str(report))

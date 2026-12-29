@@ -581,14 +581,19 @@ async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
     // Give those arrivals a bounded chance to join before taking the independent
     // publication lock; otherwise a fast first request publishes a tiny group.
     // The absolute ticket deadlines and the maximum group size remain unchanged.
+    let gather = CheckpointTimer::start(CheckpointOperation::AdmissionGather);
     if waiting < MAX_WAITING_ADMISSIONS_PER_BATCH {
         sleep_until(Instant::now() + ADMISSION_COALESCING_WINDOW).await;
     }
+    gather.finish(true);
     // Include requests that arrive while another process owns publication or
     // while this session verifies its checkpoint. Selecting first strands those
     // waiters in another session even when the capture already includes them.
     let wait_started = Instant::now();
-    let session = match wait_for_session(configuration, SessionRequest::Publisher).await {
+    let acquisition = CheckpointTimer::start(CheckpointOperation::AdmissionSession);
+    let session = wait_for_session(configuration, SessionRequest::Publisher).await;
+    acquisition.finish(matches!(session, Ok(Some(_))));
+    let session = match session {
         Ok(Some(session)) => session,
         Ok(None) => {
             let expired = configuration
@@ -632,7 +637,10 @@ async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
     if batch.is_empty() {
         return;
     }
-    match publish_current(&storage, session).await {
+    let publication = CheckpointTimer::start(CheckpointOperation::AdmissionPublish);
+    let published = publish_current(&storage, session).await;
+    publication.finish(published.is_ok());
+    match published {
         Ok(published) => activate_waiting(&storage, &published, batch).await,
         Err(error) => {
             refuse_admissions(batch, error);
@@ -645,6 +653,7 @@ async fn activate_waiting(
     session: &CheckpointSession,
     batch: Vec<WaitingAdmission>,
 ) {
+    let activation = CheckpointTimer::start(CheckpointOperation::AdmissionActivate);
     let group = match AdmissionGroup::new(storage, session).await {
         Ok(group) => group,
         Err(error) => {
@@ -654,14 +663,17 @@ async fn activate_waiting(
     };
     // Every waiter keeps its own transaction and result. Cancellation drops
     // the senders and leaves durable pending admissions recoverable.
-    join_all(batch.into_iter().map(|admission| {
+    let outcomes = join_all(batch.into_iter().map(|admission| {
         let group = &group;
         async move {
             let result = group.activate(admission.ticket).await;
+            let activated = result.is_ok();
             let _ = admission.result.send(result);
+            activated
         }
     }))
     .await;
+    activation.finish(outcomes.into_iter().all(|activated| activated));
 }
 
 fn refuse_admissions(batch: Vec<WaitingAdmission>, error: ApiError) -> u64 {
