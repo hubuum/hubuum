@@ -470,6 +470,10 @@ history, archive retrieval and lifecycle delivery. The migrations already on
 `main`, including class ownership, independent object collections and shared
 task acknowledgements, keep their original versions.
 
+The migration sets a two-second lock timeout and a 600-second statement
+timeout for the transaction. The statement timeout applies to each SQL
+command sent separately. Allow additional time for the migrator's backfills.
+
 Use a fresh database or a supported `main` database. **Earlier Project 3
 development databases cannot upgrade in place.** Recreate disposable test
 databases from a clean `main` baseline. If a development database holds data

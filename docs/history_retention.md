@@ -173,8 +173,8 @@ Reviewed hot-only cleanup requires all such authorization records to be erased.
 A catalog entry alone cannot make a missing or restored row readable.
 
 The migration indexes handoffs by exact version and by stable task UUID.
-The handoff index builds allow two seconds to acquire a lock and thirty
-seconds per statement. A timeout rolls back the whole project migration.
+The index builds use the [Project 3 migration limits](deployment.md#project-3-workload-lifecycle).
+A timeout rolls back the whole project migration.
 Downgrade requires that no version 3 task, capture or settled handoff
 remains and that no source retirement has been confirmed.
 
