@@ -214,6 +214,10 @@ for an exception.
   `TaskExecutionStorage::purge_expired_schema_profile_outputs`,
   `TaskExecutionStorage::purge_expired_export_outputs`, and
   `TaskExecutionStorage::purge_expired_backup_outputs`.
+  Validate the returned task and its matching lease before committing a
+  claim. If validation fails, roll back the scheduler turn, state change,
+  lifecycle event and execution fence together. A worker that receives
+  an error cannot renew the lease.
 - History publication coordination:
   `HistoryLifecycleStorage::admit_history_publication` reserves bounded durable
   ownership under the original registered application and history fences.

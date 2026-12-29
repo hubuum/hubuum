@@ -253,6 +253,26 @@ Both adapters reject the fourth binding, allow a different principal on
 the same worker and accept the original retry after publication frees space.
 The first failure's cause remains unknown. The limits are unchanged.
 
+## Claim rollback after the comparison
+
+The first control exposed a separate PostgreSQL failure path. The adapter
+committed the scheduler turn and lease before converting the returned row
+to a validated task. A rejected row could therefore leave a lease with
+no worker to renew it.
+
+The [regression](../../crates/hubuum-storage-postgres/tests/task_retention.rs)
+uses a resumed reindex task whose valid original start and update timestamps
+are ahead of the database clock. Claiming keeps the original start while
+the trigger supplies an earlier update. Before the fix the call returned
+an error, but the successful claim count increased from zero to one and
+the scheduler advanced. This reproduces the failure mechanism without
+assuming why the original control's timestamps were inverted.
+
+The fix validates the projection and lease before commit. An invalid claim
+rolls back the turn, lease, event and execution fence. It does not repair a
+persistently invalid record or weaken timestamp checks. The timing results
+above precede this correction.
+
 ## Reproduce the comparison
 
 Use the [same environment](task_scaling.md#local-environment-on-december-29)
@@ -262,7 +282,7 @@ disable link-time optimization and use 32 code generation units. Compare
 within this pair. The earlier service results used different compiler settings.
 
 Build each image in its own checkout, the control at `b2dfe849` and the
-candidate at the commit that added this report. Set `arm` to `control`
+candidate at `b94678e7`. Set `arm` to `control`
 or `adaptive` to identify the image.
 
 ```bash

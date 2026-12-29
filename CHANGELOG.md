@@ -1120,6 +1120,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- PostgreSQL now rolls back a worker claim if the returned task or lease
+  fails validation. Previously a rejected claim could consume a scheduler
+  turn and leave a task waiting for lease expiry (#785).
+
 - Memory storage includes archive queries in task output state filters.
 
 - Logical restore discards pending audit purge claims and delivery review

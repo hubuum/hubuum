@@ -143,7 +143,7 @@ pub async fn claim_next_task(
     request: StorageTaskClaimRequest,
 ) -> Result<Option<StorageTaskClaim>, PostgresStorageError> {
     let lease_milliseconds = validate_lease_duration(request.lease_duration())?;
-    let row = runtime
+    let claim = runtime
         .with_transaction(async move |connection| {
             super::task_retention::lock_on(connection).await?;
             if !maintenance_is_normal(connection).await? {
@@ -209,39 +209,36 @@ pub async fn claim_next_task(
             )
             .await?;
             let fence = record_task_execution_claim(connection, row.id, claim_token).await?;
-            Ok::<_, PostgresStorageError>(Some((row, fence, retired)))
+            // A malformed projection must roll back the scheduler turn, event,
+            // fence and lease together. No worker can renew a rejected claim.
+            let token = row.lease_token.ok_or_else(|| {
+                PostgresStorageError::database("Claimed task did not include a backend claim token")
+            })?;
+            let task = row.into_storage()?;
+            let lease = StorageTaskLease::new(task.id(), StorageTaskClaimToken::new(token.to_string()))
+                .with_execution_fence(fence);
+            let lease = match retired {
+                Some(source) => lease.with_retired_warm_source(source),
+                None => lease,
+            };
+            crate::validate_persisted("task claim", StorageTaskClaim::try_new(task, lease)).map(Some)
         })
         .await?;
 
-    row.map(|(row, fence, retired)| {
-        let token = row.lease_token.ok_or_else(|| {
-            PostgresStorageError::database("Claimed task did not include a backend claim token")
-        })?;
+    if let Some(claim) = &claim {
+        let task = claim.task();
         tracing::info!(
             message = "Task claimed for validation",
             backend = "postgresql",
-            task_id = row.id,
-            task_kind = row.kind,
+            task_id = task.id().id(),
+            task_kind = task.kind().as_str(),
             previous_status = StorageTaskStatus::Queued.as_str(),
-            status = row.status,
-            submitted_by = ?row.submitted_by,
-            total_items = row.total_items,
+            status = task.status().as_str(),
+            submitted_by = ?task.submitted_by().map(PrincipalId::id),
+            total_items = task.progress().total(),
         );
-        let lease = StorageTaskLease::new(
-            TaskId::new(row.id)?,
-            StorageTaskClaimToken::new(token.to_string()),
-        )
-        .with_execution_fence(fence);
-        let lease = match retired {
-            Some(source) => lease.with_retired_warm_source(source),
-            None => lease,
-        };
-        crate::validate_persisted(
-            "task claim",
-            StorageTaskClaim::try_new(row.into_storage()?, lease),
-        )
-    })
-    .transpose()
+    }
+    Ok(claim)
 }
 
 /// Persist the admitted image with the backend token while the claiming

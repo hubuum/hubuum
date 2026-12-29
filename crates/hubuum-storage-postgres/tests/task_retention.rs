@@ -163,15 +163,16 @@ async fn setup(connection: &mut PostgresConnection) -> Result<(), PostgresStorag
     Ok(())
 }
 
+#[derive(QueryableByName)]
+struct Id {
+    #[diesel(sql_type = Integer)]
+    id: i32,
+}
+
 async fn task(
     connection: &mut PostgresConnection,
     kind: &str,
 ) -> Result<i32, PostgresStorageError> {
-    #[derive(QueryableByName)]
-    struct Id {
-        #[diesel(sql_type=Integer)]
-        id: i32,
-    }
     Ok(sql_query("INSERT INTO tasks(kind,status,finished_at,created_at) VALUES($1,'succeeded',now()-interval '1 hour',now()-interval '2 hours') RETURNING id")
         .bind::<Text,_>(kind)
         .get_result::<Id>(connection).await?.id)
@@ -1093,6 +1094,73 @@ async fn activation_rejects_a_reused_initiator_id_despite_matching_submitter_id(
 
     assert_eq!(changed, 1);
     assert_eq!(result.unwrap_err().kind(), StorageErrorKind::NotFound);
+}
+
+#[tokio::test]
+async fn invalid_claim_projection_rolls_back_the_lease_and_scheduler_turn() {
+    use hubuum_domain::TaskId;
+    use hubuum_storage_core::{
+        StorageErrorKind, StorageTaskClaimRequest, StorageTaskKind, StorageTaskLeaseDuration,
+        TaskCapacityStorage, TaskExecutionStorage, TaskQueueStorage, TaskWorkerId, TaskWorkerKinds,
+    };
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    // Recovered reindex tasks retain their original start. Simulate a clock
+    // step backwards without changing the server clock or any trigger. The
+    // queued row is valid, but the claim trigger stamps an earlier update.
+    let id = with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        let row = sql_query(
+            "INSERT INTO tasks(kind,status,submitted_by,attempt_count,started_at,updated_at)
+             SELECT 'reindex','queued',$1,1,stamp,stamp
+             FROM (SELECT (clock_timestamp() AT TIME ZONE 'UTC') + interval '1 hour' AS stamp) t
+             RETURNING id",
+        )
+        .bind::<Integer, _>(fixture.principal)
+        .get_result::<Id>(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(row.id)
+    })
+    .await
+    .unwrap();
+    let id = TaskId::new(id).unwrap();
+    let request = StorageTaskClaimRequest::new(
+        TaskWorkerId::generate(),
+        StorageTaskLeaseDuration::from_milliseconds(60_000).unwrap(),
+    )
+    .with_kinds(TaskWorkerKinds::new(&[StorageTaskKind::Reindex]).unwrap());
+    let original = storage.get_task_access(id).await.unwrap().into_parts().0;
+    let before = storage.task_capacity_snapshot().await.unwrap();
+    let failed = storage.claim_next_task(request).await;
+    let after = storage.task_capacity_snapshot().await.unwrap();
+    let persisted = storage.get_task_access(id).await;
+
+    with_transaction(&fixture.pool, async |connection| {
+        assume_owner(connection).await?;
+        sql_query("UPDATE tasks SET started_at=created_at WHERE id=$1 AND status='queued'")
+            .bind::<Integer, _>(id.id())
+            .execute(connection)
+            .await?;
+        Ok::<_, PostgresStorageError>(())
+    })
+    .await
+    .unwrap();
+    let retry = storage.claim_next_task(request).await;
+    fixture.finish().await;
+
+    let Err(error) = failed else {
+        panic!("a claim with inverted timestamps must be rejected");
+    };
+    assert_eq!(error.kind(), StorageErrorKind::Backend);
+    assert_eq!(after.scheduling(), before.scheduling());
+    assert!(persisted.unwrap().into_parts().0 == original);
+    let claim = retry
+        .unwrap()
+        .expect("the same task should be claimable immediately");
+    assert_eq!(claim.task().id(), id);
+    assert_eq!(claim.task().attempt_count(), 2);
 }
 
 #[tokio::test]
