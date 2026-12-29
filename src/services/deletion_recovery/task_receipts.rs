@@ -187,6 +187,12 @@ impl TaskReceiptService {
         self.configured.is_some()
     }
 
+    pub(crate) fn track_reservation(&self) -> Option<impl Drop + '_> {
+        self.configured
+            .as_ref()
+            .map(|configuration| configuration.admissions.track_reservation())
+    }
+
     pub(super) async fn sweeps_repository(
         &self,
         context: &impl StorageContext,
@@ -582,9 +588,7 @@ async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
     // publication lock; otherwise a fast first request publishes a tiny group.
     // The absolute ticket deadlines and the maximum group size remain unchanged.
     let gather = CheckpointTimer::start(CheckpointOperation::AdmissionGather);
-    if waiting < MAX_WAITING_ADMISSIONS_PER_BATCH {
-        sleep_until(Instant::now() + ADMISSION_COALESCING_WINDOW).await;
-    }
+    configuration.admissions.gather(waiting).await;
     gather.finish(true);
     // Include requests that arrive while another process owns publication or
     // while this session verifies its checkpoint. Selecting first strands those

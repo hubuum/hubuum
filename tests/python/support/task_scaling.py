@@ -6,7 +6,7 @@ from statistics import median
 
 from integration.corpus import read_json, require
 from integration.scheduling_benchmark import percentile
-from support.admission_stages import admission_stages, refill_stages
+from support.admission_stages import STAGES, admission_stages, refill_stages
 
 
 def checkpoint_deltas(report):
@@ -57,8 +57,21 @@ def rate(count, elapsed_us):
     return round(count * 1_000_000 / elapsed_us, 2)
 
 
+def _stage_mean_us(row, stage):
+    """Mean per successful publisher operation, independent of batch size."""
+    apis = row.get("admission_stages", {}).get("apis", [])
+    observations = [api["operations"].get(stage, {}).get("success", {}) for api in apis]
+    if not observations or any(obs.get("calls") is None for obs in observations):
+        return None
+    calls = sum(obs["calls"] for obs in observations)
+    return round(1_000_000 * sum(obs["seconds"] for obs in observations) / calls, 2) if calls else None
+
+
 def comparison(baseline, candidate):
     """Keep absolute medians beside deltas, including the one-slot result."""
+    def change(a, b):
+        return {"before": a, "after": b, "percent": round(100 * (b - a) / a, 2) if a else None}
+
     def groups(report):
         require(not report.get("failed"), "Cannot compare a failed measurement")
         grouped = defaultdict(list)
@@ -97,7 +110,11 @@ def comparison(baseline, candidate):
         delta = {"slots": key[0], "submitters": key[1]}
         for name, field in fields.items():
             a, b = (median(field(row) for row, _ in group) for group in (before[key], after[key]))
-            delta[name] = {"before": a, "after": b, "percent": round(100 * (b - a) / a, 2) if a else None}
+            delta[name] = change(a, b)
+        for stage in STAGES:
+            samples = [[_stage_mean_us(row, stage) for row, _ in group] for group in (before[key], after[key])]
+            if all(None not in group for group in samples):
+                delta[stage + "_success_mean_us"] = change(*map(median, samples))
         changes.append(delta)
     return {"baseline": baseline["image"], "candidate": candidate["image"], "medians": changes}
 

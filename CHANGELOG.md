@@ -751,6 +751,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- An API with one or two protected tasks waiting and no other local
+  submissions reserving capacity now waits 2 ms for a batch to form.
+  Bursts can still use the original 10 ms window. No configuration or
+  database changes are required (#785).
+
 - Protected task activation on PostgreSQL needs fewer database round trips
   for imports and exports. When the submitter and initiator share both an
   ID and a stable identity, one lock now protects both references (#785).

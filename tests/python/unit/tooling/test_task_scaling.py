@@ -166,6 +166,20 @@ class TaskScalingTests(unittest.TestCase):
         self.assertEqual(results[0]["paired_per_s"], {"before": 110, "after": 121, "percent": 10})
         self.assertEqual(results[1]["paired_per_s"]["percent"], 0)
 
+    def test_stage_comparison_uses_median_of_per_run_means_and_requires_every_sample(self):
+        baseline, candidate = self.matrix(), self.matrix()
+        for report, calls in ((baseline, [1, 10, 100]), (candidate, [2, 20, 200])):
+            for row in report["results"]:
+                count = calls[row["run"] - 1]
+                op = {"success": {"calls": count, "seconds": 0.04}, "failure": {"calls": 1, "seconds": 1}}
+                row["admission_stages"] = {"apis": [{"operations": {"admission_session": op}}]}
+        candidate["results"][-1]["admission_stages"]["apis"][0]["operations"]["admission_session"] = {
+            "success": {"calls": 0, "seconds": 0}}
+        first, second = comparison(baseline, candidate)["medians"]
+        key = "admission_session_success_mean_us"
+        self.assertEqual(first[key], {"before": 4000, "after": 2000, "percent": -50})
+        self.assertNotIn(key, second)
+
     def test_unmatched_runs_are_never_reported_as_gains(self):
         for mismatch in ("recipe", "startup", "limits", "missing", "failed"):
             with self.subTest(mismatch=mismatch), self.assertRaises(ValueError):

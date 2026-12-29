@@ -182,7 +182,15 @@ impl TaskSubmissionAttempt {
         let submission = submission
             .idempotency_key(self.key.clone())
             .receipt_binding(self.binding.clone());
-        let (outcome, dispatch) = submit_task(context, submission, archive).await?;
+        let (outcome, dispatch) = {
+            // Reservations may serialize in storage before the publisher sees
+            // them in its queue. Stop counting before this request queues.
+            let _reservation = self
+                .binding
+                .as_ref()
+                .and_then(|_| context.task_receipts().track_reservation());
+            submit_task(context, submission, archive).await?
+        };
         let task = match outcome {
             StorageTaskSubmissionOutcome::CreatedReady(task) => {
                 kick_task_worker(context.clone());

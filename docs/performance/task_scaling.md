@@ -7,6 +7,8 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Protected admission under load](task_admission_batching.md) compares a
+  shorter gathering window with the original publisher at low and high load.
 - [Shared service](#isolated-shared-baseline) measures the replacement
   shortfall when the first receipts expire.
 - [Mixed imports and exports](#mixed-service-runs-on-december-29) compare
@@ -225,7 +227,10 @@ when available. Keep these files local.
 Share the aggregate `report.json`, which uses synthetic principal ordinals
 and contains no task UUIDs, bearer tokens, request bodies or protected keys.
 `comparison.json` gives each case's median before, after and percentage change.
-It rejects failed or incomplete matrices, different workload and probe inputs,
+For publisher stages, `*_success_mean_us` compares the median of the
+individual runs' means per successful call. A stage is omitted when any
+run lacks a measured success. Inspect failures separately in `report.json`.
+The comparison rejects failed or incomplete matrices, different workload and probe inputs,
 different client binaries and mismatched resource ceilings. Read the individual
 runs for variability. A positive change in latency or resource use is a cost.
 
@@ -414,13 +419,9 @@ Readiness p95 rose by 8.18 ms even with the faster activation transaction.
 The per-task clocks isolate the earlier delay. They cannot determine which
 publisher caused it. Percentiles from separate stages do not add up.
 
-Next, separate the time waiting to form an admission batch, acquiring the
-publication session, verifying the checkpoint and activating its covered
-tickets. Compare those clocks against maintenance during the first shared
-expiry wave. Keep deadlines, durable publication, retry semantics and the
-existing release gates fixed. Run multiple counterbalanced repetitions and
-investigate any failed task before a rollout recommendation. The one-off
-export failure remains unexplained.
+The [next experiment](task_admission_batching.md) separates batch formation,
+session acquisition, publication and activation. It includes the first shared
+expiry wave and an investigation of the one-off export failure.
 
 ## C83 prototype comparison
 
