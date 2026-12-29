@@ -189,10 +189,15 @@ the exact publication before admitting the task. Storage reserves every block
 with the task and its original source pin. A conflict on any block rolls back
 the whole admission, leaving the original idempotency key available for retry.
 The provider receives a dispatch grant only for a newly reserved physical
-version. After a lost dispatch reply, workers inspect the saved ticket.
-If the submitting task is cancelled, the worker can still observe that the
-exact block is directly readable. That observation lets a later authorized
-task use the same attempt without issuing another restore. The physical
+version. A second authorized request for the same blocks with a different
+idempotency key joins the existing restore, even if the first dispatch reply
+was lost. Retrying the second key returns that same second task. Cancelling
+the first task leaves it without a result. The second task can still deliver
+its own result once a worker verifies the blocks using the saved tickets.
+
+After a lost dispatch reply, a worker can still observe that the exact block
+is directly readable even if all consumers have cancelled. A later authorized
+task can use that observation without issuing another restore. The physical
 charge remains because the original dispatch was never acknowledged.
 
 After the provider acknowledges the original dispatch, a destination worker
