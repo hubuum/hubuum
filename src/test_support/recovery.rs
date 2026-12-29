@@ -619,6 +619,23 @@ impl RestoreContractFixture {
         restore_snapshot(&self.storage, snapshot).await
     }
 
+    pub fn actor_id(&self) -> PrincipalId {
+        self.actor_id
+    }
+
+    /// Recover the current signed image without changing the authority or replacing data.
+    pub async fn recover_current_image(
+        &self,
+        directory: &std::path::Path,
+        key: &std::path::Path,
+    ) -> Result<(), ApiError> {
+        use crate::services::deletion_recovery;
+        deletion_recovery::checkpoint(&self.storage, directory, key, false).await?;
+        deletion_recovery::recover(&self.storage, directory, key).await?;
+        deletion_recovery::reapply(&self.storage, directory, key).await?;
+        Ok(())
+    }
+
     /// Initialize fixture repositories only before any policy or decision exists.
     pub async fn initialize_recovery(
         &self,

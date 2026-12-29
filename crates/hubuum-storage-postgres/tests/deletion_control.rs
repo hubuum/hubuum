@@ -169,6 +169,118 @@ async fn assume_owner(connection: &mut PostgresConnection) -> Result<(), Postgre
     Ok(())
 }
 
+enum RotationTarget {
+    Slot,
+    Incarnation,
+}
+
+#[rstest]
+#[case::skipped_slot(RotationTarget::Slot, "RETURN NULL")]
+#[case::unchanged_slot(RotationTarget::Slot, "RETURN OLD")]
+#[case::stale_receipt(
+    RotationTarget::Slot,
+    "OLD.source_generation := NEW.source_generation; RETURN OLD"
+)]
+#[case::skipped_incarnation(RotationTarget::Incarnation, "RETURN NULL")]
+#[case::unchanged_incarnation(RotationTarget::Incarnation, "RETURN OLD")]
+#[tokio::test]
+async fn incomplete_lifecycle_review_rotation_rolls_back_recovery(
+    #[case] target: RotationTarget,
+    #[case] action: &str,
+) {
+    use hubuum_domain::ResourceIdentity;
+    use hubuum_storage_core::{EventFanoutStorage, RuntimeIsolationDomain};
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let pool = integration_test_migration_pool(1);
+    let storage = PostgresStorage::unobserved(pool.clone());
+    let application = capture_application_fixture(&pool).await;
+    let authority = storage.read_deletion_control().await.unwrap();
+    let change = authority.recover_from(&authority).unwrap();
+    let domain = RuntimeIsolationDomain::new(Uuid::new_v4(), 1, 2).unwrap();
+    let active = ResourceIdentity::generate();
+    let retired = ResourceIdentity::generate();
+    let function = format!("reject_rotation_{}", Uuid::new_v4().simple());
+    // Leave at least one slot update intact so a partial commit is observable.
+    let (table, predicate) = match target {
+        RotationTarget::Slot => (
+            "public.lifecycle_delivery_slots",
+            format!("OLD.subscription_uuid = '{active}'"),
+        ),
+        RotationTarget::Incarnation => (
+            "hubuum_control.application_control",
+            "OLD.incarnation IS DISTINCT FROM NEW.incarnation".to_owned(),
+        ),
+    };
+    let setup = format!(
+        "INSERT INTO public.lifecycle_delivery_slots (
+            subscription_uuid, retire_at, gap_seconds, gap_revision, omitted,
+            first_observed, last_observed, gap_until, source_generation,
+            acknowledged_generation, acknowledged_revision, acknowledged_configuration, acknowledged_actor
+         )
+         SELECT id, deadline, 60, 2, 1, now(), now(), now() + interval '60 seconds',
+                token, token, 1, 1, gen_random_uuid()
+         FROM (VALUES ('{active}'::uuid, NULL, gen_random_uuid()),
+                      ('{retired}'::uuid, now() + interval '1 day', gen_random_uuid())) AS s(id, deadline, token);
+         CREATE FUNCTION public.{function}() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN {action}; END $$;
+         CREATE TRIGGER {function} BEFORE UPDATE ON {table}
+             FOR EACH ROW WHEN ({predicate}) EXECUTE FUNCTION public.{function}();"
+    );
+    let execute = async |statement: &str| {
+        with_transaction(&pool, async |connection| {
+            assume_owner(connection).await?;
+            connection.batch_execute(statement).await?;
+            Ok::<_, PostgresStorageError>(())
+        })
+        .await
+        .unwrap();
+    };
+    let read_slots = async || {
+        [
+            storage.lifecycle_delivery_slot(active).await,
+            storage.lifecycle_delivery_slot(retired).await,
+        ]
+    };
+    execute(&setup).await;
+    let before = read_slots().await;
+    let failed = storage
+        .recover_application_control(change.clone(), domain.clone())
+        .await;
+    let rolled_back = read_slots().await;
+    let application_after_failure = capture_application_fixture(&pool).await;
+
+    execute(&format!("DROP FUNCTION public.{function}() CASCADE")).await;
+    let recovered = storage.recover_application_control(change, domain).await;
+    let after = read_slots().await;
+    with_transaction(&pool, async |connection| {
+        assume_owner(connection).await?;
+        let cleanup = format!(
+            "DELETE FROM public.lifecycle_delivery_slots
+             WHERE subscription_uuid IN ('{active}', '{retired}')"
+        );
+        connection.batch_execute(&cleanup).await?;
+        restore_application_fixture(connection, &application).await
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(failed.unwrap_err().kind(), StorageErrorKind::Conflict);
+    assert_eq!(application_after_failure, application);
+    recovered.unwrap();
+    for ((old, retained), new) in before.into_iter().zip(rolled_back).zip(after) {
+        let old = old.unwrap().unwrap();
+        assert_eq!(retained.unwrap(), Some(old));
+        let new = new.unwrap().unwrap();
+        assert_ne!(new.source_generation(), old.source_generation());
+        assert!(old.latest_acknowledgement().is_some());
+        assert!(new.latest_acknowledgement().is_none());
+        assert_eq!(new.gap(), old.gap());
+        assert_eq!(new.gap_id(), old.gap_id());
+        assert_eq!(new.retire_at(), old.retire_at());
+    }
+}
+
 #[tokio::test]
 async fn deletion_restore_gate_rejects_retained_decisions() {
     let _guard = CONTROL_TEST_LOCK.lock().await;

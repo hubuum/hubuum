@@ -1106,6 +1106,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Physical recovery invalidates old lifecycle gap reviews, including retries
+  of a previous acknowledgement. Operators must review visible gaps again.
+  Recovery preserves the audit history and delivery reservations (#550).
+
 - Memory storage includes archive queries in task output state filters.
 
 - Logical restore discards pending audit purge claims and delivery review

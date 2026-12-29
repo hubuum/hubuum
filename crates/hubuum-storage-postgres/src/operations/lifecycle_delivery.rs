@@ -389,6 +389,42 @@ struct SourceRotation {
     complete: bool,
 }
 
+/// Physical recovery retains the ledger. Rotate every slot, including retired
+/// subscriptions, and reject a partial write before committing the new fence.
+pub(crate) async fn invalidate_recovered_reviews(
+    conn: &mut PostgresConnection,
+) -> Result<(), PostgresStorageError> {
+    lock_event_settings(conn).await?;
+    let rotation = diesel::sql_query(
+        "WITH targets AS MATERIALIZED (
+            SELECT subscription_uuid, gen_random_uuid() AS generation
+            FROM lifecycle_delivery_slots
+        ), rotated AS (
+            UPDATE lifecycle_delivery_slots s
+            SET source_generation=t.generation, acknowledged_revision=NULL,
+                acknowledged_configuration=NULL, acknowledged_generation=NULL, acknowledged_actor=NULL
+            FROM targets t WHERE s.subscription_uuid=t.subscription_uuid
+            RETURNING s.subscription_uuid, s.source_generation, s.acknowledged_revision,
+                s.acknowledged_configuration, s.acknowledged_generation, s.acknowledged_actor
+        )
+        SELECT NOT EXISTS (
+            SELECT subscription_uuid, generation FROM targets
+            EXCEPT
+            SELECT subscription_uuid, source_generation FROM rotated
+            WHERE num_nonnulls(acknowledged_revision, acknowledged_configuration,
+                               acknowledged_generation, acknowledged_actor) = 0
+        ) AS complete",
+    )
+    .get_result::<SourceRotation>(conn)
+    .await?;
+    if !rotation.complete {
+        return Err(PostgresStorageError::conflict(
+            "Incomplete lifecycle review invalidation during recovery",
+        ));
+    }
+    Ok(())
+}
+
 /// The caller still owns the archive claim and has just purged its source rows.
 /// Use the same validated scope as fan-out, including for audit-only events.
 pub(super) async fn advance_sources(

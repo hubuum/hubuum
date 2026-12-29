@@ -1266,6 +1266,8 @@ effect = "complete_read"
 carrier = "DestinationId and ApplicationFence"
 profile = "archive_destination_review"
 
+# DeletionControlStorage::recover_application_control is a workflow mutation.
+# The atomic gap review and incarnation rules are in transactions-and-events.md.
 [methods."DeletionControlStorage::observe_archive_survivors"]
 effect = "batch_read"
 carrier = "ArchiveSurvivorHandoff"

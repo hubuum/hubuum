@@ -659,7 +659,17 @@ async fn with_signed_restore(
     restored.unwrap();
 }
 
-async fn apply_expiry_policy(
+pub(super) async fn with_control_recovery(
+    kind: StorageBackendKind,
+    test: impl AsyncFnOnce(&RestoreContractFixture, &Path, &Path),
+) {
+    with_signed_restore(kind, async |signed, _| {
+        test(signed.fixture, signed.repository, signed.key_file).await;
+    })
+    .await;
+}
+
+pub(super) async fn apply_expiry_policy(
     fixture: &RestoreContractFixture,
     key: HistoryPolicyKey,
     trigger: HistoryExpiryTrigger,

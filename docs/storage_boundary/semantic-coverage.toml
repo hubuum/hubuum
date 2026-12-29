@@ -357,12 +357,14 @@ shared_scenarios = [
     "tests/lifecycle_audit_contract.rs::audit_only_dispatch_still_rejects_invalid_original_scope",
     "tests/restore_contract/event_authority.rs::logical_restore_replaces_lifecycle_review_tokens",
     "tests/restore_contract/event_authority.rs::failed_restore_preserves_lifecycle_review_tokens",
+    "tests/restore_contract/event_authority.rs::physical_recovery_fences_gap_reviews_and_preserves_evidence",
 ]
 native_scenarios = [
     "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::non_sink_events_leave_delivery_capacity_unchanged",
     "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::failed_gap_write_rolls_back_the_dispatch",
     "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::racing_acknowledgements_commit_one_audit_and_never_acknowledge_a_later_omission",
     "crates/hubuum-storage-postgres/tests/runtime_settings/lifecycle.rs::failed_gap_acknowledgement_keeps_previous_evidence",
+    "crates/hubuum-storage-postgres/tests/deletion_control.rs::incomplete_lifecycle_review_rotation_rolls_back_recovery",
     "crates/hubuum-storage-memory/src/events/lifecycle.rs::only_sink_eligible_events_consume_capacity_or_advance_gaps",
     "crates/hubuum-storage-memory/src/events/lifecycle.rs::acknowledgement_emits_one_actor_bound_audit_without_recursive_fanout",
 ]
@@ -426,6 +428,7 @@ shared_scenarios = [
     "src/tests/storage_contract/history_archive/catalog_erasure.rs::protected_catalog_withdrawal_retains_shared_physical_copy_across_retry",
     "src/tests/storage_contract/history_archive/catalog_erasure/survivors.rs::verify_after_restart",
     "src/tests/storage_contract/history_archive/catalog_erasure.rs::assert_whole_source_retirement",
+    "tests/restore_contract/event_authority.rs::physical_recovery_fences_gap_reviews_and_preserves_evidence",
     "crates/hubuum-storage-core/src/deletion_control/audit_tests.rs::recovered_canonical_projection_keeps_original_identity_and_time",
     "crates/hubuum-storage-core/src/deletion_control/audit_tests.rs::completion_evidence_preserves_the_existing_physical_reapplication_proof",
     "crates/hubuum-storage-memory/src/deletion_control/tests.rs::unavailable_required_audit_rolls_back_intent_and_canonical_events",

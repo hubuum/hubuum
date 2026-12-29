@@ -101,6 +101,12 @@ impl MemoryState {
 }
 
 impl LifecycleCapacity {
+    pub(crate) fn invalidate_recovered_reviews(&mut self) {
+        for slot in self.slots.values_mut() {
+            slot.invalidate_recovered_review();
+        }
+    }
+
     pub(super) fn fanout(
         &mut self,
         events: &[EventEnvelope],

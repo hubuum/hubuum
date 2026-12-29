@@ -169,6 +169,14 @@ impl LifecycleDeliverySlot {
         self.source_generation = ResourceIdentity::generate();
     }
 
+    /// Fence every review from the previous application incarnation.
+    /// Unlike ordinary source purge, recovery also invalidates exact replays.
+    /// The original gap, its deadline and the canonical audit remain evidence.
+    pub fn invalidate_recovered_review(&mut self) {
+        self.invalidate_source();
+        self.acknowledged = None;
+    }
+
     pub fn is_acknowledged(self, now: DateTime<Utc>) -> bool {
         self.visible_gap(now)
             .zip(self.acknowledged)

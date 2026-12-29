@@ -5,6 +5,10 @@ use chrono::TimeDelta;
 use futures_util::FutureExt;
 use hubuum::events::EventContext;
 use hubuum_domain::EventRetentionSettings;
+#[cfg(unix)]
+use hubuum_domain::{EventFanoutSettings, PrincipalIdentity, ResourceRevision};
+#[cfg(unix)]
+use hubuum_events_core::EventSubscriptionScope;
 
 use super::*;
 
@@ -12,10 +16,21 @@ async fn with_fixture(kind: StorageBackendKind, test: impl AsyncFnOnce(&RestoreC
     let _guard = RESTORE_TEST_LOCK.lock().await;
     let pool = postgres_test_pool_with_timeout(&database_url(), 2, DEFAULT_DB_STATEMENT_TIMEOUT_MS);
     let fixture = RestoreContractFixture::new(kind, pool).await.unwrap();
+    let result = preserving_event_settings(&fixture, test).await;
+    fixture.restore_original().await.unwrap();
+    if let Err(panic) = result {
+        resume_unwind(panic);
+    }
+}
+
+async fn preserving_event_settings(
+    fixture: &RestoreContractFixture,
+    test: impl AsyncFnOnce(&RestoreContractFixture),
+) -> std::thread::Result<()> {
     let storage = fixture.storage();
     let group = StorageRuntimeSettingsGroup::Events;
     let original = storage.load_runtime_settings().await.unwrap();
-    let result = AssertUnwindSafe(test(&fixture)).catch_unwind().await;
+    let result = AssertUnwindSafe(test(fixture)).catch_unwind().await;
     // Runtime policy is deployment state and survives even a successful restore.
     let current = storage.load_runtime_settings().await.unwrap();
     if original.record(group).assignment() != current.record(group).assignment() {
@@ -28,10 +43,7 @@ async fn with_fixture(kind: StorageBackendKind, test: impl AsyncFnOnce(&RestoreC
             .await
             .unwrap();
     }
-    fixture.restore_original().await.unwrap();
-    if let Err(panic) = result {
-        resume_unwind(panic);
-    }
+    result
 }
 
 // Keep two different genuine audit facts, one per image, at the same integer
@@ -216,6 +228,201 @@ async fn failed_restore_preserves_lifecycle_review_tokens(
             storage.lifecycle_delivery_slot(subscription).await.unwrap(),
             Some(before)
         );
+    })
+    .await;
+}
+
+#[cfg(unix)]
+struct GapFixture {
+    id: ResourceIdentity,
+    subscription: StorageEventSubscription,
+    actor_id: PrincipalId,
+    actor: PrincipalIdentity,
+}
+
+#[cfg(unix)]
+impl GapFixture {
+    fn review(&self, slot: LifecycleDeliverySlot) -> LifecycleDeliveryChange {
+        LifecycleDeliveryChange::Acknowledge(LifecycleGapAcknowledgement::new(
+            self.subscription.id(),
+            self.actor_id,
+            slot.gap_id(),
+            LifecycleGapReview::new(
+                ResourceRevision::new(slot.gap().unwrap().revision()).unwrap(),
+                self.subscription.revision(),
+                slot.source_generation(),
+                self.actor,
+            ),
+        ))
+    }
+}
+
+#[cfg(unix)]
+async fn fan_out_pending(storage: &impl EventFanoutStorage) -> Result<(), StorageError> {
+    let settings = EventFanoutSettings::new(100, 30_000).unwrap();
+    while storage
+        .process_event_fanout_batch(settings)
+        .await?
+        .processed()
+        > 0
+    {}
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn open_gap(fixture: &RestoreContractFixture) -> Result<GapFixture, StorageError> {
+    use super::history_expiry::apply_expiry_policy;
+    use StorageIdentityHistoryKind::{Class, Object};
+
+    let storage = fixture.storage();
+    configure_limits(storage).await;
+    // A restored PostgreSQL fixture can have undispatched historical events.
+    // Only the two policy changes below should compete for this slot.
+    fan_out_pending(storage).await?;
+    let sink = storage
+        .create_event_sink(
+            StorageEventSinkCreate::builder("gap-review", "webhook", EventContext::system())
+                .try_build()
+                .unwrap(),
+        )
+        .await?
+        .into_value();
+    let sub = storage
+        .create_event_subscription(
+            StorageEventSubscriptionCreate::builder(
+                EventSubscriptionScope::System,
+                sink.id(),
+                "gap-review",
+                EventContext::system(),
+            )
+            .actions(vec![Action::Created])
+            .entity_types(vec![EntityType::EventSink])
+            .try_build()
+            .unwrap(),
+        )
+        .await?
+        .into_value();
+    let id = storage
+        .resolve_logical_identity(StorageIdentityTarget::Resource {
+            kind: StorageIdentityResourceKind::EventSubscription,
+            id: sub.id().into(),
+        })
+        .await?
+        .subject()
+        .and_then(StorageIdentitySubject::record_identity)
+        .unwrap()
+        .resource();
+    reserve(storage, id).await;
+    let evidence = storage
+        .resolve_logical_identity(StorageIdentityTarget::Principal(fixture.actor_id()))
+        .await?;
+    let Some(StorageIdentitySubject::Principal { identity }) = evidence.subject() else {
+        panic!("missing fixture actor")
+    };
+    let actor = identity.known_identity().unwrap();
+    // The first committed policy fills the one-row budget. The second opens a gap.
+    for family in [Class, Object] {
+        apply_expiry_policy(
+            fixture,
+            HistoryPolicyKey::new(family, HistoryPolicyScope::Deployment).unwrap(),
+            HistoryExpiryTrigger::Age {
+                age_seconds: HistoryRetentionSeconds::new(60).unwrap(),
+                deleted_age_seconds: None,
+            },
+            actor,
+        )
+        .await;
+    }
+    fan_out_pending(storage).await?;
+    Ok(GapFixture {
+        id,
+        subscription: sub,
+        actor_id: fixture.actor_id(),
+        actor,
+    })
+}
+
+#[cfg(unix)]
+#[rstest]
+#[case::open(false, false)]
+#[case::acknowledged(true, false)]
+#[case::retired(true, true)]
+#[tokio::test]
+async fn physical_recovery_fences_gap_reviews_and_preserves_evidence(
+    #[case] acknowledged: bool,
+    #[case] retired: bool,
+    #[values(StorageBackendKind::Postgres, StorageBackendKind::Memory)] kind: StorageBackendKind,
+) {
+    super::history_expiry::with_control_recovery(kind, async |fixture, directory, key| {
+        let result = preserving_event_settings(fixture, async |fixture| {
+            let storage = fixture.storage();
+            let gap = open_gap(fixture).await.unwrap();
+            let id = gap.id;
+            let committed = storage.capture_history_lifecycle().await.unwrap();
+            let events = committed
+                .control()
+                .audit_events_since(&HistoryLifecycleControl::empty())
+                .unwrap();
+            assert_eq!(events.len(), 2, "one audit event per committed policy");
+            let reserved = events[0].event_id();
+            let slot = async || storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+            let initial = slot().await;
+            assert_eq!(initial.gap().unwrap().omitted(), Some(1));
+            let old = gap.review(initial);
+            if acknowledged {
+                storage.change_lifecycle_delivery(id, old).await.unwrap();
+            }
+            if retired {
+                storage
+                    .change_lifecycle_delivery(id, LifecycleDeliveryChange::Retire)
+                    .await
+                    .unwrap();
+            }
+            let before = slot().await;
+            assert_eq!(before.retire_at().is_some(), retired);
+            assert_eq!(before.latest_acknowledgement().is_some(), acknowledged);
+            let fence = storage.read_application_control().await.unwrap().fence();
+            fixture.recover_current_image(directory, key).await.unwrap();
+            let recovered = storage.read_application_control().await.unwrap().fence();
+            assert_ne!(recovered.incarnation(), fence.incarnation());
+            let after = slot().await;
+            assert_ne!(after.source_generation(), before.source_generation());
+            assert_eq!(after.gap_id(), before.gap_id());
+            assert_eq!(after.scope(), before.scope());
+            assert_eq!(after.gap_seconds(), before.gap_seconds());
+            assert_eq!(after.gap(), before.gap());
+            assert_eq!(after.retire_at(), before.retire_at());
+            assert_eq!(after.latest_acknowledgement(), None);
+            assert_eq!(
+                storage
+                    .change_lifecycle_delivery(id, old)
+                    .await
+                    .unwrap_err()
+                    .kind(),
+                StorageErrorKind::Conflict
+            );
+            // Even a retired subscription still owes the pre-recovery reservation.
+            storage
+                .change_lifecycle_delivery(
+                    id,
+                    LifecycleDeliveryChange::Complete { event: reserved },
+                )
+                .await
+                .unwrap();
+            if !retired {
+                let fresh = gap.review(after);
+                storage.change_lifecycle_delivery(id, fresh).await.unwrap();
+                assert!(slot().await.is_acknowledged(Utc::now()));
+                fixture.recover_current_image(directory, key).await.unwrap();
+                let repeated = slot().await;
+                assert_ne!(repeated.source_generation(), after.source_generation());
+                assert_eq!(repeated.latest_acknowledgement(), None);
+            }
+        })
+        .await;
+        if let Err(panic) = result {
+            resume_unwind(panic);
+        }
     })
     .await;
 }

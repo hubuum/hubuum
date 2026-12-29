@@ -16,6 +16,11 @@ The normative semantics of that Rust surface are documented in the
 [storage contract](../storage_boundary/contract.md). The Rust declarations,
 semantic coverage inventory, and contract documentation must change together.
 
+SDK 0.20 adds `LifecycleDeliverySlot::invalidate_recovered_review` for
+physical recovery. Adapters must invalidate prior reviews and their replay
+receipts in the application incarnation transaction. See the
+[adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020).
+
 SDK 0.20 uses `StorageTaskReadTarget` for output and child reads. Follow the
 [task adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020)
 to retain any expected identity through reads and cancellation.

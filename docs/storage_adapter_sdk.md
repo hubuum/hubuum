@@ -40,6 +40,16 @@ During logical restore, clear prior event retention claims, their receipts
 and lifecycle delivery state atomically with replacement of the event stream.
 There is no new required trait method or database migration.
 
+**Physical recovery correction for 0.20 adapters.** The recovery service
+calls `DeletionControlStorage::recover_application_control` even when the
+protected authority is unchanged. Update every adapter before running recovery.
+Memory uses the additive `LifecycleDeliverySlot::invalidate_recovered_review`
+helper. PostgreSQL applies the same operation in one verified update. Rotate
+each retained source generation and clear the latest acknowledgement in the
+incarnation transaction. Preserve the gap, canonical audit, charges and
+tombstone deadlines. Ordinary source purge keeps its replay receipt.
+Existing callers retain their signatures. No data migration is required.
+
 **Breaking event adapter change.** Implement
 `EventFanoutStorage::change_lifecycle_delivery` and
 `EventFanoutStorage::lifecycle_delivery_slot`. Serialize slot allocation,

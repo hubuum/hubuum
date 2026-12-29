@@ -214,6 +214,13 @@ reservations together with the old event stream. New reservations for the
 same subscription UUID receive fresh gap IDs and source generations.
 Notification coverage before that restore is unknown.
 
+Physical recovery preserves retained gaps, reservations, expiry deadlines,
+subscription tombstones and the canonical audit. In the same transaction
+that rotates the application incarnation, rotate every slot's source
+generation and clear its acknowledgement receipt. Reject prior reviews,
+including exact replays. A visible gap can be reviewed again using its
+current generation. Recovery alone proves no notification coverage.
+
 Sink admission is atomic across workers and subscriptions. Configured spacing
 and provider cooldowns defer work by clearing its claim and setting its next
 attempt time; they consume no failure attempts. A hot sink must not monopolize
