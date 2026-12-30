@@ -605,6 +605,32 @@ async fn an_oversized_target_does_not_starve_another_target_in_the_manifest() {
     }).await.unwrap();
 }
 
+#[rstest]
+#[case::missing_scope(None, Some(1))]
+#[case::missing_limit(Some("task_details"), None)]
+#[tokio::test]
+async fn purge_preparation_requires_a_scope_and_a_bound(
+    #[case] scope: Option<&str>,
+    #[case] limit: Option<i32>,
+) {
+    use diesel::sql_types::Nullable;
+
+    let pool = integration_test_pool(1);
+    let mut connection = pool.get().await.unwrap();
+    let error = sql_query("SELECT public.hubuum_task_purge_prepare($1,$2,$3)")
+        .bind::<SqlUuid, _>(Uuid::new_v4())
+        .bind::<Nullable<Text>, _>(scope)
+        .bind::<Nullable<Integer>, _>(limit)
+        .execute(&mut connection)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, diesel::result::Error::DatabaseError(_, ref info)
+            if info.message() == "Invalid bounded task purge request"),
+        "{error:?}"
+    );
+}
+
 #[tokio::test]
 async fn purge_rejects_an_inherited_repeatable_read_snapshot() {
     let _guard = CONTROL_TEST_LOCK.lock().await;
@@ -630,6 +656,120 @@ async fn purge_rejects_an_inherited_repeatable_read_snapshot() {
         matches!(error,diesel::result::Error::DatabaseError(_,ref info) if info.message()=="Task purge requires READ COMMITTED"),
         "{error:?}"
     );
+}
+
+#[tokio::test]
+async fn purge_skips_a_deadline_extended_while_waiting_for_the_parent_lock() {
+    use std::time::Duration;
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let pool = integration_test_migration_pool(2);
+    // Commit only the row both transactions need to see. Keep activation,
+    // the second candidate and the purge intent inside the fixture savepoint.
+    let first = with_transaction(&pool, async |connection| {
+        assume_owner(connection).await?;
+        connection
+            .batch_execute("SET LOCAL TIME ZONE 'UTC'")
+            .await?;
+        let id = task(connection, "import").await?;
+        sql_query(
+            "UPDATE public.tasks SET retention_policy_revision=0,detail_expires_at=finished_at
+             WHERE id=$1",
+        )
+        .bind::<Integer, _>(id)
+        .execute(connection)
+        .await?;
+        Ok::<_, PostgresStorageError>(id)
+    })
+    .await
+    .unwrap();
+    let result = with_transaction(&pool, async |selector| {
+        setup(selector).await?;
+        selector.batch_execute("SET LOCAL TIME ZONE 'UTC'").await?;
+        let second = task(selector, "import").await?;
+        let pid = sql_query("SELECT pg_backend_pid() AS id")
+            .get_result::<Id>(selector)
+            .await?
+            .id;
+        let (locked, ready) = tokio::sync::oneshot::channel();
+        let writer = with_transaction(&pool, async move |writer| {
+            assume_owner(writer).await?;
+            sql_query("SELECT id FROM public.tasks WHERE id=$1 FOR UPDATE")
+                .bind::<Integer, _>(first)
+                .get_result::<Id>(writer)
+                .await?;
+            locked.send(()).unwrap();
+            // The selector must already have observed the old deadline.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let wait =
+                        sql_query("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS allowed")
+                            .bind::<Integer, _>(pid)
+                            .get_result::<Flag>(writer)
+                            .await?;
+                    if wait.allowed {
+                        break Ok::<_, PostgresStorageError>(());
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .map_err(|_| {
+                PostgresStorageError::database("Purge did not wait for the parent row")
+            })??;
+            sql_query(
+                "UPDATE public.tasks
+                 SET detail_expires_at=(now() AT TIME ZONE 'UTC')+interval '2 days' WHERE id=$1",
+            )
+            .bind::<Integer, _>(first)
+            .execute(writer)
+            .await?;
+            Ok::<_, PostgresStorageError>(())
+        });
+        let selection = async {
+            ready
+                .await
+                .map_err(|_| PostgresStorageError::database("Parent lock failed"))?;
+            let row = sql_query(
+                "SELECT coalesce(public.hubuum_task_purge_prepare($1,'task_details',1),
+                                 'null'::jsonb) AS material",
+            )
+            .bind::<SqlUuid, _>(Uuid::new_v4())
+            .get_result::<Material>(selector)
+            .await?;
+            Ok::<_, PostgresStorageError>(row.material)
+        };
+        let (changed, selected) = tokio::join!(writer, selection);
+        changed?;
+        let selected = selected?;
+        let expected = sql_query(
+            "SELECT to_jsonb(logical_identity #>> '{subject,identity,identity}') AS material
+             FROM public.tasks WHERE id=$1",
+        )
+        .bind::<Integer, _>(second)
+        .get_result::<Material>(selector)
+        .await?;
+        selector
+            .batch_execute("ROLLBACK TO SAVEPOINT retention_fixture")
+            .await?;
+        Ok::<_, PostgresStorageError>((selected, expected.material))
+    })
+    .await;
+    with_transaction(&pool, async |connection| {
+        assume_owner(connection).await?;
+        sql_query("DELETE FROM public.tasks WHERE id=$1")
+            .bind::<Integer, _>(first)
+            .execute(connection)
+            .await?;
+        Ok::<_, PostgresStorageError>(())
+    })
+    .await
+    .unwrap();
+    let (selected, expected) = result.unwrap();
+    let ticket: Option<TaskPurgeTicket> = serde_json::from_value(selected).unwrap();
+    let ticket = ticket.expect("the replaced task must not consume the only manifest slot");
+    let expected: TaskIdentity = serde_json::from_value(expected).unwrap();
+    assert_eq!(ticket.manifest().tasks(), &[expected]);
 }
 
 #[tokio::test]
@@ -1716,6 +1856,109 @@ async fn released_hold_requires_a_checkpoint_covering_its_release_revision() {
         connection.batch_execute("ROLLBACK TO SAVEPOINT retention_fixture").await?;
         Ok::<_,PostgresStorageError>(())
     }).await.unwrap();
+}
+
+#[rstest]
+#[case::full_page("task_details", 0, 64)]
+#[case::past_held_page("task_details", 64, 3)]
+#[case::no_outputs("expired_outputs", 0, 64)]
+#[tokio::test]
+async fn purge_preparation_checks_only_candidates_needed_to_fill_the_manifest(
+    #[case] scope: &str,
+    #[case] held: usize,
+    #[case] limit: i32,
+) {
+    use std::collections::BTreeMap;
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let pool = integration_test_migration_pool(1);
+    with_transaction(&pool, async |connection| {
+        setup(connection).await?;
+        let seeded = sql_query(
+            "WITH seeded AS (
+                 INSERT INTO public.tasks(kind,status,finished_at,created_at)
+                 SELECT 'import','succeeded',(now() AT TIME ZONE 'UTC')-interval '2 days',
+                        (now() AT TIME ZONE 'UTC')-interval '3 days'
+                 FROM generate_series(1,256) RETURNING id,logical_identity
+             )
+             SELECT jsonb_agg(jsonb_build_array(id,logical_identity #>> '{subject,identity,identity}')
+                              ORDER BY id) AS material FROM seeded",
+        )
+        .get_result::<Material>(connection)
+        .await?;
+        let tasks: Vec<(i32, TaskIdentity)> = serde_json::from_value(seeded.material).unwrap();
+        let (held, eligible) = tasks.split_at(held);
+        for &(id, _) in held {
+            hold_task(connection, id).await?;
+        }
+
+        // Count calls to the real blocker independently of the query plan.
+        // Both the wrapper and the rename roll back with the fixture.
+        connection
+            .batch_execute(
+                "CREATE TEMP TABLE purge_checks(task_identity uuid NOT NULL);
+                 ALTER FUNCTION public.hubuum_task_purge_block(uuid,text,timestamptz)
+                     RENAME TO unobserved_task_purge_block;
+                 CREATE FUNCTION public.hubuum_task_purge_block(uuid,text,timestamptz)
+                 RETURNS text LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+                 BEGIN
+                     INSERT INTO pg_temp.purge_checks VALUES ($1);
+                     RETURN public.unobserved_task_purge_block($1,$2,$3);
+                 END $$;
+                 REVOKE ALL ON FUNCTION public.hubuum_task_purge_block(uuid,text,timestamptz)
+                     FROM PUBLIC;",
+            )
+            .await?;
+        let result = sql_query(
+            "SELECT coalesce(public.hubuum_task_purge_prepare($1,$2,$3),'null'::jsonb) AS material",
+        )
+        .bind::<SqlUuid, _>(Uuid::new_v4())
+        .bind::<Text, _>(scope)
+        .bind::<Integer, _>(limit)
+        .get_result::<Material>(connection)
+        .await?;
+        let calls = sql_query(
+            "SELECT coalesce(jsonb_object_agg(task_identity,calls),'{}'::jsonb) AS material
+             FROM (SELECT task_identity,count(*) AS calls FROM pg_temp.purge_checks
+                   GROUP BY task_identity) counts",
+        )
+        .get_result::<Material>(connection)
+        .await?;
+        connection
+            .batch_execute("ROLLBACK TO SAVEPOINT retention_fixture")
+            .await?;
+
+        let ticket: Option<TaskPurgeTicket> = serde_json::from_value(result.material).unwrap();
+        let mut checks: BTreeMap<TaskIdentity, usize> =
+            serde_json::from_value(calls.material).unwrap();
+        for &(_, identity) in held {
+            assert!(checks.remove(&identity).unwrap_or_default() <= 1);
+        }
+        if scope == "expired_outputs" {
+            assert!(ticket.is_none());
+        } else {
+            // Select in task ID order, then canonicalize the manifest by identity.
+            let mut expected: Vec<_> = eligible[..limit as usize]
+                .iter()
+                .map(|&(_, identity)| identity)
+                .collect();
+            expected.sort_unstable();
+            let ticket = ticket.expect("eligible details fill the requested page");
+            assert_eq!(ticket.manifest().scope(), TaskPurgeScope::TaskDetails);
+            assert_eq!(ticket.manifest().tasks(), expected.as_slice());
+            for identity in expected {
+                assert_eq!(
+                    checks.remove(&identity),
+                    Some(2),
+                    "check before and after locking"
+                );
+            }
+        }
+        assert!(checks.is_empty(), "checked {} extra tasks", checks.len());
+        Ok::<_, PostgresStorageError>(())
+    })
+    .await
+    .unwrap();
 }
 
 #[rstest]

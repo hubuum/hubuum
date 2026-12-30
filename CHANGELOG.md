@@ -758,6 +758,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- PostgreSQL workers now skip unnecessary hold and dependency checks
+  when preparing task cleanup. Apply the new migration with
+  `hubuum-admin --migrate`. Existing purge manifests remain valid (#785).
+
 - Protected task admission and cleanup now avoid repeatedly encoding large
   receipt ledgers while holding the checkpoint lock. Existing checkpoints
   remain readable without migration (#785).

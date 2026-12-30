@@ -207,6 +207,15 @@ and receipt expirations. This scheduling hint is local to each process and
 resets on restart. Explicit administrator sweeps bypass it. Original deadlines,
 eligibility checks and the 1,024-manifest ceiling still apply.
 
+PostgreSQL considers expired tasks in task ID order. It skips tasks that
+already have a purge target for the requested scope before checking holds
+and dependencies. A held task leaves room for the next candidate. The
+worker checks blockers again after locking the parent row. If another
+writer changed that row while the worker waited, the worker leaves the
+new version for a later sweep. Each preparation locks at most 64 matching
+parents and commits separately, so new admissions can proceed between
+preparations.
+
 Task visibility compares stable UUIDs directly against retained targets, and
 queue claims use an index matching their status, kind and creation order.
 Retained decisions therefore do not require a full target scan for each claim. Explicit administrator sweeps use the same
