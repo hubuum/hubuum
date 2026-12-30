@@ -3,6 +3,8 @@ use super::*;
 use hubuum_task_core::TaskExecutionLimit;
 use std::future::ready;
 
+mod crash;
+
 async fn with_worker<T>(
     storage: &PostgresStorage,
     work: impl AsyncFnOnce(StorageExecutionScope) -> T,
@@ -18,44 +20,53 @@ async fn with_worker<T>(
     result.unwrap_or_else(|panic| resume_unwind(panic))
 }
 
-async fn claim_expiry_task(
+async fn with_publication<T>(
     storage: &PostgresStorage,
     scope: &StorageExecutionScope,
-) -> StorageTaskLease {
+    kind: HistoryPublicationKind,
+    work: impl Future<Output = T>,
+) -> T {
     let owner = storage
-        .run_in_scope(
-            scope.clone(),
-            storage.admit_history_publication(HistoryPublicationKind::TaskOutput),
-        )
+        .run_in_scope(scope.clone(), storage.admit_history_publication(kind))
         .await
         .unwrap();
-    let claimed = storage
-        .run_in_scope(scope.clone().with_history_read(owner.context()), async {
-            let request = StorageTaskClaimRequest::new(
-                TaskWorkerId::generate(),
-                StorageTaskLeaseDuration::from_milliseconds(600_000).unwrap(),
-            )
-            .with_kinds(TaskWorkerKinds::new(&[StorageTaskKind::HistoryExpiry]).unwrap());
-            let claim = storage
-                .claim_next_task(request)
-                .await?
-                .ok_or_else(|| StorageError::not_found("queued expiry task"))?;
-            let (_, lease) = claim.into_parts();
-            storage
-                .admit_task_execution(StorageTaskExecutionAdmission::new(
-                    lease.clone(),
-                    TaskExecutionLimit::from_milliseconds(600_000).unwrap(),
-                ))
-                .await?;
-            Ok::<_, StorageError>(lease)
-        })
+    let read = scope.clone().with_history_read(owner.context());
+    let result = AssertUnwindSafe(storage.run_in_scope(read, work))
+        .catch_unwind()
         .await;
     let settled = owner
         .after_drained(ready(Ok(())), ready(Ok(())))
         .await
         .unwrap();
     storage.settle_history_publication(settled).await.unwrap();
-    claimed.unwrap()
+    result.unwrap_or_else(|panic| resume_unwind(panic))
+}
+
+async fn claim_expiry_task(
+    storage: &PostgresStorage,
+    scope: &StorageExecutionScope,
+) -> StorageTaskLease {
+    with_publication(storage, scope, HistoryPublicationKind::TaskOutput, async {
+        let request = StorageTaskClaimRequest::new(
+            TaskWorkerId::generate(),
+            StorageTaskLeaseDuration::from_milliseconds(600_000).unwrap(),
+        )
+        .with_kinds(TaskWorkerKinds::new(&[StorageTaskKind::HistoryExpiry]).unwrap());
+        let claim = storage
+            .claim_next_task(request)
+            .await?
+            .ok_or_else(|| StorageError::not_found("queued expiry task"))?;
+        let (_, lease) = claim.into_parts();
+        storage
+            .admit_task_execution(StorageTaskExecutionAdmission::new(
+                lease.clone(),
+                TaskExecutionLimit::from_milliseconds(600_000).unwrap(),
+            ))
+            .await?;
+        Ok::<_, StorageError>(lease)
+    })
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -70,16 +81,12 @@ struct InterruptedWorker {
     partial: HistoryExpiryIntent,
 }
 
-async fn interrupt_after_first_removal(
-    signed: &SignedRestore<'_>,
+async fn submit_periodic(
     worker: &PostgresStorage,
     key: HistoryPolicyKey,
-    execution: StorageExecutionScope,
-    admitted: &mut Option<AdmittedBackup>,
-) -> InterruptedWorker {
-    let fixture = signed.fixture;
-    let storage = fixture.storage();
-    let snapshot = storage.capture_history_lifecycle().await.unwrap();
+    execution: &StorageExecutionScope,
+) -> (TaskId, HistoryPolicyReference) {
+    let snapshot = worker.capture_history_lifecycle().await.unwrap();
     let policy = snapshot
         .control()
         .authority()
@@ -90,7 +97,7 @@ async fn interrupt_after_first_removal(
         .unwrap();
     let submission = HistoryExpiryTaskSubmission::periodic(
         HistoryLifecycleScan::new(key, 1000).unwrap(),
-        storage.read_application_control().await.unwrap().fence(),
+        worker.read_application_control().await.unwrap().fence(),
         policy,
     )
     .unwrap();
@@ -102,23 +109,46 @@ async fn interrupt_after_first_removal(
         .await
         .unwrap();
     assert!(task.created());
-    // A full backup contains the closed copies and omits the queued task.
-    let backup = fixture.capture(true).await.unwrap();
-    let lease = claim_expiry_task(worker, &execution).await;
-    assert_eq!(lease.task_id(), task.task().id());
+    (task.task().id(), policy.into())
+}
+
+async fn admit_periodic(
+    worker: &PostgresStorage,
+    execution: &StorageExecutionScope,
+    task: TaskId,
+    policy: HistoryPolicyReference,
+) -> (StorageTaskLease, Uuid) {
+    let lease = claim_expiry_task(worker, execution).await;
+    assert_eq!(lease.task_id(), task);
     let checkpoint = worker
         .run_in_scope(
             execution.clone(),
             worker.process_history_expiry_task(HistoryExpiryTaskRequest::new(
                 lease.clone(),
-                Some(HistoryExpiryTaskAuthorization::periodic(policy.into())),
+                Some(HistoryExpiryTaskAuthorization::periodic(policy)),
             )),
         )
         .await
         .unwrap();
     assert!(checkpoint.admitted());
+    (lease, checkpoint.batch())
+}
+
+async fn interrupt_after_first_removal(
+    signed: &SignedRestore<'_>,
+    worker: &PostgresStorage,
+    key: HistoryPolicyKey,
+    execution: StorageExecutionScope,
+    admitted: &mut Option<AdmittedBackup>,
+) -> InterruptedWorker {
+    let fixture = signed.fixture;
+    let storage = fixture.storage();
+    let (task, policy) = submit_periodic(worker, key, &execution).await;
+    // A full backup contains the closed copies and omits the queued task.
+    let backup = fixture.capture(true).await.unwrap();
+    let (lease, batch) = admit_periodic(worker, &execution, task, policy).await;
     *admitted = Some(AdmittedBackup {
-        batch: checkpoint.batch(),
+        batch,
         backup: backup.clone(),
     });
     let protection = history_replay_fixture_protection(storage, signed.repository, signed.key_file)
@@ -137,7 +167,7 @@ async fn interrupt_after_first_removal(
         .control()
         .authority()
         .expiry()
-        .intent(checkpoint.batch())
+        .intent(batch)
         .unwrap()
         .clone();
     InterruptedWorker {
@@ -148,20 +178,9 @@ async fn interrupt_after_first_removal(
     }
 }
 
-async fn verify_worker_handoff(signed: SignedRestore<'_>, admitted: &mut Option<AdmittedBackup>) {
-    let SignedRestore {
-        fixture,
-        pool,
-        trace,
-        repository,
-        key_file,
-    } = signed;
-    let storage = fixture.storage();
-    let worker = PostgresStorage::unobserved(postgres_test_pool_with_timeout(
-        &runtime_database_url(),
-        2,
-        DEFAULT_DB_STATEMENT_TIMEOUT_MS,
-    ));
+async fn expiry_source(
+    fixture: &RestoreContractFixture,
+) -> (HistoryPolicyKey, Vec<StorageRecordIdentity>) {
     let collection = fixture
         .create_collection(&TestScope::new().scoped_name("worker_restore"), "original")
         .await
@@ -187,6 +206,24 @@ async fn verify_worker_handoff(signed: SignedRestore<'_>, admitted: &mut Option<
         source.update(fixture, next).await;
     }
 
+    (key, closed)
+}
+
+async fn verify_worker_handoff(signed: SignedRestore<'_>, admitted: &mut Option<AdmittedBackup>) {
+    let SignedRestore {
+        fixture,
+        pool,
+        trace,
+        repository,
+        key_file,
+    } = signed;
+    let storage = fixture.storage();
+    let worker = PostgresStorage::unobserved(postgres_test_pool_with_timeout(
+        &runtime_database_url(),
+        2,
+        DEFAULT_DB_STATEMENT_TIMEOUT_MS,
+    ));
+    let (key, closed) = expiry_source(fixture).await;
     let InterruptedWorker {
         backup,
         execution,

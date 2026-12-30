@@ -28,18 +28,16 @@ and two supporting contracts still have open work. These findings come from
 reviewing existing tests and measurements. Each row identifies a next check.
 The remaining issue criteria still apply.
 
-Start with #513 and #514. Both are prerequisites for #515. In the
-[dependency read measurements](performance/history_segment_prototype.md#reusing-the-blocks-shared-by-the-index-and-the-first-record-lookup),
-the small object exceeded the exact-read allowance by 95,548 bytes and the
-relation by 507,160 bytes. Opening the relation's four segments alone
-exceeded the allowance by 179,480 bytes. Keep hot copies while measuring
-concurrent reads. Production history expiry and live lifecycle delivery
-remain disabled.
+Start with #513 and #514. Both are prerequisites for #515. Keep hot copies
+while measuring concurrent reads. The offline dependency fixture supplies
+the artifact pins directly. Catalog lookup, authorization and worker costs
+still need measurement before source retirement. Production history expiry
+and live lifecycle delivery remain disabled.
 
 | Issue | Existing evidence | Next check |
 | --- | --- | --- |
-| [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed restore](history_retention.md) preserved the first removal receipt with a drained worker. A later hold blocked removal. | Kill the worker after the first removal. Reconcile the outstanding claim, replay under quarantine and verify receipts, audit facts and new holds. |
-| [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Collection fixtures](history_archive_reads.md#bounds-and-remaining-qualification) met catalog and lookup budgets. Exact dependency reads exceeded P2. | Reduce bytes fetched on open, repeat the dependency measurements and record worker memory, staging and retry traffic under concurrency. |
+| [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed recovery](history_retention.md#a-worker-killed-after-the-first-removal) tests a killed collection worker, stale claim retirement, a new hold and replay of the original removal and audit facts. | Exercise other history families, external claims and remaining interruption points. Keep production admission gated. |
+| [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Dependency batches](performance/history_segment_prototype.md#smaller-dependency-segments) reduce the bytes fetched on open. The fixture also charges a cold retry to each concurrent task. | Measure the complete authorized lookup with catalog and artifact metadata, production worker memory, staging and retries. Repeat subset rewrites with the new file count. |
 | [#515](https://github.com/hubuum/hubuum/issues/515) Warm movement | Tests distinguish publication from source retirement. The [single-transfer median](performance/lifecycle_budgets.md) was 1.735 MiB/s. | Interrupt each phase and verify continuous authorized reads. Measure sustained P5 throughput, WAL and expiry lag after #513 and #514. |
 | [#516](https://github.com/hubuum/hubuum/issues/516) Durable waits | A second consumer can complete after cancellation of the first, even after a lost provider reply. | Combine partial readiness, duplicate notifications and worker replacement. Verify one resume, physical retry charges and the original deadline. |
 | [#517](https://github.com/hubuum/hubuum/issues/517) Cold retrieval | The release decision permits AWS retrieval to remain disabled. | Run both [elapsed-time cases](artifact_s3.md) for delayed access, expiry and cleanup. Live provider verification remains separate. |

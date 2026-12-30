@@ -64,6 +64,15 @@ PostgreSQL adapter unit tests for rollback-only history recovery and archive
 cleanup share the restore database. Both hold `RESTORE_TEST_LOCK` through
 fixture cleanup so they can check publication state in isolation.
 
+On Unix the signed history-expiry crash test starts its own worker subprocess
+and kills it after a committed removal. Run the parent through the runner so
+that the child inherits the disposable restore database and role settings.
+The ignored child fixture requires the parent's policy and signed repository.
+
+```bash
+source .env && ./run_tests.sh signed_recovery_reconciles_a_killed_history_worker_before_replay
+```
+
 By default, the runner provisions separate owner, migrator and runtime roles,
 requiring a test login with `CREATEDB` and `CREATEROLE`. For a disposable instance
 where the login can create databases but cannot create roles, run:
