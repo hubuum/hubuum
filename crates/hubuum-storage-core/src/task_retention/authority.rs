@@ -546,16 +546,29 @@ impl TaskControlState {
         {
             return false;
         }
+        // Compare aligned receipts directly. Only search when new entries
+        // precede the old key, and never revisit an already matched prefix.
+        let mut candidates = self.receipts.as_slice();
         old.receipts.iter().all(|receipt| {
             let reference = receipt.reference();
-            if let Some(current) = self.receipt(reference.submission())
-                && current.reference().generation() == reference.generation()
+            let submission = reference.submission();
+            if candidates
+                .first()
+                .is_some_and(|first| first.reference().submission() < submission)
             {
-                return current.covers(receipt);
+                let skipped =
+                    candidates.partition_point(|entry| entry.reference().submission() < submission);
+                candidates = &candidates[skipped..];
             }
-            if let Some(reserved) = self
-                .reserved_keys
-                .get(reference.submission().protected_key())
+            if let Some((current, rest)) = candidates.split_first()
+                && current.reference().submission() == submission
+            {
+                candidates = rest;
+                if current.reference().generation() == reference.generation() {
+                    return current.covers(receipt);
+                }
+            }
+            if let Some(reserved) = self.reserved_keys.get(submission.protected_key())
                 && reserved.generation() == reference.generation()
             {
                 return (authenticated_supersession || !reserved.predecessor_protected())

@@ -21,6 +21,10 @@ fn receipt(kind: StorageTaskKind) -> TaskReceipt {
         PrincipalIdentity::generate(),
         ProtectedTaskKey::new("a".repeat(64)).unwrap(),
     );
+    receipt_for(kind, identity)
+}
+
+fn receipt_for(kind: StorageTaskKind, identity: TaskSubmissionIdentity) -> TaskReceipt {
     let lookup = TaskSubmissionLookup::new(
         identity,
         kind,
@@ -142,6 +146,157 @@ fn expiry_requires_independently_known_terminal_anchor() {
     assert!(expired.supersedes_for_recovery(&admitted));
     let recovery = TaskControlRecovery::new(admitted, expired.clone()).unwrap();
     assert_eq!(recovery.merged(), &expired);
+}
+
+fn snapshot_after(old: &TaskControlState, receipts: Vec<TaskReceipt>) -> TaskControlState {
+    let floor = old
+        .receipts()
+        .iter()
+        .filter_map(TaskReceipt::expires_at)
+        .max()
+        .unwrap_or(old.receipt_expiry_floor());
+    TaskControlState::builder(
+        old.lineage(),
+        old.epoch(),
+        old.revision().next().unwrap(),
+        policy(),
+    )
+    .receipts(receipts)
+    .receipt_expiry_floor(floor)
+    .build()
+    .unwrap()
+}
+
+fn settled(receipt: &TaskReceipt) -> TaskReceipt {
+    receipt
+        .settle(TaskReceiptOutcome::RecoveryUnknown {
+            settled_at: receipt.admitted_at(),
+        })
+        .unwrap()
+}
+
+fn ordered_receipts() -> [TaskReceipt; 5] {
+    let principal = PrincipalIdentity::generate();
+    ["a", "b", "c", "d", "e"].map(|key| {
+        let identity =
+            TaskSubmissionIdentity::new(principal, ProtectedTaskKey::new(key.repeat(64)).unwrap());
+        receipt_for(StorageTaskKind::Import, identity)
+    })
+}
+
+#[rstest]
+#[case::empty(&[], &[0, 1])]
+#[case::insertions(&[1, 3], &[0, 1, 2, 3, 4])]
+#[case::leading_insertions(&[4], &[0, 1, 2, 3, 4])]
+#[case::insertions_before_missing_pending(&[3], &[0, 1, 2, 4])]
+#[case::insertions_before_expired(&[2, 3], &[0, 1, 3])]
+#[case::expiry_at_both_ends_and_middle(&[0, 1, 2, 3, 4], &[1, 3])]
+#[case::all_expired(&[0, 2, 4], &[])]
+#[case::missing_pending_middle(&[0, 1, 2], &[0, 2, 3])]
+#[case::missing_pending_tail(&[1, 2, 3], &[0, 1])]
+fn ordered_receipt_scan_agrees_with_independent_lookups(
+    #[case] before: &[usize],
+    #[case] after: &[usize],
+) {
+    let receipts = ordered_receipts();
+    let select = |indices: &[usize]| {
+        indices
+            .iter()
+            .map(|&i| {
+                if i % 2 == 0 {
+                    settled(&receipts[i])
+                } else {
+                    receipts[i].clone()
+                }
+            })
+            .collect()
+    };
+    let old = snapshot_after(&state(), select(before));
+    let next = snapshot_after(&old, select(after));
+    // Surviving entries in this fixture are unchanged. Only terminal entries
+    // at or below the new floor may disappear from a published successor.
+    let expected = old.receipts().iter().all(|entry| {
+        next.receipt(entry.reference().submission()) == Some(entry)
+            || entry
+                .expires_at()
+                .is_some_and(|at| at <= next.receipt_expiry_floor())
+    });
+    assert_eq!(next.covers(&old), expected);
+}
+
+#[rstest]
+#[case::unchanged(StorageTaskKind::Import, false, true)]
+#[case::settlement(StorageTaskKind::Import, true, true)]
+#[case::changed_kind(StorageTaskKind::Backup, false, false)]
+#[case::changed_kind_on_settlement(StorageTaskKind::Backup, true, false)]
+fn last_matching_receipt_requires_immutable_fields_after_an_expiry(
+    #[case] kind: StorageTaskKind,
+    #[case] settle: bool,
+    #[case] expected: bool,
+) {
+    let [first, second, added, removed, last] = ordered_receipts();
+    let old = snapshot_after(
+        &state(),
+        vec![
+            first.clone(),
+            second.clone(),
+            settled(&removed),
+            last.clone(),
+        ],
+    );
+    let outcome = if settle {
+        TaskReceiptOutcome::RecoveryUnknown {
+            settled_at: last.admitted_at(),
+        }
+    } else {
+        TaskReceiptOutcome::MayExecute
+    };
+    let candidate = TaskReceipt::from_parts(
+        last.ticket().clone(),
+        kind,
+        last.fingerprint().clone(),
+        last.admitted_at(),
+        &policy(),
+        outcome,
+    )
+    .unwrap();
+    let next = snapshot_after(&old, vec![first, second, added, candidate]);
+    assert_eq!(next.covers(&old), expected);
+    assert_eq!(next.supersedes_for_recovery(&old), expected);
+}
+
+#[test]
+fn a_matching_generation_cannot_replace_a_terminal_anchor() {
+    let original = receipt(StorageTaskKind::Import);
+    let old = snapshot_after(&state(), vec![settled(&original)]);
+    let changed = original
+        .settle(TaskReceiptOutcome::RecoveryUnknown {
+            settled_at: original.admitted_at() + chrono::Duration::seconds(1),
+        })
+        .unwrap();
+    let next = snapshot_after(&old, vec![changed]);
+    assert!(!next.covers(&old));
+    assert!(!next.supersedes_for_recovery(&old));
+}
+
+#[rstest]
+#[case::pending(false)]
+#[case::expired(true)]
+fn replacement_generation_requires_expiry_of_the_original(#[case] expired: bool) {
+    let original = receipt(StorageTaskKind::Import);
+    let replacement = receipt_for(
+        StorageTaskKind::Import,
+        original.reference().submission().clone(),
+    );
+    let original = if expired {
+        settled(&original)
+    } else {
+        original
+    };
+    let old = snapshot_after(&state(), vec![original]);
+    let next = snapshot_after(&old, vec![replacement]);
+    assert_eq!(next.covers(&old), expired);
+    assert!(next.supersedes_for_recovery(&old));
 }
 
 #[test]

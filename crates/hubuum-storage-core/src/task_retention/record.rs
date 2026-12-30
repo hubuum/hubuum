@@ -284,11 +284,16 @@ impl TaskReceipt {
         Ok(next)
     }
     pub fn covers(&self, previous: &Self) -> bool {
+        // Unchanged receipts can compare every field without copying the ticket.
+        if self.outcome == previous.outcome {
+            return self == previous;
+        }
+        if previous.outcome != TaskReceiptOutcome::MayExecute {
+            return false;
+        }
         let mut immutable = self.clone();
-        immutable.outcome = previous.outcome.clone();
+        immutable.outcome = TaskReceiptOutcome::MayExecute;
         immutable == *previous
-            && (previous.outcome == TaskReceiptOutcome::MayExecute
-                || self.outcome == previous.outcome)
     }
     pub fn encoded_bytes(&self) -> Result<usize, StorageValidationError> {
         serde_json::to_vec(self)
