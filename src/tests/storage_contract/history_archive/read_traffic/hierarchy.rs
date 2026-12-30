@@ -1,5 +1,8 @@
 //! Compose three independently authorized collection captures. This is not
 //! atomic graph coverage. Each edge must come from the previous verified row.
+mod budget;
+
+use self::budget::{BudgetLimited, ReadBudget};
 use super::super::{prefix, with_overflow_backend};
 use super::{
     ApiError, ArchiveLayout, HistoryArchivePoint, HistoryArchiveRow, HistoryArchiveStorage,
@@ -11,6 +14,7 @@ use crate::services::archive::HistoryArchiveQuery;
 use crate::services::archive::HistoryArchiveView;
 use crate::storage::StorageBackendKind;
 use chrono::Duration;
+use hubuum_budget::ByteLimit;
 use hubuum_domain::{CollectionId, ResourceIdentity};
 use hubuum_storage_core::StorageRecordIdentity;
 use hubuum_storage_core::{
@@ -167,7 +171,12 @@ impl Hierarchy {
         }
     }
 
-    async fn read(&self, ctx: &TestContext, root: HistoryArchivePoint) -> PathRead {
+    async fn read(
+        &self,
+        ctx: &TestContext,
+        root: HistoryArchivePoint,
+        budget: &mut ReadBudget,
+    ) -> Result<PathRead, BudgetLimited> {
         let leaf = &self.members[0].row;
         let mut instant = match root {
             HistoryArchivePoint::AsOf { at } => Some(at),
@@ -181,9 +190,13 @@ impl Hierarchy {
         let mut result = PathRead::default();
         for expected in &self.members {
             let parent = link.take().expect("missing parent link");
+            let discovery = budget.manifest()?;
             let query = ctx.collection_query(parent.collection, point).await;
             let id = query.id();
-            result.discovery_bytes += expected.enroll(ctx, &query).await;
+            let bytes = expected.enroll(ctx, &query).await;
+            discovery.settle(bytes)?;
+            result.discovery_bytes += bytes;
+            let attempt = budget.attempt()?;
             let view = query
                 .execute(&ctx.context, &ctx.subject, None)
                 .await
@@ -200,23 +213,29 @@ impl Hierarchy {
                 at: *instant.get_or_insert_with(|| row.valid_from()),
             };
             link = ParentLink::from_row(row);
-            result.consume(ctx, view).await;
+            attempt.settle(result.consume(ctx, view).await)?;
         }
         assert_eq!(
             link.as_ref(),
             Some(&self.boundary),
             "stop at the built-in root"
         );
-        result
+        Ok(result)
     }
 
-    async fn resume(&self, ctx: &TestContext, first: &PathRead) -> Result<PathRead, ApiError> {
+    async fn resume(
+        &self,
+        ctx: &TestContext,
+        first: &PathRead,
+        budget: &mut ReadBudget,
+    ) -> Result<PathRead, BudgetLimited> {
         let mut result = PathRead::default();
         assert_eq!(first.ids.len(), self.members.len());
         for (member, &id) in self.members.iter().zip(&first.ids) {
-            let view = retry::resume(ctx, id).await?;
+            let attempt = budget.attempt()?;
+            let view = retry::resume(ctx, id).await.unwrap();
             member.verify(id, &view);
-            result.consume(ctx, view).await;
+            attempt.settle(result.consume(ctx, view).await)?;
         }
         assert_eq!(first.ids, result.ids);
         assert_eq!(first.provider_bytes, result.provider_bytes);
@@ -234,9 +253,15 @@ impl Hierarchy {
         }
     }
 
-    async fn verify_reservations(&self, ctx: &TestContext, read: &PathRead) -> u64 {
+    async fn verify_reservations(
+        &self,
+        ctx: &TestContext,
+        read: &PathRead,
+        attempts: [u64; 3],
+    ) -> u64 {
         let mut total = 0;
-        for (member, &id) in self.members.iter().zip(&read.ids) {
+        assert_eq!(read.ids.len(), attempts.len());
+        for ((member, &id), count) in self.members.iter().zip(&read.ids).zip(attempts) {
             let snapshot = ctx
                 .with_archive(ctx.storage.resume_history_archive_retrieval(
                     id,
@@ -254,7 +279,7 @@ impl Hierarchy {
             );
             assert_eq!(
                 pin.reserved_read_bytes(),
-                2 * HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as u64
+                count * HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as u64
             );
             total += pin.reserved_read_bytes();
         }
@@ -270,10 +295,12 @@ struct PathRead {
 }
 
 impl PathRead {
-    async fn consume(&mut self, ctx: &TestContext, view: HistoryArchiveView) {
+    async fn consume(&mut self, ctx: &TestContext, view: HistoryArchiveView) -> usize {
         self.ids.push(view.capture_id());
-        self.provider_bytes.push(view.charged_read_bytes());
+        let charged = view.charged_read_bytes();
+        self.provider_bytes.push(charged);
         view.finish_in_process(&ctx.storage).await.unwrap();
+        charged
     }
 }
 
@@ -284,12 +311,13 @@ async fn historical_parent_resume_requires_a_fresh_ancestor_grant() {
         let point = HistoryArchivePoint::Exact {
             version: hierarchy.members[0].row.identity().version(),
         };
-        let first = hierarchy.read(ctx, point).await;
+        let mut budget = ReadBudget::default();
+        let first = hierarchy.read(ctx, point, &mut budget).await.unwrap();
         hierarchy
             .relocate(ctx, ArchiveLayout::DependencyBatch)
             .await;
-        hierarchy.resume(ctx, &first).await.unwrap();
-        hierarchy.verify_reservations(ctx, &first).await;
+        hierarchy.resume(ctx, &first, &mut budget).await.unwrap();
+        hierarchy.verify_reservations(ctx, &first, [2; 3]).await;
         ctx.storage
             .revoke_local_collection_grant(local_grant(ctx))
             .await
@@ -312,12 +340,61 @@ async fn historical_parent_resume_requires_a_fresh_ancestor_grant() {
     .await;
 }
 
+#[actix_web::test]
+async fn hierarchy_retry_exhaustion_stops_before_another_pin() {
+    with_overflow_backend(async |ctx| {
+        let hierarchy = Hierarchy::create(ctx, ArchiveLayout::Default).await;
+        let point = HistoryArchivePoint::Exact {
+            version: hierarchy.members[0].row.identity().version(),
+        };
+        // The first path and two reopens cross 96 KiB after the 64 KiB parent
+        // has been read twice. The final attempt no longer fits in full.
+        let mut budget = ReadBudget::new(ByteLimit::new(
+            HISTORY_ARCHIVE_READ_ATTEMPT_BYTES + 96 * 1024,
+        ));
+        let first = hierarchy.read(ctx, point, &mut budget).await.unwrap();
+        hierarchy
+            .relocate(ctx, ArchiveLayout::DependencyBatch)
+            .await;
+        let spent = budget.charged();
+        assert!(matches!(
+            hierarchy.resume(ctx, &first, &mut budget).await,
+            Err(BudgetLimited)
+        ));
+        assert_eq!(
+            budget.charged(),
+            spent + first.provider_bytes[0] + first.provider_bytes[1]
+        );
+        hierarchy.verify_reservations(ctx, &first, [2, 2, 1]).await;
+        assert!(budget.manifest().is_err());
+    })
+    .await;
+}
+
+enum RetryCache {
+    Cold,
+    Warm,
+}
+
 #[rstest]
 #[case::exact(false)]
 #[case::as_of(true)]
 #[actix_web::test]
 #[ignore = "PostgreSQL authorized hierarchy read and cold resume after relocation"]
 async fn postgres_archive_hierarchy_traffic(#[case] as_of: bool) {
+    measure(as_of, RetryCache::Cold).await;
+}
+
+#[rstest]
+#[case::exact(false)]
+#[case::as_of(true)]
+#[actix_web::test]
+#[ignore = "PostgreSQL authorized hierarchy read and warm resume after relocation"]
+async fn postgres_archive_hierarchy_warm_retry(#[case] as_of: bool) {
+    measure(as_of, RetryCache::Warm).await;
+}
+
+async fn measure(as_of: bool, cache: RetryCache) {
     let pages = PageProbe::new().await;
     let (traffic, url, relay) = WireTraffic::start().await;
     with_isolated_archive_backend(StorageBackendKind::Postgres, url.as_str(), async |ctx| {
@@ -329,19 +406,29 @@ async fn postgres_archive_hierarchy_traffic(#[case] as_of: bool) {
         } else {
             HistoryArchivePoint::Exact { version: leaf.identity().version() }
         };
+        let mut budget = ReadBudget::default();
         let before = pages.start_cold().await;
         let start = traffic.observed();
-        let first = hierarchy.read(ctx, point).await;
+        let first = hierarchy.read(ctx, point, &mut budget).await.unwrap();
         let end = traffic.observed();
         let first_pages = pages.finish(before).await;
         hierarchy.relocate(ctx, ArchiveLayout::DependencyBatch).await;
-        let before = pages.start_cold().await;
+        let (retry_cache, before) = match cache {
+            RetryCache::Cold => ("cold", pages.start_cold().await),
+            RetryCache::Warm => ("warm", pages.start_warm().await),
+        };
         let retry_start = traffic.observed();
-        let second = hierarchy.resume(ctx, &first).await.unwrap();
+        let second = hierarchy.resume(ctx, &first, &mut budget).await.unwrap();
         let retry_end = traffic.observed();
         let retry_pages = pages.finish(before).await;
-        let reserved = hierarchy.verify_reservations(ctx, &second).await;
+        let reserved = hierarchy.verify_reservations(ctx, &second, [2; 3]).await;
+        assert_eq!(
+            budget.charged(),
+            first.discovery_bytes
+                + first.provider_bytes.iter().chain(&second.provider_bytes).sum::<usize>()
+        );
         println!("ARCHIVE_HIERARCHY {}", json!({
+            "retry_cache": retry_cache, "group_budget": budget.report(),
             "lookup": if as_of { "as_of" } else { "exact" },
             "payload_bytes": payload, "captures": first.ids.len(), "reserved_bytes": reserved,
             "manifest_discovery_bytes": first.discovery_bytes,

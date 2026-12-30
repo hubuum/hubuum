@@ -7,7 +7,7 @@ mod pages;
 mod retry;
 
 use self::pages::PageProbe;
-use super::{TestContext, with_isolated_archive_backend};
+use super::{TestContext, allocation::DescriptionProfile, with_isolated_archive_backend};
 use crate::errors::ApiError;
 use crate::events::EventContext;
 use crate::permissions::{AppContext, LocalPermissionBackend};
@@ -128,30 +128,50 @@ pub(super) async fn publish_collection_segment(
     ctx: &TestContext,
     low_compression: Option<&str>,
 ) -> Vec<HistoryArchiveRow> {
-    let rows = close_revisions(ctx, low_compression).await;
+    let rows = close_revisions(ctx, Revisions::Mixed(low_compression)).await;
     publish_layout(ctx, &rows, ArchiveLayout::Default).await;
     rows
 }
 
-async fn close_revisions(
-    ctx: &TestContext,
-    low_compression: Option<&str>,
-) -> Vec<HistoryArchiveRow> {
+enum Revisions<'a> {
+    Mixed(Option<&'a str>),
+    Short,
+}
+
+impl Revisions<'_> {
+    fn description(&self, revision: usize) -> String {
+        match (self, revision) {
+            // Mirror the low-compression catalog case. The final update only
+            // closes revision 100, so its description is never archived.
+            (Self::Short, _) => {
+                let size = if revision == REVISIONS - 1 {
+                    64 * 1024
+                } else {
+                    256
+                };
+                DescriptionProfile::LowCompression.description(1, revision + 1, size)
+            }
+            (Self::Mixed(Some(text)), 97) => (*text).to_owned(),
+            (Self::Mixed(_), _) => {
+                let size = match revision {
+                    98 => 64 * 1024,
+                    99 => 3 * 1024 * 1024,
+                    _ => 256,
+                };
+                format!("{revision:04}{}", "x".repeat(size - 4))
+            }
+        }
+    }
+}
+
+async fn close_revisions(ctx: &TestContext, shape: Revisions<'_>) -> Vec<HistoryArchiveRow> {
     let mut rows = Vec::with_capacity(REVISIONS);
     for revision in 0..=REVISIONS {
         let current = ctx
             .capture(HistoryArchivePoint::AsOf { at: Utc::now() })
             .await;
         let version = current.hot().unwrap().identity().version();
-        let size = match revision {
-            98 => 64 * 1024,
-            99 => 3 * 1024 * 1024,
-            _ => 256,
-        };
-        let description = match (revision, low_compression) {
-            (97, Some(text)) => text.to_owned(),
-            _ => format!("{revision:04}{}", "x".repeat(size - 4)),
-        };
+        let description = shape.description(revision);
         ctx.storage
             .collection_store()
             .update_collection(
@@ -272,19 +292,19 @@ async fn authorize_reader(ctx: &mut TestContext) {
 }
 
 #[rstest]
-#[case::exact(false)]
-#[case::as_of(true)]
+#[case::batch_exact(ArchiveLayout::DependencyBatch, false)]
+#[case::batch_as_of(ArchiveLayout::DependencyBatch, true)]
+#[case::single_exact(ArchiveLayout::SingleBlock, false)]
+#[case::single_as_of(ArchiveLayout::SingleBlock, true)]
 #[actix_web::test]
-async fn dependency_batch_rechecks_the_local_grant_at_access(#[case] as_of: bool) {
+async fn archive_layout_rechecks_the_local_grant_at_access(
+    #[case] layout: ArchiveLayout,
+    #[case] as_of: bool,
+) {
     super::with_overflow_backend(async |ctx| {
         authorize_reader(ctx).await;
         let row = ctx.closed().await;
-        let publication = publish_layout(
-            ctx,
-            std::slice::from_ref(&row),
-            ArchiveLayout::DependencyBatch,
-        )
-        .await;
+        let publication = publish_layout(ctx, std::slice::from_ref(&row), layout).await;
         let point = if as_of {
             HistoryArchivePoint::AsOf {
                 at: row.valid_from(),
@@ -350,6 +370,17 @@ async fn postgres_archive_service_layout_traffic(#[case] layouts: [ArchiveLayout
     measure_service_traffic(Some(PageProbe::new().await), &layouts).await;
 }
 
+// Use the same 100 closed versions in both publication positions. The
+// bounded writer deliberately rejects the multi-MiB rows in the mixed case.
+#[rstest]
+#[case::default_first([ArchiveLayout::Default, ArchiveLayout::SingleBlock])]
+#[case::single_first([ArchiveLayout::SingleBlock, ArchiveLayout::Default])]
+#[actix_web::test]
+#[ignore = "paired short history traffic on isolated PostgreSQL 18"]
+async fn postgres_archive_short_history_traffic(#[case] layouts: [ArchiveLayout; 2]) {
+    measure_service_traffic(Some(PageProbe::new().await), &layouts).await;
+}
+
 async fn measure_service_traffic(pages: Option<PageProbe>, layouts: &[ArchiveLayout]) {
     let (traffic, runtime_url, relay) = WireTraffic::start().await;
     with_isolated_archive_backend(
@@ -357,27 +388,40 @@ async fn measure_service_traffic(pages: Option<PageProbe>, layouts: &[ArchiveLay
         runtime_url.as_str(),
         async |ctx| {
             authorize_reader(ctx).await;
+            let short = layouts.iter().any(|layout| matches!(layout, ArchiveLayout::SingleBlock));
             let low_compression = match &pages {
-                Some(probe) => Some(probe.low_compression_description().await),
-                None => None,
+                Some(probe) if !short => Some(probe.low_compression_description().await),
+                _ => None,
             };
-            let rows = close_revisions(ctx, low_compression.as_deref()).await;
-            let mut shapes = vec![
-                ("256B", &rows[0]),
-                ("64KiB", &rows[98]),
-                ("3MiB", &rows[99]),
-            ];
-            if low_compression.is_some() {
-                shapes.push(("3MiB_low_compression", &rows[97]));
+            let recipe = if short { Revisions::Short } else { Revisions::Mixed(low_compression.as_deref()) };
+            let rows = close_revisions(ctx, recipe).await;
+            let mut shapes = vec![("256B", &rows[0])];
+            if short {
+                shapes.push(("64KiB", &rows[REVISIONS - 1]));
+            } else {
+                shapes.extend([("64KiB", &rows[98]), ("3MiB", &rows[99])]);
+                if low_compression.is_some() {
+                    shapes.push(("3MiB_low_compression", &rows[97]));
+                }
             }
             if layouts.len() > 1 {
                 shapes.push(("256B_interior", &rows[INTERIOR]));
             }
+            let mut original = None;
             for (position, &layout) in layouts.iter().enumerate() {
                 let start = traffic.observed();
                 let publication = publish_layout(ctx, &rows, layout).await;
                 let end = traffic.observed();
                 let manifest = publication.source.manifest();
+                if let Some((generation, digest)) = original {
+                    assert_ne!(publication.generation, generation);
+                    if short {
+                        // Only the block boundaries and manifest may change.
+                        assert_eq!(*manifest.stream_digest(), digest);
+                    }
+                } else {
+                    original = Some((publication.generation, *manifest.stream_digest()));
+                }
                 println!("ARCHIVE_SERVICE_PUBLICATION {}", json!({
                     "layout": layout.label(), "position": position, "revisions": rows.len(),
                     "block_bytes": manifest.block_bytes(), "block_count": manifest.block_count(),
@@ -447,6 +491,13 @@ async fn measure_lookups(
             assert_eq!(view.generation(), publication.generation);
             assert_eq!(view.row(), Some(expected));
             assert!(view.charged_read_bytes() > 0);
+            if matches!(layout, ArchiveLayout::SingleBlock) {
+                // The marker, index and requested row must share one verified fetch.
+                assert_eq!(
+                    view.charged_read_bytes() as u64,
+                    publication.source.manifest().stored_bytes()
+                );
+            }
             let result_bytes = serde_json::to_vec(expected.payload()).unwrap().len() as u64;
             let allowance = (result_bytes * factor + slack).min(result_bytes + 2 * slack);
             if let (Some(probe), Some(before)) = (pages, pages_before) {

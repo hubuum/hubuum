@@ -54,16 +54,28 @@ async fn insert_publication(
     let destination = Uuid::from_bytes(*id.destination().as_bytes());
     sql_query("INSERT INTO pg_temp.archive_destinations(id,name) VALUES ($1,'catalog-profile') ON CONFLICT (id) DO NOTHING")
         .bind::<SqlUuid,_>(destination).execute(conn).await?;
-    // Both writers allow 1,024 blocks. Their byte ceilings follow the block
-    // size in the actual manifest (64 MiB by default, 16 MiB for fresh batches).
+    // The manifest stores block size, not the attempt's block ceiling. Only
+    // the single-block diagnostic writes 256 KiB blocks. A short publication
+    // by either of the other writers still has a 1,024-block allowance.
+    let max_blocks = if manifest.block_bytes() == 256 * 1024 {
+        if manifest.block_count() != 1 {
+            return Err(PostgresStorageError::database(
+                "Single-block archive allocation has an unexpected block count",
+            ));
+        }
+        1
+    } else {
+        1024
+    };
     sql_query("INSERT INTO pg_temp.archive_attempts
         (artifact_id,attempt_id,destination_id,object_version,state,block_bytes,max_bytes,max_blocks,max_manifest_bytes,byte_size,block_count,manifest,manifest_sha256)
-        VALUES ($1,$2,$3,$4,'published',$5,$5::integer * 1024,1024,262144,$6,$7,$8,$9)")
+        VALUES ($1,$2,$3,$4,'published',$5,$5::integer * $10::integer,$10,262144,$6,$7,$8,$9)")
         .bind::<SqlUuid,_>(artifact).bind::<SqlUuid,_>(Uuid::from_bytes(*id.attempt().as_bytes()))
         .bind::<SqlUuid,_>(destination).bind::<SqlUuid,_>(Uuid::from_bytes(*id.version().as_bytes()))
         .bind::<Integer,_>(manifest.block_bytes() as i32).bind::<BigInt,_>(manifest.byte_size() as i64)
         .bind::<Integer,_>(manifest.block_count() as i32).bind::<Binary,_>(manifest.encode())
-        .bind::<Binary,_>(manifest.manifest_digest().as_slice()).execute(conn).await?;
+        .bind::<Binary,_>(manifest.manifest_digest().as_slice())
+        .bind::<Integer,_>(max_blocks).execute(conn).await?;
     if blocks.len() != manifest.block_count() as usize {
         return Err(PostgresStorageError::database(
             "Archive allocation fixture block count mismatch",

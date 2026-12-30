@@ -19,7 +19,7 @@ pub(super) struct PageProbe {
 }
 
 #[derive(QueryableByName)]
-pub(super) struct Counters {
+struct Counters {
     #[diesel(sql_type = BigInt)]
     calls: i64,
     #[diesel(sql_type = BigInt)]
@@ -36,6 +36,11 @@ pub(super) struct Counters {
     dealloc: i64,
     #[diesel(sql_type = Timestamptz)]
     stats_reset: DateTime<Utc>,
+}
+
+pub(super) struct Interval {
+    before: Counters,
+    cold: bool,
 }
 
 impl PageProbe {
@@ -109,7 +114,15 @@ impl PageProbe {
         .expect("install pg_stat_statements in the disposable fixture")
     }
 
-    pub(super) async fn start_cold(&self) -> Counters {
+    #[cfg(unix)]
+    pub(super) async fn start_warm(&self) -> Interval {
+        Interval {
+            before: self.counters().await,
+            cold: false,
+        }
+    }
+
+    pub(super) async fn start_cold(&self) -> Interval {
         #[derive(QueryableByName)]
         struct Eviction {
             #[diesel(sql_type = BigInt)]
@@ -143,10 +156,14 @@ impl PageProbe {
             assert!(result.evicted > 0);
             assert_eq!(result.skipped, 0, "all selected relations must start cold");
         }
-        self.counters().await
+        Interval {
+            before: self.counters().await,
+            cold: true,
+        }
     }
 
-    pub(super) async fn finish(&self, before: Counters) -> Value {
+    pub(super) async fn finish(&self, interval: Interval) -> Value {
+        let Interval { before, cold } = interval;
         let after = self.counters().await;
         assert_eq!(before.stats_reset, after.stats_reset);
         assert_eq!(
@@ -157,7 +174,7 @@ impl PageProbe {
         let delta = |new: i64, old: i64| u64::try_from(new - old).expect("counter must increase");
         let reads = delta(after.reads, before.reads);
         assert!(
-            reads > 0,
+            !cold || reads > 0,
             "the runtime must fetch pages from the cold relations"
         );
         json!({

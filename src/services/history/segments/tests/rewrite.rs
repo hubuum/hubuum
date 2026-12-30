@@ -469,6 +469,7 @@ fn source_batches<'a>(
     let (limit, bytes) = match layout {
         ArchiveLayout::Default => (MAX_RECORDS, SEGMENT_BYTES),
         ArchiveLayout::DependencyBatch => (HISTORY_ARCHIVE_BATCH_ROWS, HISTORY_ARCHIVE_BATCH_BYTES),
+        ArchiveLayout::SingleBlock => panic!("single-block probes do not support rewrite batching"),
     };
     let format = SegmentFormat::CompressedIndex;
     let overhead =

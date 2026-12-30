@@ -22,6 +22,44 @@ use crate::services::history::segments::{
 
 const LARGE_DESCRIPTION_BYTES: usize = 64 * 1024;
 
+#[derive(Clone, Copy)]
+pub(super) enum DescriptionProfile {
+    Repeated,
+    LowCompression,
+}
+
+impl DescriptionProfile {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Repeated => "repeated",
+            Self::LowCompression => "low_compression",
+        }
+    }
+
+    /// One-based resource and revision, then zero-based chunk, all big-endian
+    /// u64s. Concatenate lowercase SHA-256 hex digests up to the requested size.
+    pub(super) fn description(self, resource: usize, revision: usize, size: usize) -> String {
+        if matches!(self, Self::Repeated) {
+            return "x".repeat(size);
+        }
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut text = Vec::with_capacity(size.next_multiple_of(64));
+        for chunk in 0..size.div_ceil(64) {
+            let digest = Sha256::new()
+                .chain_update((resource as u64).to_be_bytes())
+                .chain_update((revision as u64).to_be_bytes())
+                .chain_update((chunk as u64).to_be_bytes())
+                .finalize();
+            for byte in digest {
+                text.push(HEX[usize::from(byte >> 4)]);
+                text.push(HEX[usize::from(byte & 15)]);
+            }
+        }
+        text.truncate(size);
+        String::from_utf8(text).expect("hexadecimal ASCII")
+    }
+}
+
 // Reuse identities across the two isolated stores. Materialize one resource
 // at a time, regardless of the number of artifacts its catalog needs.
 struct Resource {
@@ -39,11 +77,13 @@ struct RetainedFixture {
     block_count: u64,
     large_descriptions: usize,
     record_digests: Vec<[u8; 32]>,
-    single_artifact_indexes: Vec<IndexSample>,
+    single_artifacts: Vec<SegmentSample>,
 }
 
-struct IndexSample {
-    bytes: u64,
+struct SegmentSample {
+    index_bytes: u64,
+    blocks: u32,
+    stream_digest: [u8; 32],
     manifest_digest: [u8; 32],
 }
 
@@ -86,6 +126,7 @@ impl Publication {
         input: &Resource,
         destination: &Destination,
         writer: CatalogWriter,
+        profile: DescriptionProfile,
     ) -> Self {
         let store = MemoryStorage::new();
         store.register_destination(destination).await.unwrap();
@@ -120,7 +161,7 @@ impl Publication {
             let payload = json!({
                 "id": number + 1,
                 "name": format!("catalog-{number}"),
-                "description": "x".repeat(size),
+                "description": profile.description(number + 1, revision + 1, size),
                 "parent_collection_id": null,
                 "revision": revision + 1,
                 "created_at": start,
@@ -141,7 +182,7 @@ impl Publication {
             records.push(record);
         }
         let rows_per_segment = match writer.layout() {
-            ArchiveLayout::Default => rows.len(),
+            ArchiveLayout::Default | ArchiveLayout::SingleBlock => rows.len(),
             ArchiveLayout::DependencyBatch => HISTORY_ARCHIVE_BATCH_ROWS,
         };
         let mut catalog = HistoryArchiveCatalog::empty(resource);
@@ -168,6 +209,9 @@ impl Publication {
             let reference = store.publish(segment.proof()).await.unwrap();
             let manifest = segment.proof().manifest().clone();
             assert_eq!(manifest.block_bytes(), writer.layout().block_bytes());
+            if artifacts.is_empty() {
+                assert_eq!(manifest.identity(), &input.artifact);
+            }
             let mut blocks = Vec::with_capacity(manifest.block_count() as usize);
             for ordinal in 0..manifest.block_count() {
                 blocks.push(
@@ -179,7 +223,7 @@ impl Publication {
                 );
             }
             artifacts.push((manifest, blocks));
-            // Both writers obey the same catalog admission limit, including
+            // All writers obey the same catalog admission limit, including
             // when a single default segment covers several additions.
             for additions in group.chunks(HISTORY_ARCHIVE_BATCH_ROWS) {
                 let descriptors = additions
@@ -240,6 +284,7 @@ async fn measure_layouts(versions: usize, versions_per_resource: usize) {
         versions,
         versions_per_resource,
         CatalogWriter::Fresh(ArchiveLayout::DependencyBatch),
+        DescriptionProfile::Repeated,
     )
     .await;
     if versions_per_resource <= HISTORY_ARCHIVE_BATCH_ROWS {
@@ -253,7 +298,13 @@ async fn measure_layouts(versions: usize, versions_per_resource: usize) {
 #[actix_web::test]
 #[ignore = "PostgreSQL archive allocation for fresh and original small indexes"]
 async fn postgres_archive_small_index_allocation() {
-    let (fresh, original) = measure_pair(100_000, 100, CatalogWriter::LegacyLevel3).await;
+    let (fresh, original) = measure_pair(
+        100_000,
+        100,
+        CatalogWriter::LegacyLevel3,
+        DescriptionProfile::Repeated,
+    )
+    .await;
     // Each resource occupies a single three-block artifact in both cases.
     // A smaller index must account for the entire difference in encoded bytes.
     assert_eq!(fresh.block_count, 3_000);
@@ -263,17 +314,17 @@ async fn postgres_archive_small_index_allocation() {
         fresh.segment_bytes - fresh.index_bytes,
         original.segment_bytes - original.index_bytes
     );
-    let current = fresh.single_artifact_indexes;
-    let previous = original.single_artifact_indexes;
+    let current = fresh.single_artifacts;
+    let previous = original.single_artifacts;
     assert_eq!(current.len(), 1_000);
     assert_eq!(current.len(), previous.len());
     let mut smaller = 0;
     for (candidate, baseline) in current.iter().zip(previous) {
-        if candidate.bytes < baseline.bytes {
+        if candidate.index_bytes < baseline.index_bytes {
             smaller += 1;
         } else {
             // The fallback must preserve every published byte, including on ties.
-            assert_eq!(candidate.bytes, baseline.bytes);
+            assert_eq!(candidate.index_bytes, baseline.index_bytes);
             assert_eq!(candidate.manifest_digest, baseline.manifest_digest);
         }
     }
@@ -288,10 +339,50 @@ async fn postgres_archive_small_index_allocation() {
     );
 }
 
+#[rstest]
+#[case::ten_thousand(10_000)]
+#[case::hundred_thousand(100_000)]
+#[actix_web::test]
+#[ignore = "PostgreSQL archive allocation at 100 versions per single-block segment"]
+async fn postgres_archive_single_block_allocation(#[case] versions: usize) {
+    for profile in [
+        DescriptionProfile::Repeated,
+        DescriptionProfile::LowCompression,
+    ] {
+        let (baseline, candidate) = measure_pair(
+            versions,
+            100,
+            CatalogWriter::Fresh(ArchiveLayout::SingleBlock),
+            profile,
+        )
+        .await;
+        // One complete stream per resource. The manifest must change when
+        // rechunking, but even the compressed index and framing must be identical.
+        assert_eq!(baseline.single_artifacts.len(), versions / 100);
+        assert_eq!(
+            baseline.single_artifacts.len(),
+            candidate.single_artifacts.len()
+        );
+        for (old, new) in baseline
+            .single_artifacts
+            .iter()
+            .zip(&candidate.single_artifacts)
+        {
+            assert_eq!((old.blocks, new.blocks), (3, 1));
+            assert_eq!(old.index_bytes, new.index_bytes);
+            assert_eq!(old.stream_digest, new.stream_digest);
+            assert_ne!(old.manifest_digest, new.manifest_digest);
+        }
+        assert_eq!(baseline.segment_bytes, candidate.segment_bytes);
+        assert!(candidate.manifest_bytes < baseline.manifest_bytes);
+    }
+}
+
 async fn measure_pair(
     versions: usize,
     versions_per_resource: usize,
     other: CatalogWriter,
+    profile: DescriptionProfile,
 ) -> (RetainedFixture, RetainedFixture) {
     let destination = Destination::new(DestinationId::generate(), "catalog-profile").unwrap();
     let resources: Vec<_> = (0..versions / versions_per_resource)
@@ -308,9 +399,10 @@ async fn measure_pair(
         &resources,
         &destination,
         CatalogWriter::Fresh(ArchiveLayout::Default),
+        profile,
     )
     .await;
-    let comparison = measure(versions, &resources, &destination, other).await;
+    let comparison = measure(versions, &resources, &destination, other, profile).await;
     assert_eq!(baseline.record_bytes, comparison.record_bytes);
     assert_eq!(baseline.record_digests, comparison.record_digests);
     (baseline, comparison)
@@ -321,23 +413,26 @@ async fn measure(
     resources: &[Resource],
     destination: &Destination,
     writer: CatalogWriter,
+    profile: DescriptionProfile,
 ) -> RetainedFixture {
     let versions_per_resource = versions / resources.len();
     let artifacts_per_resource = match writer.layout() {
-        ArchiveLayout::Default => 1,
+        ArchiveLayout::Default | ArchiveLayout::SingleBlock => 1,
         ArchiveLayout::DependencyBatch => {
             versions_per_resource.div_ceil(HISTORY_ARCHIVE_BATCH_ROWS)
         }
     };
     let mut retained = RetainedFixture::default();
     let publications = stream::iter(resources.iter().enumerate())
-        .then(|(number, input)| Publication::build(number, input, destination, writer))
+        .then(|(number, input)| Publication::build(number, input, destination, writer, profile))
         .map(|publication| {
             assert_eq!(publication.artifacts.len(), artifacts_per_resource);
             retained.record_digests.push(publication.record_digest);
             if let [(manifest, _)] = publication.artifacts.as_slice() {
-                retained.single_artifact_indexes.push(IndexSample {
-                    bytes: publication.index_bytes,
+                retained.single_artifacts.push(SegmentSample {
+                    index_bytes: publication.index_bytes,
+                    blocks: manifest.block_count(),
+                    stream_digest: *manifest.stream_digest(),
                     manifest_digest: manifest.manifest_digest(),
                 });
             }
@@ -383,6 +478,7 @@ async fn measure(
             "versions_per_resource": versions_per_resource,
             "artifacts_per_resource": artifacts_per_resource,
             "layout": writer.label(),
+            "description_profile": profile.label(),
             "block_bytes": writer.layout().block_bytes(),
             "block_count": retained.block_count,
             "large_descriptions": retained.large_descriptions,
