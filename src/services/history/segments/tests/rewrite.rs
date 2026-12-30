@@ -32,6 +32,7 @@ fn rewrite_selection_refuses_invalid_members(#[case] case: u8) {
 #[case::survivor_preserves_record(1)]
 #[case::source_stays_readable(2)]
 #[case::replacement_is_unpublished(3)]
+#[case::dependency_batch_preserves_survivor(4)]
 #[tokio::test]
 async fn mixed_segment_stages_verified_survivors(#[case] case: u8) {
     let scope = scope();
@@ -42,10 +43,23 @@ async fn mixed_segment_stages_verified_survivors(#[case] case: u8) {
         .unwrap();
     survivor.payload = json!({"multi_block": "s".repeat(2 * BLOCK_BYTES as usize)});
     let selection = SegmentRewriteSelection::new([identity(&target)]).unwrap();
-    let (store, source) = fixture(vec![target.clone(), survivor.clone()], scope)
-        .await
-        .unwrap();
+    let records = vec![target.clone(), survivor.clone()];
+    let (store, source) = if case == 4 {
+        let (store, identity) = staging_store().await;
+        let source = HistorySegment::stage_dependency_batch(&store, identity, scope, records)
+            .await
+            .unwrap();
+        assert_eq!(
+            source.proof().manifest().block_bytes(),
+            DEPENDENCY_BLOCK_BYTES
+        );
+        (store, source)
+    } else {
+        fixture(records, scope).await.unwrap()
+    };
     let reference = store.publish(source.proof()).await.unwrap();
+    let reference: ArtifactReference =
+        serde_json::from_slice(&serde_json::to_vec(&reference).unwrap()).unwrap();
     let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
     let retained = RetainedHistorySegment::open(&store, &reference, &mut budget)
         .await
@@ -61,6 +75,7 @@ async fn mixed_segment_stages_verified_survivors(#[case] case: u8) {
         .await
         .unwrap();
     let segment = output.segment();
+    assert_eq!(segment.proof().manifest().block_bytes(), BLOCK_BYTES);
     match case {
         0 => assert_eq!(
             segment
@@ -69,7 +84,7 @@ async fn mixed_segment_stages_verified_survivors(#[case] case: u8) {
                 .unwrap(),
             None
         ),
-        1 => assert_eq!(
+        1 | 4 => assert_eq!(
             segment
                 .exact(&store, resource, survivor.interval.version, &mut budget)
                 .await

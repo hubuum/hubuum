@@ -30,21 +30,62 @@ pub(super) fn record(
     )
 }
 
+async fn staging_store() -> (MemoryStorage, ArtifactIdentity) {
+    let store = MemoryStorage::new();
+    let destination = Destination::new(DestinationId::generate(), "history-prototype").unwrap();
+    store.register_destination(&destination).await.unwrap();
+    (store, ArtifactIdentity::new(destination.id()))
+}
+
 pub(super) async fn fixture(
     records: Vec<SegmentRecord>,
     scope: SegmentScope,
 ) -> ArtifactResult<(MemoryStorage, HistorySegment)> {
-    let store = MemoryStorage::new();
-    let destination = Destination::new(DestinationId::generate(), "history-prototype").unwrap();
-    store.register_destination(&destination).await.unwrap();
-    let segment = HistorySegment::stage(
-        &store,
-        ArtifactIdentity::new(destination.id()),
-        scope,
-        records,
-    )
-    .await?;
+    let (store, identity) = staging_store().await;
+    let segment = HistorySegment::stage(&store, identity, scope, records).await?;
     Ok((store, segment))
+}
+
+#[rstest]
+#[case::empty(0)]
+#[case::full(HISTORY_ARCHIVE_BATCH_ROWS)]
+#[case::overflow(HISTORY_ARCHIVE_BATCH_ROWS + 1)]
+#[tokio::test]
+async fn dependency_batch_requires_one_bounded_group(#[case] count: usize) {
+    let (store, identity) = staging_store().await;
+    let scope = scope();
+    let rows = (0..count)
+        .map(|_| record(scope.clone(), ResourceIdentity::generate(), 1, 2))
+        .collect();
+    let staged = HistorySegment::stage_dependency_batch(&store, identity, scope, rows).await;
+    match count {
+        0 => assert!(matches!(staged, Err(ArtifactError::Invalid(_)))),
+        HISTORY_ARCHIVE_BATCH_ROWS => assert_eq!(staged.unwrap().record_count(), count),
+        _ => assert!(matches!(staged, Err(ArtifactError::Limit(_)))),
+    }
+}
+
+#[tokio::test]
+async fn dependency_batch_charges_index_and_aborts_on_overflow() {
+    let (store, identity) = staging_store().await;
+    let scope = scope();
+    // Four individually valid frames leave exactly enough room for the
+    // header in the 16 MiB stream. The index must not escape the budget.
+    let header = segment_header(&scope, SegmentFormat::CompressedIndex).unwrap();
+    let mut rows = Vec::new();
+    for i in 0..HISTORY_ARCHIVE_BATCH_BYTES / ROW_BYTES {
+        let mut row = record(scope.clone(), ResourceIdentity::generate(), 1, 2);
+        row.payload = json!("");
+        let overhead = serde_json::to_vec(&row).unwrap().len() + 4;
+        let padding = if i == 0 { header.len() } else { 0 };
+        row.payload = json!("x".repeat(ROW_BYTES - overhead - padding));
+        rows.push(row);
+    }
+    let staged =
+        HistorySegment::stage_dependency_batch(&store, identity.clone(), scope, rows).await;
+    assert!(matches!(staged, Err(ArtifactError::Limit(_))));
+    assert!(store.block(&identity, 0).await.is_err());
+    assert!(store.cleanup().await.unwrap() > 0);
 }
 
 #[tokio::test]

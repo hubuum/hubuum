@@ -17,7 +17,8 @@ use hubuum_artifacts::{
 use hubuum_budget::{BudgetExceeded, ByteBudget, ByteLimit, LimitedWriter};
 use hubuum_domain::{ResourceIdentity, VersionIdentity};
 use hubuum_storage_core::{
-    HistoryArchiveFrame, HistoryArchivePoint, StorageBackupHistorySection, StorageRecordIdentity,
+    HISTORY_ARCHIVE_BATCH_BYTES, HISTORY_ARCHIVE_BATCH_ROWS, HistoryArchiveFrame,
+    HistoryArchivePoint, StorageBackupHistorySection, StorageRecordIdentity,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, from_slice, to_writer};
@@ -39,6 +40,8 @@ const MARKER_BYTES: usize = 5 + size_of::<u32>();
 const MAX_BLOCK_BYTES: u32 = 1024 * 1024;
 // Leave room for the compact index, manifest, and block rounding on cold reads.
 pub(super) const BLOCK_BYTES: u32 = 64 * 1024;
+// Smaller independent reads for fresh, batch-sized dependency segments only.
+const DEPENDENCY_BLOCK_BYTES: u32 = 16 * 1024;
 pub const SEGMENT_BYTES: usize = 64 * 1024 * 1024;
 pub const ROW_BYTES: usize = 4 * 1024 * 1024;
 pub const INDEX_BYTES: usize = 4 * 1024 * 1024;
@@ -318,9 +321,50 @@ impl HistorySegment {
         S: ArtifactStore + ?Sized,
         I: IntoIterator<Item = SegmentRecord> + Send + 'static,
     {
-        let limits = Self::write_limits()?;
+        Self::stage_with_limits(store, identity, scope, records, Self::write_limits()?).await
+    }
+
+    /// Stage one fresh batch from a dependency graph. Bound the entire v3 stream,
+    /// including header, index and footer, before publication. Callers still own
+    /// input limits, cross-batch interval checks and the version-to-artifact pins.
+    /// Existing claims and rewrites must use their original write policy.
+    pub async fn stage_dependency_batch<S: ArtifactStore + ?Sized>(
+        store: &S,
+        identity: ArtifactIdentity,
+        scope: SegmentScope,
+        records: Vec<SegmentRecord>,
+    ) -> ArtifactResult<Self> {
+        if records.is_empty() {
+            return Err(ArtifactError::Invalid(
+                "Empty history dependency batch".into(),
+            ));
+        }
+        if records.len() > HISTORY_ARCHIVE_BATCH_ROWS {
+            return Err(ArtifactError::Limit(
+                "History dependency batch exceeds row budget".into(),
+            ));
+        }
+        let limits = ArtifactLimits::builder()
+            .block_bytes(DEPENDENCY_BLOCK_BYTES)
+            .artifact_bytes(HISTORY_ARCHIVE_BATCH_BYTES as u64)
+            .build()?;
+        Self::stage_with_limits(store, identity, scope, records, limits).await
+    }
+
+    async fn stage_with_limits<S, I>(
+        store: &S,
+        identity: ArtifactIdentity,
+        scope: SegmentScope,
+        records: I,
+        limits: ArtifactLimits,
+    ) -> ArtifactResult<Self>
+    where
+        S: ArtifactStore + ?Sized,
+        I: IntoIterator<Item = SegmentRecord> + Send + 'static,
+    {
         let (proof, ()) = stage_producer(store, identity, limits, move |output| {
-            let mut output = LimitedWriter::new(output, ByteLimit::new(SEGMENT_BYTES));
+            let mut output =
+                LimitedWriter::new(output, ByteLimit::new(limits.artifact_bytes() as usize));
             write_segment(&mut output, &scope, records, SegmentFormat::CompressedIndex)
         })
         .await?;
