@@ -38,7 +38,6 @@ use crate::storage::{StorageContext, StorageHandle, storage_handle};
 const MAX_PENDING_ADMISSIONS_PER_PASS: u32 = 8;
 const MAX_WAITING_ADMISSIONS_PER_BATCH: usize = 32;
 const ADMISSION_COALESCING_WINDOW: Duration = Duration::from_millis(10);
-const MAX_PURGE_BATCHES_PER_PASS: u32 = 8;
 const MAX_SELECTED_TASKS: u32 = 64;
 const DETAIL_BATCH_WINDOW: Duration = Duration::from_secs(3);
 
@@ -46,6 +45,17 @@ const DETAIL_BATCH_WINDOW: Duration = Duration::from_secs(3);
 enum SweepSource {
     Worker,
     Administrator,
+}
+
+impl SweepSource {
+    // Workers share the repository lock with API publishers. Bound their
+    // work per acquisition while allowing an explicit sweep to drain more.
+    const fn purge_batch_limit(self) -> u32 {
+        match self {
+            Self::Worker => 3,
+            Self::Administrator => 8,
+        }
+    }
 }
 
 /// Measure adjacent phases from the instant the repository lock was taken.
@@ -580,12 +590,11 @@ async fn prepare_purges(
 ) -> Result<PreparedPurges, ApiError> {
     let budget = storage.read_task_retention_policy().await?.cleanup_budget();
     let selection = TaskPurgeSelection::new(MAX_SELECTED_TASKS, budget).map_err(invalid_control)?;
-    let existing = storage
-        .list_pending_task_purges(MAX_PURGE_BATCHES_PER_PASS)
-        .await?;
+    let batch_limit = source.purge_batch_limit();
+    let existing = storage.list_pending_task_purges(batch_limit).await?;
     // Fill the bounded pass before publishing its intents. Still admit new
     // eligible work behind held manifests, and give output-only work a turn.
-    let preparation_limit = MAX_PURGE_BATCHES_PER_PASS
+    let preparation_limit = batch_limit
         .saturating_sub(existing.len() as u32)
         .max(2)
         .min(budget.max_rows().max(2));
@@ -621,9 +630,7 @@ async fn prepare_purges(
             break;
         }
     }
-    let pending = storage
-        .list_pending_task_purges(MAX_PURGE_BATCHES_PER_PASS)
-        .await?;
+    let pending = storage.list_pending_task_purges(batch_limit).await?;
     Ok(PreparedPurges {
         budget,
         pending,

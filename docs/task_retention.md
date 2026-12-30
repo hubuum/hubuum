@@ -243,12 +243,16 @@ and 16 MiB of measured row input, including owned children. Oversized indivisibl
 rows block explicitly. Held or blocked targets do not prevent progress on other
 eligible targets.
 
-One pass can prepare and process up to eight fixed manifests under that shared
-budget. It publishes their intents together and protects all completed removals
-before returning acknowledgement. Interrupted completion publication is repaired
-at the start of the next pass. Receipt retirement uses a separate batch of up to
-1,000 metadata references, with exact terminal-anchor checks and a protected
-expiry floor; it does not inherit the 64-task physical manifest limit.
+A worker processes up to three manifests per pass so API publishers can
+acquire the checkpoint lock between passes. An administrator sweep processes
+up to eight. Both limits include pending manifests from earlier passes and
+use the same row and byte budgets. A pass can prepare new work even when
+held manifests fill the page.
+
+Each pass publishes the intents together and protects all completed removals
+before acknowledging them. The next pass repairs any interrupted completion
+publication. Receipt retirement uses a separate batch of up to 1,000 metadata
+references, with exact terminal-anchor checks and a protected expiry floor.
 
 Detail cleanup preserves available outputs, repair reports without an expiry,
 active dependencies and required provenance. Expired export, backup and profile

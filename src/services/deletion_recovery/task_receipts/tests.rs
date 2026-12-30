@@ -844,11 +844,9 @@ async fn output_only_cleanup_is_checkpointed_when_detail_retention_is_disabled()
     assert_eq!(fixture.checkpoint().task_control(), Some(&state));
 }
 
-#[actix_web::test]
-async fn held_old_manifest_does_not_prevent_new_unheld_cleanup() {
-    let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::default()).await;
+async fn prepare_held_manifest(fixture: &Fixture, key: &str) -> TaskPurgeTicket {
     let (held, _) = fixture
-        .complete("held", StorageTaskCompletionPayload::Import)
+        .complete(key, StorageTaskCompletionPayload::Import)
         .await;
     let old = fixture
         .storage
@@ -858,15 +856,6 @@ async fn held_old_manifest_does_not_prevent_new_unheld_cleanup() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        fixture
-            .storage
-            .list_pending_task_purges(8)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
     let hold = TaskRetentionHold::new(
         TaskHoldId::generate(),
         held.receipt().task(),
@@ -883,6 +872,70 @@ async fn held_old_manifest_does_not_prevent_new_unheld_cleanup() {
         ))
         .await
         .unwrap();
+    old
+}
+
+async fn sweep_progress(fixture: &Fixture, source: SweepSource) -> TaskRetentionSweep {
+    after_repository_release(|| async {
+        fixture
+            .service
+            .try_sweep_with_checkpoint(&fixture.storage, source)
+            .await?
+            .ok_or_else(repository_busy)
+    })
+    .await
+    .unwrap()
+    .progress()
+}
+
+#[actix_web::test]
+async fn a_full_pass_of_held_manifests_allows_fresh_worker_cleanup() {
+    let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::default()).await;
+    let mut held = Vec::new();
+    for index in 0..SweepSource::Worker.purge_batch_limit() {
+        held.push(prepare_held_manifest(&fixture, &format!("held-{index}")).await);
+    }
+    // Record an attempt on every blocker. Polling promptly here would spin.
+    assert!(matches!(
+        sweep_progress(&fixture, SweepSource::Worker).await,
+        TaskRetentionSweep::Protected {
+            next: RetentionPoll::Idle,
+            ..
+        }
+    ));
+    let (free, _) = fixture
+        .complete("free", StorageTaskCompletionPayload::Import)
+        .await;
+    assert!(matches!(
+        sweep_progress(&fixture, SweepSource::Worker).await,
+        TaskRetentionSweep::Protected {
+            next: RetentionPoll::Prompt,
+            ..
+        }
+    ));
+    let state = fixture.storage.read_task_control().await.unwrap();
+    for ticket in held {
+        assert!(
+            state.purge_batches()[&ticket.manifest().id()]
+                .removed()
+                .is_none()
+        );
+    }
+    assert!(state.purge_batches().values().any(|decision| {
+        decision.removed().is_some()
+            && decision
+                .ticket()
+                .manifest()
+                .tasks()
+                .contains(&free.receipt().task())
+    }));
+    assert_eq!(fixture.checkpoint().task_control(), Some(&state));
+}
+
+#[actix_web::test]
+async fn held_old_manifest_does_not_prevent_new_unheld_cleanup() {
+    let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::default()).await;
+    let old = prepare_held_manifest(&fixture, "held").await;
     let (free, _) = fixture
         .complete("free", StorageTaskCompletionPayload::Import)
         .await;
@@ -1103,6 +1156,51 @@ async fn deferred_details_do_not_block_prepared_purges() {
             .removed()
             .is_some()
     );
+}
+
+#[rstest::rstest]
+#[case::worker(SweepSource::Worker, &[3, 6, 9])]
+#[case::administrator(SweepSource::Administrator, &[8, 9])]
+#[actix_web::test]
+async fn each_sweep_acknowledges_only_its_page_of_pending_purges(
+    #[case] source: SweepSource,
+    #[case] completed: &[usize],
+) {
+    // Leave room in both physical budgets so only the manifest limit binds.
+    let budget = TaskPurgeBudget::default();
+    let fixture = Fixture::new(Some(Duration::ZERO), budget).await;
+    let selection = TaskPurgeSelection::new(1, budget).unwrap();
+    for index in 0..9 {
+        fixture
+            .complete(
+                &format!("page-{index}"),
+                StorageTaskCompletionPayload::Import,
+            )
+            .await;
+        fixture
+            .storage
+            .prepare_task_details_purge(selection)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let pending = fixture.storage.list_pending_task_purges(9).await.unwrap();
+    assert_eq!(pending.len(), 9);
+    for &count in completed {
+        assert!(matches!(
+            sweep_progress(&fixture, source).await,
+            TaskRetentionSweep::Protected {
+                next: RetentionPoll::Prompt,
+                ..
+            }
+        ));
+        let state = fixture.storage.read_task_control().await.unwrap();
+        for (index, ticket) in pending.iter().enumerate() {
+            let decision = &state.purge_batches()[&ticket.manifest().id()];
+            assert_eq!(decision.removed().is_some(), index < count);
+        }
+        assert_eq!(fixture.checkpoint().task_control(), Some(&state));
+    }
 }
 
 #[actix_web::test]
