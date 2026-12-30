@@ -18,8 +18,8 @@ use sha2::{Digest, Sha256};
 
 use super::{
     ArtifactError, ArtifactResult, ArtifactStore, ByteBudget, ByteLimit, Entry, HistorySegment,
-    RetainedHistorySegment, SEGMENT_BYTES, SegmentBlockReader, SegmentFormat, SegmentRecord,
-    VersionIdentity, segment_header, segment_index,
+    IndexPolicy, RetainedHistorySegment, SEGMENT_BYTES, SegmentBlockReader, SegmentFormat,
+    SegmentRecord, VersionIdentity, segment_header, segment_index,
 };
 
 /// Bounded exact identities for a rewrite batch and its expected members in one source.
@@ -430,7 +430,9 @@ impl RetainedHistorySegment {
             Ok(())
         })
         .await?;
-        writer.write(&segment_index(&entries, format)?).await?;
+        writer
+            .write(&segment_index(&entries, format, IndexPolicy::Replay)?)
+            .await?;
         let manifest = writer.seal().await?;
         VerifiedSegmentRewrite::read_back(
             destination,

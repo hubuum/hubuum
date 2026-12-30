@@ -157,6 +157,7 @@ impl Graph {
                             scope.clone(),
                             batch.to_vec(),
                             limits,
+                            IndexPolicy::Fresh,
                         )
                         .await
                     }

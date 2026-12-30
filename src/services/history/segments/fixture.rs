@@ -22,6 +22,25 @@ impl ArchiveLayout {
         }
     }
 
+    /// Pair the previous default encoder with the same records and write limits.
+    pub(crate) async fn stage_original(
+        store: &dyn ArtifactStore,
+        id: ArtifactIdentity,
+        scope: SegmentScope,
+        records: Vec<SegmentRecord>,
+    ) -> HistorySegment {
+        HistorySegment::stage_with_limits(
+            store,
+            id,
+            scope,
+            records,
+            HistorySegment::write_limits().unwrap(),
+            IndexPolicy::Replay,
+        )
+        .await
+        .unwrap()
+    }
+
     pub(crate) async fn stage(
         self,
         store: &dyn ArtifactStore,

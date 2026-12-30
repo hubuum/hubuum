@@ -4,6 +4,7 @@ use hubuum_storage_memory::MemoryStorage;
 use rstest::rstest;
 use serde_json::json;
 
+use super::fixture::ArchiveLayout;
 use super::*;
 
 pub(super) fn scope() -> SegmentScope {
@@ -562,7 +563,7 @@ async fn authentic_artifact_with_invalid_record_is_rejected(
         length: (payload.len() + 4) as u32,
     };
     let entries = [entry];
-    let index = format.encode_index(&entries).unwrap();
+    let index = format.encode_index(&entries, IndexPolicy::Replay).unwrap();
     bytes.extend_from_slice(&index);
     bytes.extend_from_slice(&(index.len() as u32).to_le_bytes());
     bytes.extend_from_slice(format.footer());
@@ -650,6 +651,77 @@ async fn cross_block_reads_fit_p2_budget(
     }
     .unwrap();
     assert_eq!(restored, Some(selected));
+}
+
+#[rstest]
+#[case::original(IndexPolicy::Replay)]
+#[case::fresh(IndexPolicy::Fresh)]
+#[tokio::test]
+async fn retained_v3_index_reads_the_same_record(#[case] policy: IndexPolicy) {
+    let (store, id) = staging_store().await;
+    let scope = scope();
+    let resource = ResourceIdentity::generate();
+    let rows: Vec<_> = (0..100)
+        .map(|i| record(scope.clone(), resource, i, i + 1))
+        .collect();
+    let expected = rows[96].clone();
+    let segment = match policy {
+        IndexPolicy::Replay => ArchiveLayout::stage_original(&store, id, scope, rows).await,
+        IndexPolicy::Fresh => HistorySegment::stage(&store, id, scope, rows)
+            .await
+            .unwrap(),
+    };
+    assert_eq!(segment.format_version(), 3);
+    let reference = store.publish(segment.proof()).await.unwrap();
+    let mut budget = ByteLimit::new(SEGMENT_BYTES).start();
+    let reader = RetainedHistorySegment::open(&store, &reference, &mut budget)
+        .await
+        .unwrap();
+    let row = reader
+        .exact(&store, resource, expected.interval.version(), &mut budget)
+        .await
+        .unwrap();
+    assert_eq!(row, Some(expected));
+}
+
+#[tokio::test]
+async fn survivor_rewrite_preserves_original_v3_bytes() {
+    let scope = scope();
+    let resource = ResourceIdentity::generate();
+    let survivors: Vec<_> = (1..101)
+        .map(|i| record(scope.clone(), resource, i, i + 1))
+        .collect();
+    let target = record(scope.clone(), resource, 0, 1);
+    let selected = StorageRecordIdentity::new(resource, target.interval.version());
+    let selection = SegmentRewriteSelection::new([selected]).unwrap();
+    let (store, id) = staging_store().await;
+    let destination = id.destination();
+    let original =
+        ArchiveLayout::stage_original(&store, id, scope.clone(), survivors.clone()).await;
+    let source = HistorySegment::stage(
+        &store,
+        ArtifactIdentity::new(destination),
+        scope,
+        std::iter::once(target).chain(survivors),
+    )
+    .await
+    .unwrap();
+    store.publish(source.proof()).await.unwrap();
+    let rewritten = source
+        .reader
+        .rewrite_into(
+            &store,
+            &store,
+            ArtifactIdentity::new(destination),
+            &selection,
+            &mut ByteLimit::new(SEGMENT_BYTES).start(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        staged_bytes(&store, rewritten.segment()).await,
+        staged_bytes(&store, &original).await
+    );
 }
 
 #[rstest]

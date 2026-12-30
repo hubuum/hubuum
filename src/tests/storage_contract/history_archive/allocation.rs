@@ -39,6 +39,34 @@ struct RetainedFixture {
     block_count: u64,
     large_descriptions: usize,
     record_digests: Vec<[u8; 32]>,
+    single_artifact_indexes: Vec<IndexSample>,
+}
+
+struct IndexSample {
+    bytes: u64,
+    manifest_digest: [u8; 32],
+}
+
+#[derive(Clone, Copy)]
+enum CatalogWriter {
+    Fresh(ArchiveLayout),
+    LegacyLevel3,
+}
+
+impl CatalogWriter {
+    fn layout(self) -> ArchiveLayout {
+        match self {
+            Self::Fresh(layout) => layout,
+            Self::LegacyLevel3 => ArchiveLayout::Default,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Fresh(layout) => layout.label(),
+            Self::LegacyLevel3 => "legacy_level3",
+        }
+    }
 }
 
 type ArtifactBlocks = (ArtifactManifest, Vec<Vec<u8>>);
@@ -57,7 +85,7 @@ impl Publication {
         number: usize,
         input: &Resource,
         destination: &Destination,
-        layout: ArchiveLayout,
+        writer: CatalogWriter,
     ) -> Self {
         let store = MemoryStorage::new();
         store.register_destination(destination).await.unwrap();
@@ -112,7 +140,7 @@ impl Publication {
             rows.push(row);
             records.push(record);
         }
-        let rows_per_segment = match layout {
+        let rows_per_segment = match writer.layout() {
             ArchiveLayout::Default => rows.len(),
             ArchiveLayout::DependencyBatch => HISTORY_ARCHIVE_BATCH_ROWS,
         };
@@ -127,11 +155,19 @@ impl Publication {
                 ArtifactIdentity::new(destination.id())
             };
             let batch = records.by_ref().take(group.len()).collect();
-            let segment = layout.stage(&store, artifact, scope.clone(), batch).await;
+            let segment = match writer {
+                CatalogWriter::Fresh(layout) => {
+                    layout.stage(&store, artifact, scope.clone(), batch).await
+                }
+                CatalogWriter::LegacyLevel3 => {
+                    ArchiveLayout::stage_original(&store, artifact, scope.clone(), batch).await
+                }
+            };
             assert_eq!(segment.record_count(), group.len());
             index_bytes += segment.index_bytes() as u64;
             let reference = store.publish(segment.proof()).await.unwrap();
             let manifest = segment.proof().manifest().clone();
+            assert_eq!(manifest.block_bytes(), writer.layout().block_bytes());
             let mut blocks = Vec::with_capacity(manifest.block_count() as usize);
             for ordinal in 0..manifest.block_count() {
                 blocks.push(
@@ -187,7 +223,7 @@ async fn postgres_archive_catalog_allocation(
     #[case] versions: usize,
     #[case] versions_per_resource: usize,
 ) {
-    measure_pair(versions, versions_per_resource).await;
+    measure_layouts(versions, versions_per_resource).await;
 }
 
 #[rstest]
@@ -196,10 +232,67 @@ async fn postgres_archive_catalog_allocation(
 #[actix_web::test]
 #[ignore = "PostgreSQL archive allocation for multiple artifacts per catalog"]
 async fn postgres_split_archive_catalog_allocation(#[case] versions: usize) {
-    measure_pair(versions, 5_000).await;
+    measure_layouts(versions, 5_000).await;
 }
 
-async fn measure_pair(versions: usize, versions_per_resource: usize) {
+async fn measure_layouts(versions: usize, versions_per_resource: usize) {
+    let (baseline, batch) = measure_pair(
+        versions,
+        versions_per_resource,
+        CatalogWriter::Fresh(ArchiveLayout::DependencyBatch),
+    )
+    .await;
+    if versions_per_resource <= HISTORY_ARCHIVE_BATCH_ROWS {
+        assert_eq!(baseline.index_bytes, batch.index_bytes);
+        assert_eq!(baseline.segment_bytes, batch.segment_bytes);
+    }
+    assert!(batch.block_count > baseline.block_count);
+    assert!(batch.manifest_bytes > baseline.manifest_bytes);
+}
+
+#[actix_web::test]
+#[ignore = "PostgreSQL archive allocation for fresh and original small indexes"]
+async fn postgres_archive_small_index_allocation() {
+    let (fresh, original) = measure_pair(100_000, 100, CatalogWriter::LegacyLevel3).await;
+    // Each resource occupies a single three-block artifact in both cases.
+    // A smaller index must account for the entire difference in encoded bytes.
+    assert_eq!(fresh.block_count, 3_000);
+    assert_eq!(fresh.block_count, original.block_count);
+    assert_eq!(fresh.manifest_bytes, original.manifest_bytes);
+    assert_eq!(
+        fresh.segment_bytes - fresh.index_bytes,
+        original.segment_bytes - original.index_bytes
+    );
+    let current = fresh.single_artifact_indexes;
+    let previous = original.single_artifact_indexes;
+    assert_eq!(current.len(), 1_000);
+    assert_eq!(current.len(), previous.len());
+    let mut smaller = 0;
+    for (candidate, baseline) in current.iter().zip(previous) {
+        if candidate.bytes < baseline.bytes {
+            smaller += 1;
+        } else {
+            // The fallback must preserve every published byte, including on ties.
+            assert_eq!(candidate.bytes, baseline.bytes);
+            assert_eq!(candidate.manifest_digest, baseline.manifest_digest);
+        }
+    }
+    println!(
+        "ARCHIVE_SMALL_INDEX_COMPARISON {}",
+        json!({
+            "resources": current.len(),
+            "smaller_indexes": smaller,
+            "unchanged_indexes": current.len() - smaller,
+            "saved_index_bytes": original.index_bytes - fresh.index_bytes,
+        })
+    );
+}
+
+async fn measure_pair(
+    versions: usize,
+    versions_per_resource: usize,
+    other: CatalogWriter,
+) -> (RetainedFixture, RetainedFixture) {
     let destination = Destination::new(DestinationId::generate(), "catalog-profile").unwrap();
     let resources: Vec<_> = (0..versions / versions_per_resource)
         .map(|_| Resource {
@@ -210,32 +303,27 @@ async fn measure_pair(versions: usize, versions_per_resource: usize) {
             artifact: ArtifactIdentity::new(destination.id()),
         })
         .collect();
-    let baseline = measure(versions, &resources, &destination, ArchiveLayout::Default).await;
-    let batch = measure(
+    let baseline = measure(
         versions,
         &resources,
         &destination,
-        ArchiveLayout::DependencyBatch,
+        CatalogWriter::Fresh(ArchiveLayout::Default),
     )
     .await;
-    assert_eq!(baseline.record_bytes, batch.record_bytes);
-    assert_eq!(baseline.record_digests, batch.record_digests);
-    if versions_per_resource <= HISTORY_ARCHIVE_BATCH_ROWS {
-        assert_eq!(baseline.index_bytes, batch.index_bytes);
-        assert_eq!(baseline.segment_bytes, batch.segment_bytes);
-    }
-    assert!(batch.block_count > baseline.block_count);
-    assert!(batch.manifest_bytes > baseline.manifest_bytes);
+    let comparison = measure(versions, &resources, &destination, other).await;
+    assert_eq!(baseline.record_bytes, comparison.record_bytes);
+    assert_eq!(baseline.record_digests, comparison.record_digests);
+    (baseline, comparison)
 }
 
 async fn measure(
     versions: usize,
     resources: &[Resource],
     destination: &Destination,
-    layout: ArchiveLayout,
+    writer: CatalogWriter,
 ) -> RetainedFixture {
     let versions_per_resource = versions / resources.len();
-    let artifacts_per_resource = match layout {
+    let artifacts_per_resource = match writer.layout() {
         ArchiveLayout::Default => 1,
         ArchiveLayout::DependencyBatch => {
             versions_per_resource.div_ceil(HISTORY_ARCHIVE_BATCH_ROWS)
@@ -243,10 +331,16 @@ async fn measure(
     };
     let mut retained = RetainedFixture::default();
     let publications = stream::iter(resources.iter().enumerate())
-        .then(|(number, input)| Publication::build(number, input, destination, layout))
+        .then(|(number, input)| Publication::build(number, input, destination, writer))
         .map(|publication| {
             assert_eq!(publication.artifacts.len(), artifacts_per_resource);
             retained.record_digests.push(publication.record_digest);
+            if let [(manifest, _)] = publication.artifacts.as_slice() {
+                retained.single_artifact_indexes.push(IndexSample {
+                    bytes: publication.index_bytes,
+                    manifest_digest: manifest.manifest_digest(),
+                });
+            }
             for (manifest, _) in &publication.artifacts {
                 retained.block_count += u64::from(manifest.block_count());
                 retained.segment_bytes += manifest.byte_size();
@@ -275,14 +369,21 @@ async fn measure(
     let overhead = retained.index_bytes + provider.metadata_bytes();
     let packed_metadata = packed.online_bytes() + overhead;
     let legacy_metadata = native.online_bytes() + overhead;
+    // The framed records include their length prefixes. All remaining segment
+    // bytes are the scope header, embedded index and footer. Keep the earlier
+    // index-only totals above to compare directly with historical diagnostics.
+    let segment_metadata = retained.segment_bytes - retained.record_bytes;
+    let other_framing = segment_metadata - retained.index_bytes;
+    let inclusive = packed.online_bytes() + provider.metadata_bytes() + segment_metadata;
+    assert_eq!(inclusive, packed_metadata + other_framing);
     println!(
         "ARCHIVE_CATALOG_ALLOCATION {}",
         json!({
             "versions": versions,
             "versions_per_resource": versions_per_resource,
             "artifacts_per_resource": artifacts_per_resource,
-            "layout": layout.label(),
-            "block_bytes": layout.block_bytes(),
+            "layout": writer.label(),
+            "block_bytes": writer.layout().block_bytes(),
             "block_count": retained.block_count,
             "large_descriptions": retained.large_descriptions,
             "native_catalog": native,
@@ -296,6 +397,10 @@ async fn measure(
             "packed_metadata_including_postgres_artifacts": packed_metadata,
             "packed_catalog_within_p1": packed.online_bytes() <= allowance,
             "packed_metadata_within_p1": packed_metadata <= allowance,
+            "other_framing_bytes": other_framing,
+            "segment_metadata_bytes": segment_metadata,
+            "packed_metadata_including_segment_framing": inclusive,
+            "packed_metadata_with_framing_within_p1": inclusive <= allowance,
             "legacy_metadata_including_postgres_artifacts": legacy_metadata,
             "framed_record_bytes": retained.record_bytes,
             "segment_bytes_including_index": retained.segment_bytes,
