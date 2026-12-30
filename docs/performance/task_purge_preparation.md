@@ -3,11 +3,11 @@
 **Keep the ordered query and commit each preparation separately.**
 For [issue #785](https://github.com/hubuum/hubuum/issues/785) we
 compared two ways to spend less time preparing cleanup. Skipping
-unnecessary checks reduced preparation time in both pairs of live
+unnecessary checks reduced preparation time in all three pairs of live
 deployments. Combining preparations in one transaction saved little
 time in the database experiment and kept new admissions waiting.
 
-In seconds 120–360 of both runs per query, workers spent
+In seconds 120–360 of the two original runs per query, workers spent
 **18.29 seconds** preparing purges with the ordered query, down from
 **30.99 seconds**. Total lock time for worker passes completed in
 those windows fell 11.5%. Across the full refill periods clients saw
@@ -16,11 +16,13 @@ those windows fell 11.5%. Across the full refill periods clients saw
 28–33 seconds earlier in each pair.
 
 The strongest evidence is for faster cleanup and fewer refused attempts.
-The increase in accepted replacements varied from 87 to 1,052 per run.
+The original pairs accepted 87 and 1,052 more replacements. The
+[Project 3 rerun](#checking-the-project-3-migration) accepted 1,972
+more and saw a similar reduction in preparation time.
 In the first expiry wave, admissions still fell behind retirements.
 These diagnostics do not establish sustained operation at 10,000
-receipts or qualify [P6](task_retention_measurement.md). In mixed
-workloads [one export failed with each query](#two-exports-failed-before-the-first-recorded-purge)
+receipts or qualify [P6](task_retention_measurement.md). In the original
+mixed workloads [one export failed with each query](#two-exports-failed-before-the-first-recorded-purge)
 before the first recorded purge.
 
 See the [aggregate observations](task_purge_preparation.json) for
@@ -389,6 +391,97 @@ does not establish simultaneous reservations. Keep the limit in place.
 Measure reservation overlap before changing how a worker handles a
 temporary refusal.
 
+## Checking the Project 3 migration
+
+We repeated the comparison at `37ed19e0` after integrating
+[#789](https://github.com/hubuum/hubuum/pull/789). That revision
+consolidated the migrations and included
+[#783](https://github.com/hubuum/hubuum/pull/783), which takes the
+terminal timestamp under the task review lock. The timestamp sets
+the expiry deadline. We kept the new clock and lock in both deployments.
+
+The SHA-256 hashes of the two installed function bodies matched the
+original experiment. The rest of the migration was identical to
+`bfedaa7d`. All [blocker counts](#what-changed-in-postgresql) reproduced
+exactly, including the empty and already targeted output searches.
+
+### Shared deployment after integration
+
+We ran one pair with the previous query first. Each deployment used
+the [same shared workload and resource limits](#shared-expiry-and-refill).
+The last replacement registered at 373.7 seconds in both runs. We
+verified cleanup of all 46,158 tasks, including 26,158 replacements,
+and checked 467 replays and 467 conflicts.
+
+| Measure | Previous | Ordered |
+| --- | ---: | ---: |
+| Initial admission, seconds | 89.5 | 76.9 |
+| Replacements including the last batch | 12,093 | 14,065 |
+| HTTP 503 responses | 659 | 423 |
+| HTTP 503s per 1,000 replacements | 54.5 | 30.1 |
+| Refill HTTP p95, ms | 1,599 | 1,299 |
+| Verified detail lag p95, seconds | 11.40 | 9.47 |
+| Verified receipt lag p95, seconds | 11.13 | 10.10 |
+| Drain, seconds | 558.8 | 537.7 |
+| CPU, ms per task | 82.65 | 76.47 |
+| WAL, KiB per task | 46.36 | 47.21 |
+
+In seconds 120–360, workers spent **42% less time preparing purges**
+and **14% less time holding the checkpoint lock** across completed passes.
+They removed 208 manifests, up from 183. The 12.5-second difference
+in initial admission predates worker startup. Treat the size of the
+refill improvement in this single pair with caution.
+
+| Seconds 120–360 | Previous | Ordered |
+| --- | ---: | ---: |
+| Preparation, seconds | 15.72 | 9.08 |
+| Worker lock time, seconds | 70.81 | 61.06 |
+| Worker passes over one second | 20/84 | 11/83 |
+| All completions per second | 38.47 | 42.55 |
+| Original tasks completed | 1,942 | 0 |
+| Replacements completed | 7,291 | 10,212 |
+| Mean occupancy | 85.78% | 78.85% |
+
+In seconds 120–240 the previous query retired at least 7,840 receipts
+and admitted at most 6,093 tasks. The ordered query retired at least
+9,711 and admitted at most 6,824. The minimum shortfall therefore grew
+from 1,747 to 2,887. In seconds 240–360, after the original tasks
+finished, completions rose from 38.1 to 41.3 per second.
+
+One of 149 administrator attempts encountered a busy repository with
+the ordered query. All 160 succeeded with the previous query. Neither
+deployment logged a query error, task failure, failed settlement or
+lease recovery. All observed expiry deadlines were known and verified.
+
+### Short deployments after integration
+
+We repeated the [small and mixed workloads](#small-imports-and-mixed-work)
+at one and eight slots respectively. The first small pair ran the
+previous query first. The mixed pair and the second small pair ran
+the ordered query first. Arrows always show previous → ordered.
+
+| Workload | Slots | Clients | Finished/s | Ready/s | Paired/s | Ready p95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Small 1 | 1 | 1 | 34.29 → 34.00 | 28.78 → 29.39 | 28.58 → 28.33 | 21.3 → 20.3 |
+| Small 1 | 1 | 2 | 38.28 → 35.61 | 45.27 → 45.48 | 31.90 → 29.68 | 29.0 → 27.7 |
+| Small 2 | 1 | 1 | 35.17 → 35.25 | 29.64 → 29.71 | 29.31 → 29.37 | 22.5 → 20.5 |
+| Small 2 | 1 | 2 | 33.56 → 34.69 | 45.73 → 45.58 | 27.96 → 28.91 | 27.6 → 27.4 |
+| Mixed | 8 | 1 | 35.96 → 34.85 | 27.49 → 26.63 | 26.97 → 26.14 | 28.5 → 20.9 |
+| Mixed | 8 | 2 | 47.70 → 47.77 | 36.83 → 36.68 | 35.77 → 35.83 | 57.5 → 67.0 |
+
+The first two-client small run lost 7% in paired throughput. Reversing
+the order gave a 3.4% gain. All four refills took 6.56–6.63 seconds.
+Time from the last activation to the final completion varied from
+2.69 to 4.11 seconds. Both query versions finished ahead once. The
+one-slot cases consistently improved readiness p95, with no consistent
+change in paired throughput.
+
+All 960 mixed tasks succeeded. With two clients the paired rates
+differed by just 0.06 tasks per second, but readiness p95 went up
+9.5 ms. These runs cannot rule out the earlier export failures.
+Across all 12 deployments, the driver checked 384 replays and 384
+conflicts. No request needed a 503 retry.
+
 ## Next measurement
 
 Measure how much time the API spends building an admission group and
@@ -396,8 +489,8 @@ how much it spends waiting for the group's individual activations.
 Preserve each waiter's independent result, cancellation and recovery
 behavior. Keep the existing limit of eight worker manifests per pass.
 
-In complete scrape intervals within seconds 120–360, the ordered
-deployments recorded 1,458 successful API holds totalling 336.90 seconds.
+In complete scrape intervals within seconds 120–360, the two original
+ordered deployments recorded 1,458 successful API holds totalling 336.90 seconds.
 Workers recorded 154 holds totalling about 117 seconds. Each API had
 at least 235 seconds of coverage per run. API activation took 109.21
 seconds across 2,742 successful groups. This includes groups covered
@@ -512,3 +605,42 @@ Inspect `windows`, `expiry_backlog_at_s` and
 include `phase_totals.prepare_us`. Each short run writes `report.json`.
 The [scaling guide](task_scaling.md#reading-the-evidence) explains
 the clocks, sampled queue bounds and overlap checks.
+
+## Reproducing the Project 3 comparison
+
+We kept the same load generator for all runs. On the integrated build
+we restored the previous function only in each fresh control database,
+before submitting any work. See `integrated` in the
+[aggregate](task_purge_preparation.json) for the build, database,
+function hashes and results.
+
+To use the repository drivers without any setup hooks, check out
+`37ed19e0` with its parent history. Use the commands above with these
+changes in a fresh staging directory.
+
+1. Archive `37ed19e0` for both images. In place of the `cp` step in the
+   `before` arm, restore the original project migration from the
+   second parent. Run these commands only inside the build loop, from
+   the repository root.
+
+   ```bash
+   migration=crates/hubuum-storage-postgres/migrations/2026-12-29-000001_workload_lifecycle
+   git show "bfedaa7d:$migration/up.sql" > "$stage/before/$migration/up.sql"
+   ```
+
+2. Set `prefix=target/scaling-785-merged` and run the shared loop
+   once for `before`, then once for `ordered`. Keep the same observer,
+   sampling options and six-minute refill.
+3. Use the same `run_purge_probe` function for the short runs.
+   Keep any failed deployment in its own directory. After the mixed
+   runs, repeat the one-slot tests in reverse order with a new prefix.
+
+   ```bash
+   run_purge_probe before small 300 1
+   run_purge_probe ordered small 300 1
+   run_purge_probe ordered mixed 180 8
+   run_purge_probe before mixed 180 8
+   prefix=target/scaling-785-merged-repeat
+   run_purge_probe ordered small 300 1
+   run_purge_probe before small 300 1
+   ```
