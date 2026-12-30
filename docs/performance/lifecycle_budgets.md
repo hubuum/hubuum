@@ -265,6 +265,10 @@ revised with evidence, and cannot waive H1–H5.
 | P7 | Artifact slow; #508 | At least 0.8 MiB/s upload throughput per 1 MiB/s stream | Report producer/upload/verification/publication separately, count upload and full read-back, preserve H1/H2. Publication still requires completed verification. |
 | P8 | Archive exact; #518 | At most 128 MiB source-plus-destination bytes per touched 64 MiB segment, plus reported verification traffic | Erase 1% of records; report all touched segments instead of extrapolating one segment's cost to the dataset. |
 
+For the PostgreSQL short collection fixture in #514, see
+[revision 3](#revision-3-for-short-collection-histories) for the two
+adjustments to P1 and P2. The table retains the original comparisons.
+
 The task-retention observer writes its raw report before returning failure when
 steady detail or receipt expiry misses P6, or lacks complete eligible evidence.
 This stops later output-expiry and recovery probes from running after a known
@@ -368,7 +372,7 @@ belong with benchmark artifacts; they are not committed. Existing
 [backup memory evidence](backup_memory.json) remains a separate baseline for the
 250k-object/1m-relation fixture on its recorded environment. It measures
 capture/restore, not #508 verified task-output streaming. No archive/catalog path
-has yet been measured.
+was measured in that inventory. See the [later collection measurements](history_archive_budgets.md).
 
 ## Revision ledger and downstream gates
 
@@ -376,6 +380,7 @@ has yet been measured.
 | --- | --- | --- | --- |
 | 1, 2026-10-27 | None | H1–H5, P1–P8 above | Initial one/four-slot profiles and bounded-block contracts. Latency/throughput targets are hypotheses, not measurements of unimplemented archives. |
 | 2, 2026-10-29 | #508's `artifact-slow-v1`, H2 2 GiB/worker | `artifact-remote-v2`, H2 4 GiB/worker, 8 GiB/deployment; H1 and P7 unchanged | Separate repeated slow transfer from maximum-row/output qualification; account for two overlapping spool/output reservations per worker. See the profile and evidence below. |
+| 3, 2026-12-30 | #514 short collections on PostgreSQL, P1 5% + 1 MiB and P2 exact 8× + 1 MiB subject to the absolute bound | Allow up to 5% of stored chunk bytes for chunk overhead and 64 additional shared pages per cold exact query within the same absolute bound | [Five paired runs](history_archive_budgets.md) isolate storage overhead and cold reads. Provider and reply limits stay fixed. |
 
 Never overwrite a target to make a failing measurement pass. Append old/new
 values, fixture, evidence, rationale and approval context, retaining this revision.
@@ -384,6 +389,46 @@ through real export hydration/rendering, backup capture/serialization, verificat
 and download. #514 adds H1–H5/P1/P2; movement/erasure/cleanup add P5/P6/P8.
 Legacy-reader exceptions require finite limits and separate measurements. Empty
 tables and synthetic timestamps cannot satisfy those implementation gates.
+
+## Revision 3 for short collection histories
+
+The Project 3 maintainer allowed evidence-based budget adjustments during
+[draft #790](https://github.com/hubuum/hubuum/pull/790). This branch applies
+the two changes below to #514 on PostgreSQL 18 with 8 KiB pages. The
+[paired measurements](history_archive_budgets.md) retain the original
+comparisons. We fixed both formulas after warm-up and before scoring the
+five measured pairs. These are engineering targets for this fixture.
+Production rollout and qualification remain separate decisions.
+
+**P1 applies to the PostgreSQL-backed catalog with 100 versions per
+collection at 10,000 and 100,000 versions.** Let F be the framed record
+bytes, C the sum of stored chunk column sizes and Q the allocation of the
+chunk relation including TOAST and indexes less C. Record the whole
+physical allocation separately. Include Q in the metadata charge along with
+the packed online catalog, destinations, attempts including manifests, and
+all segment headers, indexes and footers.
+
+- Keep the original allowance A = floor(F / 20) + 1 MiB for all charges
+  except Q. Cap the inclusive charge at A + min(Q, floor(min(C, F) / 20)).
+- This limits the adjustment to actual storage overhead at the original
+  5% rate, capped by both stored and logical size. Lower compression
+  increases PostgreSQL page and index costs even for the same catalog.
+  To prefer another layout, also require a physical saving on matched inputs.
+
+**P2 applies to cold exact collection lookups including verified ancestor
+reads.** For R result bytes, compare PostgreSQL shared reads against
+min(R + 2 MiB, 8 × R + 1.5 MiB). The fixed part of the second bound
+increases by 64 pages (512 KiB), halfway from 1 MiB to 2 MiB. This covers
+the extra pages observed on small results without increasing either slope
+or the absolute bound. Apply it once across the query including dependencies
+and retries. Report cold and warm retries separately. Cache misses in
+PostgreSQL do not establish physical disk reads.
+
+Keep the original exact comparison min(R + 2 MiB, 8 × R + 1 MiB) for
+provider bytes and PostgreSQL replies. All as-of comparisons keep
+min(R + 4 MiB, 16 × R + 2 MiB). Other workloads, engines and issues
+including #519 keep their existing targets. H1–H5, authorization,
+integrity checks and retry charging remain unchanged.
 
 ## Revision 2: artifact acceptance and production tuning
 

@@ -613,7 +613,12 @@ allowance for 1,000 resources with 100 versions each. Default writes keep
 64 KiB blocks. [Follow-up measurements](performance/history_archive_layouts.md#small-indexes-and-linked-collection-reads)
 include segment framing, three separately authorized collection reads,
 a cold retry and concurrent worker memory. The 100,000-version catalog
-still exceeded the inclusive allowance in four of five runs.
+exceeded the original inclusive allowance in four of five runs.
+The [short history comparison](performance/history_archive_budgets.md)
+also tests less compressible text. A bounded single block saved physical
+space and met the revised PostgreSQL target at the cost of larger early
+reads. It remains a test option. A sequential budget across three reads
+still leaves three independent durable captures.
 A descriptor with dependencies remains incomplete even when the caller
 can read each listed version independently. Complete dependency reads,
 deployment resource accounting and other history families still need

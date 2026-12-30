@@ -182,6 +182,7 @@ nav = [
       { "Lifecycle budgets" = "performance/lifecycle_budgets.md" },
       { "History segment prototype" = "performance/history_segment_prototype.md" },
       { "Archive layout measurements" = "performance/history_archive_layouts.md" },
+      { "Short archive budgets" = "performance/history_archive_budgets.md" },
       { "Artifact pipeline measurements" = "performance/artifact_pipeline.md" },
       { "Task retention measurements" = "performance/task_retention_measurement.md" },
       { "API admission measurements" = "performance/api_admission.md" },

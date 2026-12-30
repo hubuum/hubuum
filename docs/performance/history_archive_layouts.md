@@ -363,7 +363,7 @@ python3 -I -S tests/python/run.py integration rust-tests \
   archive_worker_memory_and_slow_downloads -- --ignored --nocapture --test-threads=1
 ```
 
-The next catalog experiment should reduce repeated per-resource metadata
-and measure the whole PostgreSQL allocation. A combined dependency query
-also needs authorized, generation-consistent pins and one shared retry
-budget before it can claim complete coverage.
+The [short history comparison](history_archive_budgets.md) measures the
+whole PostgreSQL allocation for two description profiles. It also tests a
+shared retry allowance across three reads. Durable ownership of that
+allowance and atomic dependency coverage remain open.
