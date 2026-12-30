@@ -663,21 +663,23 @@ impl TaskControlState {
                 "Task receipt capacity must reserve terminal growth",
             ));
         }
-        let reservation_bytes = if self.reserved_keys.is_empty() {
-            0
-        } else {
-            serde_json::to_vec(&self.reserved_keys)
+        // Each TaskReceipt already enforces its encoded bound, including on
+        // deserialization and settlement. The reservation above covers the
+        // array brackets and a separator per receipt. Only erased keys add a
+        // separately framed map that needs a combined size check.
+        if !self.reserved_keys.is_empty() {
+            let reservation_bytes = serde_json::to_vec(&self.reserved_keys)
                 .map_err(|_| invalid("Cannot encode erased key reservations"))?
-                .len()
-        };
-        let receipt_bytes = reservation_bytes
-            + serde_json::to_vec(&self.receipts)
-                .map_err(|_| invalid("Cannot encode task receipts"))?
                 .len();
-        if receipt_bytes > self.policy().max_receipt_bytes() as usize
-            || receipt_bytes > TASK_CONTROL_MAX_RECEIPTS_BYTES
-        {
-            return Err(invalid("Task receipts exceed their encoded byte bound"));
+            let receipt_bytes = reservation_bytes
+                + serde_json::to_vec(&self.receipts)
+                    .map_err(|_| invalid("Cannot encode task receipts"))?
+                    .len();
+            if receipt_bytes > self.policy().max_receipt_bytes() as usize
+                || receipt_bytes > TASK_CONTROL_MAX_RECEIPTS_BYTES
+            {
+                return Err(invalid("Task receipts exceed their encoded byte bound"));
+            }
         }
         let retention_bytes = serde_json::to_vec(&(
             &self.activation,

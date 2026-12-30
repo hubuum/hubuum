@@ -184,6 +184,35 @@ fn snapshot_rejects_duplicate_or_noncanonical_receipt_entries() {
     assert!(serde_json::from_value::<TaskControlState>(value).is_err());
 }
 
+#[rstest]
+#[case::exact(2052, true)]
+#[case::short(2051, false)]
+fn restored_erased_keys_still_reserve_a_full_receipt_slot(#[case] bytes: u64, #[case] valid: bool) {
+    let initial = state();
+    let live = receipt(StorageTaskKind::Import);
+    let snapshot = TaskControlState::builder(
+        initial.lineage(),
+        initial.epoch(),
+        live.ticket().created_revision(),
+        policy().with_receipt_limits(2, bytes).unwrap(),
+    )
+    .receipts(vec![live])
+    .build()
+    .unwrap();
+    let mut encoded = serde_json::to_value(snapshot).unwrap();
+    encoded["reserved_keys"] = serde_json::json!({
+        "d".repeat(64): {
+            "generation": TaskReceiptGeneration::generate(),
+            "expires_at": "2026-01-01T01:00:00Z",
+            "predecessor_protected": true,
+        }
+    });
+    assert_eq!(
+        serde_json::from_value::<TaskControlState>(encoded).is_ok(),
+        valid
+    );
+}
+
 #[test]
 fn legacy_fingerprint_is_bound_to_task_kind() {
     let original = receipt(StorageTaskKind::Import);

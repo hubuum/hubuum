@@ -85,7 +85,8 @@ struct Head {
     previous_sha256: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
 #[serde(deny_unknown_fields)]
 struct Signed<T> {
     payload: T,
@@ -316,19 +317,22 @@ impl CheckpointRepository {
 
     fn signed<T: Serialize>(&self, payload: T) -> Result<Vec<u8>, ApiError> {
         let timer = CheckpointTimer::start(CheckpointOperation::EncodeSign);
-        let bytes = serde_json::to_vec(&payload)
+        // Preserve the compact Signed<T> wire format, including field order.
+        // Sign the payload in place so a full ledger is encoded only once.
+        let mut bytes = br#"{"payload":"#.to_vec();
+        let start = bytes.len();
+        serde_json::to_writer(&mut bytes, &payload)
             .map_err(|_| unavailable("Cannot encode recovery evidence"))?;
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.key)
             .map_err(|_| unavailable("Invalid control key"))?;
         mac.update(MAC_DOMAIN);
-        mac.update(&bytes);
-        let result = serde_json::to_vec(&Signed {
-            payload,
-            mac: STANDARD.encode(mac.finalize().into_bytes()),
-        })
-        .map_err(|_| unavailable("Cannot encode authenticated recovery evidence"));
-        timer.finish(result.is_ok());
-        result
+        mac.update(&bytes[start..]);
+        bytes.extend_from_slice(br#","mac":"#);
+        serde_json::to_writer(&mut bytes, &STANDARD.encode(mac.finalize().into_bytes()))
+            .map_err(|_| unavailable("Cannot encode authenticated recovery evidence"))?;
+        bytes.push(b'}');
+        timer.finish(true);
+        Ok(bytes)
     }
 
     fn verified<T: Serialize + DeserializeOwned>(&self, bytes: &[u8]) -> Result<T, ApiError> {

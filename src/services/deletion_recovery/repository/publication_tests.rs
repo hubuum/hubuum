@@ -7,6 +7,53 @@ use rstest::rstest;
 use super::tests::Fixture;
 use super::*;
 
+// Reproduce the original two-pass encoder, including the bytes that an
+// interrupted publisher could have left in a partially staged checkpoint.
+fn legacy_signed(repository: &CheckpointRepository, payload: &impl Serialize) -> Vec<u8> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(&repository.key).unwrap();
+    mac.update(MAC_DOMAIN);
+    mac.update(&serde_json::to_vec(payload).unwrap());
+    serde_json::to_vec(&Signed {
+        payload,
+        mac: STANDARD.encode(mac.finalize().into_bytes()),
+    })
+    .unwrap()
+}
+
+#[rstest]
+#[case::deletion(1)]
+#[case::tasks(2)]
+#[case::history(3)]
+fn publication_preserves_signed_checkpoint_bytes(#[case] format: u32) {
+    let fixture = Fixture::new();
+    let repository = &fixture.repository;
+    repository.publish(&fixture.initial, true).unwrap();
+    let next = fixture.next();
+    let published = if format == 1 {
+        repository.publish(&next, false).unwrap()
+    } else {
+        let tasks = TaskControlState::initial(
+            next.state().lineage(),
+            next.state().epoch(),
+            TaskRetentionPolicy::disabled_default(),
+        )
+        .unwrap();
+        let mut capture = ControlCheckpointCapture::new(next, tasks).unwrap();
+        if format == 3 {
+            capture = capture.with_history_lifecycle(history_authority(false));
+        }
+        repository.publish_control(&capture, false).unwrap()
+    };
+    let bytes = fs::read(repository.root.join("HEAD")).unwrap();
+    let head: Head = repository.verified(&bytes).unwrap();
+    assert_eq!(head.format, format);
+    assert_eq!(bytes, legacy_signed(repository, &head));
+    assert_eq!(
+        fs::read(repository.root.join(format!("{}.json", head.sha256))).unwrap(),
+        legacy_signed(repository, published.payload.as_ref())
+    );
+}
+
 #[rstest]
 #[case(0)]
 #[case(1)]
@@ -15,17 +62,17 @@ fn publication_completes_only_the_known_staged_prefix(#[case] divisor: usize) {
     let fixture = Fixture::new();
     fixture.repository.publish(&fixture.initial, true).unwrap();
     let next = fixture.next();
-    let bytes = fixture
-        .repository
-        .signed(Payload {
+    let bytes = legacy_signed(
+        &fixture.repository,
+        &Payload {
             state: next.state().clone(),
             position: next.position().clone(),
             reapplication: next.reapplication().cloned(),
             task_control: None,
             task_reapplication: None,
             history_lifecycle: None,
-        })
-        .unwrap();
+        },
+    );
     let prefix = bytes.len().checked_div(divisor).unwrap_or(0);
     let path = fixture
         .repository
@@ -102,25 +149,13 @@ fn task_only_authority_transition_advances_composite_checkpoint() {
     assert!(fixture.repository.publish(&fixture.initial, false).is_err());
 }
 
-#[rstest]
-#[case::active(false)]
-#[case::released(true)]
-fn task_only_capture_cannot_discard_acknowledged_history_authority(#[case] released: bool) {
+fn history_authority(released: bool) -> HistoryLifecycleAuthority {
     use chrono::Utc;
     use hubuum_domain::PrincipalIdentity;
     use hubuum_storage_core::{
         HistoryDeletionRevision, HistoryLifecycleSnapshot, HistoryPolicyKey, HistoryPolicyScope,
         HistoryRetentionHold, StorageIdentityHistoryKind,
     };
-    let fixture = Fixture::new();
-    let tasks = TaskControlState::initial(
-        fixture.initial.state().lineage(),
-        fixture.initial.state().epoch(),
-        TaskRetentionPolicy::disabled_default(),
-    )
-    .unwrap();
-    let capture = ControlCheckpointCapture::new(fixture.initial.clone(), tasks).unwrap();
-    fixture.repository.publish_control(&capture, true).unwrap();
     let snapshot = HistoryLifecycleSnapshot::new(
         HistoryLifecycleControl::empty(),
         Uuid::new_v4(),
@@ -146,7 +181,7 @@ fn task_only_capture_cannot_discard_acknowledged_history_authority(#[case] relea
         .control()
         .create_hold(hold, snapshot.fence())
         .unwrap();
-    let authority = if released {
+    if released {
         change
             .next()
             .authority()
@@ -154,7 +189,23 @@ fn task_only_capture_cannot_discard_acknowledged_history_authority(#[case] relea
             .unwrap()
     } else {
         change.next().authority().clone()
-    };
+    }
+}
+
+#[rstest]
+#[case::active(false)]
+#[case::released(true)]
+fn task_only_capture_cannot_discard_acknowledged_history_authority(#[case] released: bool) {
+    let fixture = Fixture::new();
+    let tasks = TaskControlState::initial(
+        fixture.initial.state().lineage(),
+        fixture.initial.state().epoch(),
+        TaskRetentionPolicy::disabled_default(),
+    )
+    .unwrap();
+    let capture = ControlCheckpointCapture::new(fixture.initial.clone(), tasks).unwrap();
+    fixture.repository.publish_control(&capture, true).unwrap();
+    let authority = history_authority(released);
     let acknowledged = fixture
         .repository
         .publish_control(&capture.clone().with_history_lifecycle(authority), false)
