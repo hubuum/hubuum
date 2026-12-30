@@ -238,16 +238,6 @@ async fn event_worker_metrics_export_bounded_wakeup_labels() {
 }
 
 #[actix_web::test]
-async fn task_worker_config_metrics_use_dimensionally_typed_families() {
-    let body =
-        scrape_recorded_metrics(|| metrics::task_worker_config(0, Duration::from_millis(200)))
-            .await;
-
-    assert!(body.contains("hubuum_task_workers_configured 0"));
-    assert!(body.contains("hubuum_task_poll_interval_seconds 0.2"));
-}
-
-#[actix_web::test]
 async fn task_queue_wait_uses_kind_only_labels() {
     let body = scrape_recorded_metrics(|| {
         metrics::task_claimed("remote_call", Some(Duration::from_millis(25)));

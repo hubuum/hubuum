@@ -855,7 +855,8 @@ fn rejects_relation_context_with_related_object_includes() {
 fn allows_relation_context_with_empty_related_object_includes() {
     let runtime = export_runtime(templated_export_with_include(HashMap::new()));
 
-    validated_export_query_options(&runtime).unwrap();
+    let query = validated_export_query_options(&runtime).unwrap();
+    assert_eq!(query.hydration.unwrap().depth_limit, 1);
 }
 
 #[test]

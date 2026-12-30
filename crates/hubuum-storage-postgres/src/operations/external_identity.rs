@@ -1,5 +1,6 @@
 //! PostgreSQL implementation of external-identity synchronization contracts.
 
+use super::database_now;
 use crate::schema::ldap_refresh_claims;
 use hubuum_domain::ResourceRevision;
 use hubuum_storage_core::{LdapRefreshClaim, StorageExternalSyncFailure};
@@ -12,7 +13,7 @@ use diesel::prelude::{ExpressionMethods, OptionalExtension, QueryDsl};
 use diesel::sql_query;
 use diesel::sql_types::Text;
 use diesel::upsert::excluded;
-use diesel::{Insertable, JoinOnDsl, Queryable, QueryableByName, Selectable, SelectableHelper};
+use diesel::{Insertable, JoinOnDsl, Queryable, Selectable, SelectableHelper};
 use diesel_async::RunQueryDsl;
 use hubuum_domain::{EXTERNAL_MEMBERSHIP_SOURCE, LOCAL_PROVIDER_KIND, PrincipalId, UserId};
 use hubuum_events_core::{Action, AuditDocument, EntityType, EventContext, NewEvent};
@@ -74,7 +75,6 @@ pub(super) async fn identity_principal(
         .transpose()
 }
 const REJECTED_EXTERNAL_PASSWORD: &str = "!external-identity-rejected-no-login";
-const DATABASE_UTC_NOW_QUERY: &str = "SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now";
 
 #[derive(Queryable)]
 struct ExternalPrincipalRow {
@@ -143,12 +143,6 @@ struct ExternalMembershipSourceRow {
     source: &'static str,
     source_scope_id: i32,
     source_key: String,
-}
-
-#[derive(QueryableByName)]
-struct DatabaseTimeRow {
-    #[diesel(sql_type = diesel::sql_types::Timestamp)]
-    now: NaiveDateTime,
 }
 
 pub async fn get_external_principal_state(
@@ -912,16 +906,6 @@ async fn remove_stale_memberships(
     .execute(connection)
     .await?;
     Ok(())
-}
-
-async fn database_now(
-    connection: &mut PostgresConnection,
-) -> Result<NaiveDateTime, PostgresStorageError> {
-    diesel::sql_query(DATABASE_UTC_NOW_QUERY)
-        .get_result::<DatabaseTimeRow>(connection)
-        .await
-        .map(|row| row.now)
-        .map_err(PostgresStorageError::from)
 }
 
 fn validate_required(value: &str, field: &str) -> Result<(), PostgresStorageError> {

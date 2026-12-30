@@ -209,17 +209,13 @@ pub(crate) async fn resolve_on(
         TaskKeySlot::Fresh => return Ok(TaskSubmissionResolution::Fresh),
         TaskKeySlot::Receipt(receipt) => receipt,
         TaskKeySlot::Erased(reserved) => {
-            let now = super::task_execution::database_now(connection)
-                .await?
-                .and_utc();
+            let now = super::database_now(connection).await?.and_utc();
             return reserved
                 .resolve_submission(now)
                 .map_err(PostgresStorageError::from);
         }
     };
-    let now = super::task_execution::database_now(connection)
-        .await?
-        .and_utc();
+    let now = super::database_now(connection).await?.and_utc();
     if receipt.expires_at().is_some_and(|expiry| expiry <= now) {
         return Ok(TaskSubmissionResolution::ExpiryProtectionRequired(
             receipt.reference().generation(),

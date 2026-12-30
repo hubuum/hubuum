@@ -1126,6 +1126,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   snapshot. Retrying a submission during task completion could previously
   return HTTP 410 while the task details were still available (#561).
 
+- Bulk acknowledgement excludes results still being finalized at review time.
+- Event fan-out now respects lease ownership through dispatch. Delivery
+  workers use PostgreSQL time and scan the due queue in bounded windows.
+- In-memory retention preserves active deliveries and resumes interrupted
+  batches. Manual retries can reopen exhausted deliveries once per request.
+- Task filter documentation includes schema profiling and its output state.
+
 - OIDC discovery now reports a missing UserInfo endpoint when the group
   mapping requires it. Sign-in and renewal reject malformed access and
   refresh tokens. **Compatibility change for OIDC providers.** Return nonblank
@@ -1476,6 +1483,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   subscription and its pending deliveries intact.
 
 ### Security
+
+- Server and administrator help hide secret environment values, including
+  database credentials, telemetry headers, TLS passphrases and recovery paths.
 
 - Upgraded OIDC public-key validation and signature verification to `rsa` 0.10
   to resolve [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html).

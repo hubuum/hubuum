@@ -102,16 +102,16 @@ impl MemoryState {
 
 impl LifecycleCapacity {
     pub(super) fn fanout(
-        &mut self,
-        events: &[EventEnvelope],
+        &self,
+        events: &[&EventEnvelope],
         policy: Option<&StorageLifecycleDeliveryLimits>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Self, StorageError> {
         if self.slots.is_empty()
             || !events
                 .iter()
                 .any(|event| event.entity_type() == hubuum_events_core::EntityType::Lifecycle)
         {
-            return Ok(());
+            return Ok(Self::default());
         }
         let mut budget = LifecycleDeliveryBudget::new(policy, Utc::now());
         for (_, subscription) in self.rows.keys() {
@@ -144,9 +144,15 @@ impl LifecycleCapacity {
                 }
             }
         }
-        self.slots.extend(updated);
-        self.rows.extend(pending);
-        Ok(())
+        Ok(Self {
+            slots: updated,
+            rows: pending,
+        })
+    }
+
+    pub(super) fn apply_fanout(&mut self, changes: Self) {
+        self.slots.extend(changes.slots);
+        self.rows.extend(changes.rows);
     }
 
     pub(super) fn retains(&self, event: Uuid) -> bool {
@@ -294,6 +300,62 @@ mod tests {
             storage.lifecycle_delivery_slot(id).await.unwrap(),
             Some(before)
         );
+    }
+
+    #[tokio::test]
+    async fn retention_replay_invalidates_the_unreserved_source_once() {
+        let storage = configured().await;
+        let id = ResourceIdentity::generate();
+        storage
+            .change_lifecycle_delivery(
+                id,
+                Reserve {
+                    scope: LifecycleDeliveryScope::System,
+                },
+            )
+            .await
+            .unwrap();
+        // Only the first event fits the per-scope limit. Both are old enough
+        // for retention, but the first remains protected by its reservation.
+        for _ in 0..2 {
+            append(&storage, json!({"kind":"system"})).await;
+        }
+        let omitted = {
+            let mut state = storage.state.write().await.unwrap();
+            for event in state.events.iter_mut().rev().take(2) {
+                super::super::tests::age_for_retention(event);
+            }
+            state.events.last().unwrap().as_parts().0.id()
+        };
+        storage
+            .process_event_fanout_batch(EventFanoutSettings::new(10, 30_000).unwrap())
+            .await
+            .unwrap();
+        let slot = async || storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+        let before = slot().await;
+        let claim = async || {
+            storage
+                .claim_event_retention_batch(EventRetentionSettings::new(3, 2, 10).unwrap())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let batch = claim().await;
+        assert_eq!(batch.events().len(), 1);
+        assert_eq!(batch.events()[0].id(), omitted);
+        assert_eq!(claim().await, batch);
+        let complete = async || {
+            storage
+                .complete_event_retention_batch(batch.id())
+                .await
+                .unwrap()
+        };
+        let summary = complete().await;
+        assert_eq!(summary.purged_events(), 1);
+        let after = slot().await;
+        assert_ne!(after.source_generation(), before.source_generation());
+        assert_eq!(complete().await, summary);
+        assert_eq!(slot().await, after);
     }
 
     #[tokio::test]

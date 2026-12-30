@@ -166,9 +166,17 @@ impl EnvironmentProvider {
     }
 
     fn read(&self, reference: &SecretRef) -> Result<ProviderSecret, SecretError> {
+        self.read_with(reference, |key| std::env::var_os(key))
+    }
+
+    fn read_with(
+        &self,
+        reference: &SecretRef,
+        lookup: impl FnOnce(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<ProviderSecret, SecretError> {
         ensure_provider(reference, &self.kind)?;
         let key = self.key(reference.name());
-        let value = std::env::var_os(&key).ok_or_else(|| {
+        let value = lookup(&key).ok_or_else(|| {
             SecretError::new(
                 SecretErrorKind::NotFound,
                 "environment secret is not configured",
@@ -287,119 +295,46 @@ pub(crate) fn ensure_version(
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use super::*;
+    use std::ffi::OsString;
 
-    static NEXT_ENVIRONMENT_ID: AtomicU64 = AtomicU64::new(1);
-
-    struct TestEnvironment {
-        key: String,
-        name: SecretName,
+    fn read(value: Option<OsString>) -> Result<ProviderSecret, SecretError> {
+        let name = SecretName::new("value").unwrap();
+        let provider = EnvironmentProvider::new("")
+            .unwrap()
+            .mapping(name.clone(), "SECRET_PROVIDER_TEST")
+            .unwrap()
+            .max_bytes(4)
+            .unwrap();
+        let reference = SecretRef::new(SecretProviderKind::environment(), name);
+        provider.read_with(&reference, |key| {
+            assert_eq!(key, "SECRET_PROVIDER_TEST");
+            value
+        })
     }
 
-    impl TestEnvironment {
-        fn new() -> Self {
-            Self {
-                key: format!(
-                    "SECRET_PROVIDER_TEST_{}_{}",
-                    std::process::id(),
-                    NEXT_ENVIRONMENT_ID.fetch_add(1, Ordering::Relaxed)
-                ),
-                name: SecretName::new("value").unwrap(),
-            }
-        }
-
-        fn provider(&self) -> EnvironmentProvider {
-            EnvironmentProvider::new("")
-                .unwrap()
-                .mapping(self.name.clone(), &self.key)
-                .unwrap()
-        }
-
-        fn reference(&self) -> SecretRef {
-            SecretRef::new(SecretProviderKind::environment(), self.name.clone())
-        }
-
-        fn set(&self, value: &OsStr) {
-            unsafe { std::env::set_var(&self.key, value) };
-        }
-    }
-
-    impl Drop for TestEnvironment {
-        fn drop(&mut self) {
-            unsafe { std::env::remove_var(&self.key) };
-        }
-    }
-
-    #[tokio::test]
-    async fn environment_provider_distinguishes_missing_from_empty_values() {
-        let environment = TestEnvironment::new();
-        let provider = environment.provider();
-
+    #[test]
+    fn environment_provider_distinguishes_missing_from_empty_values() {
+        assert_eq!(read(None).unwrap_err().kind(), SecretErrorKind::NotFound);
         assert_eq!(
-            provider
-                .resolve(&environment.reference())
-                .await
-                .unwrap_err()
-                .kind(),
-            SecretErrorKind::NotFound
-        );
-        environment.set(OsStr::new(""));
-        assert_eq!(
-            provider
-                .resolve(&environment.reference())
-                .await
-                .unwrap_err()
-                .kind(),
+            read(Some(OsString::new())).unwrap_err().kind(),
             SecretErrorKind::InvalidValue
         );
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn environment_provider_preserves_binary_values() {
+    #[test]
+    fn environment_provider_preserves_binary_values() {
         use std::os::unix::ffi::OsStringExt;
-
-        let environment = TestEnvironment::new();
-        let provider = environment.provider();
-        let value = std::ffi::OsString::from_vec(vec![0xff, 0x01]);
-        environment.set(&value);
-
-        assert_eq!(
-            provider
-                .resolve(&environment.reference())
-                .await
-                .unwrap()
-                .value()
-                .expose(),
-            [0xff, 0x01]
-        );
+        let value = OsString::from_vec(vec![0xff, 0x01]);
+        assert_eq!(read(Some(value)).unwrap().value().expose(), [0xff, 0x01]);
     }
 
-    #[tokio::test]
-    async fn environment_provider_enforces_its_configured_size_limit() {
-        let environment = TestEnvironment::new();
-        let provider = environment.provider().max_bytes(4).unwrap();
-        environment.set(OsStr::new("1234"));
+    #[test]
+    fn environment_provider_enforces_its_configured_size_limit() {
+        assert_eq!(read(Some("1234".into())).unwrap().value().len(), 4);
         assert_eq!(
-            provider
-                .resolve(&environment.reference())
-                .await
-                .unwrap()
-                .value()
-                .len(),
-            4
-        );
-        environment.set(OsStr::new("12345"));
-
-        assert_eq!(
-            provider
-                .resolve(&environment.reference())
-                .await
-                .unwrap_err()
-                .kind(),
+            read(Some("12345".into())).unwrap_err().kind(),
             SecretErrorKind::TooLarge
         );
     }

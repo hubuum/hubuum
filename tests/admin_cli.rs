@@ -234,7 +234,7 @@ fn backup_restore_verification_rejects_file_backed_production_targets(#[case] fi
     let url = database_url();
     let backup = secrets.0.join("backup.json");
     let output = admin_command(&url)
-        .arg("--backup")
+        .args(["--backup-without-history", "--backup"])
         .arg(&backup)
         .output()
         .unwrap();
@@ -350,7 +350,7 @@ fn backup_files_remain_owner_only_with_an_incompatible_powershell_module_path() 
     let backup = directory.0.join("backup.json");
     let output = admin_command(&database_url())
         .env("PSModulePath", &modules)
-        .arg("--backup")
+        .args(["--backup-without-history", "--backup"])
         .arg(&backup)
         .output()
         .unwrap();
@@ -397,7 +397,11 @@ fn backup_files_are_owner_only_and_atomically_replaced() {
     let path = std::env::temp_dir().join(format!("{}.json", unique_name("hubuum_admin_backup")));
 
     let output = admin_command(&database_url)
-        .args(["--backup", path.to_str().expect("UTF-8 backup path")])
+        .args([
+            "--backup-without-history",
+            "--backup",
+            path.to_str().expect("UTF-8 backup path"),
+        ])
         .output()
         .expect("hubuum-admin --backup should run");
     assert_command_succeeded(&output);
@@ -444,7 +448,11 @@ fn backup_files_are_owner_only_and_atomically_replaced() {
 
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     let output = admin_command(&database_url)
-        .args(["--backup", path.to_str().expect("UTF-8 backup path")])
+        .args([
+            "--backup-without-history",
+            "--backup",
+            path.to_str().expect("UTF-8 backup path"),
+        ])
         .output()
         .expect("hubuum-admin --backup should overwrite");
     assert_command_succeeded(&output);

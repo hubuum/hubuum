@@ -843,10 +843,7 @@ fn observed_context_modules_register_their_operation_vocabulary() {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();
-        let observed = first_quoted_strings_after(&source, ".observe_storage_call(")
-            .chain(first_quoted_strings_after(&source, "self.call("))
-            .next()
-            .is_some();
+        let observed = storage_observation_labels(&source).next().is_some();
         assert!(
             !observed || STORAGE_OPERATION_SOURCES.contains(&source.as_str()),
             "{} emits operations absent from the metrics vocabulary source inventory",

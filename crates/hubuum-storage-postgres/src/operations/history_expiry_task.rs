@@ -17,9 +17,10 @@ use hubuum_storage_core::{
 };
 use uuid::Uuid;
 
+use super::database_now;
 use super::task_execution::{
-    append_task_lifecycle_event, claimed_task, database_now, require_claimed_execution,
-    runnable_claimed_task, worker_provenance,
+    append_task_lifecycle_event, claimed_task, require_claimed_execution, runnable_claimed_task,
+    worker_provenance,
 };
 use crate::{PostgresRuntime, PostgresStorageError};
 

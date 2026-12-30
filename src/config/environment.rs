@@ -984,8 +984,6 @@ pub(crate) fn configuration_constraints() -> Vec<String> {
 pub const ENVIRONMENT_ADAPTER_PATHS: &[&str] = &[
     "src/services/deletion_recovery/repository/size_tests.rs",
     "src/config.rs",
-    #[cfg(any(test, feature = "integration-test-support"))]
-    "src/config/control_recovery.rs",
     "src/config/test_environment.rs",
     "src/config/token_hash.rs",
     "src/administration.rs",

@@ -94,7 +94,7 @@ pub async fn backfill_task_receipts(
             .with_pending_protection_timeout(policy.pending_protection_timeout())?
             .with_receipt_limits(policy.max_receipts(),policy.max_receipt_bytes())?.with_cleanup_budget(policy.cleanup_budget());
         let application=crate::backend::deletion_control::read_application_on(connection).await?;
-        let now=super::super::task_execution::database_now(connection).await?.and_utc();
+        let now=super::super::database_now(connection).await?.and_utc();
         let deadline=now.checked_add_signed(chrono::Duration::from_std(policy.pending_protection_timeout()).map_err(|_|PostgresStorageError::invalid_input("Legacy admission timeout is out of range"))?)
             .ok_or_else(||PostgresStorageError::invalid_input("Legacy admission timeout overflow"))?;
         let mut seen=std::collections::BTreeSet::new();

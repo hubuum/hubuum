@@ -249,11 +249,7 @@ pub async fn apply_claimed_import_strict(
             let task = live_claimed_task(connection, claimed_task(&lease)?).await?;
             if let Some(reason) = task
                 .control(hubuum_storage_core::StorageTaskKind::Import)?
-                .stop_reason(
-                    super::task_execution::database_now(connection)
-                        .await?
-                        .and_utc(),
-                )
+                .stop_reason(super::database_now(connection).await?.and_utc())
             {
                 return Err(PostgresStorageError::task_stopped(reason));
             }
@@ -261,7 +257,7 @@ pub async fn apply_claimed_import_strict(
             diesel::update(tasks::tasks.filter(tasks::id.eq(task.id)))
                 .set(
                     tasks::import_effects_committed_at
-                        .eq(Some(super::task_execution::database_now(connection).await?)),
+                        .eq(Some(super::database_now(connection).await?)),
                 )
                 .execute(connection)
                 .await?;

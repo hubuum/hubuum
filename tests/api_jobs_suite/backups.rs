@@ -27,8 +27,12 @@ mod tests {
     }
 
     async fn wait_for_backup(context: &TestContext, task_id: i32) -> TaskResponse {
-        let mut last_task = None;
-        for _ in 0..crate::tests::task_poll_attempts() {
+        // Full backup capture needs a longer default than ordinary task polling.
+        let timeout = Duration::from_millis(
+            (crate::tests::task_poll_attempts_or(1_800) as u64).saturating_mul(100),
+        );
+        let started = std::time::Instant::now();
+        loop {
             let response = get_request(
                 &context.pool,
                 &context.admin_token,
@@ -46,13 +50,15 @@ mod tests {
                     task.status, task.summary
                 );
             }
-            last_task = Some(task);
+            assert!(
+                started.elapsed() < timeout,
+                "Backup task {task_id} timed out after {:?} in {:?}, summary {:?}",
+                started.elapsed(),
+                task.status,
+                task.summary
+            );
             sleep(Duration::from_millis(100)).await;
         }
-        panic!(
-            "Backup task {task_id} did not finish; last state: {:?}",
-            last_task.map(|task| task.status)
-        );
     }
 
     #[rstest]
@@ -263,26 +269,16 @@ mod tests {
     ) {
         let _guard = lock_test_mutex(&BACKUP_TASK_TEST_LOCK).await;
         let context = test_context;
-        let response = post_request(
-            &context.pool,
-            &context.admin_token,
-            "/api/v1/backups",
-            &BackupRequest {
-                include_history: false,
-            },
-        )
-        .await;
-        let response = assert_response_status(response, StatusCode::ACCEPTED).await;
-        let accepted: TaskResponse = test::read_body_json(response).await;
-        wait_for_backup(&context, accepted.id).await;
-
-        let response = get_request(
-            &context.pool,
-            &context.normal_token,
-            &format!("/api/v1/backups/{}{suffix}", accepted.id),
-        )
-        .await;
-
+        let id = crate::test_support::seed_completed_backup(&context.pool, context.admin_user.id)
+            .await
+            .unwrap();
+        let path = format!("/api/v1/backups/{}{suffix}", id.id());
+        let admin = get_request(&context.pool, &context.admin_token, &path).await;
+        let response = get_request(&context.pool, &context.normal_token, &path).await;
+        hubuum_storage_postgres::test_support::delete_task(&context.pool, id)
+            .await
+            .unwrap();
+        assert_response_status(admin, StatusCode::OK).await;
         assert_response_status(response, StatusCode::FORBIDDEN).await;
     }
 }

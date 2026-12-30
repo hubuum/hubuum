@@ -167,7 +167,7 @@ struct HydratedTemplatePathObject<'a> {
     hubuum_class_id: i32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct RelationHydrationPlan {
     depth_limit: i32,
     enabled_for_scope: bool,
