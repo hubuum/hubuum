@@ -386,6 +386,8 @@ Set `HUBUUM_CONTROL_CHECKPOINT_MEASURE=true` to include a cumulative
 `checkpoint_measurement` object in administrator retention reports. It measures
 this administrator process only and changes no lifecycle behavior; aggregate
 separate invocations explicitly when measuring a multi-command operation.
+For time spent under the worker lock, use the
+[per-sweep debug event](../observability/runbooks/task-queue.md#investigating-a-long-cleanup-pass).
 
 Purge decisions and hold releases currently remain for the full lineage. This
 does not erase other backups, WAL, artifacts outside the selected scope or prior
@@ -396,11 +398,11 @@ that separate erasure capability.
 ## Scheduler integration
 
 Concurrent protected admissions share one verified publication session for at
-most 32 requests from the same storage handle. A smaller waiting group has a
-10 ms coalescing window before acquiring the independent publication lock, giving
-concurrent database reservations time to join. Full waiting groups proceed
-immediately. Light traffic can therefore incur up to 10 ms of deliberate batching
-delay; no protection deadline is renewed. Their exact-ticket activations may
+most 32 requests from the same storage handle. One or two requests wait
+2 ms when there are no other local reservations in progress. A burst arriving
+during that interval can extend the wait to 10 ms in total. Larger groups
+wait up to 10 ms and full groups proceed immediately. The batching delay
+does not renew a protection deadline. Their exact-ticket activations may
 overlap while that session stays locked. PostgreSQL activation holds shared
 deletion and retention authority locks through its transaction, plus the exact
 task row lock. Receipt changes, retention policy/hold changes and recovery retain

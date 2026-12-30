@@ -56,6 +56,40 @@ disconnect while a group completes. Keep the existing `coalescing_wait`,
 `verify` and `publish` series separate because their intervals overlap these
 stages. Never add their durations to estimate time spent by one request.
 
+### Investigating a long cleanup pass
+
+To investigate long worker holds, append `,hubuum::task_sweep=debug` to
+the effective `log_level` in the [observability runtime settings](../../docs/runtime_settings.md#operational-policy-updates).
+Save the previous value and ownership first. The filter applies across
+replicas. The startup flag accepts only a single level.
+The `Task retention sweep completed` event
+reports one successful worker pass after releasing the repository lock.
+The following phases add up to `hold_us`, in microseconds.
+
+| Field | Work included |
+| --- | --- |
+| `open_us` | Lock acquisition through the authenticated read and return to the worker |
+| `select_us` | Selecting pending admissions and receipts eligible for expiry |
+| `initial_us` | Capturing and publishing current state to repair missing acknowledgements |
+| `activate_us` | Activating pending admissions against that checkpoint |
+| `prepare_us` | Reading the budget and preparing and listing purge manifests |
+| `protect_us` | Expiring selected receipts and publishing the protected state for expiry or pending purges |
+| `purge_us` | Checking manifests and removing task data within the shared budget |
+| `complete_us` | Publishing and checking any completed removals and closing the session |
+
+Compare `admissions` and `expirations` selected, `manifests` available,
+`removed` manifests completed, and physical `rows` and `bytes` removed.
+A hold above one second can consume an API publisher's entire acquisition
+budget. This event omits failed sweeps, busy attempts and administrator
+sessions. Compare it with the hold histogram and worker errors. Restore
+the previous filter or release the override after diagnosis.
+
+For an export with `Artifact operation failed`, check for a nearby
+`Artifact operation refused` warning. Its `reason` is a bounded storage
+code, such as `task_capacity_resident_bytes`. It identifies the type of
+refusal. Concurrent tasks can interleave their messages, so log order
+alone cannot associate a refusal with a particular task.
+
 ## Recover
 
 Restore workers or capacity. Cancel only work whose consequences you understand; remote calls may already have external effects. Do not delete task rows to clear the alert.

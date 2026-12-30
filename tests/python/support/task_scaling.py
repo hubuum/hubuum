@@ -3,6 +3,7 @@
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 import json
 from statistics import median
 
@@ -135,6 +136,13 @@ def claim_occupancy(polls, locks, start, end):
     return {"hold_fraction": round(held / (end - start), 4), "empty_polls": empty}
 
 
+def _duration_summary(values):
+    if not values:
+        return None
+    return {"count": len(values), "total_us": sum(values), "p50_us": percentile(values, 50),
+            "p95_us": percentile(values, 95), "max_us": max(values)}
+
+
 def summarize(seed, refill, marks, reads):
     admissions = seed + refill
     tasks = {a["task_id"]: a for a in admissions}
@@ -181,6 +189,8 @@ def summarize(seed, refill, marks, reads):
     waits = defaultdict(list)
     starts = defaultdict(int)
     intervals = []
+    lease_intervals = []
+    before_completion_lock = []
     for i, task in tasks.items():
         queued = ready[i]["commit_us"]
         chosen, lease, fence = selection[i], leases[i], fences[i]
@@ -198,6 +208,13 @@ def summarize(seed, refill, marks, reads):
         timings["lease_update"].append(lease["end_us"] - chosen["end_us"])
         timings["execution_fence"].append(fence["end_us"] - fence["start_us"])
         intervals.append((queued, claim))
+        done = finished[i]
+        lease_intervals.append((claim, done["commit_us"]))
+        completion_lock = locks.get(done.get("xid"))
+        if completion_lock is not None and claim < done["commit_us"]:
+            require(claim <= completion_lock["start_us"] <= completion_lock["end_us"]
+                    <= completion_lock["commit_us"] == done["commit_us"], "Invalid completion lock timing")
+            before_completion_lock.append(completion_lock["start_us"] - claim)
         if i in replacements:
             group = f'{prepared[i]["kind"]}_p{task["principal_index"]}'
             waits[group].append(claim - queued)
@@ -221,9 +238,23 @@ def summarize(seed, refill, marks, reads):
     completions = during(finished.values())
     arrivals = during(ready[i] for i in replacements)
     require(completions and arrivals, "No committed work in overlap")
+    # Only ordinary work is submitted here. Without worker identities, adjacent
+    # finish/claim commits measure an idle gap only when no leases overlap.
+    peak = queue_summary(lease_intervals, worker_start, worker_end)["peak"]
+    gaps = []
+    if peak == 1 and all(claim < done for claim, done in lease_intervals):
+        gaps = [claim - done for (_, done), (claim, _) in pairwise(sorted(lease_intervals))]
     return {
         "paired_per_s": rate(len(replacements), max(worker_end, producer_end) - min(worker_start, producer_start)),
         "worker_us": worker_end - worker_start,
+        "worker_timing": {
+            "peak_ordinary_leases": peak,
+            "unfinished_after_last_ready": sum(done > producer_end for _, done in lease_intervals),
+            "drain_us": worker_end - producer_end,
+            "claim_to_completion_lock": (_duration_summary(before_completion_lock)
+                                         if len(before_completion_lock) == len(tasks) else None),
+            "completion_to_next_claim": _duration_summary(gaps),
+        },
         "refill_us": producer_end - producer_start,
         "refill_offset_us": producer_start - worker_start,
         "pending_protection": queue_summary(

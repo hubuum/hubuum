@@ -9,15 +9,66 @@ use hubuum_artifacts::{
     ArtifactManifest, ArtifactResult, ArtifactStore, ArtifactWriter, ManifestBuilder,
     VerifiedArtifact,
 };
-use hubuum_storage_core::{StorageExecutionPermit, StorageTaskLease};
+use hubuum_storage_core::{
+    ApiRequestRejection, StorageExecutionPermit, StorageTaskLease, TaskCapacityRejection,
+};
 use hubuum_storage_memory::MemoryStorage;
 use hubuum_task_core::{TaskExecutionContext, TaskStopReason};
 use rstest::rstest;
+use tracing_subscriber::layer::SubscriberExt;
 
 use super::*;
+use crate::logger::{HubuumLoggingFormat, test_support::JsonLogWriter};
 use crate::storage::{StorageHandle, StorageObservation, StorageObserver};
 
 const PAYLOAD: &[u8] = b"verified download";
+
+#[rstest]
+#[case::resident(
+    StorageError::task_capacity(TaskCapacityRejection::ResidentBytes),
+    Some("task_capacity_resident_bytes")
+)]
+#[case::request(
+    StorageError::api_request(ApiRequestRejection::OutputBytes),
+    Some("api_capacity_output_bytes")
+)]
+#[case::cancelled(
+    StorageError::task_stopped(TaskStopReason::Cancelled),
+    Some("task_cancelled")
+)]
+#[case::deadline(
+    StorageError::task_stopped(TaskStopReason::DeadlineExceeded),
+    Some("task_deadline_exceeded")
+)]
+#[case::untyped(StorageError::unavailable("task_capacity_resident_bytes"), None)]
+fn artifact_refusal_logs_only_a_typed_reason_and_keeps_the_error_opaque(
+    #[case] cause: StorageError,
+    #[case] expected: Option<&str>,
+) {
+    crate::logger::test_support::ensure_test_tracing_baseline();
+    let writer = JsonLogWriter::default();
+    let subscriber = tracing_subscriber::registry().with(
+        tracing_subscriber::fmt::layer()
+            .json()
+            .with_writer(writer.clone())
+            .event_format(HubuumLoggingFormat),
+    );
+    let failure = tracing::subscriber::with_default(subscriber, || {
+        error(ArtifactError::Source(Box::new(cause)))
+    });
+    assert!(
+        matches!(failure, ApiError::InternalServerError(message) if message == "Artifact operation failed")
+    );
+    let events = writer.output();
+    if let Some(reason) = expected {
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["message"], "Artifact operation refused");
+        assert_eq!(events[0]["reason"], reason);
+        assert!(events[0].get("error").is_none());
+    } else {
+        assert!(events.is_empty());
+    }
+}
 
 #[rstest]
 #[case::dropped_work(false)]

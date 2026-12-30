@@ -120,8 +120,14 @@ def check_outcomes(deployment, worker, root, marks):
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(record, dict) and record.get("message") == "Claimed task failed":
+        if not isinstance(record, dict):
+            continue
+        if record.get("message") == "Claimed task failed":
             diagnostics.append({key: record.get(key) for key in ("task_kind", "error")})
+        elif record.get("message") == "Artifact operation refused":
+            # Independent events can interleave across tasks. Do not attach a
+            # refusal to an individual failure based on the log order.
+            diagnostics.append({"artifact_refusal": record.get("reason")})
     write_json(root / "worker-failures.json", diagnostics)
     raise ValueError(f"{len(failed)} unsuccessful tasks, see marks.json and worker-failures.json")
 

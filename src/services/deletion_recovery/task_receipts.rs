@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant as MonotonicInstant};
 
 use futures_util::future::join_all;
 use hubuum_domain::PrincipalIdentity;
@@ -46,6 +46,21 @@ const DETAIL_BATCH_WINDOW: Duration = Duration::from_secs(3);
 enum SweepSource {
     Worker,
     Administrator,
+}
+
+/// Measure adjacent phases from the instant the repository lock was taken.
+/// Round cumulative time so the phases add up to the measured hold.
+struct SweepClock {
+    acquired: MonotonicInstant,
+    elapsed_us: u64,
+}
+
+impl SweepClock {
+    fn mark(&mut self) -> u64 {
+        let elapsed = u64::try_from(self.acquired.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let previous = std::mem::replace(&mut self.elapsed_us, elapsed);
+        elapsed.saturating_sub(previous)
+    }
 }
 
 /// A partially filled manifest consumed a whole slot in the recovery authority.
@@ -412,6 +427,11 @@ impl TaskReceiptService {
         let Some(session) = try_open_session(configuration).await? else {
             return Ok(None);
         };
+        let mut clock = SweepClock {
+            acquired: session.acquired_at(),
+            elapsed_us: 0,
+        };
+        let open_us = clock.mark();
         // Freeze the two bounded selections before the initial capture. New
         // arrivals need not force another full snapshot of the same authority.
         // Both selections are read-only. A lost acknowledgement must still be
@@ -424,12 +444,20 @@ impl TaskReceiptService {
             && expiry.as_ref().is_none_or(|batch| {
                 batch.receipts().len() + batch.reservations().len() < selection.limit() as usize
             });
+        let admissions = pending_admissions.len();
+        let expirations = expiry.as_ref().map_or(0, |batch| {
+            batch.receipts().len() + batch.reservations().len()
+        });
+        let select_us = clock.mark();
         let mut session = publish_current(context, session).await?;
+        let initial_us = clock.mark();
         let activated = activate_pending(context, &session, pending_admissions).await?;
+        let activate_us = clock.mark();
         // Preparation records intents only. The post-expiry publication can
         // protect those tickets as it acknowledges the exact retired receipts.
         // Defer any preparation error so it cannot starve receipt expiry.
         let purges = prepare_purges(&storage, source, &mut schedule).await;
+        let prepare_us = clock.mark();
         let expired = expiry.is_some();
         if let Some(batch) = expiry {
             session = expire_batch(context, session, batch).await?;
@@ -442,6 +470,8 @@ impl TaskReceiptService {
         if !expired && !pending.is_empty() {
             session = publish_current(context, session).await?;
         }
+        let protect_us = clock.mark();
+        let manifests = pending.len();
         let mut rows = 0;
         let mut bytes = 0;
         // Keep polling through a grouping window without sleeping under the
@@ -490,6 +520,8 @@ impl TaskReceiptService {
                 }
             }
         }
+        let purge_us = clock.mark();
+        let removed = completed.len();
         if !completed.is_empty() {
             // No completion is acknowledged until this publication covers every
             // exact removal. A crash beforehand is repaired by the next pass's
@@ -499,12 +531,37 @@ impl TaskReceiptService {
                 require_purge_completion(&session, &ticket, revision)?;
             }
         }
+        let checkpoint = session.into_checkpoint();
+        let complete_us = clock.mark();
+        // Emit only after closing LOCK. Stage durations include blocking I/O,
+        // storage calls and scheduling. No task or repository identities.
+        if source == SweepSource::Worker {
+            tracing::debug!(
+                target: "hubuum::task_sweep",
+                message = "Task retention sweep completed",
+                hold_us = clock.elapsed_us,
+                open_us,
+                select_us,
+                initial_us,
+                activate_us,
+                prepare_us,
+                protect_us,
+                purge_us,
+                complete_us,
+                admissions,
+                expirations,
+                manifests,
+                removed,
+                rows,
+                bytes,
+            );
+        }
         Ok(Some(TaskRetentionOutcome {
             completion: TaskRetentionCompletion::Protected {
                 rows,
                 bytes,
                 next,
-                checkpoint: session.into_checkpoint(),
+                checkpoint,
             },
         }))
     }

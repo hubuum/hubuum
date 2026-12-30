@@ -67,6 +67,20 @@ def configure_api_request_policy(api, concurrency, output):
                         "readback": evidence(readback), "verified": True})
 
 
+def enable_worker_sweep_logging(api):
+    # Startup accepts a single level. The observability policy accepts a
+    # targeted filter, so worker sampling need not enable all debug logs.
+    endpoint = "/api/v1/admin/runtime-settings/observability"
+    before = api.get(endpoint)
+    level = "warn,hubuum::task_sweep=debug"
+    response = api.request("PATCH", endpoint, {
+        "expected_revision": before["revision"], "changes": {"log_level": level},
+    })[0]
+    readback = api.get(endpoint)
+    require(readback["revision"] == response["committed_revision"]
+            and readback["effective"]["log_level"] == level, "Worker sweep filter was not applied")
+
+
 def run_native(deployment, command, *, timeout, capture_output=False):
     try:
         return subprocess.run(deployment.host_command(command), check=True, timeout=timeout,
@@ -825,6 +839,8 @@ def measured_run(arguments, root, run_index):
         capacity = api.request("PUT", "/api/v1/admin/task-capacity", {"expected_revision": current["revision"], "policy": policy})[0]
         write_json(root / "capacity-policy.json", capacity)
         configure_api_request_policy(api, concurrency, root / "api-request-policy.json")
+        if arguments.sample_checkpoint_sessions:
+            enable_worker_sweep_logging(api)
         tokens = root / "tokens.json"
         write_json(tokens, workload_principals(api, 1 if arguments.profile == "diagnostic" else 32))
         tokens.chmod(0o600)
@@ -947,7 +963,7 @@ def main(argv=None):
     parser.add_argument("--container-snapshots", action="store_true",
                         help="Shared diagnostics only. Check cgroups inside Docker without a Linux host trace.")
     parser.add_argument("--sample-checkpoint-sessions", action="store_true",
-                        help="Sample API and worker checkpoint counters during shared container diagnostics.")
+                        help="Sample API and worker checkpoint counters and log completed worker sweeps in shared container diagnostics.")
     parser.add_argument("--steady-seconds", type=int, default=0)
     parser.add_argument("--refill-max-batch", type=int, default=256,
                         help="Maximum actual submissions per refill (1..1000); concurrency remains in the workload recipe")

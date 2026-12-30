@@ -14,6 +14,7 @@ use hubuum_artifacts::{
 };
 use hubuum_storage_core::{
     HistoryLifecycleStorage, HistoryPublicationKind, HistoryPublicationOwner, StorageError,
+    StorageErrorKind,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -119,6 +120,25 @@ const _: () = assert!(
         < hubuum_storage_core::artifacts::LOCAL_SPOOL_CLEANUP_GRACE.as_secs()
 );
 
+fn refusal_reason(error: &ArtifactError) -> Option<&'static str> {
+    let ArtifactError::Source(source) = error else {
+        return None;
+    };
+    let cause = source.downcast_ref::<StorageError>()?;
+    if let Some(reason) = cause.task_capacity_rejection() {
+        return Some(reason.as_str());
+    }
+    if let Some(reason) = cause.api_request_rejection() {
+        return Some(reason.as_str());
+    }
+    match cause.kind() {
+        kind @ (StorageErrorKind::TaskCancelled | StorageErrorKind::TaskDeadlineExceeded) => {
+            Some(kind.as_str())
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn error(error: ArtifactError) -> ApiError {
     match error {
         ArtifactError::Limit(message) => ApiError::PayloadTooLarge(message),
@@ -129,8 +149,11 @@ pub(crate) fn error(error: ArtifactError) -> ApiError {
             ApiError::InternalServerError(message)
         }
         error @ (ArtifactError::Source(_) | ArtifactError::AbortFailed { .. }) => {
-            // Only the private operation bridge may validate and consume its
-            // original typed admission cause. Generic artifact callers fail closed.
+            // A direct cause can supply a bounded diagnostic. Only the private
+            // operation bridge can validate its scope for a public response.
+            if let Some(reason) = refusal_reason(&error) {
+                tracing::warn!(message = "Artifact operation refused", reason);
+            }
             ApiError::InternalServerError(error.to_string())
         }
     }

@@ -9,6 +9,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Operators can add `hubuum::task_sweep=debug` to the runtime log
+  filter to see how long each cleanup step holds the checkpoint lock.
+  Workers also
+  log a reason code when an artifact operation encounters a known
+  storage refusal (#785).
+
 - The existing checkpoint operation and duration metrics now distinguish
   admission batching, session acquisition, the successful opening attempt,
   checkpoint reads under lock, session hold time, publication and activation (#785).

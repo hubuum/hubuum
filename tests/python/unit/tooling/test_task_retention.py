@@ -192,6 +192,23 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
                                       ]})
             self.assertNotIn("fixture-secret", report_path.read_text())
 
+    def test_worker_sweep_filter_changes_only_the_runtime_log_level(self):
+        api = MagicMock()
+        level = "warn,hubuum::task_sweep=debug"
+        api.get.side_effect = [{"revision": 7}, {"revision": 8, "effective": {"log_level": level}}]
+        api.request.return_value = ({"committed_revision": 8}, {})
+        RETENTION.enable_worker_sweep_logging(api)
+        api.request.assert_called_once_with("PATCH", "/api/v1/admin/runtime-settings/observability", {
+            "expected_revision": 7, "changes": {"log_level": level},
+        })
+
+    def test_worker_sweep_filter_requires_effective_readback(self):
+        api = MagicMock()
+        api.get.side_effect = [{"revision": 7}, {"revision": 8, "effective": {"log_level": "warn"}}]
+        api.request.return_value = ({"committed_revision": 8}, {})
+        with self.assertRaisesRegex(ValueError, "Worker sweep filter"):
+            RETENTION.enable_worker_sweep_logging(api)
+
     def test_worker_startup_waits_for_a_live_metrics_listener(self):
         with tempfile.TemporaryDirectory() as temporary:
             deployment = RETENTION.RetentionDeployment.__new__(RETENTION.RetentionDeployment)
@@ -490,7 +507,7 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
                 admin_binary=Path("admin"), timeout=30, admission_only=True,
                 profile="diagnostic", steady_seconds=0, refill_max_batch=256,
                 recovery_probes=False,
-                cpu_affinity=False, container_snapshots=False,
+                cpu_affinity=False, container_snapshots=False, sample_checkpoint_sessions=False,
                 direct_container_network=False,
                 output_probe=False,
                 physical_recovery_probes=False,

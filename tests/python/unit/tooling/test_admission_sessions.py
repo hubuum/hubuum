@@ -1,7 +1,9 @@
 """Replay session intervals with scripted process counters and scrape clocks."""
 
 from copy import deepcopy
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -63,6 +65,49 @@ class AdmissionSessionTests(unittest.TestCase):
                          [8, 16, 24, 32])
         for op in ("gc", "encode_sign", "admission_open"):
             self.assertEqual(first["operations"][op]["success"]["calls"], 3)
+
+    def sweep_event(self, offset, hold_us=1_000_000):
+        completed = datetime.fromtimestamp(BASE // 1000, UTC) + timedelta(milliseconds=offset)
+        return dict(time=completed.isoformat(), message="Task retention sweep completed",
+                    hold_us=hold_us, open_us=2, select_us=3, initial_us=4, activate_us=5,
+                    prepare_us=6, protect_us=7, purge_us=8, complete_us=hold_us - 35,
+                    admissions=0, expirations=120, manifests=2, removed=1, rows=90, bytes=1024,
+                    ignored="private-task")
+
+    def worker_log(self, index, *events):
+        (self.root / f"application-{index}.log").write_text(
+            "entrypoint\n" + "\n".join(json.dumps(event) for event in events), encoding="utf-8")
+
+    def test_sweeps_use_completion_time_and_strict_one_second_threshold(self):
+        self.sample()
+        self.worker_log(2, self.sweep_event(119_999), self.sweep_event(120_000, 1_000_001),
+                        self.sweep_event(360_000))
+        self.worker_log(3, self.sweep_event(239_999), self.sweep_event(240_000, 500_000))
+        windows = sessions.admission_sessions(self.root, self.cleanup)["windows"]
+        first = windows["120-240"]["worker_sweeps"]
+        self.assertEqual(first["by_worker"], {"worker-0": 1, "worker-1": 1})
+        self.assertEqual(first["hold_us"], 2_000_001)
+        self.assertEqual(first["phase_totals"]["purge_us"], 16)
+        self.assertEqual(first["over_one_second"], 1)
+        self.assertEqual(first["over_one_second_phase_totals"]["purge_us"], 8)
+        self.assertEqual(first["work"]["expirations"], 240)
+        self.assertEqual(windows["120-360"]["worker_sweeps"]["completed"], 3)
+        self.assertNotIn("private-task", str(windows))
+
+    def test_only_one_worker_reporting_sweeps_is_incomplete(self):
+        self.sample()
+        self.worker_log(2, self.sweep_event(130_000))
+        with self.assertRaisesRegex(ValueError, "Incomplete worker"):
+            sessions.admission_sessions(self.root, self.cleanup)
+
+    def test_invalid_sweep_cannot_enter_a_report(self):
+        self.sample()
+        self.worker_log(2, self.sweep_event(130_000))
+        for change in ({"hold_us": 0}, {"open_us": None}, {"admissions": True}, {"bytes": -1},
+                       {"removed": 3}, {"time": "2026-12-30T12:00:00"}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "worker sweep"):
+                self.worker_log(3, {**self.sweep_event(245_000), **change})
+                sessions.admission_sessions(self.root, self.cleanup)
 
     def test_private_labels_and_origins_are_not_recorded(self):
         self.sample()

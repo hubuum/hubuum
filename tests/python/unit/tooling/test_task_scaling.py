@@ -60,6 +60,42 @@ class TaskScalingTests(unittest.TestCase):
     def test_refill_offset_uses_first_selection_and_first_replacement_transaction(self):
         self.assertEqual(self.report()["refill_offset_us"], 50)
 
+    def test_worker_timing_uses_the_first_lock_in_each_completion_transaction(self):
+        for done in [r for r in self.rows if r["phase"] == "succeeded"]:
+            at = done["commit_us"]
+            for offset in (4, 8):
+                self.rows.append(dict(done, phase="lock", start_us=at - offset, end_us=at - offset + 1))
+        timing = self.report()["worker_timing"]
+        self.assertEqual(timing["claim_to_completion_lock"],
+                         {"count": 3, "total_us": 236, "p50_us": 82, "p95_us": 92, "max_us": 92})
+        self.assertEqual(timing["completion_to_next_claim"],
+                         {"count": 2, "total_us": 40, "p50_us": 10, "p95_us": 30, "max_us": 30})
+        self.assertEqual((timing["peak_ordinary_leases"], timing["unfinished_after_last_ready"],
+                          timing["drain_us"]), (1, 2, 180))
+
+    def test_incomplete_completion_locks_cannot_become_a_partial_timing(self):
+        done = next(r for r in self.rows if r["phase"] == "succeeded")
+        self.rows.append(dict(done, phase="lock", start_us=160, end_us=162))
+        self.assertIsNone(self.report()["worker_timing"]["claim_to_completion_lock"])
+        self.rows[-1]["start_us"] = 99
+        with self.assertRaisesRegex(ValueError, "completion lock"):
+            self.report()
+
+    def test_overlapping_leases_cannot_be_paired_as_consecutive_claims(self):
+        self.rows = (marks(1, 10, 20, 100, 260) + marks(2, 130, 150, 200, 220)
+                     + marks(3, 160, 220, 300, 400))
+        timing = self.report()["worker_timing"]
+        self.assertEqual(timing["peak_ordinary_leases"], 2)
+        self.assertIsNone(timing["completion_to_next_claim"])
+        self.assertEqual(timing["unfinished_after_last_ready"], 2)
+
+    def test_unresolved_lease_duration_cannot_create_a_negative_idle_gap(self):
+        self.rows = (marks(1, 10, 20, 100, 260) + marks(2, 130, 150, 200, 200)
+                     + marks(3, 160, 220, 300, 400))
+        timing = self.report()["worker_timing"]
+        self.assertIsNone(timing["claim_to_completion_lock"])
+        self.assertIsNone(timing["completion_to_next_claim"])
+
     def test_publication_counters_exclude_setup_and_detect_restarts(self):
         start = dict(verify_seconds=1, publish_seconds=2, coalescing_wait_seconds=3,
                      process_start_seconds=4, admission_lock_timeouts=0, contended_lock_attempts=1)
@@ -113,6 +149,25 @@ class TaskScalingTests(unittest.TestCase):
                 driver.check_outcomes(deployment, "worker", root, [{"phase": "failed"}, {"phase": "succeeded"}])
             self.assertEqual(driver.read_json(root / "worker-failures.json"),
                              [{"task_kind": "export", "error": "stale snapshot"}])
+
+    def test_artifact_refusal_is_recorded_separately_from_concurrent_failures(self):
+        deployment = Mock()
+        deployment.docker.return_value.stdout = "\n".join(json.dumps(row) for row in [
+            {"message": "Artifact operation refused", "reason": "task_capacity_resident_bytes",
+             "identity": "private-id", "error": "private details"},
+            {"message": "Claimed task failed", "task_kind": "import", "error": "unrelated"},
+            {"message": "Claimed task failed", "task_kind": "export", "error": "Artifact operation failed"},
+        ])
+        deployment.docker.return_value.stderr = ""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(ValueError, "2 unsuccessful"):
+                driver.check_outcomes(deployment, "worker", root, [{"phase": "failed"}] * 2)
+            self.assertEqual(driver.read_json(root / "worker-failures.json"), [
+                {"artifact_refusal": "task_capacity_resident_bytes"},
+                {"task_kind": "import", "error": "unrelated"},
+                {"task_kind": "export", "error": "Artifact operation failed"},
+            ])
 
     def test_worker_fence_from_another_transaction_is_rejected(self):
         next(row for row in self.rows if row["phase"] == "fence")["xid"] = "other"

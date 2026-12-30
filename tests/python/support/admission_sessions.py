@@ -1,12 +1,15 @@
 """Opt-in session sampling for a disposable two-API, two-worker deployment."""
 
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from http.client import HTTPConnection
+import json
 import threading
 import time
 from urllib.parse import urlsplit
 
 from integration.corpus import read_json, require, write_json
+from integration.scheduling_benchmark import percentile
 from support.admission_stages import SERIES, counter_delta, counter_totals, read_counters, validate_histograms
 
 
@@ -113,6 +116,64 @@ def _window(intervals, base, left, right):
             **counter_totals([i[4] for i in complete], "prometheus")}
 
 
+_SWEEP_PHASES = ("open_us", "select_us", "initial_us", "activate_us",
+                 "prepare_us", "protect_us", "purge_us", "complete_us")
+_SWEEP_WORK = ("admissions", "expirations", "manifests", "removed", "rows", "bytes")
+
+
+def _worker_sweeps(root):
+    # The shared deployment starts both APIs before the two workers. Older
+    # images have no sweep events. Never infer zero-duration holds from them.
+    sweeps = []
+    for index in (2, 3):
+        path = root / f"application-{index}.log"
+        if not path.is_file():
+            continue
+        with path.open("r", encoding="utf-8") as source:
+            for line in source:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    # Entrypoint messages are plain text.
+                    require("Task retention sweep completed" not in line, "Malformed sweep event")
+                    continue
+                if not isinstance(record, dict) or record.get("message") != "Task retention sweep completed":
+                    continue
+                values = {k: record.get(k) for k in ("hold_us", *_SWEEP_PHASES, *_SWEEP_WORK)}
+                require(all(type(v) is int and 0 <= v < 2 ** 64 for v in values.values()),
+                        "Invalid worker sweep counters")
+                require(sum(values[k] for k in _SWEEP_PHASES) == values["hold_us"]
+                        and values["removed"] <= values["manifests"], "Inconsistent worker sweep")
+                try:
+                    at = datetime.fromisoformat(record["time"])
+                    ms = (at - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError("Missing worker sweep completion clock") from exc
+                sweeps.append((ms, f"worker-{index - 2}", values))
+    if sweeps:
+        require(len({role for _, role, _ in sweeps}) == 2, "Incomplete worker sweep evidence")
+    return sweeps
+
+
+def _sweep_summary(sweeps, start, end):
+    # Attribute the full hold, including any part before start, on completion.
+    selected = [(role, row) for at, role, row in sweeps if start <= at < end]
+    holds = [row["hold_us"] for _, row in selected]
+    slow = [row for _, row in selected if row["hold_us"] > 1_000_000]
+    return {
+        "completed": len(holds),
+        "by_worker": {worker: sum(role == worker for role, _ in selected) for worker in ROLES[2:]},
+        "hold_us": sum(holds),
+        "p50_us": percentile(holds, 50) if holds else None,
+        "p95_us": percentile(holds, 95) if holds else None,
+        "max_us": max(holds, default=None),
+        "phase_totals": {key: sum(row[key] for _, row in selected) for key in _SWEEP_PHASES},
+        "work": {key: sum(row[key] for _, row in selected) for key in _SWEEP_WORK},
+        "over_one_second": len(slow),
+        "over_one_second_phase_totals": {key: sum(row[key] for row in slow) for key in _SWEEP_PHASES},
+    }
+
+
 def admission_sessions(root, cleanup):
     """Summarize completed intervals for each role relative to steady_started_ms."""
     path = root / FILE
@@ -123,8 +184,12 @@ def admission_sessions(root, cleanup):
             and set(evidence["roles"]) == set(ROLES), "Invalid session sampling evidence")
     base = cleanup["steady_started_ms"]
     intervals = {k: list(_intervals(v)) for k, v in evidence["roles"].items()}
+    sweeps = _worker_sweeps(root)
     windows = {}
     for end in (240, 360):
         roles = {k: _window(v, base, base + 120_000, base + end * 1000) for k, v in intervals.items()}
-        windows[f"120-{end}"] = {"roles": roles}
+        window = {"roles": roles}
+        if sweeps:
+            window["worker_sweeps"] = _sweep_summary(sweeps, base + 120_000, base + end * 1000)
+        windows[f"120-{end}"] = window
     return {"minimum_interval_ms": evidence["minimum_interval_ms"], "windows": windows}

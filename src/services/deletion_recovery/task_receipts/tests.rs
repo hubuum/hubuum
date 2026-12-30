@@ -19,9 +19,12 @@ use hubuum_storage_core::{
 };
 use hubuum_storage_memory::MemoryStorage;
 use serde_json::json;
+use tracing::instrument::WithSubscriber;
+use tracing_subscriber::{EnvFilter, layer::SubscriberExt};
 use uuid::Uuid;
 
 use super::*;
+use crate::logger::{HubuumLoggingFormat, test_support::JsonLogWriter};
 use crate::permissions::{AppContext, LocalPermissionBackend};
 use crate::services::deletion_recovery::tests::{after_lock_release, after_repository_release};
 use crate::storage::StorageHandle;
@@ -1331,6 +1334,53 @@ async fn mixed_sweep_shares_expiry_publication_with_purge_intents(#[case] source
             .is_some()
     );
     assert_eq!(fixture.checkpoint().task_control(), Some(&state));
+}
+
+#[actix_web::test]
+async fn worker_sweep_reports_one_complete_hold_without_task_identifiers() {
+    let (fixture, _) = mixed_sweep_fixture(TaskPurgeBudget::default()).await;
+    crate::logger::test_support::ensure_test_tracing_baseline();
+    let writer = JsonLogWriter::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn,hubuum::task_sweep=debug"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(writer.clone())
+                .event_format(HubuumLoggingFormat),
+        );
+    fixture
+        .service
+        .try_sweep_task_retention(&fixture.storage)
+        .with_subscriber(subscriber)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let events = writer.output();
+    let [event] = events.as_slice() else {
+        panic!("Expected exactly one completed sweep");
+    };
+    assert_eq!(event["message"], "Task retention sweep completed");
+    let stages = [
+        "open_us",
+        "select_us",
+        "initial_us",
+        "activate_us",
+        "prepare_us",
+        "protect_us",
+        "purge_us",
+        "complete_us",
+    ];
+    let total: u64 = stages
+        .iter()
+        .map(|field| event[field].as_u64().unwrap())
+        .sum();
+    assert_eq!(event["hold_us"], total);
+    assert_eq!(event["expirations"], 1);
+    assert_eq!(event["removed"], 1);
+    assert!(event.get("task_id").is_none());
+    assert!(event.get("principal_id").is_none());
 }
 
 #[actix_web::test]

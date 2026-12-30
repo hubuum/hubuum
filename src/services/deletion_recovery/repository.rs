@@ -135,7 +135,7 @@ impl StatusTurn {
 // including on a failed read or when a session is consumed for its checkpoint.
 struct SessionLock {
     _file: File,
-    _hold: SessionHold,
+    hold: SessionHold,
 }
 
 struct SessionHold(Instant);
@@ -151,10 +151,14 @@ impl Drop for SessionHold {
 pub(super) struct CheckpointSession {
     repository: CheckpointRepository,
     checkpoint: DurableCheckpoint,
-    _lock: SessionLock,
+    lock: SessionLock,
 }
 
 impl CheckpointSession {
+    pub(super) fn acquired_at(&self) -> Instant {
+        self.lock.hold.0
+    }
+
     pub(super) fn into_checkpoint(self) -> DurableCheckpoint {
         self.checkpoint
     }
@@ -412,7 +416,7 @@ impl CheckpointRepository {
         };
         let lock = SessionLock {
             _file: lock,
-            _hold: SessionHold(Instant::now()),
+            hold: SessionHold(Instant::now()),
         };
         // Release the turn before authentication or database work. A queued
         // status owns a distinct descriptor from the freshly opened directory.
@@ -429,7 +433,7 @@ impl CheckpointRepository {
         Ok(Some(CheckpointSession {
             repository: self,
             checkpoint,
-            _lock: lock,
+            lock,
         }))
     }
 
