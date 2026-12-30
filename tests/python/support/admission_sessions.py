@@ -155,22 +155,33 @@ def _worker_sweeps(root):
     return sweeps
 
 
-def _sweep_summary(sweeps, start, end):
-    # Attribute the full hold, including any part before start, on completion.
-    selected = [(role, row) for at, role, row in sweeps if start <= at < end]
-    holds = [row["hold_us"] for _, row in selected]
-    slow = [row for _, row in selected if row["hold_us"] > 1_000_000]
+def _sweep_totals(rows):
+    holds = [row["hold_us"] for row in rows]
+    slow = [row for row in rows if row["hold_us"] > 1_000_000]
     return {
         "completed": len(holds),
-        "by_worker": {worker: sum(role == worker for role, _ in selected) for worker in ROLES[2:]},
         "hold_us": sum(holds),
         "p50_us": percentile(holds, 50) if holds else None,
         "p95_us": percentile(holds, 95) if holds else None,
         "max_us": max(holds, default=None),
-        "phase_totals": {key: sum(row[key] for _, row in selected) for key in _SWEEP_PHASES},
-        "work": {key: sum(row[key] for _, row in selected) for key in _SWEEP_WORK},
+        "phase_totals": {key: sum(row[key] for row in rows) for key in _SWEEP_PHASES},
+        "work": {key: sum(row[key] for row in rows) for key in _SWEEP_WORK},
         "over_one_second": len(slow),
         "over_one_second_phase_totals": {key: sum(row[key] for row in slow) for key in _SWEEP_PHASES},
+    }
+
+
+def _sweep_summary(sweeps, start, end):
+    # Attribute the full hold, including any part before start, on completion.
+    selected = [(role, row) for at, role, row in sweeps if start <= at < end]
+    # Pending work includes previously protected batches and may exceed removals.
+    pending = {}
+    for _, row in selected:
+        pending.setdefault(row["manifests"], []).append(row)
+    return {
+        **_sweep_totals([row for _, row in selected]),
+        "by_worker": {worker: sum(role == worker for role, _ in selected) for worker in ROLES[2:]},
+        "by_pending_manifests": {str(n): _sweep_totals(rows) for n, rows in sorted(pending.items())},
     }
 
 

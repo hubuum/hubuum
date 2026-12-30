@@ -7,6 +7,8 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Worker cleanup and receipt comparison](task_worker_sweeps.md) measures
+  the phases of a cleanup pass and tests a faster comparison of protected receipts.
 - [Checkpoint session costs](task_checkpoint_sessions.md) compares the
   time APIs and workers hold the lock and tests a cheaper way to encode
   protected receipts.

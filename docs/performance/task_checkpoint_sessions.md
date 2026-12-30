@@ -19,8 +19,9 @@ throughput fell by 6.6% and 5.0% in that case.
 
 **Sustained operation at 10,000 receipts remains unqualified.** Even with
 faster publication, replacements still fell short of retirements. The
-mean worker session lasted 906 ms in the sampled candidate run. The next
-question is which cleanup operations keep the repository locked that long.
+mean worker session lasted 906 ms in the sampled candidate run. The
+[worker cleanup measurements](task_worker_sweeps.md) break down session
+time by phase and pending purge batches in a new set of runs.
 
 ## What changed
 

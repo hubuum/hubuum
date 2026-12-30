@@ -94,6 +94,23 @@ class AdmissionSessionTests(unittest.TestCase):
         self.assertEqual(windows["120-360"]["worker_sweeps"]["completed"], 3)
         self.assertNotIn("private-task", str(windows))
 
+    def test_sweep_groups_use_pending_work_even_when_nothing_was_removed(self):
+        self.sample()
+        self.worker_log(2, dict(self.sweep_event(130_000), manifests=0, removed=0),
+                        dict(self.sweep_event(240_000), manifests=5))
+        self.worker_log(3, dict(self.sweep_event(140_000, 1_200_000), manifests=5, removed=0),
+                        dict(self.sweep_event(160_000, 800_000), manifests=5, removed=3))
+        windows = sessions.admission_sessions(self.root, self.cleanup)["windows"]
+        groups = windows["120-240"]["worker_sweeps"]["by_pending_manifests"]
+        self.assertEqual(set(groups), {"0", "5"})
+        self.assertEqual(groups["0"]["over_one_second"], 0)
+        self.assertEqual(groups["5"]["completed"], 2)
+        self.assertEqual(groups["5"]["over_one_second"], 1)
+        self.assertEqual(groups["5"]["work"]["removed"], 3)
+        self.assertEqual(groups["5"]["hold_us"], 2_000_000)
+        self.assertEqual(groups["5"]["phase_totals"]["prepare_us"], 12)
+        self.assertEqual(windows["120-360"]["worker_sweeps"]["by_pending_manifests"]["5"]["completed"], 3)
+
     def test_only_one_worker_reporting_sweeps_is_incomplete(self):
         self.sample()
         self.worker_log(2, self.sweep_event(130_000))

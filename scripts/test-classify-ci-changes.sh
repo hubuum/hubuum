@@ -939,7 +939,7 @@ for adapter_change_path in \
 done
 
 
-for scheduler_report in scheduling_acceptance scheduling_integration task_scaling task_admission_batching task_checkpoint_sessions; do
+for scheduler_report in scheduling_acceptance scheduling_integration task_scaling task_admission_batching task_checkpoint_sessions task_worker_sweeps; do
   scheduler_report_output="$(bash "$classifier" "docs/performance/$scheduler_report.json")"
   assert_flag "$scheduler_report_output" documentation true
   for scheduler_report_flag in code rust container artifacts benchmarks; do
