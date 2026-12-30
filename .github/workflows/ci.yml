@@ -1064,10 +1064,17 @@ jobs:
         if: contains(matrix.platform.os, 'ubuntu')
         run: |
           sudo apt-get update --yes
-          sudo apt-get install --yes libsqlite3-dev libmysqlclient-dev libpq-dev libssl-dev postgresql postgresql-client
-          # Start postgres
-          sudo systemctl start postgresql
-          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres';"
+          sudo apt-get install --yes libsqlite3-dev libmysqlclient-dev libpq-dev libssl-dev postgresql-client
+
+      - name: Start disposable PostgreSQL 18 on Linux
+        if: contains(matrix.platform.os, 'ubuntu')
+        id: linux-postgres
+        run: |
+          container="$(docker run --detach --rm --publish 127.0.0.1:5432:5432 \
+            --env POSTGRES_PASSWORD=postgres \
+            postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a)"
+          echo "container=$container" >> "$GITHUB_OUTPUT"
+          timeout 60 bash -c 'until pg_isready -q -h 127.0.0.1 -p 5432 -U postgres; do sleep 1; done'
       
       - name: Install macOS dependencies
         if: contains(matrix.platform.os, 'macos')
@@ -1098,6 +1105,9 @@ jobs:
       - name: Set up database (Linux/macOS)
         if: "!contains(matrix.platform.os, 'windows')"
         run: |
+          server_version="$(PGPASSWORD=postgres psql -XAt -U postgres -h localhost -p 5432 -d postgres -c 'SHOW server_version_num')"
+          echo "PostgreSQL test server version number $server_version"
+          [[ "$server_version" =~ ^18[0-9]{4}$ ]]
           bash scripts/install-diesel-cli.sh
           DIESEL_BIN="${CARGO_HOME:-$HOME/.cargo}/bin/diesel"
           echo "Creating database"
@@ -1236,6 +1246,12 @@ jobs:
           python3 tests/python/run.py integration rust-tests -- cargo test --no-default-features
           -F production-all,integration-test-support
           --locked --release
+
+      - name: Stop disposable Linux database
+        if: always() && steps.linux-postgres.outputs.container != ''
+        env:
+          POSTGRES_CONTAINER: ${{ steps.linux-postgres.outputs.container }}
+        run: docker stop "$POSTGRES_CONTAINER"
 
       - name: Run tests (Windows, full release feature set)
         if: contains(matrix.platform.os, 'windows')

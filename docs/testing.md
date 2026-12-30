@@ -31,9 +31,13 @@ of PromQL alert and recording expressions; Rust owns the emitted metrics.
 Use a disposable PostgreSQL 18 instance and the matching `psql` client.
 The [development image](../docker/postgres/Dockerfile) and
 [packaged test fixtures](../tests/python/integration/corpus.py) pin the
-server version used by CI. Export `HUBUUM_TEST_DB_HOST`, `HUBUUM_TEST_DB_PORT`,
-`HUBUUM_TEST_DB_USER` and `HUBUUM_TEST_DB_PASSWORD` in `.env` for this
-instance. Then run the established parallel suite.
+server version used by Linux CI. The Linux and macOS Rust jobs check the
+connected server's major version before migration. The Windows job verifies
+the pinned server executable before starting its own cluster.
+
+Export `HUBUUM_TEST_DB_HOST`, `HUBUUM_TEST_DB_PORT`, `HUBUUM_TEST_DB_USER`
+and `HUBUUM_TEST_DB_PASSWORD` in `.env` for this instance. Then run the
+established parallel suite.
 
 ```bash
 source .env && ./run_tests.sh
