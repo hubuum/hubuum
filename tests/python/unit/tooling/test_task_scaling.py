@@ -8,7 +8,9 @@ from unittest.mock import Mock, patch
 
 from integration import task_scaling as driver
 from integration.corpus import write_json
-from support.task_scaling import checkpoint_deltas, claim_occupancy, comparison, queue_summary, shared_waves, summarize
+from support.task_scaling import (
+    checkpoint_deltas, claim_occupancy, comparison, queue_summary, retention_lock_summary, shared_waves, summarize,
+)
 
 
 def admission(task):
@@ -129,6 +131,81 @@ class TaskScalingTests(unittest.TestCase):
         locks = {i: {"end_us": i - 6} for i in (13, 22, 33)}
         self.assertEqual(claim_occupancy(polls, locks, 10, 20),
                          {"hold_fraction": 0.7, "empty_polls": 1})
+
+    def test_exclusive_holds_clip_straddlers_but_time_whole_calls_by_commit(self):
+        def lock(start, acquired, commit):
+            return dict(phase="lock", xid=str(commit), start_us=start, end_us=acquired, commit_us=commit)
+
+        rows = [lock(1, 4, 10), lock(10, 12, 18), lock(18, 25, 30), lock(30, 33, 44)]
+        rows += [dict(rows[1], phase="selection", task=None, start_us=13, end_us=16),
+                 dict(rows[2], phase="purged"), dict(rows[2], phase="retired"),
+                 dict(rows[0], phase="activation_lock", xid="shared", commit_us=40)]
+        result = retention_lock_summary(rows, 10, 40)
+        groups = result["by_operation"]
+        self.assertEqual((result["observed_hold_us"], result["hold_fraction"]), (18, 0.6))
+        self.assertEqual(groups["empty_poll"]["hold"]["total_us"], 6)
+        self.assertEqual(groups["cleanup"]["hold"]["count"], 1)
+        self.assertEqual(groups["other"]["observed_hold_us"], 7)
+        self.assertEqual(groups["other"]["hold"]["total_us"], 6)
+        self.assertEqual(groups["other"]["call"]["total_us"], 3)
+        clipped = retention_lock_summary(rows, 14, 30)["by_operation"]
+        self.assertEqual(clipped["empty_poll"]["observed_hold_us"], 4)
+        self.assertEqual(clipped["empty_poll"]["hold"]["total_us"], 6)
+        self.assertEqual(clipped["cleanup"]["observed_hold_us"], 5)
+        self.assertIsNone(clipped["cleanup"]["hold"])
+
+    def test_claim_phases_partition_the_first_exclusive_hold(self):
+        claim = next(row for row in self.rows if row["phase"] == "selection" and row["task"] == 2)
+        self.rows.insert(0, dict(claim, phase="lock", start_us=181, end_us=182))
+        report = self.report()["overlap"]["retention_lock"]["by_operation"]
+        self.assertEqual(report["admission"]["observed_hold_us"], 12)
+        self.assertEqual(report["claim"]["hold"]["total_us"], 35)
+        self.assertEqual({name: x["total_us"] for name, x in report["claim"]["phases"].items()},
+                         {"pre_selection": 5, "selection": 10, "lease_update": 5,
+                          "pre_fence": 5, "fence": 2, "post_fence": 8})
+
+    def test_receipt_admission_relock_splits_one_hold_even_if_marks_are_unordered(self):
+        rows = [dict(phase="lock", xid="x", start_us=15, end_us=16, commit_us=20),
+                dict(phase="prepared", xid="x", commit_us=20),
+                dict(phase="lock", xid="x", start_us=2, end_us=5, commit_us=20)]
+        result = retention_lock_summary(rows, 0, 30)["by_operation"]["admission"]
+        self.assertEqual(result["observed_hold_us"], 15)
+        self.assertEqual({k: v["total_us"] for k, v in result["phases"].items()},
+                         {"pre_relock": 10, "relock": 1, "post_relock": 4})
+
+    def test_completion_split_requires_a_terminal_clock_for_every_commit(self):
+        rows = []
+        for i, outcome in enumerate(("succeeded", "failed", "partially_succeeded", "cancelled"), 1):
+            commit = i * 10
+            rows.extend([dict(xid=i, phase="lock", start_us=commit - 8, end_us=commit - 6, commit_us=commit),
+                         dict(xid=i, phase=outcome, end_us=commit - 2, commit_us=commit)])
+
+        def completion():
+            return retention_lock_summary(rows, 0, 50)["by_operation"]["completion"]
+
+        self.assertEqual(completion()["phases"]["pre_terminal"]["total_us"], 16)
+        self.assertEqual(completion()["phases"]["post_terminal"]["total_us"], 8)
+        rows[-1]["end_us"] = None
+        self.assertEqual(completion()["hold"]["count"], 4)
+        self.assertEqual(completion()["phases"], {})
+        rows[-1]["end_us"] = 41
+        with self.assertRaisesRegex(ValueError, "terminal"):
+            completion()
+
+    def test_retention_lock_rejects_missing_and_reversed_clocks(self):
+        for phase, update in (("lock", {"end_us": None}), ("lock", {"start_us": 200}),
+                              ("selection", {"commit_us": 97}), ("lease", {"end_us": 0}),
+                              ("fence", {"end_us": False}), ("prepared", {"commit_us": None})):
+            with self.subTest(phase=phase, update=update), self.assertRaises(ValueError):
+                rows = marks(1, 10, 20, 100, 170)
+                next(row for row in rows if row["phase"] == phase).update(update)
+                retention_lock_summary(rows, 0, 180)
+
+    def test_lock_replay_rejects_ambiguous_claim_stages(self):
+        for phase in ("selection", "lease", "fence"):
+            with self.subTest(phase=phase), self.assertRaises(ValueError):
+                duplicate = next(row for row in self.rows if row["phase"] == phase)
+                retention_lock_summary([*self.rows, duplicate], 0, 400)
 
     def test_missing_or_duplicate_commit_cannot_become_a_rate(self):
         for phase in ("prepared", "ready", "lease", "selection", "fence", "succeeded"):
@@ -301,6 +378,58 @@ class SharedWaveTests(unittest.TestCase):
         self.assertEqual(windows["120-240"]["mean_receipts"], 3.67)
         self.assertEqual(windows["240-360"]["mean_receipts"], 3.12)
         self.assertEqual(windows["120-360"]["mean_pct"], 84.896)
+
+    def traced_marks(self):
+        rows = []
+        for task in range(1, 7):
+            done = 120_000_000 + 1000 * (task - 1)
+            rows.extend(marks(task, done - 400, done - 300, done - 200, done))
+            rows.append(dict(rows[-1], phase="lock", start_us=done - 100, end_us=done - 80))
+        return rows
+
+    def test_retention_trace_uses_microseconds_at_shared_wave_boundaries(self):
+        write_json(self.root / "marks.json", self.traced_marks())
+        windows = self.report()["windows"]
+        self.assertEqual(windows["0-120"]["retention_lock"]["by_operation"]["completion"]["observed_hold_us"], 80)
+        later = windows["120-240"]["retention_lock"]["by_operation"]["completion"]
+        self.assertEqual(later["observed_hold_us"], 400)
+        self.assertEqual(later["hold"]["count"], 6)
+
+    def test_a_missing_selection_cannot_reclassify_a_claim_as_other(self):
+        rows = self.traced_marks()
+        rows.remove(next(row for row in rows if row["phase"] == "selection"))
+        write_json(self.root / "marks.json", rows)
+        with self.assertRaisesRegex(ValueError, "Missing scheduler selection"):
+            self.report()
+
+    def test_reversed_exclusive_clock_invalidates_only_intersecting_windows(self):
+        rows = self.traced_marks()
+        rows.append(dict(phase="lock", xid="early", start_us=25, end_us=20, commit_us=30))
+        write_json(self.root / "marks.json", rows)
+        windows = self.report()["windows"]
+        for name in ("0-120", "0-360"):
+            self.assertEqual(set(windows[name]["retention_lock"]), {"unavailable"})
+        claims = windows["120-360"]["retention_lock"]["by_operation"]["claim"]
+        self.assertEqual(claims["hold"]["count"], 5)
+
+    def test_unlocked_poll_and_cleanup_marks_are_rejected(self):
+        for phase in ("selection", "purged", "retired"):
+            with self.subTest(phase=phase):
+                rows = self.traced_marks()
+                rows.append(dict(phase=phase, task=None, xid="missing", commit_us=100))
+                write_json(self.root / "marks.json", rows)
+                with self.assertRaisesRegex(ValueError, "Missing exclusive retention lock"):
+                    self.report()
+
+    def test_missing_requested_trace_is_an_error(self):
+        write_json(self.root / "resources.json", {"task_probe_sha256": "a" * 64})
+        with self.assertRaisesRegex(ValueError, "Missing retention lock trace"):
+            self.report()
+
+    def test_incomplete_trace_is_an_error(self):
+        write_json(self.root / "marks.json", [])
+        with self.assertRaisesRegex(ValueError, "Incomplete admission trace"):
+            self.report()
 
     def test_seed_publisher_time_is_separate_from_refill(self):
         path = self.root / "admission.json"

@@ -112,6 +112,79 @@ async fn mixed_batches_finish_with_one_session_and_one_new_capture(#[case] captu
 }
 
 #[actix_web::test]
+async fn admission_diagnostics_separate_covered_and_newly_published_tickets() {
+    let fixture = Fixture::new(None, TaskPurgeBudget::default()).await;
+    let configuration = fixture.service.configuration().unwrap();
+    let first = fixture
+        .admit("private-prefix", StorageTaskKind::Import)
+        .await;
+    let session = open_session(configuration).await.unwrap();
+    drop(publish_current(&fixture.storage, session).await.unwrap());
+    let second = fixture
+        .admit("private-suffix", StorageTaskKind::Import)
+        .await;
+    let requests = [
+        queue(&fixture, first).await,
+        queue(&fixture, second.clone()).await,
+        queue(&fixture, second).await,
+    ];
+    crate::logger::test_support::ensure_test_tracing_baseline();
+    let writer = JsonLogWriter::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("off,hubuum::task_admission=debug"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(writer.clone())
+                .event_format(HubuumLoggingFormat),
+        );
+    protect_waiting_admissions(configuration)
+        .with_subscriber(subscriber)
+        .await;
+    for request in requests {
+        request.await.unwrap().unwrap();
+    }
+    let events = writer.output();
+    let [prefix, suffix, session] = events.as_slice() else {
+        panic!("Expected one event per activation group followed by one session");
+    };
+    assert_eq!(prefix["source"], "covered");
+    assert_eq!(suffix["source"], "published");
+    assert_eq!(suffix["activated"], 1);
+    assert_eq!(suffix["already_active"], 1);
+    for group in [prefix, suffix] {
+        assert_eq!(group["message"], "Task admission group completed");
+        let last = group["last_us"].as_u64().unwrap();
+        assert!(group["first_us"].as_u64().unwrap() <= last);
+        assert!(group["slowest_us"].as_u64().unwrap() <= last);
+        assert_eq!(
+            group["total_us"],
+            group["setup_us"].as_u64().unwrap() + last
+        );
+    }
+    assert_eq!(session["message"], "Task admission session completed");
+    assert_eq!(session["selected"], 3);
+    assert_eq!(session["covered"], prefix["tickets"]);
+    assert_eq!(session["published"], suffix["tickets"]);
+    let phases = [
+        "open_us",
+        "select_us",
+        "covered_us",
+        "capture_us",
+        "publish_us",
+        "published_us",
+        "close_us",
+    ];
+    let total: u64 = phases.iter().map(|k| session[k].as_u64().unwrap()).sum();
+    assert_eq!(session["hold_us"], total);
+    for event in events {
+        assert!(event.get("task_id").is_none());
+        assert!(event.get("principal_id").is_none());
+        assert!(!event.to_string().contains("private-"));
+    }
+}
+
+#[actix_web::test]
 async fn failed_suffix_publication_preserves_the_already_protected_prefix() {
     struct BreakPublication(OnceLock<PathBuf>);
     impl StorageObserver for BreakPublication {

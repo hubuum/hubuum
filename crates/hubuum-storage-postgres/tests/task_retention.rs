@@ -6,9 +6,10 @@ use diesel::{QueryableByName, sql_query};
 use diesel_async::{AsyncConnection, RunQueryDsl, SimpleAsyncConnection};
 use hubuum_domain::{PrincipalIdentity, TaskIdentity};
 use hubuum_storage_core::{
-    ProtectedTaskAdmission, ProtectedTaskKey, StorageTaskCreateRequest, TaskHoldChange, TaskHoldId,
+    ProtectedTaskAdmission, ProtectedTaskKey, StorageTaskCreateRequest, TaskAdmissionPolicy,
+    TaskByteLimit, TaskCapacityLimit, TaskCapacityRejection, TaskHoldChange, TaskHoldId,
     TaskHoldReason, TaskPurgeScope, TaskPurgeTicket, TaskReceiptGeneration, TaskReceiptReference,
-    TaskRetentionHold, TaskSubmissionIdentity,
+    TaskRetentionHold, TaskScopeCapacity, TaskSubmissionIdentity,
 };
 use hubuum_storage_postgres::test_support::{
     database_role_tests_enabled, integration_test_database_roles, integration_test_migration_pool,
@@ -161,6 +162,163 @@ async fn setup(connection: &mut PostgresConnection) -> Result<(), PostgresStorag
         .await?;
     connection.batch_execute("UPDATE hubuum_control.task_retention_control SET activation=jsonb_build_object('state','protected','key_fingerprint',repeat('a',64)); UPDATE hubuum_control.task_retention_policies SET material=jsonb_set(material,'{details_after_terminal_secs}','0') WHERE revision=0;").await?;
     Ok(())
+}
+
+async fn setup_ordinary_capacity(
+    connection: &mut PostgresConnection,
+    policy: TaskAdmissionPolicy,
+) -> Result<(), PostgresStorageError> {
+    setup(connection).await?;
+    // Isolate this ledger, including any retained artifacts from other tests,
+    // inside the rollback-only savepoint. The candidate (-1) is already in it.
+    sql_query("UPDATE hubuum_control.task_policy SET policy=$1 WHERE singleton")
+        .bind::<Jsonb, _>(json!(policy))
+        .execute(connection)
+        .await?;
+    connection
+        .batch_execute(
+            "DELETE FROM hubuum_control.task_accounting;
+             WITH owners AS (SELECT gen_random_uuid() AS first, gen_random_uuid() AS other)
+             INSERT INTO hubuum_control.task_accounting
+                (task_identity, task_id, principal_identity, kind, internal, identity_resolved,
+                 outstanding, lease_token, generation, resident_input_bytes, resident_output_bytes)
+             SELECT gen_random_uuid(), id, CASE WHEN same_owner THEN first ELSE other END,
+                    kind, kind='reindex', kind<>'reindex', active,
+                    CASE WHEN leased THEN gen_random_uuid() END, 0, input, output
+             FROM owners CROSS JOIN (VALUES
+                (-1, true,  'import',  true,  true,    1,  0),
+                (-2, true,  'import',  true,  false,   2,  0),
+                (-3, true,  'export',  true,  true,    4,  0),
+                (-4, false, 'import',  true,  true,    8,  0),
+                (-5, false, 'import',  true,  true,   16,  0),
+                (-6, false, 'export',  true,  false,  32,  0),
+                (-7, true,  'import',  false, false,   0, 64),
+                (-8, true,  'reindex', true,  true,  128,  0)
+             ) AS ledger(id, same_owner, kind, active, leased, input, output)",
+        )
+        .await?;
+    Ok(())
+}
+
+async fn ordinary_rejection(
+    connection: &mut PostgresConnection,
+) -> Result<Option<String>, PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct Decision {
+        #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+        reason: Option<String>,
+    }
+    let decision = sql_query(
+        "SELECT public.hubuum_task_capacity_rejection(a, true, true, true) AS reason
+         FROM hubuum_control.task_accounting a WHERE task_id=-1",
+    )
+    .get_result::<Decision>(connection)
+    .await?;
+    connection
+        .batch_execute("ROLLBACK TO SAVEPOINT retention_fixture")
+        .await?;
+    Ok(decision.reason)
+}
+
+fn scope_limits([active, leased, bytes]: [u64; 3]) -> TaskScopeCapacity {
+    TaskScopeCapacity::new(
+        TaskCapacityLimit::new(active).unwrap(),
+        TaskCapacityLimit::new(leased).unwrap(),
+        TaskByteLimit::new(bytes).unwrap(),
+    )
+}
+
+// Limits are [outstanding, executing, resident bytes]. The outstanding
+// cases also exceed later limits so changing refusal order is observable.
+const ORDINARY: [u64; 3] = [6, 4, 127];
+const OWNER: [u64; 3] = [3, 2, 71];
+const IMPORT: [u64; 3] = [4, 3, 91];
+
+#[rstest]
+#[case::exact(ORDINARY, OWNER, IMPORT, 2, None)]
+#[case::deployment([5, 4, 127], [2, 2, 71], [3, 3, 91], 1, Some(TaskCapacityRejection::Deployment))]
+#[case::principal(ORDINARY, [2, 2, 71], [3, 3, 91], 1, Some(TaskCapacityRejection::Principal))]
+#[case::kind(ORDINARY, OWNER, [3, 3, 91], 1, Some(TaskCapacityRejection::Kind))]
+#[case::intersection(ORDINARY, OWNER, IMPORT, 1, Some(TaskCapacityRejection::PrincipalKind))]
+#[case::deployment_slots([6, 3, 127], OWNER, IMPORT, 2, Some(TaskCapacityRejection::Deployment))]
+#[case::principal_slots(ORDINARY, [3, 1, 71], IMPORT, 2, Some(TaskCapacityRejection::Principal))]
+#[case::kind_slots(ORDINARY, OWNER, [4, 2, 91], 2, Some(TaskCapacityRejection::Kind))]
+#[case::deployment_bytes([6, 4, 126], OWNER, IMPORT, 2, Some(TaskCapacityRejection::ResidentBytes))]
+#[case::principal_bytes(ORDINARY, [3, 2, 70], IMPORT, 2, Some(TaskCapacityRejection::ResidentBytes))]
+#[case::kind_bytes(ORDINARY, OWNER, [4, 3, 90], 2, Some(TaskCapacityRejection::ResidentBytes))]
+#[tokio::test]
+async fn ordinary_capacity_checks_exact_scopes_in_order(
+    #[case] deployment: [u64; 3],
+    #[case] principal: [u64; 3],
+    #[case] kind: [u64; 3],
+    #[case] intersection: u64,
+    #[case] expected: Option<TaskCapacityRejection>,
+) {
+    use hubuum_storage_core::{StorageTaskKind, TaskKindCapacity};
+    let policy = TaskAdmissionPolicy::default()
+        .with_deployment(scope_limits(deployment))
+        .with_principal(scope_limits(principal))
+        .with_kind(TaskKindCapacity::new(
+            StorageTaskKind::Import,
+            scope_limits(kind),
+            TaskCapacityLimit::new(intersection).unwrap(),
+        ));
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let pool = integration_test_migration_pool(1);
+    let decision = with_transaction(&pool, async move |connection| {
+        setup_ordinary_capacity(connection, policy).await?;
+        ordinary_rejection(connection).await
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        decision.as_deref(),
+        expected.map(TaskCapacityRejection::as_str)
+    );
+}
+
+enum RetainedCharge {
+    Unresolved,
+    LargeOutput,
+    Artifact,
+}
+
+#[rstest]
+#[case::unresolved(
+    RetainedCharge::Unresolved,
+    TaskCapacityRejection::ReconciliationRequired
+)]
+#[case::wide_sum(RetainedCharge::LargeOutput, TaskCapacityRejection::ResidentBytes)]
+#[case::purged_artifact(RetainedCharge::Artifact, TaskCapacityRejection::ResidentBytes)]
+#[tokio::test]
+async fn ordinary_capacity_preserves_retained_charges(
+    #[case] charge: RetainedCharge,
+    #[case] expected: TaskCapacityRejection,
+) {
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let pool = integration_test_migration_pool(1);
+    let decision = with_transaction(&pool, async move |connection| {
+        let policy = TaskAdmissionPolicy::default().with_deployment(scope_limits(ORDINARY));
+        setup_ordinary_capacity(connection, policy).await?;
+        match charge {
+            RetainedCharge::Unresolved => {
+                // Reconciliation checks outstanding ownership even without a current task ID.
+                sql_query("UPDATE hubuum_control.task_accounting SET task_id=NULL, identity_resolved=false WHERE task_id=-2")
+                    .execute(connection).await?;
+            }
+            RetainedCharge::LargeOutput => {
+                // Neither a row's combined bytes nor the column sum fits in BIGINT.
+                sql_query("UPDATE hubuum_control.task_accounting SET resident_input_bytes=1, resident_output_bytes=$1 WHERE task_id=-2")
+                    .bind::<BigInt, _>(i64::MAX).execute(connection).await?;
+            }
+            RetainedCharge::Artifact => {
+                let (id, _) = expired_artifact(connection, 0, false).await?;
+                sql_query("DELETE FROM public.tasks WHERE id=$1").bind::<Integer, _>(id).execute(connection).await?;
+            }
+        }
+        ordinary_rejection(connection).await
+    }).await.unwrap();
+    assert_eq!(decision.as_deref(), Some(expected.as_str()));
 }
 
 #[derive(QueryableByName)]
@@ -1203,6 +1361,57 @@ async fn fresh_activation_loads_one_task_and_locks_a_shared_submitter_and_initia
         1,
         "{queries:?}"
     );
+}
+
+#[cfg(feature = "query-capture")]
+#[tokio::test]
+async fn protected_import_completion_locks_the_live_task_once() {
+    use hubuum_storage_core::{
+        StorageTaskCompletion, StorageTaskCompletionPayload, StorageTaskEventInput,
+        StorageTaskResultCounts, StorageTaskTerminalStatus, StorageTaskTerminalUpdate,
+        TaskActivationOutcome, TaskExecutionStorage, TaskQueueStorage, TaskReceiptOutcome,
+        TaskRetentionStorage,
+    };
+    use hubuum_storage_postgres::{capture_queries, test_support::claim_task_by_id};
+
+    let _guard = CONTROL_TEST_LOCK.lock().await;
+    let fixture = AdmissionFixture::new().await;
+    let storage = fixture.runtime();
+    let admission = protected_admission(&storage, fixture.request()).await;
+    let TaskActivationOutcome::Activated(task) =
+        storage.activate_task_submission(admission).await.unwrap()
+    else {
+        panic!("fixture must activate the task");
+    };
+    let claim = claim_task_by_id(&fixture.pool, task.id()).await.unwrap();
+    let completion = StorageTaskCompletion::new(
+        StorageTaskTerminalUpdate::new(
+            claim.lease().clone(),
+            StorageTaskTerminalStatus::Succeeded,
+            StorageTaskResultCounts::try_new(1, 1, 0).unwrap(),
+        ),
+        StorageTaskEventInput::new("succeeded", "Import completed"),
+        StorageTaskCompletionPayload::Import,
+    );
+    let (completed, queries) = capture_queries(storage.complete_task(completion)).await;
+    let control = storage.read_task_control().await;
+    fixture.finish().await;
+
+    assert_eq!(
+        control.unwrap().receipts()[0].outcome(),
+        &TaskReceiptOutcome::Terminal {
+            status: StorageTaskTerminalStatus::Succeeded,
+            finished_at: completed.unwrap().finished_at().unwrap(),
+            remote_side_effect: None,
+        }
+    );
+    let locked_reads: usize = queries
+        .query_counts()
+        .iter()
+        .filter(|(sql, _)| sql.contains("FROM \"tasks\"") && sql.contains("FOR UPDATE"))
+        .map(|(_, count)| count)
+        .sum();
+    assert_eq!(locked_reads, 1, "{queries:?}");
 }
 
 #[tokio::test]

@@ -1,18 +1,21 @@
 use super::*;
+use hubuum_domain::UserId;
 use hubuum_events_core::EventContext;
 use hubuum_storage_core::{
-    ApiRequestRejection, ExecutionStorage, StorageUserCreate, StorageUserDelete, UserStorage,
+    ApiRequestRejection, ExecutionStorage, StorageErrorKind, StorageUserCreate, StorageUserDelete,
+    UserStorage,
 };
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Notify;
 
-use crate::test_support::{integration_test_migration_pool, integration_test_pool};
+use crate::test_support::{
+    integration_test_database_url, integration_test_migration_pool, integration_test_pool,
+};
+use crate::{PostgresPoolSettings, build_postgres_pool};
 
-#[tokio::test]
-async fn expired_unsettled_transaction_retains_capacity_until_fenced_settlement() {
-    let backend = PostgresStorage::unobserved(integration_test_pool(4));
-    let user = backend
+async fn create_request_user(backend: &PostgresStorage) -> UserId {
+    backend
         .create_user(StorageUserCreate::new(
             None,
             format!("api_owner_{}", Uuid::new_v4().simple()),
@@ -24,8 +27,81 @@ async fn expired_unsettled_transaction_retains_capacity_until_fenced_settlement(
         .await
         .unwrap()
         .into_value()
-        .into_parts();
-    let principal = PrincipalId::new(user.id().id()).unwrap();
+        .into_parts()
+        .id()
+}
+
+#[tokio::test]
+async fn settlement_pool_timeout_preserves_owner_until_exact_retry() {
+    let settings = PostgresPoolSettings::builder(integration_test_database_url())
+        .max_size(1)
+        .acquire_timeout_ms(1_000)
+        .build()
+        .unwrap();
+    let pool = build_postgres_pool(&settings).unwrap();
+    let backend = PostgresStorage::unobserved(pool.clone());
+    let user = create_request_user(&backend).await;
+    let principal = PrincipalId::new(user.id()).unwrap();
+    let admit = async || {
+        backend
+            .admit_api_request(principal, ApiRequestClass::ExportSubmission, 0)
+            .await
+    };
+    let original = admit().await.unwrap();
+    let peer = admit().await.unwrap();
+
+    // Settlement bypasses productive request slots but still needs a checkout.
+    // Hold the only connection until the pool itself returns the failure.
+    let held = pool.get().await.unwrap();
+    let failed = backend.settle_api_request(original.clone()).await;
+    drop(held);
+    let timeouts = pool.state().statistics.get_timed_out;
+    let blocked = admit().await;
+    if let Ok(unexpected) = &blocked {
+        backend
+            .settle_api_request(unexpected.clone())
+            .await
+            .unwrap();
+    }
+
+    backend.settle_api_request(original.clone()).await.unwrap();
+    let replacement = admit().await.unwrap();
+    // A replay must fence only the original, leaving both other owners live.
+    backend.settle_api_request(original.clone()).await.unwrap();
+    let read = async |permit| {
+        let scope = backend.current_execution_scope().with_api_request(permit);
+        backend.run_in_scope(scope, backend.get_user(user)).await
+    };
+    let stale = read(original).await;
+    let unaffected = read(peer.clone()).await;
+    let current = read(replacement.clone()).await;
+    backend.settle_api_request(peer).await.unwrap();
+    backend.settle_api_request(replacement).await.unwrap();
+    backend
+        .delete_user(StorageUserDelete::new(user, EventContext::system()))
+        .await
+        .unwrap()
+        .into_value();
+
+    assert_eq!(timeouts, 1);
+    assert_eq!(failed.unwrap_err().kind(), StorageErrorKind::Unavailable);
+    assert_eq!(
+        blocked.unwrap_err().api_request_rejection(),
+        Some(ApiRequestRejection::Principal)
+    );
+    assert_eq!(
+        stale.unwrap_err().api_request_rejection(),
+        Some(ApiRequestRejection::ReconciliationRequired)
+    );
+    unaffected.unwrap();
+    current.unwrap();
+}
+
+#[tokio::test]
+async fn expired_unsettled_transaction_retains_capacity_until_fenced_settlement() {
+    let backend = PostgresStorage::unobserved(integration_test_pool(4));
+    let user = create_request_user(&backend).await;
+    let principal = PrincipalId::new(user.id()).unwrap();
     let permit = backend
         .admit_api_request(principal, ApiRequestClass::Aggregate, 0)
         .await
@@ -118,7 +194,7 @@ async fn expired_unsettled_transaction_retains_capacity_until_fenced_settlement(
     authority.await.unwrap().unwrap();
     backend.settle_api_request(second).await.unwrap();
     backend
-        .delete_user(StorageUserDelete::new(user.id(), EventContext::system()))
+        .delete_user(StorageUserDelete::new(user, EventContext::system()))
         .await
         .unwrap()
         .into_value();

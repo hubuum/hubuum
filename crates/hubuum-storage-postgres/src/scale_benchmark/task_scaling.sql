@@ -23,7 +23,7 @@ BEGIN
     ELSIF OLD.lease_token IS NULL AND NEW.lease_token IS NOT NULL THEN
         INSERT INTO task_probe.marks VALUES ('lease', NEW.id, NULL, clock_timestamp());
     ELSIF OLD.finished_at IS NULL AND NEW.finished_at IS NOT NULL THEN
-        INSERT INTO task_probe.marks VALUES (NEW.status, NEW.id);
+        INSERT INTO task_probe.marks VALUES (NEW.status, NEW.id, NULL, clock_timestamp());
     END IF;
     RETURN NULL;
 END $$;

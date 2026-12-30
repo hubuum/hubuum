@@ -694,23 +694,31 @@ async fn finalize_task(
         super::task_retention::lock_on(connection).await?;
         require_claimed_execution(connection, claimed).await?;
         super::task_control::lock_reindex_cleanup(connection, &[claimed.id]).await?;
-        let row = live_claimed_task(connection, claimed).await?;
-        if let Some(reason) = row
-            .control(stored_task_kind(&row)?)?
-            .stop_reason(database_now(connection).await?.and_utc())
-        {
-            // A received remote response is useful reconciliation evidence,
-            // even if cancellation won the terminal-state race.
-            if let Some(TaskArtifact::RemoteCall(output)) = artifact {
-                upsert_remote_call_result(connection, output).await?;
-            }
-            let provenance = worker_provenance(&row)?;
-            return super::task_control::finish_stopped_on(connection, row, reason, &provenance)
+        // Finalization locks the live task and checks for a stop. Only artifact
+        // writes need an additional check before staging their output.
+        let publication = if let Some(artifact) = artifact {
+            let row = live_claimed_task(connection, claimed).await?;
+            if let Some(reason) = row
+                .control(stored_task_kind(&row)?)?
+                .stop_reason(database_now(connection).await?.and_utc())
+            {
+                // A received remote response is useful reconciliation evidence,
+                // even if cancellation won the terminal-state race.
+                if let TaskArtifact::RemoteCall(output) = artifact {
+                    upsert_remote_call_result(connection, output).await?;
+                }
+                let provenance = worker_provenance(&row)?;
+                return super::task_control::finish_stopped_on(
+                    connection,
+                    row,
+                    reason,
+                    &provenance,
+                )
                 .await;
-        }
-        let publication = match artifact {
-            Some(artifact) => persist_artifact(connection, claimed, artifact).await?,
-            None => None,
+            }
+            persist_artifact(connection, claimed, artifact).await?
+        } else {
+            None
         };
         let finalized =
             finalize_task_connection(connection, claimed, update, event, publication).await?;

@@ -113,6 +113,28 @@ impl fmt::Debug for PostgresRuntime {
     }
 }
 
+/// Adjacent waits leading up to BEGIN. Keep the request semaphore separate
+/// from the database pool, whose own acquisition timer starts later.
+pub(crate) struct TransactionSetup {
+    started: Instant,
+    pub(crate) slot_us: u64,
+    pub(crate) pool_us: u64,
+}
+
+impl TransactionSetup {
+    pub(crate) fn new(started: Instant) -> Self {
+        Self {
+            started,
+            slot_us: 0,
+            pool_us: 0,
+        }
+    }
+
+    fn elapsed_us(&self, at: Instant) -> u64 {
+        u64::try_from(at.duration_since(self.started).as_micros()).unwrap_or(u64::MAX)
+    }
+}
+
 impl PostgresRuntime {
     #[must_use]
     pub fn new(pool: PostgresPool, observer: Arc<dyn PostgresObserver>) -> Self {
@@ -517,10 +539,50 @@ impl PostgresRuntime {
             .await
     }
 
-    async fn with_transaction_context<F, R, E>(
+    /// Same ambient transaction, optionally timing acquisition before BEGIN.
+    pub(crate) fn with_transaction_setup<F, R, E>(
+        &self,
+        setup: Option<&mut TransactionSetup>,
+        operation: F,
+    ) -> impl Future<Output = Result<R, PostgresStorageError>> + Send
+    where
+        F: for<'connection> AsyncFnOnce(&'connection mut PostgresConnection) -> Result<R, E>
+            + for<'connection> SendAsyncFn<
+                &'connection mut PostgresConnection,
+                Result<R, E>,
+                Fut: Send,
+            > + Send,
+        R: Send,
+        E: Send,
+        PostgresStorageError: From<E>,
+    {
+        self.run_transaction(operation, TransactionLocalContext::ambient(), setup)
+    }
+
+    fn with_transaction_context<F, R, E>(
         &self,
         operation: F,
         context: TransactionLocalContext,
+    ) -> impl Future<Output = Result<R, PostgresStorageError>> + Send
+    where
+        F: for<'connection> AsyncFnOnce(&'connection mut PostgresConnection) -> Result<R, E>
+            + for<'connection> SendAsyncFn<
+                &'connection mut PostgresConnection,
+                Result<R, E>,
+                Fut: Send,
+            > + Send,
+        R: Send,
+        E: Send,
+        PostgresStorageError: From<E>,
+    {
+        self.run_transaction(operation, context, None)
+    }
+
+    async fn run_transaction<F, R, E>(
+        &self,
+        operation: F,
+        context: TransactionLocalContext,
+        mut setup: Option<&mut TransactionSetup>,
     ) -> Result<R, PostgresStorageError>
     where
         F: for<'connection> AsyncFnOnce(&'connection mut PostgresConnection) -> Result<R, E>
@@ -534,12 +596,18 @@ impl PostgresRuntime {
         PostgresStorageError: From<E>,
     {
         let _request_slot = self.acquire_api_request_slot(&context).await?;
+        if let Some(wait) = setup.as_deref_mut() {
+            wait.slot_us = wait.elapsed_us(Instant::now());
+        }
         let mut connection = if context.exempt {
             self.acquire_connection_from(&self.pool).await?
         } else {
             self.acquire_connection().await?
         };
         let started_at = Instant::now();
+        if let Some(wait) = setup {
+            wait.pool_us = wait.elapsed_us(started_at).saturating_sub(wait.slot_us);
+        }
         let result = with_storage_callback(async {
             connection
                 .transaction::<R, PostgresStorageError, _>(async move |connection| {

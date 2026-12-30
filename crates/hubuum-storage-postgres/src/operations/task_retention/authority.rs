@@ -38,15 +38,54 @@ pub(crate) async fn state_on(
     row.decode()
 }
 
-pub(crate) async fn capture_on(
-    connection: &mut PostgresConnection,
+#[derive(Default)]
+struct CaptureTiming {
+    setup_us: u64,
+    query_us: u64,
+    decode_us: u64,
+    bytes: usize,
+}
+
+pub(crate) async fn capture_control_checkpoint(
+    runtime: &PostgresRuntime,
 ) -> Result<ControlCheckpointCapture, PostgresStorageError> {
+    let mut clock = AdmissionClock::start();
+    let mut timing = CaptureTiming::default();
+    let capture = runtime
+        .with_control_connection(async |connection| {
+            timing.setup_us = clock.mark();
+            // Include transfer and driver text materialization in the query phase.
+            let row =
+                diesel::sql_query("SELECT public.hubuum_task_control_capture()::text AS material")
+                    .get_result::<EncodedMaterial>(connection)
+                    .await?;
+            timing.query_us = clock.mark();
+            timing.bytes = row.material.len();
+            let capture = decode_capture(row)?;
+            timing.decode_us = clock.mark();
+            Ok::<_, PostgresStorageError>(capture)
+        })
+        .await?;
+    if clock.started.is_some() {
+        let finish_us = clock.mark();
+        tracing::debug!(
+            target: ADMISSION_LOG,
+            message = "PostgreSQL checkpoint capture completed",
+            total_us = clock.elapsed_us,
+            setup_us = timing.setup_us,
+            query_us = timing.query_us,
+            decode_us = timing.decode_us,
+            finish_us,
+            bytes = timing.bytes,
+        );
+    }
+    Ok(capture)
+}
+
+fn decode_capture(row: EncodedMaterial) -> Result<ControlCheckpointCapture, PostgresStorageError> {
     // Decode the complete bounded snapshot directly into its validated types.
     // A generic JSON value would allocate a second tree for every receipt before
     // performing exactly the same fallible domain deserialization.
-    let row = diesel::sql_query("SELECT public.hubuum_task_control_capture()::text AS material")
-        .get_result::<EncodedMaterial>(connection)
-        .await?;
     let capture: Capture = row.decode()?;
     let application = crate::backend::deletion_control::decode_application(capture.application)?;
     let mut deletion = DeletionControlCapture::new(

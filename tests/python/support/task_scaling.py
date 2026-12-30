@@ -143,6 +143,112 @@ def _duration_summary(values):
             "p95_us": percentile(values, 95), "max_us": max(values)}
 
 
+def _retention_operation(rows, acquired, commit):
+    """Classify the transaction once, even when cleanup removed several rows."""
+    phases = {row["phase"]: row for row in rows}
+    require("selection" in phases or phases.keys().isdisjoint(("lease", "fence")),
+            "Missing scheduler selection for retention claim")
+    if "selection" in phases:
+        poll = phases["selection"]
+        require("task" in poll and sum(row["phase"] == "selection" for row in rows) == 1
+                and type(poll.get("start_us")) is type(poll.get("end_us")) is int
+                and acquired <= poll["start_us"] <= poll["end_us"] <= commit, "Invalid retention poll")
+        if poll["task"] is None:
+            require("lease" not in phases and "fence" not in phases, "Lease on an empty poll")
+            return "empty_poll", {}
+        lease, fence = phases.get("lease", {}), phases.get("fence", {})
+        require(sum(row["phase"] in ("lease", "fence") for row in rows) == 2
+                and lease.get("task") == fence.get("task") == poll["task"]
+                and type(lease.get("end_us")) is type(fence.get("start_us")) is type(fence.get("end_us")) is int
+                and poll["end_us"] <= lease["end_us"] <= fence["start_us"] <= fence["end_us"] <= commit,
+                "Incomplete retention claim")
+        return "claim", {
+            "pre_selection": poll["start_us"] - acquired,
+            "selection": poll["end_us"] - poll["start_us"],
+            "lease_update": lease["end_us"] - poll["end_us"],
+            "pre_fence": fence["start_us"] - lease["end_us"],
+            "fence": fence["end_us"] - fence["start_us"],
+            "post_fence": commit - fence["end_us"],
+        }
+    terminal = [row for row in rows if row["phase"] in ("succeeded", "failed", "partially_succeeded", "cancelled")]
+    if terminal:
+        # Older probes recorded only the commit clock.
+        if len(terminal) == 1 and (at := terminal[0].get("end_us")) is not None:
+            require(type(at) is int and acquired <= at <= commit, "Invalid terminal transition clock")
+            return "completion", {"pre_terminal": at - acquired, "post_terminal": commit - at}
+        return "completion", {}
+    if "prepared" in phases:
+        # In the protected workload, receipt admission re-acquires the lock
+        # after the task insert. Only split an unambiguous second call.
+        locks = [row for row in rows if row["phase"] == "lock"]
+        if len(locks) == 2:
+            nested = max(locks, key=lambda r: (r["start_us"], r["end_us"]))
+            require(acquired <= nested["start_us"], "Overlapping retention lock calls")
+            return "admission", {
+                "pre_relock": nested["start_us"] - acquired,
+                "relock": nested["end_us"] - nested["start_us"],
+                "post_relock": commit - nested["end_us"],
+            }
+        return "admission", {}
+    if "purged" in phases or "retired" in phases:
+        return "cleanup", {}
+    return "other", {}
+
+
+class _ReversedLockClock(ValueError):
+    """A wall-clock step prevents timing a lock in this window."""
+
+
+def retention_lock_summary(marks, start_us, end_us):
+    """Clip exclusive holds to [start, end), but time whole operations by commit."""
+    require(type(start_us) is type(end_us) is int and start_us < end_us, "Invalid retention lock window")
+    transactions = defaultdict(list)
+    for row in marks:
+        require(type(row.get("xid")) in (str, int) and type(row.get("commit_us")) is int,
+                "Missing retention transaction or commit clock")
+        transactions[row["xid"]].append(row)
+
+    timings = {op: defaultdict(list) for op in ("claim", "empty_poll", "completion", "admission", "cleanup", "other")}
+    observed = defaultdict(int)
+    for rows in transactions.values():
+        locks = [r for r in rows if r["phase"] == "lock"]
+        if not locks:  # activation_lock is shared and can overlap other readers.
+            continue
+        commit = locks[0]["commit_us"]
+        require(all(r["commit_us"] == commit for r in rows)
+                and all(type(r.get("start_us")) is type(r.get("end_us")) is int
+                        and max(r["start_us"], r["end_us"]) <= commit for r in locks),
+                "Invalid retention lock timing")
+        if commit < start_us or all(min(r["start_us"], r["end_us"]) >= end_us for r in locks):
+            continue
+        if any(r["start_us"] > r["end_us"] for r in locks):
+            raise _ReversedLockClock("Retention lock clock moved backwards")
+        # The first call owns the lock through commit. Nested calls do not restart it.
+        lock = min(locks, key=lambda r: (r["start_us"], r["end_us"]))
+        acquired = lock["end_us"]
+        op, phases = _retention_operation(rows, acquired, commit)
+        observed[op] += max(0, min(end_us, commit) - max(start_us, acquired))
+        if start_us <= commit < end_us:
+            timings[op]["call"].append(acquired - lock["start_us"])
+            timings[op]["hold"].append(commit - acquired)
+            for name, duration in phases.items():
+                timings[op][name].append(duration)
+
+    window = end_us - start_us
+    total = sum(observed.values())
+    require(total <= window, "Exclusive retention holds exceed the observation window")
+    by_operation = {}
+    for op, samples in timings.items():
+        by_operation[op] = {
+            "observed_hold_us": observed[op], "hold_fraction": round(observed[op] / window, 4),
+            "call": _duration_summary(samples["call"]), "hold": _duration_summary(samples["hold"]),
+            "phases": {k: _duration_summary(v) for k, v in samples.items()
+                       if k not in ("call", "hold") and len(v) == len(samples["hold"])},
+        }
+    return {"window_us": window, "observed_hold_us": total, "hold_fraction": round(total / window, 4),
+            "by_operation": by_operation}
+
+
 def summarize(seed, refill, marks, reads):
     admissions = seed + refill
     tasks = {a["task_id"]: a for a in admissions}
@@ -268,6 +374,7 @@ def summarize(seed, refill, marks, reads):
                     "ready_per_s": rate(arrivals, end - start),
                     "purged": during(by_phase["purged"]), "retired": during(by_phase["retired"]),
                     "claim": claim_occupancy(by_phase["selection"], locks, start, end),
+                    "retention_lock": retention_lock_summary(marks, start, end),
                     "queue": queue_summary(intervals, start, end)},
         "p95_us": {name: percentile(values, 95) for name, values in {**timings, **reads}.items()},
         "reads": {name: len(values) for name, values in reads.items()},
@@ -478,6 +585,30 @@ def _refill_refusals(root, origins, base, retries):
     return events if len(events) == retries else None
 
 
+def _shared_marks(root, count, drained):
+    """Reject a missing or incomplete trace instead of reporting zero lock use."""
+    path = root / "marks.json"
+    resources = root / "resources.json"
+    if not path.is_file():
+        require(not resources.is_file() or not read_json(resources).get("task_probe_sha256"),
+                "Missing retention lock trace")
+        return None
+    marks = read_json(path)
+    locked = {m["xid"] for m in marks if m["phase"] == "lock"}
+    require(all(m["xid"] in locked for m in marks if m["phase"] not in ("ready", "activation_lock")),
+            "Missing exclusive retention lock")
+    tasks = set()
+    for phases in (("prepared",), ("lease",), ("succeeded", "failed", "partially_succeeded", "cancelled")):
+        rows = [m for m in marks if m["phase"] in phases]
+        ids = {m["task"] for m in rows}
+        if "prepared" in phases:
+            require(len(rows) == len(ids) == count and None not in ids, "Incomplete admission trace")
+            tasks = ids
+        else:
+            require(ids <= tasks and (not drained or ids == tasks), "Incomplete worker trace")
+    return marks
+
+
 def shared_waves(root):
     """Analyze an isolated run-N directory with aligned database, producer and observer clocks.
 
@@ -513,6 +644,7 @@ def shared_waves(root):
     bounds = _wave_bounds((arrivals.values(), retired), samples, target, cuts)
     points = [(base, target)] + [(s["completed_ms"], s["receipts"]) for s in samples]
     points.append((cuts[-1], 0))
+    marks = _shared_marks(root, len(lifetimes), cleanup["completed"])
     windows = {}
     for a, b in ((0, 1), (1, 2), (2, 3), (1, 3), (0, 3)):
         start, end = cuts[a], cuts[b]
@@ -537,12 +669,19 @@ def shared_waves(root):
                 refill_completed += start <= terminal < end
             elif not _nonterminal_through(row, end):
                 refill_unknown += 1
-        windows[f"{120 * a}-{120 * b}"] = {
+        window = windows[f"{120 * a}-{120 * b}"] = {
             **_wave_population(points, target, start, end), **bounds(start, end),
             "refill_503_responses": None if refusals is None else sum(start <= t < end for t in refusals),
             "original_completed": completed, "original_outstanding": outstanding,
             "original_unknown": unknown, "refill_completed": refill_completed, "refill_unknown": refill_unknown,
             "expiry": _wave_expiry(rows, start, end)}
+        if marks is not None:
+            try:
+                window["retention_lock"] = retention_lock_summary(marks, start * 1000, end * 1000)
+            except _ReversedLockClock as error:
+                # Refuse the entire affected window. Preserve independent
+                # windows, observer counts and drain verification.
+                window["retention_lock"] = {"unavailable": str(error)}
     # The production observer includes deadlines exactly on the steady cutoff.
     return {"format_version": 1, "origins": initial["origins"], "initial": target, "admitted": len(lifetimes),
             "refill_retries_503": retries, "full_drain": cleanup["completed"],

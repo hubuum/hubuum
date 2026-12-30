@@ -1001,6 +1001,10 @@ CREATE TABLE hubuum_control.task_accounting (
 );
 -- These indexes are built on the newly created, empty control table. Bounded
 -- backfill runs after the migration, outside this DDL transaction.
+-- Admission also checks outstanding work with unresolved ownership, even
+-- without a current task_id. Keep that lookup independent of retained history.
+CREATE INDEX task_accounting_unresolved ON hubuum_control.task_accounting (task_identity)
+    WHERE outstanding AND NOT identity_resolved AND NOT internal; -- hubuum-compat: bounded-transactional-index
 CREATE INDEX task_accounting_principal ON hubuum_control.task_accounting (principal_identity) WHERE task_id IS NOT NULL; -- hubuum-compat: bounded-transactional-index
 CREATE INDEX task_accounting_kind ON hubuum_control.task_accounting (internal, kind) WHERE task_id IS NOT NULL; -- hubuum-compat: bounded-transactional-index
 CREATE INDEX task_accounting_collections ON hubuum_control.task_accounting USING GIN (collection_identities) WHERE task_id IS NOT NULL; -- hubuum-compat: bounded-transactional-index
@@ -1629,33 +1633,42 @@ BEGIN
     IF check_outstanding AND EXISTS(SELECT 1 FROM hubuum_control.capacity_occupancy WHERE outstanding AND NOT identity_resolved AND NOT internal) THEN
         RETURN 'task_capacity_reconciliation_required';
     END IF;
+    -- Each ordinary reservation contributes to several limits. Aggregate the
+    -- same live occupancy once, retaining separate counters and refusal order.
+    -- SUM(bigint) returns numeric, so even the combined bytes stay exact.
     SELECT count(*) FILTER (WHERE outstanding) AS active,
-        count(*) FILTER (WHERE lease_token IS NOT NULL) AS occupied,
-        COALESCE(sum(resident_input_bytes::NUMERIC + resident_output_bytes),0) AS bytes INTO scope
-    FROM hubuum_control.capacity_occupancy WHERE task_identity<>candidate.task_identity AND task_id IS NOT NULL AND NOT internal;
+        count(*) FILTER (WHERE occupied) AS occupied,
+        COALESCE(sum(resident_input_bytes) + sum(resident_output_bytes),0) AS bytes,
+        count(*) FILTER (WHERE same_principal AND outstanding) AS principal_active,
+        count(*) FILTER (WHERE same_principal AND occupied) AS principal_occupied,
+        COALESCE(sum(resident_input_bytes) FILTER (WHERE same_principal)
+            + sum(resident_output_bytes) FILTER (WHERE same_principal),0) AS principal_bytes,
+        count(*) FILTER (WHERE same_kind AND outstanding) AS kind_active,
+        count(*) FILTER (WHERE same_kind AND occupied) AS kind_occupied,
+        COALESCE(sum(resident_input_bytes) FILTER (WHERE same_kind)
+            + sum(resident_output_bytes) FILTER (WHERE same_kind),0) AS kind_bytes,
+        count(*) FILTER (WHERE same_kind AND same_principal AND outstanding) AS principal_kind_active
+    INTO scope
+    FROM (
+        SELECT outstanding, lease_token IS NOT NULL AS occupied, resident_input_bytes, resident_output_bytes,
+            principal_identity=candidate.principal_identity AS same_principal, kind=candidate.kind AS same_kind
+        FROM hubuum_control.capacity_occupancy
+        WHERE task_identity<>candidate.task_identity AND task_id IS NOT NULL AND NOT internal
+    ) AS ordinary;
     rejection := public.hubuum_task_scope_rejection(policy->'deployment',scope.active,scope.occupied,scope.bytes,
         next_active,next_occupied,next_bytes,'task_capacity_deployment',check_outstanding,check_execution,check_resident);
     IF rejection IS NOT NULL THEN RETURN rejection; END IF;
     IF candidate.principal_identity IS NOT NULL THEN
-        SELECT count(*) FILTER (WHERE outstanding) AS active,
-            count(*) FILTER (WHERE lease_token IS NOT NULL) AS occupied,
-            COALESCE(sum(resident_input_bytes::NUMERIC + resident_output_bytes),0) AS bytes INTO scope
-        FROM hubuum_control.capacity_occupancy WHERE task_identity<>candidate.task_identity AND task_id IS NOT NULL AND NOT internal
-            AND principal_identity=candidate.principal_identity;
-        rejection := public.hubuum_task_scope_rejection(policy->'principal',scope.active,scope.occupied,scope.bytes,
+        rejection := public.hubuum_task_scope_rejection(policy->'principal',
+            scope.principal_active,scope.principal_occupied,scope.principal_bytes,
             next_active,next_occupied,next_bytes,'task_capacity_principal',check_outstanding,check_execution,check_resident);
         IF rejection IS NOT NULL THEN RETURN rejection; END IF;
     END IF;
     SELECT value INTO STRICT limits FROM jsonb_array_elements(policy->'kinds') WHERE value->>'kind'=candidate.kind;
-    SELECT count(*) FILTER (WHERE outstanding) AS active,
-        count(*) FILTER (WHERE lease_token IS NOT NULL) AS occupied,
-        COALESCE(sum(resident_input_bytes::NUMERIC + resident_output_bytes),0) AS bytes,
-        count(*) FILTER (WHERE outstanding AND principal_identity=candidate.principal_identity) AS principal_active INTO scope
-    FROM hubuum_control.capacity_occupancy WHERE task_identity<>candidate.task_identity AND task_id IS NOT NULL AND NOT internal AND kind=candidate.kind;
-    rejection := public.hubuum_task_scope_rejection(limits->'capacity',scope.active,scope.occupied,scope.bytes,
+    rejection := public.hubuum_task_scope_rejection(limits->'capacity',scope.kind_active,scope.kind_occupied,scope.kind_bytes,
         next_active,next_occupied,next_bytes,'task_capacity_kind',check_outstanding,check_execution,check_resident);
     IF rejection IS NOT NULL THEN RETURN rejection; END IF;
-    IF check_outstanding AND scope.principal_active + next_active > (limits->>'principal_outstanding')::BIGINT THEN
+    IF check_outstanding AND scope.principal_kind_active + next_active > (limits->>'principal_outstanding')::BIGINT THEN
         RETURN 'task_capacity_principal_kind';
     END IF;
     FOREACH member IN ARRAY candidate.collection_identities LOOP

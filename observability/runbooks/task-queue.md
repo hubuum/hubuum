@@ -56,6 +56,49 @@ disconnect while a group completes. Keep the existing `coalescing_wait`,
 `verify` and `publish` series separate because their intervals overlap these
 stages. Never add their durations to estimate time spent by one request.
 
+### Investigating a slow admission
+
+For a short diagnostic window, append `,hubuum::task_admission=debug`
+to the effective `log_level` in the [runtime settings](../../docs/runtime_settings.md#operational-policy-updates).
+Save the previous value and ownership first and restore both afterwards.
+The filter applies across replicas. It can emit a line for each committed
+activation, so check log volume while it runs. Separate APIs from workers
+before aggregating. Both can capture a checkpoint and activate tickets.
+
+Start with `Task admission session completed` on the APIs. The phases below
+sum to `hold_us`, in microseconds. The clock starts at lock acquisition.
+Estimate acquisition wait from `admission_session` and `admission_open`
+as described above.
+
+| Field | Work included |
+| --- | --- |
+| `open_us` | Reading and authenticating the checkpoint under lock |
+| `select_us` | Selecting waiters and identifying the already protected prefix |
+| `covered_us` | Activating that prefix and filtering disconnected waiters |
+| `capture_us` | Capturing current database state for remaining tickets |
+| `publish_us` | Publishing the capture to the checkpoint repository |
+| `published_us` | Activating the remaining tickets against the published checkpoint |
+| `close_us` | Releasing the session |
+
+Use the following events to explain a long phase. Their durations overlap
+the session and can cross sampling boundaries.
+
+- `PostgreSQL checkpoint capture completed` separates connection setup,
+  query and transfer, typed decoding and validation, and connection release.
+- `Task admission group completed` records the source (`covered` or
+  `published`), ticket outcomes and group setup including the fence read.
+  Subtract `first_us` from `last_us` to measure the gap between the first
+  and last results after dispatch. Concurrent tickets contribute their
+  individual durations to `ticket_total_us`, which may exceed wall time.
+- `PostgreSQL task activation completed` separates the API slot, pool,
+  transaction setup, initial shared lock call, validation, activation and
+  events. The lock call includes the database round trip. `finish_us`
+  includes result conversion and commit. Only committed outcomes appear.
+
+Check the operation failure counters alongside the logs. A session that
+fails to publish can already have delivered results to covered tickets.
+Its earlier groups still appear even though the session summary is absent.
+
 ### Investigating a long cleanup pass
 
 To investigate long worker holds, append `,hubuum::task_sweep=debug` to

@@ -11,8 +11,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Operators can add `hubuum::task_sweep=debug` to the runtime log
   filter to see how long each cleanup step holds the checkpoint lock.
-  Workers also
-  log a reason code when an artifact operation encounters a known
+  Use `hubuum::task_admission=debug` to separate snapshot capture,
+  publication and per-submission database work during admission.
+  Workers also log a reason code when an artifact operation encounters a known
   storage refusal (#785).
 
 - The existing checkpoint operation and duration metrics now distinguish
@@ -761,6 +762,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `--history-archive-filesystem-reader` for each draining destination.
 
 ### Changed
+
+- PostgreSQL checks deployment, principal and task-kind capacity in one
+  pass during admission. Workers also skip a duplicate task read and clock
+  check when completing work without an artifact. The Project 3 offline
+  migration includes the index for unresolved ownership (#785).
 
 - PostgreSQL workers now skip unnecessary hold and dependency checks
   when preparing task cleanup. The change is included in the Project 3

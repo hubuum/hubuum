@@ -1,6 +1,8 @@
+use std::io;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use hubuum_budget::{ByteLimit, LimitedWriter};
 use hubuum_domain::TaskIdentity;
 
 use super::*;
@@ -296,9 +298,19 @@ impl TaskReceipt {
         immutable == *previous
     }
     pub fn encoded_bytes(&self) -> Result<usize, StorageValidationError> {
-        serde_json::to_vec(self)
-            .map(|bytes| bytes.len())
-            .map_err(|_| invalid("Task receipt cannot be encoded"))
+        // Snapshot decoding validates every receipt. Count the exact compact
+        // encoding without allocating and discarding a buffer for each one.
+        let mut writer =
+            LimitedWriter::new(io::sink(), ByteLimit::new(TASK_CONTROL_MAX_RECEIPT_BYTES));
+        serde_json::to_writer(&mut writer, self).map_err(|error| {
+            // The sink is infallible. Only the byte budget can reject a write.
+            if error.is_io() {
+                invalid("Task receipt exceeds its encoded byte bound")
+            } else {
+                invalid("Task receipt cannot be encoded")
+            }
+        })?;
+        Ok(writer.budget().used())
     }
     fn validate(&self) -> Result<(), StorageValidationError> {
         if self.archive_scope.is_some()
@@ -336,10 +348,7 @@ impl TaskReceipt {
                 "Remote side-effect knowledge must match the receipt task kind",
             ));
         }
-        if self.encoded_bytes()? > TASK_CONTROL_MAX_RECEIPT_BYTES {
-            return Err(invalid("Task receipt exceeds its encoded byte bound"));
-        }
-        Ok(())
+        self.encoded_bytes().map(|_| ())
     }
 }
 

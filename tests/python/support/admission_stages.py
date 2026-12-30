@@ -11,8 +11,11 @@ from integration.corpus import read_json, require
 
 
 STAGES = ("admission_gather", "admission_session", "admission_publish", "admission_activate")
+# Before/after producer scrapes also retain file costs. Keep the periodic
+# session sampling format stable so older runs can still be replayed.
+FILE_OPERATIONS = ("read", "write", "fsync_file", "fsync_directory")
 OPERATIONS = (*STAGES, "admission_open", "session_read", "session_hold",
-              "publish", "verify", "encode_sign", "gc", "coalescing_wait")
+              "publish", "verify", "encode_sign", "gc", "coalescing_wait", *FILE_OPERATIONS)
 OUTCOMES = ("success", "failure")
 LOCKS = ("acquired", "contended", "failure")
 PREFIX = "hubuum_control_checkpoint_"

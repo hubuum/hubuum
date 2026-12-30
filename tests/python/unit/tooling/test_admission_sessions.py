@@ -74,15 +74,94 @@ class AdmissionSessionTests(unittest.TestCase):
                     admissions=0, expirations=120, manifests=2, removed=1, rows=90, bytes=1024,
                     ignored="private-task")
 
-    def worker_log(self, index, *events):
+    def application_log(self, index, *events):
         (self.root / f"application-{index}.log").write_text(
             "entrypoint\n" + "\n".join(json.dumps(event) for event in events), encoding="utf-8")
 
+    def admission_events(self, offset):
+        at = datetime.fromtimestamp(BASE // 1000, UTC) + timedelta(milliseconds=offset)
+        common = dict(time=at.isoformat(), ignored="private-identifier")
+        return [
+            dict(common, message="Task admission session completed", hold_us=28,
+                 open_us=1, select_us=2, covered_us=3, capture_us=4, publish_us=5,
+                 published_us=6, close_us=7, selected=4, covered=1, published=2),
+            dict(common, message="Task admission group completed", source="published",
+                 tickets=2, activated=1, already_active=0, details_expired=0, failed=1,
+                 setup_us=1, first_us=2, last_us=5, total_us=6, slowest_us=4, ticket_total_us=6),
+            dict(common, message="PostgreSQL task activation completed", outcome="activated",
+                 slot_us=1, pool_us=0, begin_us=0, lock_us=1, validate_us=0, activate_us=1,
+                 events_us=1, finish_us=0, total_us=4),
+            dict(common, message="PostgreSQL checkpoint capture completed", bytes=1024,
+                 setup_us=0, query_us=2, decode_us=1, finish_us=1, total_us=4),
+        ]
+
+    def test_admission_clocks_are_attributed_independently_to_each_wave(self):
+        self.sample()
+        first = self.admission_events(120_000)
+        second = self.admission_events(240_000)
+        self.application_log(0, *self.admission_events(119_999), *first, *self.admission_events(360_000))
+        self.application_log(1, *second, dict(first[1], source="covered", first_us=5),
+                             dict(first[2], outcome="already_active", events_us=0, total_us=3))
+        windows = sessions.admission_sessions(self.root, self.cleanup)["windows"]
+        wave = windows["120-240"]["api_admissions"]
+        self.assertEqual(wave["sessions"]["by_api"], {"api-0": 1, "api-1": 0})
+        self.assertEqual(wave["sessions"]["totals"], {"selected": 4, "covered": 1, "published": 2})
+        self.assertEqual(wave["activations"]["by_outcome"], {"activated": 1, "already_active": 1})
+        self.assertEqual(wave["captures"]["timings"]["query_us"]["total"], 2)
+        self.assertEqual(wave["groups"]["timings"]["spread_us"], {"total": 3, "p50": 0, "p95": 3, "max": 3})
+        self.assertEqual(wave["groups"]["by_source"]["covered"]["by_tickets"], {"2": 1})
+        self.assertEqual(wave["groups"]["by_source"]["published"]["totals"]["failed"], 1)
+        later = windows["240-360"]["api_admissions"]
+        self.assertEqual(later["sessions"]["by_api"], {"api-0": 0, "api-1": 1})
+        self.assertIsNone(later["groups"]["by_source"]["covered"]["timings"]["total_us"]["p95"])
+        self.assertEqual(windows["120-360"]["api_admissions"]["captures"]["totals"]["bytes"], 2048)
+        self.assertNotIn("private-identifier", str(windows))
+
+    def test_api_logs_from_older_images_leave_admission_breakdown_absent(self):
+        self.sample()
+        for index in (0, 1):
+            self.application_log(index, {"message": "unrelated"})
+        windows = sessions.admission_sessions(self.root, self.cleanup)["windows"]
+        self.assertNotIn("api_admissions", windows["120-240"])
+
+    def test_missing_replica_or_missing_kind_makes_the_evidence_incomplete(self):
+        self.sample()
+        events = self.admission_events(130_000)
+        self.application_log(0, *events)
+        for rows in ([], events[:-1]):
+            with self.subTest(count=len(rows)), self.assertRaisesRegex(ValueError, "Incomplete API"):
+                self.application_log(1, *rows)
+                sessions.admission_sessions(self.root, self.cleanup)
+
+    def test_corrupt_api_event_fails_even_outside_requested_waves(self):
+        self.sample()
+        events = self.admission_events(119_999)
+        self.application_log(0, *events)
+        for index, change in (
+            (0, {"selected": 2}), (0, {"hold_us": 10}), (0, {"published": 0}),
+            (1, {"source": "unknown"}), (1, {"tickets": 33, "activated": 32}),
+            (1, {"failed": 0}), (1, {"first_us": 6}), (1, {"total_us": 7}),
+            (1, {"slowest_us": 6}), (1, {"ticket_total_us": 9}), (1, {"ticket_total_us": 3}),
+            (2, {"outcome": "unknown"}), (2, {"outcome": "already_active"}),
+            (2, {"outcome": "details_expired", "events_us": 0, "total_us": 3}),
+            (2, {"finish_us": False}), (2, {"slot_us": None}), (2, {"pool_us": -1}), (2, {"begin_us": 1}), (3, {"bytes": 2**64}),
+            (3, {"time": "2026-12-30T12:00:00"}), (3, {"query_us": -1}),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "API"):
+                self.application_log(1, *events, {**events[index], **change})
+                sessions.admission_sessions(self.root, self.cleanup)
+
+    def test_truncated_admission_event_is_rejected(self):
+        self.sample()
+        (self.root / "application-0.log").write_text('{"message":"Task admission group completed",')
+        with self.assertRaisesRegex(ValueError, "Malformed API admission"):
+            sessions.admission_sessions(self.root, self.cleanup)
+
     def test_sweeps_use_completion_time_and_strict_one_second_threshold(self):
         self.sample()
-        self.worker_log(2, self.sweep_event(119_999), self.sweep_event(120_000, 1_000_001),
+        self.application_log(2, self.sweep_event(119_999), self.sweep_event(120_000, 1_000_001),
                         self.sweep_event(360_000))
-        self.worker_log(3, self.sweep_event(239_999), self.sweep_event(240_000, 500_000))
+        self.application_log(3, self.sweep_event(239_999), self.sweep_event(240_000, 500_000))
         windows = sessions.admission_sessions(self.root, self.cleanup)["windows"]
         first = windows["120-240"]["worker_sweeps"]
         self.assertEqual(first["by_worker"], {"worker-0": 1, "worker-1": 1})
@@ -96,9 +175,9 @@ class AdmissionSessionTests(unittest.TestCase):
 
     def test_sweep_groups_use_pending_work_even_when_nothing_was_removed(self):
         self.sample()
-        self.worker_log(2, dict(self.sweep_event(130_000), manifests=0, removed=0),
+        self.application_log(2, dict(self.sweep_event(130_000), manifests=0, removed=0),
                         dict(self.sweep_event(240_000), manifests=5))
-        self.worker_log(3, dict(self.sweep_event(140_000, 1_200_000), manifests=5, removed=0),
+        self.application_log(3, dict(self.sweep_event(140_000, 1_200_000), manifests=5, removed=0),
                         dict(self.sweep_event(160_000, 800_000), manifests=5, removed=3))
         windows = sessions.admission_sessions(self.root, self.cleanup)["windows"]
         groups = windows["120-240"]["worker_sweeps"]["by_pending_manifests"]
@@ -113,17 +192,17 @@ class AdmissionSessionTests(unittest.TestCase):
 
     def test_only_one_worker_reporting_sweeps_is_incomplete(self):
         self.sample()
-        self.worker_log(2, self.sweep_event(130_000))
+        self.application_log(2, self.sweep_event(130_000))
         with self.assertRaisesRegex(ValueError, "Incomplete worker"):
             sessions.admission_sessions(self.root, self.cleanup)
 
     def test_invalid_sweep_cannot_enter_a_report(self):
         self.sample()
-        self.worker_log(2, self.sweep_event(130_000))
+        self.application_log(2, self.sweep_event(130_000))
         for change in ({"hold_us": 0}, {"open_us": None}, {"admissions": True}, {"bytes": -1},
                        {"removed": 3}, {"time": "2026-12-30T12:00:00"}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "worker sweep"):
-                self.worker_log(3, {**self.sweep_event(245_000), **change})
+                self.application_log(3, {**self.sweep_event(245_000), **change})
                 sessions.admission_sessions(self.root, self.cleanup)
 
     def test_private_labels_and_origins_are_not_recorded(self):

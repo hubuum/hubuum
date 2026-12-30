@@ -5,10 +5,10 @@ use std::time::{Duration, Instant as MonotonicInstant};
 use futures_util::future::join_all;
 use hubuum_domain::PrincipalIdentity;
 use hubuum_storage_core::{
-    ApplicationFence, ControlKeyFingerprint, DeletionCheckpointIdentity, DeletionControlStorage,
-    ProtectedReceiptExpiry, ProtectedTaskAdmission, ProtectedTaskPurge, ReceiptExpiryBatch,
-    ReceiptExpirySelection, StorageTaskKind, TaskActivationOutcome, TaskAdmissionTicket,
-    TaskControlCheckpoint, TaskControlRevision, TaskLegacyReceiptBinding,
+    ApplicationFence, ControlCheckpointCapture, ControlKeyFingerprint, DeletionCheckpointIdentity,
+    DeletionControlStorage, ProtectedReceiptExpiry, ProtectedTaskAdmission, ProtectedTaskPurge,
+    ReceiptExpiryBatch, ReceiptExpirySelection, StorageTaskKind, TaskActivationOutcome,
+    TaskAdmissionTicket, TaskControlCheckpoint, TaskControlRevision, TaskLegacyReceiptBinding,
     TaskLegacyReceiptCandidate, TaskPurgeBudget, TaskPurgeProgress, TaskPurgeScope,
     TaskPurgeSelection, TaskPurgeTicket, TaskQueueStorage, TaskReceiptActivation,
     TaskReceiptBinding, TaskRequestFingerprint, TaskRetentionStorage, TaskSubmissionIdentity,
@@ -20,7 +20,9 @@ use tokio::sync::{Mutex, oneshot};
 use tokio::time::{Instant, sleep_until};
 
 mod admission_queue;
+mod admission_timing;
 use admission_queue::{AdmissionQueue, BatchSelection};
+use admission_timing::{GroupClock, GroupSource, TicketObservation, TicketOutcome};
 
 use super::repository::{
     AuthenticatedPayloadCache, CheckpointRepository, CheckpointSession, DurableCheckpoint,
@@ -50,12 +52,19 @@ enum SweepSource {
 
 /// Measure adjacent phases from the instant the repository lock was taken.
 /// Round cumulative time so the phases add up to the measured hold.
-struct SweepClock {
+struct SessionClock {
     acquired: MonotonicInstant,
     elapsed_us: u64,
 }
 
-impl SweepClock {
+impl SessionClock {
+    fn new(session: &CheckpointSession) -> Self {
+        Self {
+            acquired: session.acquired_at(),
+            elapsed_us: 0,
+        }
+    }
+
     fn mark(&mut self) -> u64 {
         let elapsed = u64::try_from(self.acquired.elapsed().as_micros()).unwrap_or(u64::MAX);
         let previous = std::mem::replace(&mut self.elapsed_us, elapsed);
@@ -427,10 +436,7 @@ impl TaskReceiptService {
         let Some(session) = try_open_session(configuration).await? else {
             return Ok(None);
         };
-        let mut clock = SweepClock {
-            acquired: session.acquired_at(),
-            elapsed_us: 0,
-        };
+        let mut clock = SessionClock::new(&session);
         let open_us = clock.mark();
         // Freeze the two bounded selections before the initial capture. New
         // arrivals need not force another full snapshot of the same authority.
@@ -673,6 +679,8 @@ async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
             return;
         }
     };
+    let mut clock = SessionClock::new(&session);
+    let open_us = clock.mark();
     // Select once. Neither phase may add arrivals or reset the session's
     // ticket budget while other processes wait for the repository.
     let mut batch = configuration
@@ -683,38 +691,68 @@ async fn protect_waiting_admissions(configuration: &Arc<Configuration>) {
         return;
     };
     let storage = first.storage.clone();
+    let selected = batch.len();
     let covered = batch
         .iter()
         .take_while(|admission| admission_is_captured(&session, &admission.ticket))
         .count();
+    let select_us = clock.mark();
     if covered > 0 {
         // Another publisher already captured the queue prefix. Deliver those
         // results even if publishing the remaining reservations later fails.
         let mut remaining = batch.split_off(covered);
-        activate_waiting(&storage, &session, batch).await;
+        activate_waiting(&storage, &session, batch, GroupSource::Covered).await;
         remaining.retain(|admission| !admission.result.is_closed());
         batch = remaining;
     }
-    if batch.is_empty() {
-        return;
-    }
-    let publication = CheckpointTimer::start(CheckpointOperation::AdmissionPublish);
-    let published = publish_current(&storage, session).await;
-    publication.finish(published.is_ok());
-    match published {
-        Ok(published) => activate_waiting(&storage, &published, batch).await,
-        Err(error) => {
-            refuse_admissions(batch, error);
+    let covered_us = clock.mark();
+    let published = batch.len();
+    let mut capture_us = 0;
+    let mut publish_us = 0;
+    let mut published_us = 0;
+    let session = if batch.is_empty() {
+        session
+    } else {
+        let publication = CheckpointTimer::start(CheckpointOperation::AdmissionPublish);
+        let result = async {
+            let capture = storage.capture_control_checkpoint().await?;
+            capture_us = clock.mark();
+            publish_captured(session, capture).await
         }
-    }
+        .await;
+        publication.finish(result.is_ok());
+        let session = match result {
+            Ok(session) => session,
+            Err(error) => {
+                refuse_admissions(batch, error);
+                return;
+            }
+        };
+        publish_us = clock.mark();
+        activate_waiting(&storage, &session, batch, GroupSource::Published).await;
+        published_us = clock.mark();
+        session
+    };
+    drop(session);
+    let close_us = clock.mark();
+    tracing::debug!(
+        target: "hubuum::task_admission",
+        message = "Task admission session completed",
+        hold_us = clock.elapsed_us,
+        open_us, select_us, covered_us, capture_us, publish_us, published_us, close_us,
+        selected, covered, published,
+    );
 }
 
 async fn activate_waiting(
     storage: &StorageHandle,
     session: &CheckpointSession,
     batch: Vec<WaitingAdmission>,
+    source: GroupSource,
 ) {
     let activation = CheckpointTimer::start(CheckpointOperation::AdmissionActivate);
+    let started = tracing::event_enabled!(target: "hubuum::task_admission", tracing::Level::DEBUG)
+        .then(MonotonicInstant::now);
     let group = match AdmissionGroup::new(storage, session).await {
         Ok(group) => group,
         Err(error) => {
@@ -724,17 +762,26 @@ async fn activate_waiting(
     };
     // Every waiter keeps its own transaction and result. Cancellation drops
     // the senders and leaves durable pending admissions recoverable.
+    let dispatch = started.map(GroupClock::at_dispatch);
     let outcomes = join_all(batch.into_iter().map(|admission| {
         let group = &group;
         async move {
+            let timing = dispatch.map(|group| (group, MonotonicInstant::now()));
             let result = group.activate(admission.ticket).await;
-            let activated = result.is_ok();
+            let observation = TicketObservation::complete(&result, timing);
             let _ = admission.result.send(result);
-            activated
+            observation
         }
     }))
     .await;
-    activation.finish(outcomes.into_iter().all(|activated| activated));
+    activation.finish(
+        outcomes
+            .iter()
+            .all(|ticket| ticket.outcome != TicketOutcome::Failed),
+    );
+    if let Some(dispatch) = dispatch {
+        dispatch.report(source, &outcomes);
+    }
 }
 
 fn refuse_admissions(batch: Vec<WaitingAdmission>, error: ApiError) -> u64 {
@@ -954,9 +1001,16 @@ fn checkpoint_identity(session: &CheckpointSession) -> Result<TaskControlCheckpo
 
 async fn publish_current(
     context: &impl StorageContext,
-    mut session: CheckpointSession,
+    session: CheckpointSession,
 ) -> Result<CheckpointSession, ApiError> {
     let capture = storage_handle(context).capture_control_checkpoint().await?;
+    publish_captured(session, capture).await
+}
+
+async fn publish_captured(
+    mut session: CheckpointSession,
+    capture: ControlCheckpointCapture,
+) -> Result<CheckpointSession, ApiError> {
     tokio::task::spawn_blocking(move || {
         session.publish_control(&capture)?;
         Ok(session)

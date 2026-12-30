@@ -86,6 +86,7 @@ fn largest_receipt(
                     receipt
                 };
                 let bytes = receipt.encoded_bytes().unwrap();
+                assert_eq!(bytes, serde_json::to_vec(&receipt).unwrap().len());
                 assert!(
                     bytes <= TASK_CONTROL_MAX_RECEIPT_BYTES,
                     "{kind:?}/{fingerprint:?}/{outcome:?} needs {bytes} bytes"

@@ -1,6 +1,7 @@
 use super::*;
 use crate::backend::deletion_control::read_application_on;
 use crate::operations::task_queue::emit_queued_on;
+use crate::runtime::TransactionSetup;
 use hubuum_domain::{CollectionId, PrincipalId, PrincipalIdentity, TaskId};
 use hubuum_events_core::{
     Action, AuditDocument, EntityType, EventContext, EventEntityId, NewEvent,
@@ -160,18 +161,31 @@ async fn lock_activation_principals(
     Ok(())
 }
 
+#[derive(Default)]
+struct ActivationTiming {
+    setup_us: u64,
+    lock_us: u64,
+    validate_us: u64,
+    activate_us: u64,
+    events_us: u64,
+}
+
 pub async fn activate_task_submission(
     runtime: &PostgresRuntime,
     request: ProtectedTaskAdmission,
 ) -> Result<TaskActivationOutcome, PostgresStorageError> {
-    runtime
-        .with_transaction(async move |connection| {
-            let header: ControlHeader = decode(
-                diesel::sql_query("SELECT public.hubuum_task_admission_lock() AS material")
-                    .get_result::<MaterialRow>(connection)
-                    .await?
-                    .material,
-            )?;
+    let mut clock = AdmissionClock::start();
+    let mut timing = ActivationTiming::default();
+    let mut setup = clock.started.map(TransactionSetup::new);
+    let outcome = runtime
+        .with_transaction_setup(setup.as_mut(), async |connection| {
+            // Setup includes the API request slot, connection, BEGIN and execution checks.
+            timing.setup_us = clock.mark();
+            let row = diesel::sql_query("SELECT public.hubuum_task_admission_lock() AS material")
+                .get_result::<MaterialRow>(connection)
+                .await?;
+            timing.lock_us = clock.mark();
+            let header: ControlHeader = decode(row.material)?;
             let ticket = request.ticket();
             let receipt = receipt_on(connection, ticket.receipt().submission())
                 .await?
@@ -206,6 +220,7 @@ pub async fn activate_task_submission(
                     .await
                     .optional()?
             else {
+                timing.validate_us = clock.mark();
                 return Ok(TaskActivationOutcome::DetailsExpired(
                     receipt.expired_projection(),
                 ));
@@ -220,6 +235,7 @@ pub async fn activate_task_submission(
                 )
                 .await?;
             }
+            timing.validate_us = clock.mark();
             let changed = diesel::sql_query(
                 "SELECT public.hubuum_task_receipt_activate($1,$2,$3,$4,$5,$6,$7,$8) AS changed",
             )
@@ -234,6 +250,7 @@ pub async fn activate_task_submission(
             .get_result::<ChangedRow>(connection)
             .await?
             .changed;
+            timing.activate_us = clock.mark();
             if !changed {
                 return Ok(TaskActivationOutcome::AlreadyActive(task.into_storage()?));
             }
@@ -242,8 +259,34 @@ pub async fn activate_task_submission(
                 if has_invocation {
                     emit_invocation_on(connection, task.id).await?;
                 }
+                timing.events_us = clock.mark();
             }
             Ok(TaskActivationOutcome::Activated(task.into_storage()?))
         })
-        .await
+        .await?;
+    // Only report committed outcomes. Finish includes row conversion and
+    // transaction exit, including COMMIT. No log I/O under PostgreSQL locks.
+    if let Some(setup) = setup {
+        let finish_us = clock.mark();
+        let label = match &outcome {
+            TaskActivationOutcome::Activated(_) => "activated",
+            TaskActivationOutcome::AlreadyActive(_) => "already_active",
+            TaskActivationOutcome::DetailsExpired(_) => "details_expired",
+        };
+        tracing::debug!(
+            target: ADMISSION_LOG,
+            message = "PostgreSQL task activation completed",
+            outcome = label,
+            total_us = clock.elapsed_us,
+            slot_us = setup.slot_us,
+            pool_us = setup.pool_us,
+            begin_us = timing.setup_us.saturating_sub(setup.slot_us + setup.pool_us),
+            lock_us = timing.lock_us,
+            validate_us = timing.validate_us,
+            activate_us = timing.activate_us,
+            events_us = timing.events_us,
+            finish_us,
+        );
+    }
+    Ok(outcome)
 }

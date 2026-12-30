@@ -26,6 +26,9 @@ from support.admission_sessions import SessionSampler
 from support.task_effects import EffectFixture
 
 
+TASK_PROBE = ROOT / "crates/hubuum-storage-postgres/src/scale_benchmark/task_scaling.sql"
+
+
 def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
@@ -67,18 +70,18 @@ def configure_api_request_policy(api, concurrency, output):
                         "readback": evidence(readback), "verified": True})
 
 
-def enable_worker_sweep_logging(api):
+def enable_checkpoint_logging(api):
     # Startup accepts a single level. The observability policy accepts a
-    # targeted filter, so worker sampling need not enable all debug logs.
+    # targeted filter, so sampling need not enable all debug logs.
     endpoint = "/api/v1/admin/runtime-settings/observability"
     before = api.get(endpoint)
-    level = "warn,hubuum::task_sweep=debug"
+    level = "warn,hubuum::task_sweep=debug,hubuum::task_admission=debug"
     response = api.request("PATCH", endpoint, {
         "expected_revision": before["revision"], "changes": {"log_level": level},
     })[0]
     readback = api.get(endpoint)
     require(readback["revision"] == response["committed_revision"]
-            and readback["effective"]["log_level"] == level, "Worker sweep filter was not applied")
+            and readback["effective"]["log_level"] == level, "Checkpoint filter was not applied")
 
 
 def run_native(deployment, command, *, timeout, capture_output=False):
@@ -691,6 +694,25 @@ set -eu
         return values
 
 
+class ProbedRetentionDeployment(RetentionDeployment):
+    """The probe wraps production functions only in a disposable diagnostic database."""
+    postgres_options = ("-c", "track_commit_timestamp=on")
+
+    def sql(self, statement):
+        return self.docker("exec", self.name + "-db", "psql", "-XAtq", "-U", "corpus",
+                           "-d", "source", "-v", "ON_ERROR_STOP=1", "-c", statement).stdout.strip()
+
+    def install_probe(self):
+        probe = TASK_PROBE.read_bytes()
+        self.sql(probe.decode("utf-8"))
+        return hashlib.sha256(probe).hexdigest()
+
+    def save_marks(self, root):
+        # Keep large timelines in PostgreSQL's JSON form until offline analysis.
+        rows = self.sql("SELECT row_to_json(t) FROM task_probe.timeline t")
+        (root / "marks.json").write_text("[" + rows.replace("\n", ",\n") + "]\n", encoding="utf-8")
+
+
 def workload_principals(api, count):
     tokens = [api.token]
     if count == 1:
@@ -812,15 +834,17 @@ def measured_run(arguments, root, run_index):
         workload["count"] = arguments.count
     recipe = root / "workload.json"
     write_json(recipe, workload)
-    with RetentionDeployment(arguments.image, root, arguments.profile, arguments.recovery_probes,
-                             arguments.cpu_affinity, arguments.safety_probes,
-                             direct_container_network=arguments.direct_container_network) as deployment:
+    deployment_type = ProbedRetentionDeployment if arguments.trace_retention_locks else RetentionDeployment
+    with deployment_type(arguments.image, root, arguments.profile, arguments.recovery_probes,
+                         arguments.cpu_affinity, arguments.safety_probes,
+                         direct_container_network=arguments.direct_container_network) as deployment:
         deployment.admin("source", "--migrate")
         deployment.admin("source", "--control-checkpoint", "/control", "--control-checkpoint-key", "/control.key", "--initialize-control-checkpoint")
         deployment.admin("source", "--task-retention", "set-policy", "--task-retention-deduplication-seconds", "120", "--task-retention-details-seconds", "30")
         preview = json.loads(deployment.admin("source", "--task-retention", "preview"))
         enabled = json.loads(deployment.admin("source", "--task-retention", "enable", "--task-retention-confirmation", preview["preview"]["confirmation"]))
         write_json(root / "activation.json", enabled)
+        probe_sha256 = deployment.install_probe() if arguments.trace_retention_locks else None
         first_api, first_container = deployment.start_measured_api()
         api = deployment.login(first_api, "source", "admin")
         origins = [api.base]
@@ -840,7 +864,7 @@ def measured_run(arguments, root, run_index):
         write_json(root / "capacity-policy.json", capacity)
         configure_api_request_policy(api, concurrency, root / "api-request-policy.json")
         if arguments.sample_checkpoint_sessions:
-            enable_worker_sweep_logging(api)
+            enable_checkpoint_logging(api)
         tokens = root / "tokens.json"
         write_json(tokens, workload_principals(api, 1 if arguments.profile == "diagnostic" else 32))
         tokens.chmod(0o600)
@@ -925,6 +949,7 @@ def measured_run(arguments, root, run_index):
                                     "memory_bytes": 4294967296 if arguments.profile == "shared" else 2147483648},
                 "postgres_image": POSTGRES_IMAGE, "application_image": arguments.image,
                 "workload_sha256": hashlib.sha256(recipe.read_bytes()).hexdigest(),
+                "task_probe_sha256": probe_sha256,
                 "warmup": {"readiness_probes": True, "authentication": True, "task_executions": 0},
                 "steady_seconds": arguments.steady_seconds,
                 "refill_max_batch": arguments.refill_max_batch,
@@ -942,6 +967,8 @@ def measured_run(arguments, root, run_index):
                 result = deployment.docker("logs", container, check=False)
                 (root / f"application-{index}.log").write_text(
                     result.stdout + result.stderr, encoding="utf-8")
+            if arguments.trace_retention_locks:
+                deployment.save_marks(root)
         if monitor.errors:
             raise RuntimeError("Resource measurement failed; inspect resources.json")
 
@@ -963,7 +990,9 @@ def main(argv=None):
     parser.add_argument("--container-snapshots", action="store_true",
                         help="Shared diagnostics only. Check cgroups inside Docker without a Linux host trace.")
     parser.add_argument("--sample-checkpoint-sessions", action="store_true",
-                        help="Sample API and worker checkpoint counters and log completed worker sweeps in shared container diagnostics.")
+                        help="Sample checkpoint counters and log API admissions and worker sweeps in shared container diagnostics.")
+    parser.add_argument("--trace-retention-locks", action="store_true",
+                        help="Record transaction marks in a disposable shared database for task-scaling replay.")
     parser.add_argument("--steady-seconds", type=int, default=0)
     parser.add_argument("--refill-max-batch", type=int, default=256,
                         help="Maximum actual submissions per refill (1..1000); concurrency remains in the workload recipe")
@@ -983,6 +1012,9 @@ def main(argv=None):
         parser.error("--admin-binary is required without --container-snapshots")
     if arguments.sample_checkpoint_sessions and (not arguments.container_snapshots or arguments.admission_only):
         parser.error("checkpoint session sampling requires container snapshots and workers")
+    if arguments.trace_retention_locks and (not arguments.container_snapshots or arguments.admission_only
+                                           or arguments.steady_seconds != 360):
+        parser.error("retention lock tracing requires container snapshots, workers and a 360-second steady window")
     if arguments.container_snapshots and (arguments.profile != "shared" or arguments.cpu_affinity
                                           or arguments.recovery_probes or arguments.physical_recovery_probes
                                           or arguments.safety_probes or arguments.output_probe):

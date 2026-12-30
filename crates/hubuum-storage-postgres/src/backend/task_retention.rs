@@ -50,8 +50,7 @@ impl TaskRetentionStorage for PostgresStorage {
     }
 
     async fn capture_control_checkpoint(&self) -> Result<ControlCheckpointCapture, StorageError> {
-        self.runtime()
-            .with_control_connection(async |connection| authority::capture_on(connection).await)
+        authority::capture_control_checkpoint(self.runtime())
             .await
             .map_err(StorageError::from)
     }

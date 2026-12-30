@@ -1,5 +1,6 @@
 """Opt-in session sampling for a disposable two-API, two-worker deployment."""
 
+from collections import Counter
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPConnection
@@ -10,14 +11,15 @@ from urllib.parse import urlsplit
 
 from integration.corpus import read_json, require, write_json
 from integration.scheduling_benchmark import percentile
-from support.admission_stages import SERIES, counter_delta, counter_totals, read_counters, validate_histograms
+from support.admission_stages import FILE_OPERATIONS, SERIES, counter_delta, counter_totals, read_counters, validate_histograms
 
 
 ROLES = ("api-0", "api-1", "worker-0", "worker-1")
 FILE = "admission-sessions.json"
 INTERVAL_MS = 3000
 MAX_ROUNDS = 140  # Cover the 360 s observation and startup, without following a long drain.
-FIELDS = tuple(dict.fromkeys(SERIES.values()))
+FIELDS = tuple(key for key in dict.fromkeys(SERIES.values())
+               if not isinstance(key, tuple) or key[0] not in FILE_OPERATIONS)
 COLUMNS = ["started_ms", "completed_ms", *(".".join(k) if isinstance(k, tuple) else k for k in FIELDS)]
 
 
@@ -121,11 +123,10 @@ _SWEEP_PHASES = ("open_us", "select_us", "initial_us", "activate_us",
 _SWEEP_WORK = ("admissions", "expirations", "manifests", "removed", "rows", "bytes")
 
 
-def _worker_sweeps(root):
-    # The shared deployment starts both APIs before the two workers. Older
-    # images have no sweep events. Never infer zero-duration holds from them.
-    sweeps = []
-    for index in (2, 3):
+def _log_events(root, roles, messages, name):
+    # The shared deployment starts both APIs before the two workers.
+    for role in roles:
+        index = ROLES.index(role)
         path = root / f"application-{index}.log"
         if not path.is_file():
             continue
@@ -135,21 +136,32 @@ def _worker_sweeps(root):
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     # Entrypoint messages are plain text.
-                    require("Task retention sweep completed" not in line, "Malformed sweep event")
+                    require(not any(message in line for message in messages), f"Malformed {name} event")
                     continue
-                if not isinstance(record, dict) or record.get("message") != "Task retention sweep completed":
+                if not isinstance(record, dict) or record.get("message") not in messages:
                     continue
-                values = {k: record.get(k) for k in ("hold_us", *_SWEEP_PHASES, *_SWEEP_WORK)}
-                require(all(type(v) is int and 0 <= v < 2 ** 64 for v in values.values()),
-                        "Invalid worker sweep counters")
-                require(sum(values[k] for k in _SWEEP_PHASES) == values["hold_us"]
-                        and values["removed"] <= values["manifests"], "Inconsistent worker sweep")
                 try:
                     at = datetime.fromisoformat(record["time"])
                     ms = (at - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
                 except (KeyError, TypeError, ValueError) as exc:
-                    raise ValueError("Missing worker sweep completion clock") from exc
-                sweeps.append((ms, f"worker-{index - 2}", values))
+                    raise ValueError(f"Missing {name} completion clock") from exc
+                yield ms, role, record
+
+
+def _counters(record, fields, name):
+    values = {key: record.get(key) for key in fields}
+    require(all(type(v) is int and 0 <= v < 2 ** 64 for v in values.values()), f"Invalid {name} counters")
+    return values
+
+
+def _worker_sweeps(root):
+    # Older images have no sweep events. Never infer zero-duration holds from them.
+    sweeps = []
+    for ms, role, record in _log_events(root, ROLES[2:], ("Task retention sweep completed",), "worker sweep"):
+        values = _counters(record, ("hold_us", *_SWEEP_PHASES, *_SWEEP_WORK), "worker sweep")
+        require(sum(values[k] for k in _SWEEP_PHASES) == values["hold_us"]
+                and values["removed"] <= values["manifests"], "Inconsistent worker sweep")
+        sweeps.append((ms, role, values))
     if sweeps:
         require(len({role for _, role, _ in sweeps}) == 2, "Incomplete worker sweep evidence")
     return sweeps
@@ -185,6 +197,109 @@ def _sweep_summary(sweeps, start, end):
     }
 
 
+_API_MESSAGES = {
+    "Task admission session completed": "sessions",
+    "Task admission group completed": "groups",
+    "PostgreSQL task activation completed": "activations",
+    "PostgreSQL checkpoint capture completed": "captures",
+}
+_API_TIMINGS = {
+    "sessions": ("hold_us", "open_us", "select_us", "covered_us", "capture_us",
+                 "publish_us", "published_us", "close_us"),
+    "groups": ("total_us", "setup_us", "first_us", "last_us", "slowest_us", "ticket_total_us"),
+    "activations": ("total_us", "slot_us", "pool_us", "begin_us", "lock_us", "validate_us",
+                    "activate_us", "events_us", "finish_us"),
+    "captures": ("total_us", "setup_us", "query_us", "decode_us", "finish_us"),
+}
+_API_COUNTS = {
+    "sessions": ("selected", "covered", "published"),
+    "groups": ("tickets", "activated", "already_active", "details_expired", "failed"),
+    "activations": (),
+    "captures": ("bytes",),
+}
+_SOURCES = ("covered", "published")
+
+
+def _admission_event(kind, record):
+    timings, counts = _API_TIMINGS[kind], _API_COUNTS[kind]
+    row = _counters(record, (*timings, *counts), f"API {kind}")
+    if kind == "groups":
+        # Ticket futures overlap. Only the last completion extends the group.
+        n = row["tickets"]
+        require(record.get("source") in _SOURCES and 1 <= n <= 32
+                and sum(row[k] for k in counts[1:]) == n
+                and row["setup_us"] + row["last_us"] == row["total_us"]
+                and max(row["first_us"], row["slowest_us"]) <= row["last_us"]
+                and (n > 1 or row["first_us"] == row["last_us"])
+                and row["slowest_us"] <= row["ticket_total_us"] <= n * row["slowest_us"],
+                "Inconsistent API admission group")
+        row["source"] = record["source"]
+        row["spread_us"] = row["last_us"] - row["first_us"]
+        return row
+    total, *phases = timings
+    require(sum(row[k] for k in phases) == row[total], f"Inconsistent API {kind} timings")
+    if kind == "sessions":
+        # Remaining waiters may have disconnected during an earlier activation.
+        require(0 < row["covered"] + row["published"] <= row["selected"] <= 32
+                and (row["published"] or not (row["capture_us"] or row["publish_us"] or row["published_us"])),
+                "Inconsistent API admission session")
+    if kind == "activations":
+        outcome = record.get("outcome")
+        require(outcome in ("activated", "already_active", "details_expired")
+                and (outcome == "activated" or row["events_us"] == 0)
+                and (outcome != "details_expired" or row["activate_us"] == 0),
+                "Inconsistent API activation outcome")
+        row["outcome"] = outcome
+    return row
+
+
+def _api_admissions(root):
+    events = {kind: [] for kind in _API_MESSAGES.values()}
+    for ms, role, record in _log_events(root, ROLES[:2], tuple(_API_MESSAGES), "API admission"):
+        kind = _API_MESSAGES[record["message"]]
+        events[kind].append((ms, role, _admission_event(kind, record)))
+    if not any(events.values()):
+        return None  # Older images have no admission events.
+    for kind, rows in events.items():
+        require(len({role for _, role, _ in rows}) == 2, f"Incomplete API {kind} evidence")
+    return events
+
+
+def _distribution(values):
+    return {"total": sum(values), "p50": percentile(values, 50) if values else None,
+            "p95": percentile(values, 95) if values else None, "max": max(values, default=None)}
+
+
+def _api_totals(kind, rows):
+    timings = _API_TIMINGS[kind] + (("spread_us",) if kind == "groups" else ())
+    result = {
+        "completed": len(rows),
+        "by_api": {api: sum(role == api for role, _ in rows) for api in ROLES[:2]},
+        "timings": {key: _distribution([row[key] for _, row in rows]) for key in timings},
+        "totals": {key: sum(row[key] for _, row in rows) for key in _API_COUNTS[kind]},
+    }
+    if kind == "activations":
+        result["by_outcome"] = dict(Counter(row["outcome"] for _, row in rows))
+    if kind == "groups":
+        result["by_tickets"] = dict(Counter(str(row["tickets"]) for _, row in rows))
+    return result
+
+
+def _api_summary(events, start, end):
+    # These nested clocks are attributed independently by completion. A group
+    # can cross a window boundary or finish before its session fails to publish.
+    result = {}
+    for kind, events_by_kind in events.items():
+        rows = [(role, row) for at, role, row in events_by_kind if start <= at < end]
+        result[kind] = _api_totals(kind, rows)
+        if kind == "groups":
+            result[kind]["by_source"] = {
+                source: _api_totals(kind, [(role, row) for role, row in rows if row["source"] == source])
+                for source in _SOURCES
+            }
+    return result
+
+
 def admission_sessions(root, cleanup):
     """Summarize completed intervals for each role relative to steady_started_ms."""
     path = root / FILE
@@ -196,11 +311,18 @@ def admission_sessions(root, cleanup):
     base = cleanup["steady_started_ms"]
     intervals = {k: list(_intervals(v)) for k, v in evidence["roles"].items()}
     sweeps = _worker_sweeps(root)
+    admissions = _api_admissions(root)
     windows = {}
-    for end in (240, 360):
-        roles = {k: _window(v, base, base + 120_000, base + end * 1000) for k, v in intervals.items()}
+    periods = [(120, 240), (120, 360)]
+    if admissions:
+        periods.append((240, 360))
+    for start, end in periods:
+        left, right = base + start * 1000, base + end * 1000
+        roles = {k: _window(v, base, left, right) for k, v in intervals.items()}
         window = {"roles": roles}
         if sweeps:
-            window["worker_sweeps"] = _sweep_summary(sweeps, base + 120_000, base + end * 1000)
-        windows[f"120-{end}"] = window
+            window["worker_sweeps"] = _sweep_summary(sweeps, left, right)
+        if admissions:
+            window["api_admissions"] = _api_summary(admissions, left, right)
+        windows[f"{start}-{end}"] = window
     return {"minimum_interval_ms": evidence["minimum_interval_ms"], "windows": windows}

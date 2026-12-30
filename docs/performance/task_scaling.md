@@ -7,6 +7,10 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Exclusive retention lock time](task_retention_locks.md) compares
+  worker claims, terminal settlement, admission and cleanup across expiry waves.
+- [Where admission time goes](task_admission_phases.md) separates
+  checkpoint capture and publication from individual submission transactions.
 - [Preparing task purges under load](task_purge_preparation.md) compares
   grouped commits and ordered candidate checks during expiry and refill.
 - [Worker cleanup batch limits](task_cleanup_batches.md) compares three
@@ -76,6 +80,27 @@ in seconds 120–240 and 120–360. Check the coverage bounds for each replica.
 The [timers](../../observability/runbooks/task-queue.md) record a whole
 operation at completion, including work begun before the first scrape.
 Missing data from older runs remain unavailable.
+
+Add `--trace-retention-locks` to both 360-second snapshot runs to see which
+transactions occupy the exclusive retention lock. This option enables
+PostgreSQL commit timestamps and installs the [short workload's
+probe](../../crates/hubuum-storage-postgres/src/scale_benchmark/task_scaling.sql)
+in the disposable database before seeding. It adds writes and can change
+timings. Keep `marks.json` private and check that the runs share the same
+`task_probe_sha256` in `resources.json`. The default shared run omits the probe.
+
+The offline reader includes `retention_lock` for each traced window. It joins
+marks by transaction, counts only the first exclusive call, and excludes
+shared activation locks. The call includes waiting and reading the authority.
+The measured hold runs from the function's return to PostgreSQL's commit
+timestamp. It excludes work inside the function and the final commit flush.
+Occupancy clips holds to the window. Distributions include whole transactions
+that committed within it. Claims include selection, lease and fence marks.
+Completions split at the trigger that observes the terminal task update.
+Transactions without a matching transition or scheduler mark appear under
+`other`. Rollbacks leave no marks. If the database clock moves backwards
+during a lock call, intersecting windows report `retention_lock.unavailable`.
+Other windows and independent cleanup observations remain usable.
 
 The offline reader takes one or more existing run directories. It matches
 original task UUIDs to terminal clocks and joins each producer to its decision
@@ -289,6 +314,7 @@ runs for variability. A positive change in latency or resource use is a cost.
 | `paired_per_s` | Replacements divided by the union of the two overlapping windows, charging both worker startup work and the final drain |
 | `overlap` | Completions and replacement activations committed in the intersection, divided by that same interval. Includes separate physical purge and receipt retirement counts. |
 | `overlap.queue` | Time-weighted mean, peak, empty fraction and maximum age of ready, unclaimed tasks. Work already ready at the start keeps its original age. |
+| `overlap.retention_lock` | Committed exclusive holds during producer and worker overlap, split by operation using the shared run's clock definitions |
 | `refill_offset_us`, `seed_unfinished_at_refill` | Delay from the first successful selection's start to the first refill transaction and the remaining seed backlog then |
 | `pending_protection` | Fresh reservations waiting for activation during refill. The concurrent fraction measures time with at least two pending reservations. |
 | `p95_us.ready` | Replacement reservation commit to protected activation commit. Includes checkpoint publication and any contention. |

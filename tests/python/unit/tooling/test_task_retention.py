@@ -130,6 +130,16 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
                                 "--sample-checkpoint-sessions", *extra])
             self.assertIn("checkpoint session sampling requires", error.getvalue())
 
+    def test_retention_lock_probe_requires_a_shared_diagnostic_with_workers_and_waves(self):
+        for extra in (["--steady-seconds", "360"], ["--container-snapshots"],
+                      ["--container-snapshots", "--steady-seconds", "360", "--admission-only"]):
+            with self.subTest(extra=extra), patch("sys.stderr", new_callable=io.StringIO) as error, \
+                    self.assertRaises(SystemExit):
+                RETENTION.main(["--image", "fixture", "--scale-binary", __file__, "--admin-binary", __file__,
+                                "--output-directory", "unused", "--profile", "shared",
+                                "--trace-retention-locks", *extra])
+            self.assertIn("retention lock tracing requires", error.getvalue())
+
     def test_direct_endpoint_uses_only_the_managed_network(self):
         deployment = RETENTION.RetentionDeployment.__new__(RETENTION.RetentionDeployment)
         deployment.name = "owned-fixture"
@@ -192,22 +202,22 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
                                       ]})
             self.assertNotIn("fixture-secret", report_path.read_text())
 
-    def test_worker_sweep_filter_changes_only_the_runtime_log_level(self):
+    def test_checkpoint_filter_changes_only_the_runtime_log_level(self):
         api = MagicMock()
-        level = "warn,hubuum::task_sweep=debug"
+        level = "warn,hubuum::task_sweep=debug,hubuum::task_admission=debug"
         api.get.side_effect = [{"revision": 7}, {"revision": 8, "effective": {"log_level": level}}]
         api.request.return_value = ({"committed_revision": 8}, {})
-        RETENTION.enable_worker_sweep_logging(api)
+        RETENTION.enable_checkpoint_logging(api)
         api.request.assert_called_once_with("PATCH", "/api/v1/admin/runtime-settings/observability", {
             "expected_revision": 7, "changes": {"log_level": level},
         })
 
-    def test_worker_sweep_filter_requires_effective_readback(self):
+    def test_checkpoint_filter_requires_effective_readback(self):
         api = MagicMock()
         api.get.side_effect = [{"revision": 7}, {"revision": 8, "effective": {"log_level": "warn"}}]
         api.request.return_value = ({"committed_revision": 8}, {})
-        with self.assertRaisesRegex(ValueError, "Worker sweep filter"):
-            RETENTION.enable_worker_sweep_logging(api)
+        with self.assertRaisesRegex(ValueError, "Checkpoint filter"):
+            RETENTION.enable_checkpoint_logging(api)
 
     def test_worker_startup_waits_for_a_live_metrics_listener(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -508,6 +518,7 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
                 profile="diagnostic", steady_seconds=0, refill_max_batch=256,
                 recovery_probes=False,
                 cpu_affinity=False, container_snapshots=False, sample_checkpoint_sessions=False,
+                trace_retention_locks=False,
                 direct_container_network=False,
                 output_probe=False,
                 physical_recovery_probes=False,

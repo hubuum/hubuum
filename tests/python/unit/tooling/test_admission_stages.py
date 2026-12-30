@@ -70,6 +70,17 @@ class AdmissionStageTests(unittest.TestCase):
         self.assertIsNone(api["admission_retry_mean_ms"])
         self.assertNotIn("private_value", str(result))
 
+    def test_file_operations_are_reported_independently_of_publication(self):
+        before = scrape(self.root, "before", 0, 10)
+        after = scrape(self.root, "after", 0, 12)
+        for index, name in enumerate(("read", "write", "fsync_file", "fsync_directory"), 1):
+            add_success(before, name, 2, 0.5)
+            add_success(after, name, 2 + index, 0.5 + index / 10)
+        api, = admission_stages({"origins": 1}, self.root)["apis"]
+        for index, name in enumerate(("read", "write", "fsync_file", "fsync_directory"), 1):
+            with self.subTest(operation=name):
+                self.assertEqual(api["operations"][name]["success"], {"calls": index, "seconds": index / 10})
+
     def test_retry_mean_subtracts_only_final_opens_from_successful_sessions(self):
         before = scrape(self.root, "before", 0, 10)
         after = scrape(self.root, "after", 0, 14)

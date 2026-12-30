@@ -12,23 +12,20 @@ import time
 
 from integration.corpus import POSTGRES_IMAGE, digest, read_json, require, wait_for, write_json
 from integration.task_retention import (
-    RetentionDeployment, configure_api_request_policy, run_native, workload_principals,
+    TASK_PROBE, ProbedRetentionDeployment, configure_api_request_policy, run_native, workload_principals,
 )
 from support import ROOT
 from support.admission_stages import admission_stages
 from support.task_scaling import checkpoint_deltas, comparison, shared_waves, summarize
 
 
-PROBE = ROOT / "crates/hubuum-storage-postgres/src/scale_benchmark/task_scaling.sql"
 RECIPE = ROOT / "scale-benchmarks/lifecycle/task-retention-v1.json"
 CAPACITY = "/api/v1/admin/task-capacity"
 WORKLOADS = ("small", "mixed", "large", "replay")
 SEED_CONCURRENCY = 8
 
 
-class ScalingDeployment(RetentionDeployment):
-    postgres_options = ("-c", "track_commit_timestamp=on")
-
+class ScalingDeployment(ProbedRetentionDeployment):
     def __init__(self, image, root, slots):
         super().__init__(image, root)
         self.slots = slots
@@ -40,10 +37,6 @@ class ScalingDeployment(RetentionDeployment):
     def environment(self, database):
         return [*super().environment(database), "--env", "HUBUUM_TASK_POLL_INTERVAL_MS=250"]
 
-    def sql(self, statement):
-        return self.docker("exec", self.name + "-db", "psql", "-XAtq", "-U", "corpus",
-                           "-d", "source", "-v", "ON_ERROR_STOP=1", "-c", statement).stdout.strip()
-
     def prepare(self):
         self.admin("source", "--migrate")
         self.admin("source", "--control-checkpoint", "/control", "--control-checkpoint-key",
@@ -53,7 +46,7 @@ class ScalingDeployment(RetentionDeployment):
         preview = json.loads(self.admin("source", "--task-retention", "preview"))
         self.admin("source", "--task-retention", "enable", "--task-retention-confirmation",
                    preview["preview"]["confirmation"])
-        self.sql(PROBE.read_text(encoding="utf-8"))
+        self.install_probe()
         origin, container = self.start_measured_api()
         api = self.login(origin, "source", "admin")
         current = api.get(CAPACITY)["policy"]
@@ -172,9 +165,8 @@ def measure(args, root, slots, submitters):
             sample["usage_us"] -= before.get(role, 0)
             resources[role] = sample
         scheduling = api.get(CAPACITY)["scheduling"]
-        rows = deployment.sql("SELECT row_to_json(t) FROM task_probe.timeline t")
-        marks = [json.loads(line) for line in rows.splitlines()]
-        write_json(root / "marks.json", marks, compact=True)
+        deployment.save_marks(root)
+        marks = read_json(root / "marks.json")
         write_json(root / "reads.json", samples)
         check_outcomes(deployment, containers["worker"], root, marks)
         require(scheduling["eligible_slots"] == slots, "Worker registration mismatch")
@@ -223,7 +215,7 @@ def main(argv=None):
     template = json.dumps(recipe(args.workload, args.count, 1), sort_keys=True).encode()
     report = {"format_version": 1, "postgres_image": POSTGRES_IMAGE, "image": args.image,
               "workload": args.workload, "recipe_sha256": hashlib.sha256(template).hexdigest(),
-              "scale_sha256": digest(args.scale_binary), "probe_sha256": digest(PROBE),
+              "scale_sha256": digest(args.scale_binary), "probe_sha256": digest(TASK_PROBE),
               "startup_poll_ms": args.startup_poll_ms, "slots": args.slots,
               "runs": args.runs, "seed": args.seed, "count": args.count, "results": []}
     failures = []

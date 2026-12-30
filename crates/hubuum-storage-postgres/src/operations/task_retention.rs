@@ -1,5 +1,7 @@
 //! Protected task receipts and bounded, exact-identity detail retention.
 
+use std::time::{Duration, Instant};
+
 use diesel::pg::Pg;
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Bool, Integer, Jsonb, Nullable, Text, Uuid as SqlUuid};
@@ -29,6 +31,39 @@ pub use purge::{
     purge_task_details_batch,
 };
 pub use recovery::reapply_task_retention;
+
+const ADMISSION_LOG: &str = "hubuum::task_admission";
+
+/// Round cumulative time once at each boundary so adjacent phases add up.
+/// Skip clock reads when the diagnostic filter is disabled.
+struct AdmissionClock {
+    started: Option<Instant>,
+    elapsed_us: u64,
+}
+
+impl AdmissionClock {
+    fn start() -> Self {
+        Self {
+            started: tracing::event_enabled!(target: ADMISSION_LOG, tracing::Level::DEBUG)
+                .then(Instant::now),
+            elapsed_us: 0,
+        }
+    }
+
+    fn mark(&mut self) -> u64 {
+        let Some(started) = self.started else {
+            return 0;
+        };
+        self.advance(started.elapsed())
+    }
+
+    fn advance(&mut self, elapsed: Duration) -> u64 {
+        let micros = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        let delta = micros.saturating_sub(self.elapsed_us);
+        self.elapsed_us += delta;
+        delta
+    }
+}
 
 #[derive(QueryableByName)]
 pub(crate) struct MaterialRow {
@@ -386,4 +421,17 @@ pub(crate) async fn settle_on(
         .get_result::<ChangedRow>(connection)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_phases_preserve_fractional_microseconds_across_boundaries() {
+        let mut clock = AdmissionClock::start();
+        let phases = [800, 1_400, 2_100].map(|ns| clock.advance(Duration::from_nanos(ns)));
+        assert_eq!(phases, [0, 1, 1]);
+        assert_eq!(clock.elapsed_us, phases.iter().sum::<u64>());
+    }
 }
