@@ -20,10 +20,10 @@ retries. All four runs drained. In every first expiry wave, even the
 upper bound on new reservations fell short of physical retirements.
 Sustained operation at 10,000 receipts remains unqualified.
 
-**Test a smaller worker cleanup pass next.** During refill, all 55
+**Why we tested smaller worker cleanup passes.** During refill, all 55
 passes with five to eight pending batches held the repository lock for
 more than a second. Just one of 163 passes with up to two did. A
-[three-batch trial](#pending-purge-batches) would test whether APIs get
+[three-batch trial](task_cleanup_batches.md) tests whether APIs get
 more chances to publish without building a backlog.
 
 ## The comparison
@@ -252,18 +252,18 @@ Just one of 163 passes with zero to two batches exceeded a second.
 The count rose to 12 of 58 with three batches, 31 of 36 with four
 and all 55 with five to eight. The same pattern appeared on both builds.
 
-A worker can currently prepare up to eight batches, selecting at most
+In these runs a worker could prepare up to eight batches, selecting at most
 64 tasks per batch. The [preparation loop](../../src/services/deletion_recovery/task_receipts.rs)
 reads policy, checks existing work and gives expired output priority
 on the second selection. The [PostgreSQL adapter](../../crates/hubuum-storage-postgres/src/operations/task_retention/purge.rs)
 prepares each intent in its own transaction. Counts alone cannot
 separate that cost from the amount of eligible work.
 
-**Next experiment.** Compare a three-batch worker pass with the current
-eight. Keep one checkpoint session per pass and the existing row and
-byte budgets. Give output-only work its turn and preserve rotation past
-held manifests, lease checks and durable proof of each removal. Leave
-administrative cleanup unchanged.
+**Follow-up experiment.** The [worker cleanup trial](task_cleanup_batches.md)
+compares a three-batch worker pass with eight. Both versions use one
+checkpoint session per pass and the same row and byte budgets. They
+preserve the turn for output-only work, rotation past held manifests,
+lease checks, durable proof of removal and administrative cleanup.
 
 Measure total time under lock as well as the longest holds. Shorter
 passes may require more publications. Reject a change that reduces

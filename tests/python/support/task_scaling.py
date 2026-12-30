@@ -3,7 +3,7 @@
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
-from itertools import pairwise
+from itertools import accumulate, pairwise
 import json
 from statistics import median
 
@@ -381,10 +381,55 @@ def _wave_population(points, target, start, end):
             "minimum": min(n for n, _ in spans), "largest_gap_ms": max(dt for _, dt in spans)}
 
 
+_EXPIRY_FIELDS = (("detail", "details_expires_at_ms", "detail_removal_observed_ms"),
+                  ("receipt", "receipt_expires_at_ms", "receipt_retirement_observed_ms"))
+
+
+def _expiry_backlog(rows, start, cut):
+    """Sample every whole second through the cut, including deadlines from earlier windows."""
+    samples = range(start + 1000, cut + 1, 1000)
+    result = {}
+    for name, deadline, verified in _EXPIRY_FIELDS:
+        # Record two changes per interval instead of rereading all tasks for
+        # each sample. A task contributes exactly while due < sample < observed.
+        absence = [0] * (len(samples) + 1)
+        verification = [0] * (len(samples) + 1)
+        oldest = None
+        unknown = 0
+        for row in rows:
+            due = row[deadline]
+            if due is None:
+                unknown += not _nonterminal_through(row, cut)
+                continue
+            if due >= cut:
+                continue
+            # Observation times are upper bounds. Older observations may
+            # only record verification, which also proves absence.
+            confirmed = row[verified]
+            absent = row.get(f"first_{name}_absence_ms")
+            if absent is not None:
+                require(due <= absent and (confirmed is None or absent <= confirmed),
+                        "Inconsistent expiry observation order")
+            first = bisect_right(samples, due)
+            for changes, observed in ((absence, confirmed if absent is None else absent),
+                                      (verification, confirmed)):
+                stop = len(samples) if observed is None else bisect_left(samples, observed)
+                if first < stop:
+                    changes[first] += 1
+                    changes[stop] -= 1
+            if confirmed is None or confirmed > cut:
+                oldest = max(oldest or 0, cut - due)
+        missing = list(accumulate(absence[:-1]))
+        unverified = list(accumulate(verification[:-1]))
+        result[name] = {"awaiting_absence": missing[-1], "awaiting_verification": unverified[-1],
+                        "peak_awaiting_absence": max(missing), "peak_awaiting_verification": max(unverified),
+                        "oldest_unverified_ms": oldest, "unknown_deadlines": unknown}
+    return result
+
+
 def _wave_expiry(rows, start, end, *, inclusive=False):
     result = {}
-    for name, deadline, verified in (("detail", "details_expires_at_ms", "detail_removal_observed_ms"),
-                                     ("receipt", "receipt_expires_at_ms", "receipt_retirement_observed_ms")):
+    for name, deadline, verified in _EXPIRY_FIELDS:
         lags = []
         unknown = censored = 0
         for row in rows:
@@ -482,15 +527,28 @@ def shared_waves(root):
                 outstanding += 1
             else:
                 unknown += 1
+        refill_completed = refill_unknown = 0
+        for key, (entered, _) in arrivals.items():
+            if entered >= end:
+                continue
+            row = lifetimes[key]
+            terminal = row["terminal_at_ms"]
+            if terminal is not None:
+                refill_completed += start <= terminal < end
+            elif not _nonterminal_through(row, end):
+                refill_unknown += 1
         windows[f"{120 * a}-{120 * b}"] = {
             **_wave_population(points, target, start, end), **bounds(start, end),
             "refill_503_responses": None if refusals is None else sum(start <= t < end for t in refusals),
             "original_completed": completed, "original_outstanding": outstanding,
-            "original_unknown": unknown, "expiry": _wave_expiry(rows, start, end)}
+            "original_unknown": unknown, "refill_completed": refill_completed, "refill_unknown": refill_unknown,
+            "expiry": _wave_expiry(rows, start, end)}
     # The production observer includes deadlines exactly on the steady cutoff.
     return {"format_version": 1, "origins": initial["origins"], "initial": target, "admitted": len(lifetimes),
             "refill_retries_503": retries, "full_drain": cleanup["completed"],
             "initial_stages": admission_stages(initial, root / "metrics"),
             "admission_stages": refill_stages(root, cleanup),
             "admission_sessions": admission_sessions(root, cleanup),
+            "expiry_backlog_at_s": {str(i * 120): _expiry_backlog(rows, start, cut)
+                                    for i, (start, cut) in enumerate(pairwise(cuts), 1)},
             "steady_expiry": _wave_expiry(rows, base, cuts[-1], inclusive=True), "windows": windows}

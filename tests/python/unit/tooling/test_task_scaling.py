@@ -356,6 +356,70 @@ class SharedWaveTests(unittest.TestCase):
         self.assertEqual(report["steady_expiry"]["receipt"]["eligible"], 3)
         self.assertEqual(report["steady_expiry"]["receipt"]["p95_ms"], 43_000)
 
+    def test_refill_completions_exclude_originals_and_use_half_open_windows(self):
+        self.cleanup["raw_lifetimes"]["e"]["terminal_at_ms"] = 240_000
+        windows = self.report()["windows"]
+        self.assertEqual([windows[key]["refill_completed"] for key in ("0-120", "120-240", "240-360")],
+                         [0, 0, 1])
+        self.assertEqual(windows["120-360"]["refill_completed"], 1)
+
+    def test_refill_can_finish_before_its_batch_is_registered(self):
+        self.cleanup["raw_lifetimes"]["f"]["terminal_at_ms"] = 359_999
+        self.cleanup["refill_timings"][1]["registered_at_ms"] = 360_001
+        self.assertEqual(self.report()["windows"]["240-360"]["refill_completed"], 2)
+
+    def test_unknown_refill_clock_only_affects_windows_after_producer_entry(self):
+        self.cleanup["completed"] = False
+        self.cleanup["raw_lifetimes"]["f"].update(terminal_at_ms=None, receipt_expires_at_ms=None,
+                                                  first_receipt_absence_ms=None, receipt_retirement_observed_ms=None)
+        windows = self.report()["windows"]
+        self.assertEqual(windows["120-240"]["refill_unknown"], 0)
+        self.assertEqual(windows["240-360"]["refill_unknown"], 1)
+        self.assertEqual(windows["240-360"]["refill_completed"], 1)
+
+    def test_backlog_counts_prior_deadlines_and_distinguishes_absence_from_verification(self):
+        row = self.cleanup["raw_lifetimes"]["private-task"]
+        row.update(first_detail_absence_ms=120_000, detail_removal_observed_ms=240_001)
+        cuts = self.report()["expiry_backlog_at_s"]
+        self.assertEqual(cuts["120"]["detail"], {"awaiting_absence": 0, "awaiting_verification": 1,
+                                                "peak_awaiting_absence": 1, "peak_awaiting_verification": 1,
+                                                "oldest_unverified_ms": 90_000, "unknown_deadlines": 0})
+        self.assertEqual(cuts["240"]["detail"]["oldest_unverified_ms"], 210_000)
+        self.assertIsNone(cuts["360"]["detail"]["oldest_unverified_ms"])
+
+    def test_peak_includes_short_backlog_cleared_between_cuts(self):
+        self.cleanup["raw_lifetimes"]["private-task"].update(
+            first_detail_absence_ms=131_000, detail_removal_observed_ms=132_001)
+        self.cleanup["raw_lifetimes"]["b"]["detail_removal_observed_ms"] = 131_001
+        cuts = self.report()["expiry_backlog_at_s"]
+        # At second 131 the old detail is absent and both await verification.
+        self.assertEqual(cuts["240"]["detail"]["peak_awaiting_absence"], 1)
+        self.assertEqual(cuts["240"]["detail"]["peak_awaiting_verification"], 2)
+        self.assertEqual(cuts["240"]["detail"]["awaiting_verification"], 0)
+        self.assertEqual(cuts["360"]["detail"]["peak_awaiting_verification"], 0)
+
+    def test_deadlines_at_cut_are_excluded_and_verification_at_cut_proves_completion(self):
+        self.cleanup["raw_lifetimes"]["b"].update(first_receipt_absence_ms=239_999,
+                                                  receipt_retirement_observed_ms=240_000)
+        cuts = self.report()["expiry_backlog_at_s"]
+        self.assertEqual(cuts["120"]["receipt"]["awaiting_verification"], 0)
+        self.assertEqual(cuts["240"]["receipt"]["awaiting_verification"], 0)
+
+    def test_missing_verification_and_missing_deadline_are_distinct(self):
+        self.cleanup["completed"] = False
+        self.cleanup["raw_lifetimes"]["b"]["detail_removal_observed_ms"] = None
+        self.cleanup["raw_lifetimes"]["c"]["details_expires_at_ms"] = None
+        detail = self.report()["expiry_backlog_at_s"]["360"]["detail"]
+        self.assertEqual(detail, {"awaiting_absence": 1, "awaiting_verification": 1,
+                                  "peak_awaiting_absence": 1, "peak_awaiting_verification": 1,
+                                  "oldest_unverified_ms": 230_000, "unknown_deadlines": 1})
+
+    def test_impossible_first_absence_is_rejected(self):
+        for at in (29_999, 31_001):
+            with self.subTest(at=at), self.assertRaisesRegex(ValueError, "expiry observation order"):
+                self.cleanup["raw_lifetimes"]["private-task"]["first_detail_absence_ms"] = at
+                self.report()
+
     def test_unknown_deadline_is_neither_a_completion_nor_a_proven_retirement(self):
         self.cleanup["completed"] = False
         self.cleanup["raw_lifetimes"]["b"].update(terminal_at_ms=None, receipt_expires_at_ms=None,

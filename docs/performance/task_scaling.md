@@ -7,6 +7,8 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Worker cleanup batch limits](task_cleanup_batches.md) compares three
+  and eight pending batches per worker pass under the same expiry workload.
 - [Worker cleanup and receipt comparison](task_worker_sweeps.md) measures
   the phases of a cleanup pass and tests a faster comparison of protected receipts.
 - [Checkpoint session costs](task_checkpoint_sessions.md) compares the
@@ -84,6 +86,22 @@ retirements equals the number still present. HTTP retries add no arrivals.
 The time-weighted occupancy estimate carries each observed count forward to
 the next sample. Inspect the largest gap, unknown clocks, censored deadlines,
 expiry p95 and drain outcome before comparing runs.
+
+The replay separates `original_completed` and `refill_completed` by
+terminal time. `refill_unknown` counts replacements with a producer
+already started and no evidence to settle their terminal state by the
+end of the window. A terminal state can include failure or cancellation.
+
+At seconds 120, 240 and 360, `expiry_backlog_at_s` includes every known
+deadline before the cut, even if it fell in an earlier window.
+`awaiting_absence` counts records without observed physical removal.
+`awaiting_verification` also includes removals still awaiting independent
+confirmation. `oldest_unverified_ms` gives the age of the earliest such
+deadline. The two `peak_awaiting_*` counts are independent maxima over the
+preceding 120 whole seconds, including the cut. They can miss shorter
+spikes. These counts include observation delays. A legacy report with
+no first absence time uses verification as its evidence of absence.
+Check `unknown_deadlines` separately before comparing the counts.
 
 `refill_503_responses` counts import refusals by server completion time,
 including responses from producers that straddle a boundary. It is available

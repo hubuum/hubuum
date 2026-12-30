@@ -1,0 +1,6440 @@
+{
+  "interrupted": [
+    {
+      "arm": "three",
+      "before": "three-repeat",
+      "seed": 10000,
+      "complete_batches": 10,
+      "prior_replacements": 4032,
+      "deployment_limit": 32,
+      "clients": 32,
+      "requested_in_failed_batch": 1000,
+      "completed_in_failed_batch": 738,
+      "deployment_429_by_api": [
+        134,
+        128
+      ],
+      "first_to_last_429_ms": 405,
+      "pool_timeouts_ms": [
+        2001,
+        2001,
+        2001,
+        2002,
+        2002,
+        2002,
+        2003
+      ],
+      "api_settlement_errors": 6,
+      "restore_heartbeat_errors": 1,
+      "shutdown_interruptions": 3,
+      "verified_drain": false,
+      "log_counts": {
+        "worker_errors": 0,
+        "settlement_errors": 6,
+        "heartbeat_errors": 1,
+        "recovered_leases": 0,
+        "pool_errors": 7,
+        "invalid_values": 0,
+        "query_errors": 4,
+        "authentication_timeouts": 0,
+        "task_failure_reports": 3,
+        "artifact_refusals": 0,
+        "http_503": 272,
+        "unsettled_shutdown": 1
+      }
+    }
+  ],
+  "format_version": 1,
+  "diagnostic_only": true,
+  "p6_acceptance": false,
+  "build": {
+    "architecture": "linux/arm64",
+    "CARGO_BUILD_FLAGS": "-F tls-rustls -F tls-openssl --locked --release --config profile.release.codegen-units=32",
+    "CARGO_PROFILE_RELEASE_LTO": "off",
+    "CARGO_BUILD_JOBS": 1,
+    "scale_sha256": "d76f450d251289fcf0aa46b58ce4333bfbcee67c7b2bd4a42496c1d99586f3a2",
+    "three_patch_sha256": "b92dca6376a66d323ace1d4ee2663bfe852477070b6d83a8388ec3a98535fc55",
+    "production_revisions": {
+      "eight": "3f0a52f21d12c399013e064ada73684a8ec94fa2",
+      "three": "fe08ba1c4fd7fe1106917c5895468d8314c0f282"
+    }
+  },
+  "images": {
+    "eight": "sha256:db1d0387bd46885f1df6018a7f64e6c38151e18f464dec356870c83648b5d4ea",
+    "three": "sha256:1c31d6c8d25829d67f434bca188c6448eb44292ae659613c0f41a6184ff730e5"
+  },
+  "shared_environment": {
+    "workload_sha256": "31364792b0e337bbb04df30c9b5c9e3efe621c6ee09911e1aa40f27c626e22eb",
+    "application_limits": {
+      "cpu": 2,
+      "memory_bytes": 536870912,
+      "pool": 8
+    },
+    "database_limits": {
+      "cpu": 4,
+      "memory_bytes": 4294967296
+    },
+    "postgres_image": "postgres:18.7@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+    "database": {
+      "name": "postgres",
+      "settings": {
+        "effective_cache_size": "4GB",
+        "maintenance_work_mem": "64MB",
+        "max_connections": "100",
+        "max_parallel_workers_per_gather": "2",
+        "random_page_cost": "4",
+        "shared_buffers": "128MB",
+        "work_mem": "4MB"
+      },
+      "version": "18.7 (Debian 18.7-1.pgdg13+5)"
+    }
+  },
+  "run_order": [
+    "eight",
+    "three",
+    "three-repeat",
+    "eight-repeat"
+  ],
+  "shared": {
+    "eight": {
+      "containers": {
+        "db": {
+          "cpu_us": 1048022663,
+          "peak_bytes": 2578362368
+        },
+        "api-0": {
+          "cpu_us": 201182737,
+          "peak_bytes": 246521856
+        },
+        "api-1": {
+          "cpu_us": 197086665,
+          "peak_bytes": 246579200
+        },
+        "observer-admin": {
+          "cpu_us": 13499695,
+          "peak_bytes": 40009728
+        },
+        "worker-0": {
+          "cpu_us": 219372420,
+          "peak_bytes": 171556864
+        },
+        "worker-1": {
+          "cpu_us": 222308865,
+          "peak_bytes": 166240256
+        }
+      },
+      "seed": {
+        "elapsed_ms": 80474,
+        "fresh": 10000,
+        "fresh_p95_ms": 409,
+        "fresh_max_ms": 802,
+        "attempts_503": 0,
+        "duplicates": 100,
+        "conflicts": 100,
+        "busiest_principal": {
+          "fresh": 8000,
+          "fresh_p95_ms": 409,
+          "fresh_max_ms": 802,
+          "attempts_503": 0,
+          "duplicates": 100,
+          "conflicts": 100
+        },
+        "others": {
+          "fresh": 2000,
+          "fresh_p95_ms": 410,
+          "fresh_max_ms": 636,
+          "attempts_503": 0,
+          "duplicates": 0,
+          "conflicts": 0
+        },
+        "per_principal_fresh_range": [
+          64,
+          8000
+        ],
+        "worst_principal_p95_ms": 515,
+        "per_principal_retry_range": [
+          0,
+          0
+        ],
+        "by_origin": [
+          {
+            "fresh": 5000,
+            "fresh_p95_ms": 410,
+            "fresh_max_ms": 678,
+            "attempts_503": 0,
+            "duplicates": 100,
+            "conflicts": 100
+          },
+          {
+            "fresh": 5000,
+            "fresh_p95_ms": 408,
+            "fresh_max_ms": 802,
+            "attempts_503": 0,
+            "duplicates": 0,
+            "conflicts": 0
+          }
+        ]
+      },
+      "refill": {
+        "fresh": 13118,
+        "fresh_p95_ms": 1509,
+        "fresh_max_ms": 3148,
+        "attempts_503": 495,
+        "duplicates": 134,
+        "conflicts": 134,
+        "busiest_principal": {
+          "fresh": 10500,
+          "fresh_p95_ms": 1501,
+          "fresh_max_ms": 3148,
+          "attempts_503": 401,
+          "duplicates": 134,
+          "conflicts": 134
+        },
+        "others": {
+          "fresh": 2618,
+          "fresh_p95_ms": 1548,
+          "fresh_max_ms": 2803,
+          "attempts_503": 94,
+          "duplicates": 0,
+          "conflicts": 0
+        },
+        "per_principal_fresh_range": [
+          75,
+          10500
+        ],
+        "worst_principal_p95_ms": 1984,
+        "per_principal_retry_range": [
+          0,
+          401
+        ],
+        "by_origin": [
+          {
+            "fresh": 6560,
+            "fresh_p95_ms": 1415,
+            "fresh_max_ms": 2645,
+            "attempts_503": 204,
+            "duplicates": 134,
+            "conflicts": 134
+          },
+          {
+            "fresh": 6558,
+            "fresh_p95_ms": 1590,
+            "fresh_max_ms": 3148,
+            "attempts_503": 291,
+            "duplicates": 0,
+            "conflicts": 0
+          }
+        ]
+      },
+      "admission_timeouts": 495,
+      "last_refill_ms": 375868,
+      "observer_ms": 559702,
+      "admitted": 23118,
+      "full_drain": true,
+      "status": {
+        "attempts": 158,
+        "busy": 2,
+        "p95_ms": 1253
+      },
+      "log_counts": {
+        "worker_errors": 0,
+        "settlement_errors": 0,
+        "heartbeat_errors": 0,
+        "recovered_leases": 0,
+        "pool_errors": 0,
+        "invalid_values": 0,
+        "query_errors": 0,
+        "authentication_timeouts": 0,
+        "task_failure_reports": 0,
+        "artifact_refusals": 0,
+        "http_503": 495,
+        "unsettled_shutdown": 0
+      },
+      "db_rtt_max_ns": 554375,
+      "write_ahead_bytes": 1116828472,
+      "backlog": {
+        "120": {
+          "detail": {
+            "awaiting_absence": 102,
+            "awaiting_verification": 563,
+            "peak_awaiting_absence": 432,
+            "peak_awaiting_verification": 713,
+            "oldest_unverified_ms": 8146,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 68,
+            "awaiting_verification": 123,
+            "peak_awaiting_absence": 68,
+            "peak_awaiting_verification": 123,
+            "oldest_unverified_ms": 1981,
+            "unknown_deadlines": 0
+          }
+        },
+        "240": {
+          "detail": {
+            "awaiting_absence": 76,
+            "awaiting_verification": 169,
+            "peak_awaiting_absence": 736,
+            "peak_awaiting_verification": 871,
+            "oldest_unverified_ms": 5348,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 191,
+            "awaiting_verification": 412,
+            "peak_awaiting_absence": 1212,
+            "peak_awaiting_verification": 1212,
+            "oldest_unverified_ms": 5756,
+            "unknown_deadlines": 0
+          }
+        },
+        "360": {
+          "detail": {
+            "awaiting_absence": 141,
+            "awaiting_verification": 141,
+            "peak_awaiting_absence": 352,
+            "peak_awaiting_verification": 531,
+            "oldest_unverified_ms": 3855,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 156,
+            "awaiting_verification": 156,
+            "peak_awaiting_absence": 357,
+            "peak_awaiting_verification": 526,
+            "oldest_unverified_ms": 4003,
+            "unknown_deadlines": 0
+          }
+        }
+      },
+      "windows": {
+        "0-120": {
+          "mean_receipts": 9999.9,
+          "mean_pct": 99.999,
+          "minimum": 9945,
+          "largest_gap_ms": 2677,
+          "fresh": {
+            "lower": 0,
+            "upper": 55
+          },
+          "retired": {
+            "lower": 55,
+            "upper": 99
+          },
+          "refill_503_responses": 0,
+          "original_completed": 8917,
+          "original_outstanding": 960,
+          "original_unknown": 0,
+          "refill_completed": 0,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 6996,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 7626
+            },
+            "receipt": {
+              "eligible": 123,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 7003
+            }
+          }
+        },
+        "120-240": {
+          "mean_receipts": 8702.3,
+          "mean_pct": 87.023,
+          "minimum": 7481,
+          "largest_gap_ms": 2449,
+          "fresh": {
+            "lower": 6368,
+            "upper": 6509
+          },
+          "retired": {
+            "lower": 8750,
+            "upper": 8985
+          },
+          "refill_503_responses": 127,
+          "original_completed": 960,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 3532,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 5500,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 15069
+            },
+            "receipt": {
+              "eligible": 8917,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 15369
+            }
+          }
+        },
+        "240-360": {
+          "mean_receipts": 8150.29,
+          "mean_pct": 81.503,
+          "minimum": 7372,
+          "largest_gap_ms": 2729,
+          "fresh": {
+            "lower": 5853,
+            "upper": 6695
+          },
+          "retired": {
+            "lower": 4336,
+            "upper": 4683
+          },
+          "refill_503_responses": 339,
+          "original_completed": 0,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 4717,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 4570,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 12033
+            },
+            "receipt": {
+              "eligible": 4492,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 12132
+            }
+          }
+        },
+        "120-360": {
+          "mean_receipts": 8426.29,
+          "mean_pct": 84.263,
+          "minimum": 7372,
+          "largest_gap_ms": 2729,
+          "fresh": {
+            "lower": 12307,
+            "upper": 13118
+          },
+          "retired": {
+            "lower": 13277,
+            "upper": 13477
+          },
+          "refill_503_responses": 466,
+          "original_completed": 960,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 8249,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 10070,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 13605
+            },
+            "receipt": {
+              "eligible": 13409,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 14090
+            }
+          }
+        },
+        "0-360": {
+          "mean_receipts": 8950.83,
+          "mean_pct": 89.508,
+          "minimum": 7372,
+          "largest_gap_ms": 2729,
+          "fresh": {
+            "lower": 12362,
+            "upper": 13118
+          },
+          "retired": {
+            "lower": 13376,
+            "upper": 13532
+          },
+          "refill_503_responses": 466,
+          "original_completed": 9877,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 8249,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 17066,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 12182
+            },
+            "receipt": {
+              "eligible": 13532,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 14059
+            }
+          }
+        }
+      },
+      "expiry": {
+        "detail": {
+          "verified": {
+            "count": 17066,
+            "max_ms": 25940,
+            "p50_ms": 5511,
+            "p95_ms": 12182,
+            "p99_ms": 15948
+          },
+          "verified_over_60s": 0,
+          "distribution": {
+            "count": 17066,
+            "max_ms": 25163,
+            "p50_ms": 2635,
+            "p95_ms": 10539,
+            "p99_ms": 13828
+          },
+          "time_to_verified_observation": {
+            "count": 17066,
+            "max_ms": 8838,
+            "p50_ms": 2041,
+            "p95_ms": 5021,
+            "p99_ms": 5495
+          },
+          "unobserved": 0
+        },
+        "receipt": {
+          "verified": {
+            "count": 13532,
+            "max_ms": 18429,
+            "p50_ms": 6459,
+            "p95_ms": 14059,
+            "p99_ms": 17333
+          },
+          "verified_over_60s": 0,
+          "distribution": {
+            "count": 13532,
+            "max_ms": 17648,
+            "p50_ms": 3613,
+            "p95_ms": 12684,
+            "p99_ms": 15834
+          },
+          "time_to_verified_observation": {
+            "count": 13532,
+            "max_ms": 5375,
+            "p50_ms": 1735,
+            "p95_ms": 4976,
+            "p99_ms": 5373
+          },
+          "unobserved": 0
+        }
+      },
+      "workers": {
+        "120-240": {
+          "completed": 24,
+          "hold_us": 24813904,
+          "p50_us": 950892,
+          "p95_us": 1522208,
+          "max_us": 1523594,
+          "phase_totals": {
+            "open_us": 1505196,
+            "select_us": 892208,
+            "initial_us": 4103569,
+            "activate_us": 1174214,
+            "prepare_us": 6949612,
+            "protect_us": 3319892,
+            "purge_us": 4414899,
+            "complete_us": 2454314
+          },
+          "work": {
+            "admissions": 114,
+            "expirations": 8794,
+            "manifests": 98,
+            "removed": 95,
+            "rows": 11052,
+            "bytes": 15637978
+          },
+          "over_one_second": 12,
+          "over_one_second_phase_totals": {
+            "open_us": 797956,
+            "select_us": 512430,
+            "initial_us": 2089429,
+            "activate_us": 394799,
+            "prepare_us": 5101448,
+            "protect_us": 1664677,
+            "purge_us": 3620577,
+            "complete_us": 1489823
+          },
+          "by_worker": {
+            "worker-0": 13,
+            "worker-1": 11
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 4,
+              "over_one_second": 0,
+              "hold_us": 2220370
+            },
+            "2": {
+              "completed": 4,
+              "over_one_second": 0,
+              "hold_us": 3330583
+            },
+            "3": {
+              "completed": 4,
+              "over_one_second": 0,
+              "hold_us": 3591812
+            },
+            "4": {
+              "completed": 2,
+              "over_one_second": 2,
+              "hold_us": 2074003
+            },
+            "5": {
+              "completed": 2,
+              "over_one_second": 2,
+              "hold_us": 2285942
+            },
+            "6": {
+              "completed": 1,
+              "over_one_second": 1,
+              "hold_us": 1200787
+            },
+            "7": {
+              "completed": 2,
+              "over_one_second": 2,
+              "hold_us": 2687793
+            },
+            "8": {
+              "completed": 5,
+              "over_one_second": 5,
+              "hold_us": 7422614
+            }
+          }
+        },
+        "120-360": {
+          "completed": 63,
+          "hold_us": 57645618,
+          "p50_us": 902365,
+          "p95_us": 1455322,
+          "max_us": 1523594,
+          "phase_totals": {
+            "open_us": 3715365,
+            "select_us": 2042605,
+            "initial_us": 10774190,
+            "activate_us": 3946981,
+            "prepare_us": 13684462,
+            "protect_us": 8872439,
+            "purge_us": 8161745,
+            "complete_us": 6447831
+          },
+          "work": {
+            "admissions": 378,
+            "expirations": 13321,
+            "manifests": 181,
+            "removed": 178,
+            "rows": 20062,
+            "bytes": 28375892
+          },
+          "over_one_second": 22,
+          "over_one_second_phase_totals": {
+            "open_us": 1397862,
+            "select_us": 822056,
+            "initial_us": 3896160,
+            "activate_us": 1035119,
+            "prepare_us": 8069922,
+            "protect_us": 3115152,
+            "purge_us": 5639045,
+            "complete_us": 2802744
+          },
+          "by_worker": {
+            "worker-0": 32,
+            "worker-1": 31
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 12,
+              "over_one_second": 0,
+              "hold_us": 6201910
+            },
+            "1": {
+              "completed": 5,
+              "over_one_second": 0,
+              "hold_us": 3619764
+            },
+            "2": {
+              "completed": 15,
+              "over_one_second": 0,
+              "hold_us": 12816127
+            },
+            "3": {
+              "completed": 12,
+              "over_one_second": 3,
+              "hold_us": 11407656
+            },
+            "4": {
+              "completed": 6,
+              "over_one_second": 6,
+              "hold_us": 6311056
+            },
+            "5": {
+              "completed": 4,
+              "over_one_second": 4,
+              "hold_us": 4701671
+            },
+            "6": {
+              "completed": 2,
+              "over_one_second": 2,
+              "hold_us": 2477027
+            },
+            "7": {
+              "completed": 2,
+              "over_one_second": 2,
+              "hold_us": 2687793
+            },
+            "8": {
+              "completed": 5,
+              "over_one_second": 5,
+              "hold_us": 7422614
+            }
+          }
+        },
+        "0-120": {
+          "completed": 201,
+          "hold_us": 80184884,
+          "p50_us": 268016,
+          "p95_us": 848210,
+          "max_us": 1174086,
+          "phase_totals": {
+            "open_us": 11983223,
+            "select_us": 1924742,
+            "initial_us": 27874264,
+            "activate_us": 62,
+            "prepare_us": 20300859,
+            "protect_us": 6545991,
+            "purge_us": 5219785,
+            "complete_us": 6335958
+          },
+          "work": {
+            "admissions": 0,
+            "expirations": 55,
+            "manifests": 129,
+            "removed": 129,
+            "rows": 13788,
+            "bytes": 19522664
+          },
+          "over_one_second": 3,
+          "over_one_second_phase_totals": {
+            "open_us": 170389,
+            "select_us": 26141,
+            "initial_us": 361449,
+            "activate_us": 2,
+            "prepare_us": 1444853,
+            "protect_us": 358263,
+            "purge_us": 646863,
+            "complete_us": 353184
+          },
+          "by_worker": {
+            "worker-0": 101,
+            "worker-1": 100
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 150,
+              "over_one_second": 0,
+              "hold_us": 40398187
+            },
+            "1": {
+              "completed": 11,
+              "over_one_second": 0,
+              "hold_us": 6903692
+            },
+            "2": {
+              "completed": 16,
+              "over_one_second": 0,
+              "hold_us": 12062145
+            },
+            "3": {
+              "completed": 14,
+              "over_one_second": 0,
+              "hold_us": 11247482
+            },
+            "4": {
+              "completed": 6,
+              "over_one_second": 1,
+              "hold_us": 5364178
+            },
+            "5": {
+              "completed": 4,
+              "over_one_second": 2,
+              "hold_us": 4209200
+            }
+          }
+        },
+        "240-360": {
+          "completed": 39,
+          "hold_us": 32831714,
+          "p50_us": 876363,
+          "p95_us": 1232425,
+          "max_us": 1276240,
+          "phase_totals": {
+            "open_us": 2210169,
+            "select_us": 1150397,
+            "initial_us": 6670621,
+            "activate_us": 2772767,
+            "prepare_us": 6734850,
+            "protect_us": 5552547,
+            "purge_us": 3746846,
+            "complete_us": 3993517
+          },
+          "work": {
+            "admissions": 264,
+            "expirations": 4527,
+            "manifests": 83,
+            "removed": 83,
+            "rows": 9010,
+            "bytes": 12737914
+          },
+          "over_one_second": 10,
+          "over_one_second_phase_totals": {
+            "open_us": 599906,
+            "select_us": 309626,
+            "initial_us": 1806731,
+            "activate_us": 640320,
+            "prepare_us": 2968474,
+            "protect_us": 1450475,
+            "purge_us": 2018468,
+            "complete_us": 1312921
+          },
+          "by_worker": {
+            "worker-0": 19,
+            "worker-1": 20
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 8,
+              "over_one_second": 0,
+              "hold_us": 3981540
+            },
+            "1": {
+              "completed": 5,
+              "over_one_second": 0,
+              "hold_us": 3619764
+            },
+            "2": {
+              "completed": 11,
+              "over_one_second": 0,
+              "hold_us": 9485544
+            },
+            "3": {
+              "completed": 8,
+              "over_one_second": 3,
+              "hold_us": 7815844
+            },
+            "4": {
+              "completed": 4,
+              "over_one_second": 4,
+              "hold_us": 4237053
+            },
+            "5": {
+              "completed": 2,
+              "over_one_second": 2,
+              "hold_us": 2415729
+            },
+            "6": {
+              "completed": 1,
+              "over_one_second": 1,
+              "hold_us": 1276240
+            }
+          }
+        }
+      },
+      "sessions": {
+        "120-240": {
+          "api": {
+            "coverage_floor_ms": 116750,
+            "operations": {
+              "session_hold": {
+                "calls": 346,
+                "seconds": 88.767525,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 345,
+                "seconds": 20.547177,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 318,
+                "seconds": 21.079797,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 636,
+                "seconds": 4.498656,
+                "failures": 0
+              },
+              "admission_session": {
+                "calls": 345,
+                "seconds": 128.186938,
+                "failures": 29
+              },
+              "admission_open": {
+                "calls": 345,
+                "seconds": 20.780908,
+                "failures": 0
+              },
+              "admission_activate": {
+                "calls": 653,
+                "seconds": 26.315706,
+                "failures": 0
+              }
+            }
+          },
+          "worker": {
+            "coverage_floor_ms": 116781,
+            "operations": {
+              "session_hold": {
+                "calls": 23,
+                "seconds": 24.193822,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 23,
+                "seconds": 1.435685,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 66,
+                "seconds": 4.929876,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 132,
+                "seconds": 0.969011,
+                "failures": 0
+              }
+            }
+          }
+        },
+        "120-360": {
+          "api": {
+            "coverage_floor_ms": 236093,
+            "operations": {
+              "session_hold": {
+                "calls": 667,
+                "seconds": 170.419382,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 666,
+                "seconds": 39.26272,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 610,
+                "seconds": 38.861659,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 1220,
+                "seconds": 8.362114,
+                "failures": 0
+              },
+              "admission_session": {
+                "calls": 666,
+                "seconds": 250.066307,
+                "failures": 75
+              },
+              "admission_open": {
+                "calls": 666,
+                "seconds": 39.709603,
+                "failures": 0
+              },
+              "admission_activate": {
+                "calls": 1261,
+                "seconds": 50.853247,
+                "failures": 0
+              }
+            }
+          },
+          "worker": {
+            "coverage_floor_ms": 236112,
+            "operations": {
+              "session_hold": {
+                "calls": 62,
+                "seconds": 57.02541,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 62,
+                "seconds": 3.644548,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 175,
+                "seconds": 12.922924,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 350,
+                "seconds": 2.526043,
+                "failures": 0
+              }
+            }
+          }
+        }
+      },
+      "refill_503_completion_overlap": {
+        "120-240": {
+          "attempts": 127,
+          "all": [
+            94,
+            117,
+            117
+          ],
+          "slow": [
+            60,
+            63,
+            63
+          ]
+        },
+        "120-360": {
+          "attempts": 466,
+          "all": [
+            380,
+            412,
+            418
+          ],
+          "slow": [
+            164,
+            167,
+            173
+          ]
+        }
+      }
+    },
+    "three": {
+      "containers": {
+        "db": {
+          "cpu_us": 1014522919,
+          "peak_bytes": 2466705408
+        },
+        "api-0": {
+          "cpu_us": 183821295,
+          "peak_bytes": 240185344
+        },
+        "api-1": {
+          "cpu_us": 186741513,
+          "peak_bytes": 249081856
+        },
+        "observer-admin": {
+          "cpu_us": 12825064,
+          "peak_bytes": 39632896
+        },
+        "worker-0": {
+          "cpu_us": 214219845,
+          "peak_bytes": 175960064
+        },
+        "worker-1": {
+          "cpu_us": 231399717,
+          "peak_bytes": 170815488
+        }
+      },
+      "seed": {
+        "elapsed_ms": 79238,
+        "fresh": 10000,
+        "fresh_p95_ms": 403,
+        "fresh_max_ms": 748,
+        "attempts_503": 0,
+        "duplicates": 100,
+        "conflicts": 100,
+        "busiest_principal": {
+          "fresh": 8000,
+          "fresh_p95_ms": 405,
+          "fresh_max_ms": 748,
+          "attempts_503": 0,
+          "duplicates": 100,
+          "conflicts": 100
+        },
+        "others": {
+          "fresh": 2000,
+          "fresh_p95_ms": 401,
+          "fresh_max_ms": 622,
+          "attempts_503": 0,
+          "duplicates": 0,
+          "conflicts": 0
+        },
+        "per_principal_fresh_range": [
+          64,
+          8000
+        ],
+        "worst_principal_p95_ms": 485,
+        "per_principal_retry_range": [
+          0,
+          0
+        ],
+        "by_origin": [
+          {
+            "fresh": 5000,
+            "fresh_p95_ms": 402,
+            "fresh_max_ms": 667,
+            "attempts_503": 0,
+            "duplicates": 100,
+            "conflicts": 100
+          },
+          {
+            "fresh": 5000,
+            "fresh_p95_ms": 404,
+            "fresh_max_ms": 748,
+            "attempts_503": 0,
+            "duplicates": 0,
+            "conflicts": 0
+          }
+        ]
+      },
+      "refill": {
+        "fresh": 12424,
+        "fresh_p95_ms": 1516,
+        "fresh_max_ms": 3537,
+        "attempts_503": 557,
+        "duplicates": 126,
+        "conflicts": 126,
+        "busiest_principal": {
+          "fresh": 9943,
+          "fresh_p95_ms": 1502,
+          "fresh_max_ms": 3305,
+          "attempts_503": 445,
+          "duplicates": 126,
+          "conflicts": 126
+        },
+        "others": {
+          "fresh": 2481,
+          "fresh_p95_ms": 1572,
+          "fresh_max_ms": 3537,
+          "attempts_503": 112,
+          "duplicates": 0,
+          "conflicts": 0
+        },
+        "per_principal_fresh_range": [
+          73,
+          9943
+        ],
+        "worst_principal_p95_ms": 1897,
+        "per_principal_retry_range": [
+          0,
+          445
+        ],
+        "by_origin": [
+          {
+            "fresh": 6213,
+            "fresh_p95_ms": 1478,
+            "fresh_max_ms": 3305,
+            "attempts_503": 312,
+            "duplicates": 126,
+            "conflicts": 126
+          },
+          {
+            "fresh": 6211,
+            "fresh_p95_ms": 1560,
+            "fresh_max_ms": 3537,
+            "attempts_503": 245,
+            "duplicates": 0,
+            "conflicts": 0
+          }
+        ]
+      },
+      "admission_timeouts": 557,
+      "last_refill_ms": 369515,
+      "observer_ms": 549668,
+      "admitted": 22424,
+      "full_drain": true,
+      "status": {
+        "attempts": 156,
+        "busy": 1,
+        "p95_ms": 1241
+      },
+      "log_counts": {
+        "worker_errors": 0,
+        "settlement_errors": 0,
+        "heartbeat_errors": 0,
+        "recovered_leases": 0,
+        "pool_errors": 0,
+        "invalid_values": 0,
+        "query_errors": 0,
+        "authentication_timeouts": 0,
+        "task_failure_reports": 0,
+        "artifact_refusals": 0,
+        "http_503": 557,
+        "unsettled_shutdown": 0
+      },
+      "db_rtt_max_ns": 1003416,
+      "write_ahead_bytes": 1062072648,
+      "backlog": {
+        "120": {
+          "detail": {
+            "awaiting_absence": 249,
+            "awaiting_verification": 409,
+            "peak_awaiting_absence": 308,
+            "peak_awaiting_verification": 756,
+            "oldest_unverified_ms": 5768,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 99,
+            "awaiting_verification": 124,
+            "peak_awaiting_absence": 99,
+            "peak_awaiting_verification": 124,
+            "oldest_unverified_ms": 1995,
+            "unknown_deadlines": 0
+          }
+        },
+        "240": {
+          "detail": {
+            "awaiting_absence": 192,
+            "awaiting_verification": 192,
+            "peak_awaiting_absence": 507,
+            "peak_awaiting_verification": 613,
+            "oldest_unverified_ms": 6250,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 314,
+            "awaiting_verification": 314,
+            "peak_awaiting_absence": 624,
+            "peak_awaiting_verification": 838,
+            "oldest_unverified_ms": 4686,
+            "unknown_deadlines": 0
+          }
+        },
+        "360": {
+          "detail": {
+            "awaiting_absence": 97,
+            "awaiting_verification": 264,
+            "peak_awaiting_absence": 918,
+            "peak_awaiting_verification": 1039,
+            "oldest_unverified_ms": 8744,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 85,
+            "awaiting_verification": 396,
+            "peak_awaiting_absence": 628,
+            "peak_awaiting_verification": 741,
+            "oldest_unverified_ms": 9194,
+            "unknown_deadlines": 0
+          }
+        }
+      },
+      "windows": {
+        "0-120": {
+          "mean_receipts": 9999.88,
+          "mean_pct": 99.999,
+          "minimum": 9943,
+          "largest_gap_ms": 2651,
+          "fresh": {
+            "lower": 0,
+            "upper": 57
+          },
+          "retired": {
+            "lower": 57,
+            "upper": 57
+          },
+          "refill_503_responses": 0,
+          "original_completed": 8863,
+          "original_outstanding": 1013,
+          "original_unknown": 0,
+          "refill_completed": 0,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 6995,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 7590
+            },
+            "receipt": {
+              "eligible": 124,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 3979
+            }
+          }
+        },
+        "120-240": {
+          "mean_receipts": 8286.33,
+          "mean_pct": 82.863,
+          "minimum": 7168,
+          "largest_gap_ms": 2855,
+          "fresh": {
+            "lower": 5982,
+            "upper": 6424
+          },
+          "retired": {
+            "lower": 8616,
+            "upper": 8724
+          },
+          "refill_503_responses": 306,
+          "original_completed": 1013,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 4056,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 5789,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 14864
+            },
+            "receipt": {
+              "eligible": 8863,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 10337
+            }
+          }
+        },
+        "240-360": {
+          "mean_receipts": 7874.22,
+          "mean_pct": 78.742,
+          "minimum": 7144,
+          "largest_gap_ms": 2873,
+          "fresh": {
+            "lower": 5570,
+            "upper": 6385
+          },
+          "retired": {
+            "lower": 5190,
+            "upper": 5383
+          },
+          "refill_503_responses": 228,
+          "original_completed": 0,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 4010,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 4283,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 52318
+            },
+            "receipt": {
+              "eligible": 5069,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 13047
+            }
+          }
+        },
+        "120-360": {
+          "mean_receipts": 8080.27,
+          "mean_pct": 80.803,
+          "minimum": 7144,
+          "largest_gap_ms": 2873,
+          "fresh": {
+            "lower": 11937,
+            "upper": 12424
+          },
+          "retired": {
+            "lower": 13914,
+            "upper": 13999
+          },
+          "refill_503_responses": 534,
+          "original_completed": 1013,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 8066,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 10072,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 32004
+            },
+            "receipt": {
+              "eligible": 13932,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 11434
+            }
+          }
+        },
+        "0-360": {
+          "mean_receipts": 8720.14,
+          "mean_pct": 87.201,
+          "minimum": 7144,
+          "largest_gap_ms": 2873,
+          "fresh": {
+            "lower": 11994,
+            "upper": 12424
+          },
+          "retired": {
+            "lower": 13971,
+            "upper": 14056
+          },
+          "refill_503_responses": 534,
+          "original_completed": 9876,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 8066,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 17067,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 23422
+            },
+            "receipt": {
+              "eligible": 14056,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 11412
+            }
+          }
+        }
+      },
+      "expiry": {
+        "detail": {
+          "verified": {
+            "count": 17067,
+            "max_ms": 63342,
+            "p50_ms": 5784,
+            "p95_ms": 23422,
+            "p99_ms": 54129
+          },
+          "verified_over_60s": 39,
+          "distribution": {
+            "count": 17067,
+            "max_ms": 57524,
+            "p50_ms": 2960,
+            "p95_ms": 21995,
+            "p99_ms": 49059
+          },
+          "time_to_verified_observation": {
+            "count": 17067,
+            "max_ms": 5818,
+            "p50_ms": 2108,
+            "p95_ms": 5276,
+            "p99_ms": 5817
+          },
+          "unobserved": 0
+        },
+        "receipt": {
+          "verified": {
+            "count": 14056,
+            "max_ms": 15627,
+            "p50_ms": 5808,
+            "p95_ms": 11412,
+            "p99_ms": 13971
+          },
+          "verified_over_60s": 0,
+          "distribution": {
+            "count": 14056,
+            "max_ms": 13850,
+            "p50_ms": 3236,
+            "p95_ms": 8969,
+            "p99_ms": 11924
+          },
+          "time_to_verified_observation": {
+            "count": 14056,
+            "max_ms": 7155,
+            "p50_ms": 2057,
+            "p95_ms": 4977,
+            "p99_ms": 5382
+          },
+          "unobserved": 0
+        }
+      },
+      "workers": {
+        "120-240": {
+          "completed": 39,
+          "hold_us": 34178028,
+          "p50_us": 923769,
+          "p95_us": 1048089,
+          "max_us": 1098977,
+          "phase_totals": {
+            "open_us": 2305872,
+            "select_us": 1224844,
+            "initial_us": 6768975,
+            "activate_us": 2613877,
+            "prepare_us": 7020436,
+            "protect_us": 5386285,
+            "purge_us": 4835056,
+            "complete_us": 4022683
+          },
+          "work": {
+            "admissions": 234,
+            "expirations": 8648,
+            "manifests": 96,
+            "removed": 96,
+            "rows": 11692,
+            "bytes": 16539326
+          },
+          "over_one_second": 4,
+          "over_one_second_phase_totals": {
+            "open_us": 246942,
+            "select_us": 154866,
+            "initial_us": 852396,
+            "activate_us": 365001,
+            "prepare_us": 874357,
+            "protect_us": 575393,
+            "purge_us": 617194,
+            "complete_us": 509806
+          },
+          "by_worker": {
+            "worker-0": 20,
+            "worker-1": 19
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 5,
+              "over_one_second": 0,
+              "hold_us": 2700830
+            },
+            "1": {
+              "completed": 3,
+              "over_one_second": 0,
+              "hold_us": 2241264
+            },
+            "3": {
+              "completed": 31,
+              "over_one_second": 4,
+              "hold_us": 29235934
+            }
+          }
+        },
+        "120-360": {
+          "completed": 63,
+          "hold_us": 59258323,
+          "p50_us": 954039,
+          "p95_us": 1170241,
+          "max_us": 1757366,
+          "phase_totals": {
+            "open_us": 3650000,
+            "select_us": 1901682,
+            "initial_us": 11500803,
+            "activate_us": 4320705,
+            "prepare_us": 12745035,
+            "protect_us": 9307513,
+            "purge_us": 8439272,
+            "complete_us": 7393313
+          },
+          "work": {
+            "admissions": 378,
+            "expirations": 13946,
+            "manifests": 165,
+            "removed": 165,
+            "rows": 20448,
+            "bytes": 28913680
+          },
+          "over_one_second": 18,
+          "over_one_second_phase_totals": {
+            "open_us": 1070043,
+            "select_us": 658674,
+            "initial_us": 3967196,
+            "activate_us": 1423056,
+            "prepare_us": 4403640,
+            "protect_us": 3110421,
+            "purge_us": 2889588,
+            "complete_us": 2825620
+          },
+          "by_worker": {
+            "worker-0": 30,
+            "worker-1": 33
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 6,
+              "over_one_second": 0,
+              "hold_us": 3151739
+            },
+            "1": {
+              "completed": 3,
+              "over_one_second": 0,
+              "hold_us": 2241264
+            },
+            "3": {
+              "completed": 54,
+              "over_one_second": 18,
+              "hold_us": 53865320
+            }
+          }
+        },
+        "0-120": {
+          "completed": 201,
+          "hold_us": 80866964,
+          "p50_us": 274372,
+          "p95_us": 787356,
+          "max_us": 1042404,
+          "phase_totals": {
+            "open_us": 12012774,
+            "select_us": 2075801,
+            "initial_us": 28238992,
+            "activate_us": 67,
+            "prepare_us": 19151009,
+            "protect_us": 7236893,
+            "purge_us": 5166093,
+            "complete_us": 6985335
+          },
+          "work": {
+            "admissions": 0,
+            "expirations": 25,
+            "manifests": 122,
+            "removed": 122,
+            "rows": 13492,
+            "bytes": 19103470
+          },
+          "over_one_second": 1,
+          "over_one_second_phase_totals": {
+            "open_us": 62365,
+            "select_us": 13048,
+            "initial_us": 360980,
+            "activate_us": 1,
+            "prepare_us": 200609,
+            "protect_us": 133035,
+            "purge_us": 144458,
+            "complete_us": 127908
+          },
+          "by_worker": {
+            "worker-0": 101,
+            "worker-1": 100
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 145,
+              "over_one_second": 0,
+              "hold_us": 39640216
+            },
+            "1": {
+              "completed": 17,
+              "over_one_second": 0,
+              "hold_us": 10696143
+            },
+            "2": {
+              "completed": 12,
+              "over_one_second": 0,
+              "hold_us": 9270746
+            },
+            "3": {
+              "completed": 27,
+              "over_one_second": 1,
+              "hold_us": 21259859
+            }
+          }
+        },
+        "240-360": {
+          "completed": 24,
+          "hold_us": 25080295,
+          "p50_us": 1022688,
+          "p95_us": 1376285,
+          "max_us": 1757366,
+          "phase_totals": {
+            "open_us": 1344128,
+            "select_us": 676838,
+            "initial_us": 4731828,
+            "activate_us": 1706828,
+            "prepare_us": 5724599,
+            "protect_us": 3921228,
+            "purge_us": 3604216,
+            "complete_us": 3370630
+          },
+          "work": {
+            "admissions": 144,
+            "expirations": 5298,
+            "manifests": 69,
+            "removed": 69,
+            "rows": 8756,
+            "bytes": 12374354
+          },
+          "over_one_second": 14,
+          "over_one_second_phase_totals": {
+            "open_us": 823101,
+            "select_us": 503808,
+            "initial_us": 3114800,
+            "activate_us": 1058055,
+            "prepare_us": 3529283,
+            "protect_us": 2535028,
+            "purge_us": 2272394,
+            "complete_us": 2315814
+          },
+          "by_worker": {
+            "worker-0": 10,
+            "worker-1": 14
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 1,
+              "over_one_second": 0,
+              "hold_us": 450909
+            },
+            "3": {
+              "completed": 23,
+              "over_one_second": 14,
+              "hold_us": 24629386
+            }
+          }
+        }
+      },
+      "sessions": {
+        "120-240": {
+          "api": {
+            "coverage_floor_ms": 116144,
+            "operations": {
+              "session_hold": {
+                "calls": 319,
+                "seconds": 79.606077,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 319,
+                "seconds": 18.490777,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 298,
+                "seconds": 19.540393,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 596,
+                "seconds": 4.062175,
+                "failures": 0
+              },
+              "admission_session": {
+                "calls": 319,
+                "seconds": 116.998789,
+                "failures": 45
+              },
+              "admission_open": {
+                "calls": 319,
+                "seconds": 18.704279,
+                "failures": 0
+              },
+              "admission_activate": {
+                "calls": 604,
+                "seconds": 22.775396,
+                "failures": 0
+              }
+            }
+          },
+          "worker": {
+            "coverage_floor_ms": 116173,
+            "operations": {
+              "session_hold": {
+                "calls": 38,
+                "seconds": 33.192897,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 38,
+                "seconds": 2.242211,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 109,
+                "seconds": 8.402735,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 218,
+                "seconds": 1.604076,
+                "failures": 0
+              }
+            }
+          }
+        },
+        "120-360": {
+          "api": {
+            "coverage_floor_ms": 235303,
+            "operations": {
+              "session_hold": {
+                "calls": 645,
+                "seconds": 169.24946,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 646,
+                "seconds": 36.87967,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 603,
+                "seconds": 40.550987,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 1206,
+                "seconds": 8.023648,
+                "failures": 0
+              },
+              "admission_session": {
+                "calls": 646,
+                "seconds": 239.797843,
+                "failures": 79
+              },
+              "admission_open": {
+                "calls": 646,
+                "seconds": 37.307179,
+                "failures": 0
+              },
+              "admission_activate": {
+                "calls": 1232,
+                "seconds": 52.197746,
+                "failures": 0
+              }
+            }
+          },
+          "worker": {
+            "coverage_floor_ms": 238388,
+            "operations": {
+              "session_hold": {
+                "calls": 62,
+                "seconds": 58.273126,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 62,
+                "seconds": 3.585591,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 180,
+                "seconds": 15.21418,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 360,
+                "seconds": 2.578464,
+                "failures": 0
+              }
+            }
+          }
+        }
+      },
+      "refill_503_completion_overlap": {
+        "120-240": {
+          "attempts": 306,
+          "all": [
+            201,
+            216,
+            238
+          ],
+          "slow": [
+            31,
+            46,
+            53
+          ]
+        },
+        "120-360": {
+          "attempts": 534,
+          "all": [
+            360,
+            404,
+            426
+          ],
+          "slow": [
+            146,
+            190,
+            197
+          ]
+        }
+      }
+    },
+    "three-repeat": {
+      "containers": {
+        "db": {
+          "cpu_us": 1046628006,
+          "peak_bytes": 2516336640
+        },
+        "api-0": {
+          "cpu_us": 195636779,
+          "peak_bytes": 240472064
+        },
+        "api-1": {
+          "cpu_us": 197960945,
+          "peak_bytes": 247943168
+        },
+        "observer-admin": {
+          "cpu_us": 13326567,
+          "peak_bytes": 39161856
+        },
+        "worker-0": {
+          "cpu_us": 215154881,
+          "peak_bytes": 161816576
+        },
+        "worker-1": {
+          "cpu_us": 231803193,
+          "peak_bytes": 166719488
+        }
+      },
+      "seed": {
+        "elapsed_ms": 87341,
+        "fresh": 10000,
+        "fresh_p95_ms": 443,
+        "fresh_max_ms": 727,
+        "attempts_503": 0,
+        "duplicates": 100,
+        "conflicts": 100,
+        "busiest_principal": {
+          "fresh": 8000,
+          "fresh_p95_ms": 445,
+          "fresh_max_ms": 639,
+          "attempts_503": 0,
+          "duplicates": 100,
+          "conflicts": 100
+        },
+        "others": {
+          "fresh": 2000,
+          "fresh_p95_ms": 435,
+          "fresh_max_ms": 727,
+          "attempts_503": 0,
+          "duplicates": 0,
+          "conflicts": 0
+        },
+        "per_principal_fresh_range": [
+          64,
+          8000
+        ],
+        "worst_principal_p95_ms": 585,
+        "per_principal_retry_range": [
+          0,
+          0
+        ],
+        "by_origin": [
+          {
+            "fresh": 5000,
+            "fresh_p95_ms": 445,
+            "fresh_max_ms": 727,
+            "attempts_503": 0,
+            "duplicates": 100,
+            "conflicts": 100
+          },
+          {
+            "fresh": 5000,
+            "fresh_p95_ms": 441,
+            "fresh_max_ms": 654,
+            "attempts_503": 0,
+            "duplicates": 0,
+            "conflicts": 0
+          }
+        ]
+      },
+      "refill": {
+        "fresh": 13283,
+        "fresh_p95_ms": 1384,
+        "fresh_max_ms": 3691,
+        "attempts_503": 542,
+        "duplicates": 136,
+        "conflicts": 136,
+        "busiest_principal": {
+          "fresh": 10634,
+          "fresh_p95_ms": 1426,
+          "fresh_max_ms": 3691,
+          "attempts_503": 436,
+          "duplicates": 136,
+          "conflicts": 136
+        },
+        "others": {
+          "fresh": 2649,
+          "fresh_p95_ms": 1289,
+          "fresh_max_ms": 2121,
+          "attempts_503": 106,
+          "duplicates": 0,
+          "conflicts": 0
+        },
+        "per_principal_fresh_range": [
+          76,
+          10634
+        ],
+        "worst_principal_p95_ms": 1502,
+        "per_principal_retry_range": [
+          0,
+          436
+        ],
+        "by_origin": [
+          {
+            "fresh": 6643,
+            "fresh_p95_ms": 1409,
+            "fresh_max_ms": 2720,
+            "attempts_503": 263,
+            "duplicates": 136,
+            "conflicts": 136
+          },
+          {
+            "fresh": 6640,
+            "fresh_p95_ms": 1371,
+            "fresh_max_ms": 3691,
+            "attempts_503": 279,
+            "duplicates": 0,
+            "conflicts": 0
+          }
+        ]
+      },
+      "admission_timeouts": 542,
+      "last_refill_ms": 377409,
+      "observer_ms": 566771,
+      "admitted": 23283,
+      "full_drain": true,
+      "status": {
+        "attempts": 161,
+        "busy": 1,
+        "p95_ms": 1234
+      },
+      "log_counts": {
+        "worker_errors": 0,
+        "settlement_errors": 0,
+        "heartbeat_errors": 0,
+        "recovered_leases": 0,
+        "pool_errors": 0,
+        "invalid_values": 0,
+        "query_errors": 0,
+        "authentication_timeouts": 2,
+        "task_failure_reports": 0,
+        "artifact_refusals": 0,
+        "http_503": 542,
+        "unsettled_shutdown": 0
+      },
+      "db_rtt_max_ns": 559750,
+      "write_ahead_bytes": 1102249736,
+      "backlog": {
+        "120": {
+          "detail": {
+            "awaiting_absence": 31,
+            "awaiting_verification": 356,
+            "peak_awaiting_absence": 353,
+            "peak_awaiting_verification": 775,
+            "oldest_unverified_ms": 4954,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 64,
+            "awaiting_verification": 120,
+            "peak_awaiting_absence": 64,
+            "peak_awaiting_verification": 120,
+            "oldest_unverified_ms": 1990,
+            "unknown_deadlines": 0
+          }
+        },
+        "240": {
+          "detail": {
+            "awaiting_absence": 357,
+            "awaiting_verification": 741,
+            "peak_awaiting_absence": 557,
+            "peak_awaiting_verification": 741,
+            "oldest_unverified_ms": 33069,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 79,
+            "awaiting_verification": 79,
+            "peak_awaiting_absence": 791,
+            "peak_awaiting_verification": 951,
+            "oldest_unverified_ms": 1131,
+            "unknown_deadlines": 0
+          }
+        },
+        "360": {
+          "detail": {
+            "awaiting_absence": 179,
+            "awaiting_verification": 371,
+            "peak_awaiting_absence": 524,
+            "peak_awaiting_verification": 618,
+            "oldest_unverified_ms": 10483,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 221,
+            "awaiting_verification": 418,
+            "peak_awaiting_absence": 607,
+            "peak_awaiting_verification": 638,
+            "oldest_unverified_ms": 10243,
+            "unknown_deadlines": 0
+          }
+        }
+      },
+      "windows": {
+        "0-120": {
+          "mean_receipts": 9999.97,
+          "mean_pct": 100.0,
+          "minimum": 9992,
+          "largest_gap_ms": 2719,
+          "fresh": {
+            "lower": 8,
+            "upper": 8
+          },
+          "retired": {
+            "lower": 56,
+            "upper": 56
+          },
+          "refill_503_responses": 0,
+          "original_completed": 8966,
+          "original_outstanding": 914,
+          "original_unknown": 0,
+          "refill_completed": 0,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 7002,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 7741
+            },
+            "receipt": {
+              "eligible": 120,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 4357
+            }
+          }
+        },
+        "120-240": {
+          "mean_receipts": 8435.16,
+          "mean_pct": 84.352,
+          "minimum": 7276,
+          "largest_gap_ms": 2365,
+          "fresh": {
+            "lower": 6238,
+            "upper": 6275
+          },
+          "retired": {
+            "lower": 8951,
+            "upper": 8951
+          },
+          "refill_503_responses": 272,
+          "original_completed": 914,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 4222,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 6057,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 15041
+            },
+            "receipt": {
+              "eligible": 8966,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 10772
+            }
+          }
+        },
+        "240-360": {
+          "mean_receipts": 7893.78,
+          "mean_pct": 78.938,
+          "minimum": 7264,
+          "largest_gap_ms": 2328,
+          "fresh": {
+            "lower": 6198,
+            "upper": 7037
+          },
+          "retired": {
+            "lower": 4994,
+            "upper": 5215
+          },
+          "refill_503_responses": 240,
+          "original_completed": 0,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 4519,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 4559,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 15899
+            },
+            "receipt": {
+              "eligible": 5136,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 11766
+            }
+          }
+        },
+        "120-360": {
+          "mean_receipts": 8164.47,
+          "mean_pct": 81.645,
+          "minimum": 7264,
+          "largest_gap_ms": 2365,
+          "fresh": {
+            "lower": 12473,
+            "upper": 13275
+          },
+          "retired": {
+            "lower": 13945,
+            "upper": 14166
+          },
+          "refill_503_responses": 512,
+          "original_completed": 914,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 8741,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 10616,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 15317
+            },
+            "receipt": {
+              "eligible": 14102,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 11226
+            }
+          }
+        },
+        "0-360": {
+          "mean_receipts": 8776.3,
+          "mean_pct": 87.763,
+          "minimum": 7264,
+          "largest_gap_ms": 2719,
+          "fresh": {
+            "lower": 12481,
+            "upper": 13283
+          },
+          "retired": {
+            "lower": 14001,
+            "upper": 14222
+          },
+          "refill_503_responses": 512,
+          "original_completed": 9880,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 8741,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 17618,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 13438
+            },
+            "receipt": {
+              "eligible": 14222,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 11198
+            }
+          }
+        }
+      },
+      "expiry": {
+        "detail": {
+          "verified": {
+            "count": 17618,
+            "max_ms": 33130,
+            "p50_ms": 5647,
+            "p95_ms": 13438,
+            "p99_ms": 22819
+          },
+          "verified_over_60s": 0,
+          "distribution": {
+            "count": 17618,
+            "max_ms": 29861,
+            "p50_ms": 2752,
+            "p95_ms": 10630,
+            "p99_ms": 20293
+          },
+          "time_to_verified_observation": {
+            "count": 17618,
+            "max_ms": 5768,
+            "p50_ms": 2160,
+            "p95_ms": 5102,
+            "p99_ms": 5726
+          },
+          "unobserved": 0
+        },
+        "receipt": {
+          "verified": {
+            "count": 14222,
+            "max_ms": 14688,
+            "p50_ms": 5669,
+            "p95_ms": 11198,
+            "p99_ms": 13295
+          },
+          "verified_over_60s": 0,
+          "distribution": {
+            "count": 14222,
+            "max_ms": 13459,
+            "p50_ms": 2938,
+            "p95_ms": 8694,
+            "p99_ms": 11157
+          },
+          "time_to_verified_observation": {
+            "count": 14222,
+            "max_ms": 5561,
+            "p50_ms": 2063,
+            "p95_ms": 5250,
+            "p99_ms": 5560
+          },
+          "unobserved": 0
+        }
+      },
+      "workers": {
+        "120-240": {
+          "completed": 38,
+          "hold_us": 33285752,
+          "p50_us": 916974,
+          "p95_us": 1034801,
+          "max_us": 1040914,
+          "phase_totals": {
+            "open_us": 2249811,
+            "select_us": 917917,
+            "initial_us": 6483244,
+            "activate_us": 2327149,
+            "prepare_us": 7233730,
+            "protect_us": 5126315,
+            "purge_us": 4771521,
+            "complete_us": 4176065
+          },
+          "work": {
+            "admissions": 216,
+            "expirations": 8951,
+            "manifests": 98,
+            "removed": 98,
+            "rows": 11846,
+            "bytes": 16759226
+          },
+          "over_one_second": 3,
+          "over_one_second_phase_totals": {
+            "open_us": 198820,
+            "select_us": 127889,
+            "initial_us": 569416,
+            "activate_us": 185530,
+            "prepare_us": 758964,
+            "protect_us": 400258,
+            "purge_us": 481718,
+            "complete_us": 376826
+          },
+          "by_worker": {
+            "worker-0": 11,
+            "worker-1": 27
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 4,
+              "over_one_second": 0,
+              "hold_us": 2085486
+            },
+            "1": {
+              "completed": 1,
+              "over_one_second": 0,
+              "hold_us": 665495
+            },
+            "2": {
+              "completed": 2,
+              "over_one_second": 0,
+              "hold_us": 1704296
+            },
+            "3": {
+              "completed": 31,
+              "over_one_second": 3,
+              "hold_us": 28830475
+            }
+          }
+        },
+        "120-360": {
+          "completed": 68,
+          "hold_us": 60515999,
+          "p50_us": 932318,
+          "p95_us": 1023706,
+          "max_us": 1107314,
+          "phase_totals": {
+            "open_us": 3973806,
+            "select_us": 1980327,
+            "initial_us": 11664229,
+            "activate_us": 4374093,
+            "prepare_us": 12750818,
+            "protect_us": 9533758,
+            "purge_us": 8445053,
+            "complete_us": 7793915
+          },
+          "work": {
+            "admissions": 403,
+            "expirations": 13945,
+            "manifests": 174,
+            "removed": 174,
+            "rows": 20936,
+            "bytes": 29610518
+          },
+          "over_one_second": 7,
+          "over_one_second_phase_totals": {
+            "open_us": 450361,
+            "select_us": 363782,
+            "initial_us": 1394345,
+            "activate_us": 513177,
+            "prepare_us": 1513625,
+            "protect_us": 1084797,
+            "purge_us": 1025289,
+            "complete_us": 895728
+          },
+          "by_worker": {
+            "worker-0": 27,
+            "worker-1": 41
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 5,
+              "over_one_second": 0,
+              "hold_us": 2537544
+            },
+            "1": {
+              "completed": 3,
+              "over_one_second": 0,
+              "hold_us": 2171546
+            },
+            "2": {
+              "completed": 9,
+              "over_one_second": 1,
+              "hold_us": 8024860
+            },
+            "3": {
+              "completed": 51,
+              "over_one_second": 6,
+              "hold_us": 47782049
+            }
+          }
+        },
+        "0-120": {
+          "completed": 200,
+          "hold_us": 82183539,
+          "p50_us": 279232,
+          "p95_us": 797972,
+          "max_us": 844349,
+          "phase_totals": {
+            "open_us": 11830017,
+            "select_us": 1897146,
+            "initial_us": 29187874,
+            "activate_us": 67,
+            "prepare_us": 18926607,
+            "protect_us": 7533189,
+            "purge_us": 5238176,
+            "complete_us": 7570463
+          },
+          "work": {
+            "admissions": 0,
+            "expirations": 56,
+            "manifests": 128,
+            "removed": 128,
+            "rows": 13942,
+            "bytes": 19740954
+          },
+          "over_one_second": 0,
+          "over_one_second_phase_totals": {
+            "open_us": 0,
+            "select_us": 0,
+            "initial_us": 0,
+            "activate_us": 0,
+            "prepare_us": 0,
+            "protect_us": 0,
+            "purge_us": 0,
+            "complete_us": 0
+          },
+          "by_worker": {
+            "worker-0": 100,
+            "worker-1": 100
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 143,
+              "over_one_second": 0,
+              "hold_us": 39652329
+            },
+            "1": {
+              "completed": 13,
+              "over_one_second": 0,
+              "hold_us": 8422453
+            },
+            "2": {
+              "completed": 17,
+              "over_one_second": 0,
+              "hold_us": 12881761
+            },
+            "3": {
+              "completed": 27,
+              "over_one_second": 0,
+              "hold_us": 21226996
+            }
+          }
+        },
+        "240-360": {
+          "completed": 30,
+          "hold_us": 27230247,
+          "p50_us": 934058,
+          "p95_us": 1019371,
+          "max_us": 1107314,
+          "phase_totals": {
+            "open_us": 1723995,
+            "select_us": 1062410,
+            "initial_us": 5180985,
+            "activate_us": 2046944,
+            "prepare_us": 5517088,
+            "protect_us": 4407443,
+            "purge_us": 3673532,
+            "complete_us": 3617850
+          },
+          "work": {
+            "admissions": 187,
+            "expirations": 4994,
+            "manifests": 76,
+            "removed": 76,
+            "rows": 9090,
+            "bytes": 12851292
+          },
+          "over_one_second": 4,
+          "over_one_second_phase_totals": {
+            "open_us": 251541,
+            "select_us": 235893,
+            "initial_us": 824929,
+            "activate_us": 327647,
+            "prepare_us": 754661,
+            "protect_us": 684539,
+            "purge_us": 543571,
+            "complete_us": 518902
+          },
+          "by_worker": {
+            "worker-0": 16,
+            "worker-1": 14
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 1,
+              "over_one_second": 0,
+              "hold_us": 452058
+            },
+            "1": {
+              "completed": 2,
+              "over_one_second": 0,
+              "hold_us": 1506051
+            },
+            "2": {
+              "completed": 7,
+              "over_one_second": 1,
+              "hold_us": 6320564
+            },
+            "3": {
+              "completed": 20,
+              "over_one_second": 3,
+              "hold_us": 18951574
+            }
+          }
+        }
+      },
+      "sessions": {
+        "120-240": {
+          "api": {
+            "coverage_floor_ms": 116117,
+            "operations": {
+              "session_hold": {
+                "calls": 332,
+                "seconds": 80.799257,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 332,
+                "seconds": 20.175558,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 302,
+                "seconds": 18.576969,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 604,
+                "seconds": 4.161336,
+                "failures": 0
+              },
+              "admission_session": {
+                "calls": 332,
+                "seconds": 123.00896,
+                "failures": 40
+              },
+              "admission_open": {
+                "calls": 332,
+                "seconds": 20.406415,
+                "failures": 0
+              },
+              "admission_activate": {
+                "calls": 629,
+                "seconds": 22.197801,
+                "failures": 0
+              }
+            }
+          },
+          "worker": {
+            "coverage_floor_ms": 116115,
+            "operations": {
+              "session_hold": {
+                "calls": 36,
+                "seconds": 31.819837,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 36,
+                "seconds": 2.130431,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 105,
+                "seconds": 7.728197,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 210,
+                "seconds": 1.547496,
+                "failures": 0
+              }
+            }
+          }
+        },
+        "120-360": {
+          "api": {
+            "coverage_floor_ms": 235786,
+            "operations": {
+              "session_hold": {
+                "calls": 672,
+                "seconds": 167.423247,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 672,
+                "seconds": 39.691161,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 618,
+                "seconds": 38.262512,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 1236,
+                "seconds": 8.316535,
+                "failures": 0
+              },
+              "admission_session": {
+                "calls": 672,
+                "seconds": 248.292488,
+                "failures": 78
+              },
+              "admission_open": {
+                "calls": 672,
+                "seconds": 40.145073,
+                "failures": 0
+              },
+              "admission_activate": {
+                "calls": 1277,
+                "seconds": 47.71968,
+                "failures": 0
+              }
+            }
+          },
+          "worker": {
+            "coverage_floor_ms": 235787,
+            "operations": {
+              "session_hold": {
+                "calls": 67,
+                "seconds": 59.943169,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 67,
+                "seconds": 3.904655,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 197,
+                "seconds": 14.633773,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 394,
+                "seconds": 2.815798,
+                "failures": 0
+              }
+            }
+          }
+        }
+      },
+      "refill_503_completion_overlap": {
+        "120-240": {
+          "attempts": 272,
+          "all": [
+            169,
+            186,
+            221
+          ],
+          "slow": [
+            16,
+            23,
+            23
+          ]
+        },
+        "120-360": {
+          "attempts": 512,
+          "all": [
+            321,
+            363,
+            408
+          ],
+          "slow": [
+            40,
+            62,
+            67
+          ]
+        }
+      }
+    },
+    "eight-repeat": {
+      "containers": {
+        "db": {
+          "cpu_us": 1040293044,
+          "peak_bytes": 2413932544
+        },
+        "api-0": {
+          "cpu_us": 186671456,
+          "peak_bytes": 242982912
+        },
+        "api-1": {
+          "cpu_us": 192069812,
+          "peak_bytes": 245313536
+        },
+        "observer-admin": {
+          "cpu_us": 13327009,
+          "peak_bytes": 38940672
+        },
+        "worker-0": {
+          "cpu_us": 224476802,
+          "peak_bytes": 128303104
+        },
+        "worker-1": {
+          "cpu_us": 228360228,
+          "peak_bytes": 131682304
+        }
+      },
+      "seed": {
+        "elapsed_ms": 90738,
+        "fresh": 10000,
+        "fresh_p95_ms": 470,
+        "fresh_max_ms": 758,
+        "attempts_503": 0,
+        "duplicates": 100,
+        "conflicts": 100,
+        "busiest_principal": {
+          "fresh": 8000,
+          "fresh_p95_ms": 472,
+          "fresh_max_ms": 730,
+          "attempts_503": 0,
+          "duplicates": 100,
+          "conflicts": 100
+        },
+        "others": {
+          "fresh": 2000,
+          "fresh_p95_ms": 462,
+          "fresh_max_ms": 758,
+          "attempts_503": 0,
+          "duplicates": 0,
+          "conflicts": 0
+        },
+        "per_principal_fresh_range": [
+          64,
+          8000
+        ],
+        "worst_principal_p95_ms": 538,
+        "per_principal_retry_range": [
+          0,
+          0
+        ],
+        "by_origin": [
+          {
+            "fresh": 5000,
+            "fresh_p95_ms": 466,
+            "fresh_max_ms": 730,
+            "attempts_503": 0,
+            "duplicates": 100,
+            "conflicts": 100
+          },
+          {
+            "fresh": 5000,
+            "fresh_p95_ms": 474,
+            "fresh_max_ms": 758,
+            "attempts_503": 0,
+            "duplicates": 0,
+            "conflicts": 0
+          }
+        ]
+      },
+      "refill": {
+        "fresh": 12648,
+        "fresh_p95_ms": 1605,
+        "fresh_max_ms": 3892,
+        "attempts_503": 642,
+        "duplicates": 129,
+        "conflicts": 129,
+        "busiest_principal": {
+          "fresh": 10121,
+          "fresh_p95_ms": 1628,
+          "fresh_max_ms": 3892,
+          "attempts_503": 518,
+          "duplicates": 129,
+          "conflicts": 129
+        },
+        "others": {
+          "fresh": 2527,
+          "fresh_p95_ms": 1478,
+          "fresh_max_ms": 3756,
+          "attempts_503": 124,
+          "duplicates": 0,
+          "conflicts": 0
+        },
+        "per_principal_fresh_range": [
+          74,
+          10121
+        ],
+        "worst_principal_p95_ms": 1873,
+        "per_principal_retry_range": [
+          0,
+          518
+        ],
+        "by_origin": [
+          {
+            "fresh": 6325,
+            "fresh_p95_ms": 1637,
+            "fresh_max_ms": 3892,
+            "attempts_503": 346,
+            "duplicates": 129,
+            "conflicts": 129
+          },
+          {
+            "fresh": 6323,
+            "fresh_p95_ms": 1566,
+            "fresh_max_ms": 3505,
+            "attempts_503": 296,
+            "duplicates": 0,
+            "conflicts": 0
+          }
+        ]
+      },
+      "admission_timeouts": 642,
+      "last_refill_ms": 381015,
+      "observer_ms": 555422,
+      "admitted": 22648,
+      "full_drain": true,
+      "status": {
+        "attempts": 162,
+        "busy": 2,
+        "p95_ms": 1110
+      },
+      "log_counts": {
+        "worker_errors": 0,
+        "settlement_errors": 0,
+        "heartbeat_errors": 0,
+        "recovered_leases": 0,
+        "pool_errors": 0,
+        "invalid_values": 0,
+        "query_errors": 0,
+        "authentication_timeouts": 0,
+        "task_failure_reports": 0,
+        "artifact_refusals": 0,
+        "http_503": 642,
+        "unsettled_shutdown": 0
+      },
+      "db_rtt_max_ns": 971834,
+      "write_ahead_bytes": 1066432928,
+      "backlog": {
+        "120": {
+          "detail": {
+            "awaiting_absence": 170,
+            "awaiting_verification": 170,
+            "peak_awaiting_absence": 405,
+            "peak_awaiting_verification": 711,
+            "oldest_unverified_ms": 2717,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 73,
+            "awaiting_verification": 73,
+            "peak_awaiting_absence": 73,
+            "peak_awaiting_verification": 73,
+            "oldest_unverified_ms": 835,
+            "unknown_deadlines": 0
+          }
+        },
+        "240": {
+          "detail": {
+            "awaiting_absence": 77,
+            "awaiting_verification": 274,
+            "peak_awaiting_absence": 449,
+            "peak_awaiting_verification": 737,
+            "oldest_unverified_ms": 5567,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 173,
+            "awaiting_verification": 212,
+            "peak_awaiting_absence": 633,
+            "peak_awaiting_verification": 1062,
+            "oldest_unverified_ms": 3311,
+            "unknown_deadlines": 0
+          }
+        },
+        "360": {
+          "detail": {
+            "awaiting_absence": 91,
+            "awaiting_verification": 512,
+            "peak_awaiting_absence": 463,
+            "peak_awaiting_verification": 512,
+            "oldest_unverified_ms": 12256,
+            "unknown_deadlines": 0
+          },
+          "receipt": {
+            "awaiting_absence": 103,
+            "awaiting_verification": 562,
+            "peak_awaiting_absence": 531,
+            "peak_awaiting_verification": 562,
+            "oldest_unverified_ms": 12704,
+            "unknown_deadlines": 0
+          }
+        }
+      },
+      "windows": {
+        "0-120": {
+          "mean_receipts": 9999.79,
+          "mean_pct": 99.998,
+          "minimum": 9951,
+          "largest_gap_ms": 2587,
+          "fresh": {
+            "lower": 0,
+            "upper": 49
+          },
+          "retired": {
+            "lower": 49,
+            "upper": 49
+          },
+          "refill_503_responses": 0,
+          "original_completed": 8397,
+          "original_outstanding": 1481,
+          "original_unknown": 0,
+          "refill_completed": 0,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 6532,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 7700
+            },
+            "receipt": {
+              "eligible": 122,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 6802
+            }
+          }
+        },
+        "120-240": {
+          "mean_receipts": 8494.77,
+          "mean_pct": 84.948,
+          "minimum": 7483,
+          "largest_gap_ms": 2664,
+          "fresh": {
+            "lower": 5867,
+            "upper": 6257
+          },
+          "retired": {
+            "lower": 8297,
+            "upper": 8470
+          },
+          "refill_503_responses": 292,
+          "original_completed": 1481,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 3627,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 5886,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 10036
+            },
+            "receipt": {
+              "eligible": 8397,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 10299
+            }
+          }
+        },
+        "240-360": {
+          "mean_receipts": 7857.2,
+          "mean_pct": 78.572,
+          "minimum": 7547,
+          "largest_gap_ms": 2441,
+          "fresh": {
+            "lower": 5462,
+            "upper": 6732
+          },
+          "retired": {
+            "lower": 5005,
+            "upper": 5281
+          },
+          "refill_503_responses": 288,
+          "original_completed": 0,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 4777,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 4867,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 9491
+            },
+            "receipt": {
+              "eligible": 5108,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 8760
+            }
+          }
+        },
+        "120-360": {
+          "mean_receipts": 8175.98,
+          "mean_pct": 81.76,
+          "minimum": 7483,
+          "largest_gap_ms": 2664,
+          "fresh": {
+            "lower": 11670,
+            "upper": 12648
+          },
+          "retired": {
+            "lower": 13475,
+            "upper": 13578
+          },
+          "refill_503_responses": 580,
+          "original_completed": 1481,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 8404,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 10753,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 9909
+            },
+            "receipt": {
+              "eligible": 13505,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 10056
+            }
+          }
+        },
+        "0-360": {
+          "mean_receipts": 8783.92,
+          "mean_pct": 87.839,
+          "minimum": 7483,
+          "largest_gap_ms": 2664,
+          "fresh": {
+            "lower": 11719,
+            "upper": 12648
+          },
+          "retired": {
+            "lower": 13524,
+            "upper": 13627
+          },
+          "refill_503_responses": 580,
+          "original_completed": 9878,
+          "original_outstanding": 0,
+          "original_unknown": 0,
+          "refill_completed": 8404,
+          "refill_unknown": 0,
+          "expiry": {
+            "detail": {
+              "eligible": 17285,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 9276
+            },
+            "receipt": {
+              "eligible": 13627,
+              "unknown_deadlines": 0,
+              "censored": 0,
+              "p95_ms": 10054
+            }
+          }
+        }
+      },
+      "expiry": {
+        "detail": {
+          "verified": {
+            "count": 17285,
+            "max_ms": 13640,
+            "p50_ms": 5238,
+            "p95_ms": 9276,
+            "p99_ms": 10879
+          },
+          "verified_over_60s": 0,
+          "distribution": {
+            "count": 17285,
+            "max_ms": 11542,
+            "p50_ms": 2539,
+            "p95_ms": 6528,
+            "p99_ms": 9549
+          },
+          "time_to_verified_observation": {
+            "count": 17285,
+            "max_ms": 7591,
+            "p50_ms": 2098,
+            "p95_ms": 5082,
+            "p99_ms": 5989
+          },
+          "unobserved": 0
+        },
+        "receipt": {
+          "verified": {
+            "count": 13627,
+            "max_ms": 14047,
+            "p50_ms": 5619,
+            "p95_ms": 10054,
+            "p99_ms": 11324
+          },
+          "verified_over_60s": 0,
+          "distribution": {
+            "count": 13627,
+            "max_ms": 11947,
+            "p50_ms": 2779,
+            "p95_ms": 7698,
+            "p99_ms": 10308
+          },
+          "time_to_verified_observation": {
+            "count": 13627,
+            "max_ms": 7610,
+            "p50_ms": 1936,
+            "p95_ms": 5988,
+            "p99_ms": 7591
+          },
+          "unobserved": 0
+        }
+      },
+      "workers": {
+        "120-240": {
+          "completed": 45,
+          "hold_us": 38707494,
+          "p50_us": 918987,
+          "p95_us": 1336355,
+          "max_us": 1466496,
+          "phase_totals": {
+            "open_us": 2653736,
+            "select_us": 1380885,
+            "initial_us": 7618266,
+            "activate_us": 3216657,
+            "prepare_us": 8999215,
+            "protect_us": 6054083,
+            "purge_us": 4931032,
+            "complete_us": 3853620
+          },
+          "work": {
+            "admissions": 287,
+            "expirations": 8297,
+            "manifests": 108,
+            "removed": 108,
+            "rows": 11958,
+            "bytes": 16920595
+          },
+          "over_one_second": 15,
+          "over_one_second_phase_totals": {
+            "open_us": 899528,
+            "select_us": 472438,
+            "initial_us": 2677088,
+            "activate_us": 1039034,
+            "prepare_us": 5054782,
+            "protect_us": 2048481,
+            "purge_us": 3417904,
+            "complete_us": 1827897
+          },
+          "by_worker": {
+            "worker-0": 23,
+            "worker-1": 22
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 13,
+              "over_one_second": 0,
+              "hold_us": 6826718
+            },
+            "1": {
+              "completed": 6,
+              "over_one_second": 0,
+              "hold_us": 4174243
+            },
+            "2": {
+              "completed": 3,
+              "over_one_second": 0,
+              "hold_us": 2628375
+            },
+            "3": {
+              "completed": 9,
+              "over_one_second": 2,
+              "hold_us": 8745169
+            },
+            "4": {
+              "completed": 7,
+              "over_one_second": 6,
+              "hold_us": 7327865
+            },
+            "5": {
+              "completed": 3,
+              "over_one_second": 3,
+              "hold_us": 3510714
+            },
+            "6": {
+              "completed": 2,
+              "over_one_second": 2,
+              "hold_us": 2670400
+            },
+            "7": {
+              "completed": 2,
+              "over_one_second": 2,
+              "hold_us": 2824010
+            }
+          }
+        },
+        "120-360": {
+          "completed": 86,
+          "hold_us": 73679259,
+          "p50_us": 896695,
+          "p95_us": 1334045,
+          "max_us": 1466496,
+          "phase_totals": {
+            "open_us": 4918559,
+            "select_us": 2765620,
+            "initial_us": 14644385,
+            "activate_us": 6347151,
+            "prepare_us": 16419581,
+            "protect_us": 11753370,
+            "purge_us": 8966020,
+            "complete_us": 7864573
+          },
+          "work": {
+            "admissions": 569,
+            "expirations": 13475,
+            "manifests": 199,
+            "removed": 199,
+            "rows": 21664,
+            "bytes": 30642234
+          },
+          "over_one_second": 25,
+          "over_one_second_phase_totals": {
+            "open_us": 1476476,
+            "select_us": 869159,
+            "initial_us": 4461208,
+            "activate_us": 1765122,
+            "prepare_us": 8083406,
+            "protect_us": 3455434,
+            "purge_us": 5594365,
+            "complete_us": 3071140
+          },
+          "by_worker": {
+            "worker-0": 39,
+            "worker-1": 47
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 22,
+              "over_one_second": 0,
+              "hold_us": 11489214
+            },
+            "1": {
+              "completed": 12,
+              "over_one_second": 0,
+              "hold_us": 8629631
+            },
+            "2": {
+              "completed": 11,
+              "over_one_second": 0,
+              "hold_us": 9572591
+            },
+            "3": {
+              "completed": 18,
+              "over_one_second": 4,
+              "hold_us": 17351872
+            },
+            "4": {
+              "completed": 13,
+              "over_one_second": 11,
+              "hold_us": 13685908
+            },
+            "5": {
+              "completed": 4,
+              "over_one_second": 4,
+              "hold_us": 4735168
+            },
+            "6": {
+              "completed": 3,
+              "over_one_second": 3,
+              "hold_us": 3980528
+            },
+            "7": {
+              "completed": 3,
+              "over_one_second": 3,
+              "hold_us": 4234347
+            }
+          }
+        },
+        "0-120": {
+          "completed": 199,
+          "hold_us": 81625408,
+          "p50_us": 280690,
+          "p95_us": 890965,
+          "max_us": 1266625,
+          "phase_totals": {
+            "open_us": 11748427,
+            "select_us": 1846164,
+            "initial_us": 27164899,
+            "activate_us": 66,
+            "prepare_us": 23051904,
+            "protect_us": 6577079,
+            "purge_us": 4954066,
+            "complete_us": 6282803
+          },
+          "work": {
+            "admissions": 0,
+            "expirations": 49,
+            "manifests": 117,
+            "removed": 117,
+            "rows": 12724,
+            "bytes": 18015954
+          },
+          "over_one_second": 4,
+          "over_one_second_phase_totals": {
+            "open_us": 219133,
+            "select_us": 36883,
+            "initial_us": 468889,
+            "activate_us": 2,
+            "prepare_us": 1920112,
+            "protect_us": 469940,
+            "purge_us": 839061,
+            "complete_us": 475352
+          },
+          "by_worker": {
+            "worker-0": 99,
+            "worker-1": 100
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 149,
+              "over_one_second": 0,
+              "hold_us": 42012975
+            },
+            "1": {
+              "completed": 16,
+              "over_one_second": 0,
+              "hold_us": 10157856
+            },
+            "2": {
+              "completed": 12,
+              "over_one_second": 0,
+              "hold_us": 9540280
+            },
+            "3": {
+              "completed": 14,
+              "over_one_second": 0,
+              "hold_us": 11789229
+            },
+            "4": {
+              "completed": 5,
+              "over_one_second": 1,
+              "hold_us": 4736816
+            },
+            "5": {
+              "completed": 3,
+              "over_one_second": 3,
+              "hold_us": 3388252
+            }
+          }
+        },
+        "240-360": {
+          "completed": 41,
+          "hold_us": 34971765,
+          "p50_us": 877842,
+          "p95_us": 1224454,
+          "max_us": 1410337,
+          "phase_totals": {
+            "open_us": 2264823,
+            "select_us": 1384735,
+            "initial_us": 7026119,
+            "activate_us": 3130494,
+            "prepare_us": 7420366,
+            "protect_us": 5699287,
+            "purge_us": 4034988,
+            "complete_us": 4010953
+          },
+          "work": {
+            "admissions": 282,
+            "expirations": 5178,
+            "manifests": 91,
+            "removed": 91,
+            "rows": 9706,
+            "bytes": 13721639
+          },
+          "over_one_second": 10,
+          "over_one_second_phase_totals": {
+            "open_us": 576948,
+            "select_us": 396721,
+            "initial_us": 1784120,
+            "activate_us": 726088,
+            "prepare_us": 3028624,
+            "protect_us": 1406953,
+            "purge_us": 2176461,
+            "complete_us": 1243243
+          },
+          "by_worker": {
+            "worker-0": 16,
+            "worker-1": 25
+          },
+          "by_pending_manifests": {
+            "0": {
+              "completed": 9,
+              "over_one_second": 0,
+              "hold_us": 4662496
+            },
+            "1": {
+              "completed": 6,
+              "over_one_second": 0,
+              "hold_us": 4455388
+            },
+            "2": {
+              "completed": 8,
+              "over_one_second": 0,
+              "hold_us": 6944216
+            },
+            "3": {
+              "completed": 9,
+              "over_one_second": 2,
+              "hold_us": 8606703
+            },
+            "4": {
+              "completed": 6,
+              "over_one_second": 5,
+              "hold_us": 6358043
+            },
+            "5": {
+              "completed": 1,
+              "over_one_second": 1,
+              "hold_us": 1224454
+            },
+            "6": {
+              "completed": 1,
+              "over_one_second": 1,
+              "hold_us": 1310128
+            },
+            "7": {
+              "completed": 1,
+              "over_one_second": 1,
+              "hold_us": 1410337
+            }
+          }
+        }
+      },
+      "sessions": {
+        "120-240": {
+          "api": {
+            "coverage_floor_ms": 116194,
+            "operations": {
+              "session_hold": {
+                "calls": 312,
+                "seconds": 74.375077,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 312,
+                "seconds": 18.456628,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 277,
+                "seconds": 17.190709,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 552,
+                "seconds": 3.788121,
+                "failures": 0
+              },
+              "admission_session": {
+                "calls": 312,
+                "seconds": 119.053019,
+                "failures": 46
+              },
+              "admission_open": {
+                "calls": 312,
+                "seconds": 18.671592,
+                "failures": 0
+              },
+              "admission_activate": {
+                "calls": 579,
+                "seconds": 20.823943,
+                "failures": 0
+              }
+            }
+          },
+          "worker": {
+            "coverage_floor_ms": 116186,
+            "operations": {
+              "session_hold": {
+                "calls": 44,
+                "seconds": 37.694307,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 45,
+                "seconds": 2.652197,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 119,
+                "seconds": 8.952453,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 238,
+                "seconds": 1.750014,
+                "failures": 0
+              }
+            }
+          }
+        },
+        "120-360": {
+          "api": {
+            "coverage_floor_ms": 235543,
+            "operations": {
+              "session_hold": {
+                "calls": 634,
+                "seconds": 154.99677,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 633,
+                "seconds": 36.801845,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 568,
+                "seconds": 35.208196,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 1134,
+                "seconds": 7.594355,
+                "failures": 0
+              },
+              "admission_session": {
+                "calls": 633,
+                "seconds": 243.605015,
+                "failures": 90
+              },
+              "admission_open": {
+                "calls": 633,
+                "seconds": 37.230527,
+                "failures": 0
+              },
+              "admission_activate": {
+                "calls": 1181,
+                "seconds": 44.917862,
+                "failures": 0
+              }
+            }
+          },
+          "worker": {
+            "coverage_floor_ms": 238604,
+            "operations": {
+              "session_hold": {
+                "calls": 86,
+                "seconds": 73.678982,
+                "failures": 0
+              },
+              "session_read": {
+                "calls": 86,
+                "seconds": 4.915173,
+                "failures": 0
+              },
+              "publish": {
+                "calls": 236,
+                "seconds": 17.533768,
+                "failures": 0
+              },
+              "encode_sign": {
+                "calls": 472,
+                "seconds": 3.389449,
+                "failures": 0
+              }
+            }
+          }
+        }
+      },
+      "refill_503_completion_overlap": {
+        "120-240": {
+          "attempts": 292,
+          "all": [
+            218,
+            269,
+            286
+          ],
+          "slow": [
+            142,
+            164,
+            164
+          ]
+        },
+        "120-360": {
+          "attempts": 580,
+          "all": [
+            440,
+            510,
+            554
+          ],
+          "slow": [
+            240,
+            280,
+            286
+          ]
+        }
+      }
+    }
+  },
+  "short": {
+    "small": {
+      "recipe_sha256": "25238bea54392d4749a6ac307797d86c46afb62c34ee1f68dc06e78ded5ca0bf",
+      "probe_sha256": "45d4ea615d096b8e018f0a66d1c305a6d430fe81bf21b26012ad50508dfe2ce4",
+      "slots": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "seed": 60,
+      "count": 300,
+      "startup_poll_ms": 10,
+      "limits": {
+        "postgres": {
+          "cpu": {
+            "quota_us": 200000,
+            "period_us": 100000
+          },
+          "memory_bytes": 2147483648
+        },
+        "api": {
+          "cpu": {
+            "quota_us": 200000,
+            "period_us": 100000
+          },
+          "memory_bytes": 536870912
+        },
+        "worker": {
+          "cpu": {
+            "quota_us": 200000,
+            "period_us": 100000
+          },
+          "memory_bytes": 536870912
+        }
+      },
+      "eight": [
+        {
+          "cpu_us": {
+            "postgres": 10397945,
+            "api": 3946680,
+            "worker": 4331860
+          },
+          "slots": 1,
+          "submitters": 1,
+          "wal_bytes": 16991696,
+          "worker_us": 10928235,
+          "refill_us": 10809830,
+          "pending_protection": {
+            "mean": 0.425,
+            "peak": 1,
+            "oldest_us": 139890,
+            "empty_fraction": 0.5752,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 59,
+          "paired_per_s": 27.45,
+          "completion_per_s": 32.94,
+          "ready_per_s": 27.75,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 2,
+            "drain_us": 37612,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 6468604,
+              "p50_us": 17771,
+              "p95_us": 21555,
+              "max_us": 57569
+            },
+            "completion_to_next_claim": {
+              "count": 359,
+              "total_us": 2590462,
+              "p50_us": 6739,
+              "p95_us": 9648,
+              "max_us": 22561
+            }
+          },
+          "overlap": {
+            "us": 10809830,
+            "completions": 357,
+            "replacements": 300,
+            "completion_per_s": 33.03,
+            "ready_per_s": 27.75,
+            "purged": 324,
+            "retired": 288,
+            "claim": {
+              "hold_fraction": 0.1099,
+              "empty_polls": 0
+            },
+            "queue": {
+              "mean": 31.456,
+              "peak": 59,
+              "oldest_us": 2584264,
+              "empty_fraction": 0.0005,
+              "concurrent_fraction": 0.9891
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 2565,
+            "claim_lock_hold": 4840,
+            "selection": 1693,
+            "capacity_wait": 46,
+            "lease_update": 586,
+            "execution_fence": 62,
+            "admission_lock_call": 3356,
+            "admission_lock_hold": 3466,
+            "activation_lock_call": 2795,
+            "activation_lock_hold": 3013,
+            "ready": 21568,
+            "pre_activation": 17808,
+            "activation": 6318,
+            "discovery": 14657,
+            "capacity": 9832
+          },
+          "reads": {
+            "discovery": 49,
+            "capacity": 49
+          },
+          "fresh_http_p95_ms": 45,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.1111,
+            "empty_polls": 0
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 2145122,
+              "wait_max_us": 2199503
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 31565,
+              "wait_max_us": 278612
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 35294,
+              "wait_max_us": 222974
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 9880974,
+            "api": 3443486,
+            "worker": 3508009
+          },
+          "slots": 1,
+          "submitters": 2,
+          "wal_bytes": 17046720,
+          "worker_us": 9501924,
+          "refill_us": 6754116,
+          "pending_protection": {
+            "mean": 0.937,
+            "peak": 2,
+            "oldest_us": 161760,
+            "empty_fraction": 0.408,
+            "concurrent_fraction": 0.3454
+          },
+          "seed_unfinished_at_refill": 59,
+          "paired_per_s": 31.57,
+          "completion_per_s": 37.89,
+          "ready_per_s": 44.42,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 120,
+            "drain_us": 2673299,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 5526923,
+              "p50_us": 15265,
+              "p95_us": 20155,
+              "max_us": 42859
+            },
+            "completion_to_next_claim": {
+              "count": 359,
+              "total_us": 2277679,
+              "p50_us": 5852,
+              "p95_us": 10247,
+              "max_us": 34680
+            }
+          },
+          "overlap": {
+            "us": 6754116,
+            "completions": 239,
+            "replacements": 300,
+            "completion_per_s": 35.39,
+            "ready_per_s": 44.42,
+            "purged": 115,
+            "retired": 159,
+            "claim": {
+              "hold_fraction": 0.1123,
+              "empty_polls": 0
+            },
+            "queue": {
+              "mean": 92.906,
+              "peak": 120,
+              "oldest_us": 3488340,
+              "empty_fraction": 0.0,
+              "concurrent_fraction": 1.0
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 4035,
+            "claim_lock_hold": 4273,
+            "selection": 1538,
+            "capacity_wait": 44,
+            "lease_update": 572,
+            "execution_fence": 54,
+            "admission_lock_call": 5654,
+            "admission_lock_hold": 3594,
+            "activation_lock_call": 3228,
+            "activation_lock_hold": 2942,
+            "ready": 28894,
+            "pre_activation": 25579,
+            "activation": 6662,
+            "discovery": 12148,
+            "capacity": 10539
+          },
+          "reads": {
+            "discovery": 31,
+            "capacity": 31
+          },
+          "fresh_http_p95_ms": 65,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.1152,
+            "empty_polls": 0
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 122,
+              "wait_p95_us": 3465157,
+              "wait_max_us": 3514438
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 236169,
+              "wait_max_us": 389269
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 206295,
+              "wait_max_us": 315666
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 10725479,
+            "api": 3765929,
+            "worker": 4646206
+          },
+          "slots": 2,
+          "submitters": 1,
+          "wal_bytes": 16174880,
+          "worker_us": 10732487,
+          "refill_us": 10641476,
+          "pending_protection": {
+            "mean": 0.426,
+            "peak": 1,
+            "oldest_us": 147011,
+            "empty_fraction": 0.5735,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 59,
+          "paired_per_s": 27.95,
+          "completion_per_s": 33.54,
+          "ready_per_s": 28.19,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 1,
+            "drain_us": 22672,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 6364393,
+              "p50_us": 17452,
+              "p95_us": 21467,
+              "max_us": 50588
+            },
+            "completion_to_next_claim": {
+              "count": 359,
+              "total_us": 2594478,
+              "p50_us": 6427,
+              "p95_us": 9090,
+              "max_us": 141995
+            }
+          },
+          "overlap": {
+            "us": 10641476,
+            "completions": 358,
+            "replacements": 300,
+            "completion_per_s": 33.64,
+            "ready_per_s": 28.19,
+            "purged": 328,
+            "retired": 294,
+            "claim": {
+              "hold_fraction": 0.1624,
+              "empty_polls": 337
+            },
+            "queue": {
+              "mean": 27.057,
+              "peak": 59,
+              "oldest_us": 2363788,
+              "empty_fraction": 0.0582,
+              "concurrent_fraction": 0.9282
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 2985,
+            "claim_lock_hold": 4036,
+            "selection": 661,
+            "capacity_wait": 43,
+            "lease_update": 599,
+            "execution_fence": 57,
+            "admission_lock_call": 3285,
+            "admission_lock_hold": 3392,
+            "activation_lock_call": 2101,
+            "activation_lock_hold": 2782,
+            "ready": 22213,
+            "pre_activation": 18206,
+            "activation": 5244,
+            "discovery": 11959,
+            "capacity": 9810
+          },
+          "reads": {
+            "discovery": 49,
+            "capacity": 49
+          },
+          "fresh_http_p95_ms": 46,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.1639,
+            "empty_polls": 339
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 1837639,
+              "wait_max_us": 1987625
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 32974,
+              "wait_max_us": 269864
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 29132,
+              "wait_max_us": 269511
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 10805828,
+            "api": 3691838,
+            "worker": 4547559
+          },
+          "slots": 2,
+          "submitters": 2,
+          "wal_bytes": 17257872,
+          "worker_us": 10216968,
+          "refill_us": 6923313,
+          "pending_protection": {
+            "mean": 0.903,
+            "peak": 2,
+            "oldest_us": 41674,
+            "empty_fraction": 0.4423,
+            "concurrent_fraction": 0.3452
+          },
+          "seed_unfinished_at_refill": 59,
+          "paired_per_s": 29.36,
+          "completion_per_s": 35.24,
+          "ready_per_s": 43.33,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 125,
+            "drain_us": 3234410,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 6134227,
+              "p50_us": 16696,
+              "p95_us": 21832,
+              "max_us": 42396
+            },
+            "completion_to_next_claim": {
+              "count": 359,
+              "total_us": 2375916,
+              "p50_us": 5986,
+              "p95_us": 10365,
+              "max_us": 46118
+            }
+          },
+          "overlap": {
+            "us": 6923313,
+            "completions": 234,
+            "replacements": 300,
+            "completion_per_s": 33.8,
+            "ready_per_s": 43.33,
+            "purged": 119,
+            "retired": 166,
+            "claim": {
+              "hold_fraction": 0.1948,
+              "empty_polls": 324
+            },
+            "queue": {
+              "mean": 93.582,
+              "peak": 124,
+              "oldest_us": 3686027,
+              "empty_fraction": 0.0,
+              "concurrent_fraction": 1.0
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 4570,
+            "claim_lock_hold": 4404,
+            "selection": 1535,
+            "capacity_wait": 38,
+            "lease_update": 596,
+            "execution_fence": 60,
+            "admission_lock_call": 5634,
+            "admission_lock_hold": 3598,
+            "activation_lock_call": 3578,
+            "activation_lock_hold": 3022,
+            "ready": 29306,
+            "pre_activation": 25346,
+            "activation": 6960,
+            "discovery": 12103,
+            "capacity": 9922
+          },
+          "reads": {
+            "discovery": 32,
+            "capacity": 32
+          },
+          "fresh_http_p95_ms": 57,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.1748,
+            "empty_polls": 349
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 118,
+              "wait_p95_us": 3705402,
+              "wait_max_us": 3750701
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 275606,
+              "wait_max_us": 437297
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 304169,
+              "wait_max_us": 412366
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 10518891,
+            "api": 3599954,
+            "worker": 4528922
+          },
+          "slots": 4,
+          "submitters": 1,
+          "wal_bytes": 16253944,
+          "worker_us": 10440160,
+          "refill_us": 10364018,
+          "pending_protection": {
+            "mean": 0.412,
+            "peak": 1,
+            "oldest_us": 142298,
+            "empty_fraction": 0.5879,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 28.74,
+          "completion_per_s": 34.48,
+          "ready_per_s": 28.95,
+          "worker_timing": {
+            "peak_ordinary_leases": 3,
+            "unfinished_after_last_ready": 1,
+            "drain_us": 25965,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 6395523,
+              "p50_us": 17018,
+              "p95_us": 24625,
+              "max_us": 41186
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 10364018,
+            "completions": 359,
+            "replacements": 300,
+            "completion_per_s": 34.64,
+            "ready_per_s": 28.95,
+            "purged": 243,
+            "retired": 291,
+            "claim": {
+              "hold_fraction": 0.1633,
+              "empty_polls": 337
+            },
+            "queue": {
+              "mean": 3.16,
+              "peak": 57,
+              "oldest_us": 1175081,
+              "empty_fraction": 0.7935,
+              "concurrent_fraction": 0.0982
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 8165,
+            "claim_lock_hold": 4740,
+            "selection": 1736,
+            "capacity_wait": 46,
+            "lease_update": 604,
+            "execution_fence": 67,
+            "admission_lock_call": 2663,
+            "admission_lock_hold": 3329,
+            "activation_lock_call": 2624,
+            "activation_lock_hold": 2858,
+            "ready": 22663,
+            "pre_activation": 18521,
+            "activation": 6065,
+            "discovery": 12473,
+            "capacity": 10464
+          },
+          "reads": {
+            "discovery": 47,
+            "capacity": 47
+          },
+          "fresh_http_p95_ms": 45,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.1671,
+            "empty_polls": 339
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 233533,
+              "wait_max_us": 760633
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 7847,
+              "wait_max_us": 23052
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 6325,
+              "wait_max_us": 10501
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 10983253,
+            "api": 3681944,
+            "worker": 5061821
+          },
+          "slots": 4,
+          "submitters": 2,
+          "wal_bytes": 17180808,
+          "worker_us": 7495753,
+          "refill_us": 7407109,
+          "pending_protection": {
+            "mean": 0.872,
+            "peak": 2,
+            "oldest_us": 74904,
+            "empty_fraction": 0.4402,
+            "concurrent_fraction": 0.3118
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 40.02,
+          "completion_per_s": 48.03,
+          "ready_per_s": 40.5,
+          "worker_timing": {
+            "peak_ordinary_leases": 3,
+            "unfinished_after_last_ready": 2,
+            "drain_us": 30069,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 7204650,
+              "p50_us": 19328,
+              "p95_us": 26441,
+              "max_us": 48774
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 7407109,
+            "completions": 358,
+            "replacements": 300,
+            "completion_per_s": 48.33,
+            "ready_per_s": 40.5,
+            "purged": 185,
+            "retired": 261,
+            "claim": {
+              "hold_fraction": 0.2397,
+              "empty_polls": 317
+            },
+            "queue": {
+              "mean": 5.429,
+              "peak": 57,
+              "oldest_us": 1203832,
+              "empty_fraction": 0.6623,
+              "concurrent_fraction": 0.2349
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 10899,
+            "claim_lock_hold": 4971,
+            "selection": 1611,
+            "capacity_wait": 48,
+            "lease_update": 620,
+            "execution_fence": 67,
+            "admission_lock_call": 9034,
+            "admission_lock_hold": 3626,
+            "activation_lock_call": 8186,
+            "activation_lock_hold": 2974,
+            "ready": 36395,
+            "pre_activation": 30875,
+            "activation": 12169,
+            "discovery": 12806,
+            "capacity": 10236
+          },
+          "reads": {
+            "discovery": 34,
+            "capacity": 34
+          },
+          "fresh_http_p95_ms": 69,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.2442,
+            "empty_polls": 321
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 437052,
+              "wait_max_us": 795881
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 10653,
+              "wait_max_us": 28405
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 20333,
+              "wait_max_us": 31991
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 10456564,
+            "api": 3552871,
+            "worker": 4619076
+          },
+          "slots": 8,
+          "submitters": 1,
+          "wal_bytes": 16236208,
+          "worker_us": 10422655,
+          "refill_us": 10285119,
+          "pending_protection": {
+            "mean": 0.425,
+            "peak": 1,
+            "oldest_us": 164612,
+            "empty_fraction": 0.5745,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 59,
+          "paired_per_s": 28.78,
+          "completion_per_s": 34.54,
+          "ready_per_s": 29.17,
+          "worker_timing": {
+            "peak_ordinary_leases": 7,
+            "unfinished_after_last_ready": 1,
+            "drain_us": 29537,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 6559841,
+              "p50_us": 16899,
+              "p95_us": 27627,
+              "max_us": 66444
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 10285119,
+            "completions": 358,
+            "replacements": 300,
+            "completion_per_s": 34.81,
+            "ready_per_s": 29.17,
+            "purged": 237,
+            "retired": 281,
+            "claim": {
+              "hold_fraction": 0.1641,
+              "empty_polls": 347
+            },
+            "queue": {
+              "mean": 1.863,
+              "peak": 53,
+              "oldest_us": 1014825,
+              "empty_fraction": 0.8261,
+              "concurrent_fraction": 0.0596
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 32053,
+            "claim_lock_hold": 5230,
+            "selection": 1700,
+            "capacity_wait": 47,
+            "lease_update": 660,
+            "execution_fence": 74,
+            "admission_lock_call": 1352,
+            "admission_lock_hold": 3237,
+            "activation_lock_call": 1346,
+            "activation_lock_hold": 2783,
+            "ready": 20400,
+            "pre_activation": 16837,
+            "activation": 4664,
+            "discovery": 11515,
+            "capacity": 10933
+          },
+          "reads": {
+            "discovery": 47,
+            "capacity": 47
+          },
+          "fresh_http_p95_ms": 43,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.1709,
+            "empty_polls": 350
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 5322,
+              "wait_max_us": 487887
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 5157,
+              "wait_max_us": 5418
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 4948,
+              "wait_max_us": 6517
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 11015469,
+            "api": 3686639,
+            "worker": 5091283
+          },
+          "slots": 8,
+          "submitters": 2,
+          "wal_bytes": 16797816,
+          "worker_us": 7777009,
+          "refill_us": 7651311,
+          "pending_protection": {
+            "mean": 0.876,
+            "peak": 2,
+            "oldest_us": 198403,
+            "empty_fraction": 0.4068,
+            "concurrent_fraction": 0.2826
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 38.58,
+          "completion_per_s": 46.29,
+          "ready_per_s": 39.21,
+          "worker_timing": {
+            "peak_ordinary_leases": 7,
+            "unfinished_after_last_ready": 2,
+            "drain_us": 28009,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 7403025,
+              "p50_us": 19578,
+              "p95_us": 29459,
+              "max_us": 69926
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 7651311,
+            "completions": 358,
+            "replacements": 300,
+            "completion_per_s": 46.79,
+            "ready_per_s": 39.21,
+            "purged": 312,
+            "retired": 276,
+            "claim": {
+              "hold_fraction": 0.2331,
+              "empty_polls": 339
+            },
+            "queue": {
+              "mean": 2.731,
+              "peak": 54,
+              "oldest_us": 1027325,
+              "empty_fraction": 0.7307,
+              "concurrent_fraction": 0.1463
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 29701,
+            "claim_lock_hold": 5079,
+            "selection": 1635,
+            "capacity_wait": 46,
+            "lease_update": 646,
+            "execution_fence": 66,
+            "admission_lock_call": 4764,
+            "admission_lock_hold": 3638,
+            "activation_lock_call": 5682,
+            "activation_lock_hold": 2928,
+            "ready": 40619,
+            "pre_activation": 33885,
+            "activation": 9184,
+            "discovery": 13249,
+            "capacity": 9832
+          },
+          "reads": {
+            "discovery": 35,
+            "capacity": 35
+          },
+          "fresh_http_p95_ms": 72,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.2425,
+            "empty_polls": 341
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 10433,
+              "wait_max_us": 482672
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 5651,
+              "wait_max_us": 8903
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 9133,
+              "wait_max_us": 9172
+            }
+          }
+        }
+      ],
+      "three": [
+        {
+          "cpu_us": {
+            "postgres": 9737024,
+            "api": 3690541,
+            "worker": 4031687
+          },
+          "slots": 1,
+          "submitters": 1,
+          "wal_bytes": 15624336,
+          "worker_us": 10391986,
+          "refill_us": 10310995,
+          "pending_protection": {
+            "mean": 0.423,
+            "peak": 1,
+            "oldest_us": 143919,
+            "empty_fraction": 0.5766,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 59,
+          "paired_per_s": 28.87,
+          "completion_per_s": 34.64,
+          "ready_per_s": 29.1,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 1,
+            "drain_us": 25010,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 5998719,
+              "p50_us": 15794,
+              "p95_us": 21569,
+              "max_us": 55711
+            },
+            "completion_to_next_claim": {
+              "count": 359,
+              "total_us": 2699018,
+              "p50_us": 6417,
+              "p95_us": 10644,
+              "max_us": 45976
+            }
+          },
+          "overlap": {
+            "us": 10310995,
+            "completions": 358,
+            "replacements": 300,
+            "completion_per_s": 34.72,
+            "ready_per_s": 29.1,
+            "purged": 237,
+            "retired": 286,
+            "claim": {
+              "hold_fraction": 0.1134,
+              "empty_polls": 31
+            },
+            "queue": {
+              "mean": 26.816,
+              "peak": 59,
+              "oldest_us": 2365976,
+              "empty_fraction": 0.1388,
+              "concurrent_fraction": 0.8324
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 2564,
+            "claim_lock_hold": 4179,
+            "selection": 1401,
+            "capacity_wait": 44,
+            "lease_update": 564,
+            "execution_fence": 56,
+            "admission_lock_call": 2924,
+            "admission_lock_hold": 3365,
+            "activation_lock_call": 2993,
+            "activation_lock_hold": 2715,
+            "ready": 21484,
+            "pre_activation": 17814,
+            "activation": 6197,
+            "discovery": 11632,
+            "capacity": 9439
+          },
+          "reads": {
+            "discovery": 47,
+            "capacity": 47
+          },
+          "fresh_http_p95_ms": 43,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.114,
+            "empty_polls": 31
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 1894288,
+              "wait_max_us": 2014712
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 35321,
+              "wait_max_us": 271365
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 27871,
+              "wait_max_us": 269499
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 9811056,
+            "api": 3549507,
+            "worker": 3997098
+          },
+          "slots": 1,
+          "submitters": 2,
+          "wal_bytes": 15735576,
+          "worker_us": 10015784,
+          "refill_us": 6621241,
+          "pending_protection": {
+            "mean": 0.952,
+            "peak": 2,
+            "oldest_us": 133400,
+            "empty_fraction": 0.3814,
+            "concurrent_fraction": 0.3335
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 29.95,
+          "completion_per_s": 35.94,
+          "ready_per_s": 45.31,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 145,
+            "drain_us": 3345570,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 5955410,
+              "p50_us": 16494,
+              "p95_us": 22994,
+              "max_us": 57250
+            },
+            "completion_to_next_claim": {
+              "count": 359,
+              "total_us": 2385298,
+              "p50_us": 6196,
+              "p95_us": 10288,
+              "max_us": 34024
+            }
+          },
+          "overlap": {
+            "us": 6621241,
+            "completions": 215,
+            "replacements": 300,
+            "completion_per_s": 32.47,
+            "ready_per_s": 45.31,
+            "purged": 114,
+            "retired": 138,
+            "claim": {
+              "hold_fraction": 0.1116,
+              "empty_polls": 0
+            },
+            "queue": {
+              "mean": 105.143,
+              "peak": 144,
+              "oldest_us": 4100656,
+              "empty_fraction": 0.0,
+              "concurrent_fraction": 1.0
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 3644,
+            "claim_lock_hold": 4377,
+            "selection": 1538,
+            "capacity_wait": 47,
+            "lease_update": 538,
+            "execution_fence": 58,
+            "admission_lock_call": 5049,
+            "admission_lock_hold": 3484,
+            "activation_lock_call": 3668,
+            "activation_lock_hold": 2894,
+            "ready": 29302,
+            "pre_activation": 25163,
+            "activation": 6955,
+            "discovery": 12226,
+            "capacity": 10190
+          },
+          "reads": {
+            "discovery": 30,
+            "capacity": 30
+          },
+          "fresh_http_p95_ms": 55,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.1136,
+            "empty_polls": 0
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 97,
+              "wait_p95_us": 4100656,
+              "wait_max_us": 4153688
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 381996,
+              "wait_max_us": 524103
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 350402,
+              "wait_max_us": 460427
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 10546489,
+            "api": 3779489,
+            "worker": 4537363
+          },
+          "slots": 2,
+          "submitters": 1,
+          "wal_bytes": 15936032,
+          "worker_us": 10773948,
+          "refill_us": 10696101,
+          "pending_protection": {
+            "mean": 0.423,
+            "peak": 1,
+            "oldest_us": 157914,
+            "empty_fraction": 0.5774,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 59,
+          "paired_per_s": 27.84,
+          "completion_per_s": 33.41,
+          "ready_per_s": 28.05,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 1,
+            "drain_us": 23484,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 6297843,
+              "p50_us": 17201,
+              "p95_us": 20851,
+              "max_us": 50673
+            },
+            "completion_to_next_claim": {
+              "count": 359,
+              "total_us": 2732828,
+              "p50_us": 6753,
+              "p95_us": 12242,
+              "max_us": 31886
+            }
+          },
+          "overlap": {
+            "us": 10696101,
+            "completions": 358,
+            "replacements": 300,
+            "completion_per_s": 33.47,
+            "ready_per_s": 28.05,
+            "purged": 225,
+            "retired": 293,
+            "claim": {
+              "hold_fraction": 0.1625,
+              "empty_polls": 337
+            },
+            "queue": {
+              "mean": 26.344,
+              "peak": 59,
+              "oldest_us": 2453332,
+              "empty_fraction": 0.1574,
+              "concurrent_fraction": 0.8132
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 3182,
+            "claim_lock_hold": 4600,
+            "selection": 642,
+            "capacity_wait": 45,
+            "lease_update": 602,
+            "execution_fence": 62,
+            "admission_lock_call": 2951,
+            "admission_lock_hold": 3381,
+            "activation_lock_call": 2667,
+            "activation_lock_hold": 2835,
+            "ready": 21945,
+            "pre_activation": 18426,
+            "activation": 5917,
+            "discovery": 12140,
+            "capacity": 10546
+          },
+          "reads": {
+            "discovery": 48,
+            "capacity": 48
+          },
+          "fresh_http_p95_ms": 45,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.1638,
+            "empty_polls": 340
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 2029992,
+              "wait_max_us": 2099544
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 34539,
+              "wait_max_us": 260135
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 47009,
+              "wait_max_us": 243900
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 10625172,
+            "api": 3711198,
+            "worker": 4306697
+          },
+          "slots": 2,
+          "submitters": 2,
+          "wal_bytes": 16355640,
+          "worker_us": 9868275,
+          "refill_us": 7016350,
+          "pending_protection": {
+            "mean": 0.89,
+            "peak": 2,
+            "oldest_us": 41128,
+            "empty_fraction": 0.4393,
+            "concurrent_fraction": 0.3296
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 30.4,
+          "completion_per_s": 36.48,
+          "ready_per_s": 42.76,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 126,
+            "drain_us": 2801252,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 5934969,
+              "p50_us": 16591,
+              "p95_us": 22842,
+              "max_us": 44463
+            },
+            "completion_to_next_claim": {
+              "count": 359,
+              "total_us": 2249875,
+              "p50_us": 5638,
+              "p95_us": 10904,
+              "max_us": 42781
+            }
+          },
+          "overlap": {
+            "us": 7016350,
+            "completions": 234,
+            "replacements": 300,
+            "completion_per_s": 33.35,
+            "ready_per_s": 42.76,
+            "purged": 110,
+            "retired": 163,
+            "claim": {
+              "hold_fraction": 0.1941,
+              "empty_polls": 327
+            },
+            "queue": {
+              "mean": 93.594,
+              "peak": 125,
+              "oldest_us": 3761401,
+              "empty_fraction": 0.0,
+              "concurrent_fraction": 1.0
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 4737,
+            "claim_lock_hold": 3987,
+            "selection": 721,
+            "capacity_wait": 38,
+            "lease_update": 615,
+            "execution_fence": 60,
+            "admission_lock_call": 5669,
+            "admission_lock_hold": 3612,
+            "activation_lock_call": 3425,
+            "activation_lock_hold": 2904,
+            "ready": 30638,
+            "pre_activation": 25980,
+            "activation": 6827,
+            "discovery": 12962,
+            "capacity": 10623
+          },
+          "reads": {
+            "discovery": 32,
+            "capacity": 32
+          },
+          "fresh_http_p95_ms": 60,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.1768,
+            "empty_polls": 349
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 116,
+              "wait_p95_us": 3826873,
+              "wait_max_us": 3886420
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 349311,
+              "wait_max_us": 491554
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 325972,
+              "wait_max_us": 426143
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 10840909,
+            "api": 3861650,
+            "worker": 4760613
+          },
+          "slots": 4,
+          "submitters": 1,
+          "wal_bytes": 16354000,
+          "worker_us": 10920756,
+          "refill_us": 10840602,
+          "pending_protection": {
+            "mean": 0.421,
+            "peak": 1,
+            "oldest_us": 180112,
+            "empty_fraction": 0.579,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 27.47,
+          "completion_per_s": 32.96,
+          "ready_per_s": 27.67,
+          "worker_timing": {
+            "peak_ordinary_leases": 3,
+            "unfinished_after_last_ready": 1,
+            "drain_us": 24111,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 6678395,
+              "p50_us": 17737,
+              "p95_us": 25040,
+              "max_us": 42690
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 10840602,
+            "completions": 359,
+            "replacements": 300,
+            "completion_per_s": 33.12,
+            "ready_per_s": 27.67,
+            "purged": 321,
+            "retired": 301,
+            "claim": {
+              "hold_fraction": 0.1598,
+              "empty_polls": 343
+            },
+            "queue": {
+              "mean": 2.999,
+              "peak": 57,
+              "oldest_us": 1178136,
+              "empty_fraction": 0.8018,
+              "concurrent_fraction": 0.0936
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 5922,
+            "claim_lock_hold": 4847,
+            "selection": 1641,
+            "capacity_wait": 46,
+            "lease_update": 603,
+            "execution_fence": 67,
+            "admission_lock_call": 2747,
+            "admission_lock_hold": 3385,
+            "activation_lock_call": 2780,
+            "activation_lock_hold": 2821,
+            "ready": 24067,
+            "pre_activation": 19777,
+            "activation": 6610,
+            "discovery": 12090,
+            "capacity": 9739
+          },
+          "reads": {
+            "discovery": 50,
+            "capacity": 50
+          },
+          "fresh_http_p95_ms": 47,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.1631,
+            "empty_polls": 345
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 242077,
+              "wait_max_us": 749839
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 4961,
+              "wait_max_us": 5062
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 6361,
+              "wait_max_us": 10379
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 11062085,
+            "api": 3811298,
+            "worker": 5128201
+          },
+          "slots": 4,
+          "submitters": 2,
+          "wal_bytes": 16877736,
+          "worker_us": 7456337,
+          "refill_us": 7356046,
+          "pending_protection": {
+            "mean": 0.948,
+            "peak": 2,
+            "oldest_us": 229854,
+            "empty_fraction": 0.387,
+            "concurrent_fraction": 0.3353
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 40.23,
+          "completion_per_s": 48.28,
+          "ready_per_s": 40.78,
+          "worker_timing": {
+            "peak_ordinary_leases": 3,
+            "unfinished_after_last_ready": 2,
+            "drain_us": 37237,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 7231536,
+              "p50_us": 19676,
+              "p95_us": 24219,
+              "max_us": 43868
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 7356046,
+            "completions": 358,
+            "replacements": 300,
+            "completion_per_s": 48.67,
+            "ready_per_s": 40.78,
+            "purged": 191,
+            "retired": 261,
+            "claim": {
+              "hold_fraction": 0.2457,
+              "empty_polls": 318
+            },
+            "queue": {
+              "mean": 5.562,
+              "peak": 57,
+              "oldest_us": 1204188,
+              "empty_fraction": 0.6634,
+              "concurrent_fraction": 0.2232
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 11027,
+            "claim_lock_hold": 5126,
+            "selection": 1571,
+            "capacity_wait": 46,
+            "lease_update": 636,
+            "execution_fence": 67,
+            "admission_lock_call": 8027,
+            "admission_lock_hold": 3665,
+            "activation_lock_call": 7054,
+            "activation_lock_hold": 2959,
+            "ready": 39189,
+            "pre_activation": 35473,
+            "activation": 11345,
+            "discovery": 17090,
+            "capacity": 10503
+          },
+          "reads": {
+            "discovery": 34,
+            "capacity": 34
+          },
+          "fresh_http_p95_ms": 70,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.2502,
+            "empty_polls": 321
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 505563,
+              "wait_max_us": 806723
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 10469,
+              "wait_max_us": 14680
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 10346,
+              "wait_max_us": 10731
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 10739241,
+            "api": 3562863,
+            "worker": 4494879
+          },
+          "slots": 8,
+          "submitters": 1,
+          "wal_bytes": 17567144,
+          "worker_us": 10522485,
+          "refill_us": 10385441,
+          "pending_protection": {
+            "mean": 0.421,
+            "peak": 1,
+            "oldest_us": 153613,
+            "empty_fraction": 0.5788,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 59,
+          "paired_per_s": 28.51,
+          "completion_per_s": 34.21,
+          "ready_per_s": 28.89,
+          "worker_timing": {
+            "peak_ordinary_leases": 7,
+            "unfinished_after_last_ready": 1,
+            "drain_us": 24335,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 6350352,
+              "p50_us": 15856,
+              "p95_us": 25365,
+              "max_us": 58850
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 10385441,
+            "completions": 358,
+            "replacements": 300,
+            "completion_per_s": 34.47,
+            "ready_per_s": 28.89,
+            "purged": 237,
+            "retired": 285,
+            "claim": {
+              "hold_fraction": 0.1629,
+              "empty_polls": 346
+            },
+            "queue": {
+              "mean": 1.844,
+              "peak": 53,
+              "oldest_us": 1010671,
+              "empty_fraction": 0.8275,
+              "concurrent_fraction": 0.0589
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 30517,
+            "claim_lock_hold": 5180,
+            "selection": 1941,
+            "capacity_wait": 47,
+            "lease_update": 625,
+            "execution_fence": 70,
+            "admission_lock_call": 165,
+            "admission_lock_hold": 3445,
+            "activation_lock_call": 1351,
+            "activation_lock_hold": 2899,
+            "ready": 21151,
+            "pre_activation": 16651,
+            "activation": 4558,
+            "discovery": 11428,
+            "capacity": 10165
+          },
+          "reads": {
+            "discovery": 48,
+            "capacity": 48
+          },
+          "fresh_http_p95_ms": 47,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.1697,
+            "empty_polls": 349
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 5205,
+              "wait_max_us": 444831
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 6154,
+              "wait_max_us": 6543
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 5172,
+              "wait_max_us": 5544
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 10861548,
+            "api": 3683837,
+            "worker": 5072791
+          },
+          "slots": 8,
+          "submitters": 2,
+          "wal_bytes": 16992864,
+          "worker_us": 7733438,
+          "refill_us": 7596639,
+          "pending_protection": {
+            "mean": 0.952,
+            "peak": 2,
+            "oldest_us": 239497,
+            "empty_fraction": 0.4024,
+            "concurrent_fraction": 0.3548
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 38.79,
+          "completion_per_s": 46.55,
+          "ready_per_s": 39.49,
+          "worker_timing": {
+            "peak_ordinary_leases": 7,
+            "unfinished_after_last_ready": 1,
+            "drain_us": 22574,
+            "claim_to_completion_lock": {
+              "count": 360,
+              "total_us": 7247523,
+              "p50_us": 19216,
+              "p95_us": 27820,
+              "max_us": 60314
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 7596639,
+            "completions": 359,
+            "replacements": 300,
+            "completion_per_s": 47.26,
+            "ready_per_s": 39.49,
+            "purged": 303,
+            "retired": 271,
+            "claim": {
+              "hold_fraction": 0.2327,
+              "empty_polls": 334
+            },
+            "queue": {
+              "mean": 2.8,
+              "peak": 53,
+              "oldest_us": 1031751,
+              "empty_fraction": 0.7315,
+              "concurrent_fraction": 0.1505
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 32040,
+            "claim_lock_hold": 5206,
+            "selection": 1653,
+            "capacity_wait": 46,
+            "lease_update": 653,
+            "execution_fence": 64,
+            "admission_lock_call": 6592,
+            "admission_lock_hold": 3576,
+            "activation_lock_call": 5196,
+            "activation_lock_hold": 2942,
+            "ready": 37818,
+            "pre_activation": 34030,
+            "activation": 8743,
+            "discovery": 12913,
+            "capacity": 11749
+          },
+          "reads": {
+            "discovery": 34,
+            "capacity": 34
+          },
+          "fresh_http_p95_ms": 71,
+          "retries_503": 0,
+          "duplicate_checks": 36,
+          "conflict_checks": 36,
+          "claim": {
+            "hold_fraction": 0.2422,
+            "empty_polls": 338
+          },
+          "refill_fairness": {
+            "import_p0": {
+              "starts": 240,
+              "overlap_starts": 240,
+              "wait_p95_us": 10793,
+              "wait_max_us": 448856
+            },
+            "import_p1": {
+              "starts": 30,
+              "overlap_starts": 30,
+              "wait_p95_us": 7591,
+              "wait_max_us": 8143
+            },
+            "import_p2": {
+              "starts": 30,
+              "overlap_starts": 29,
+              "wait_p95_us": 9384,
+              "wait_max_us": 10118
+            }
+          }
+        }
+      ]
+    },
+    "mixed": {
+      "recipe_sha256": "aab670b401aba13a4054c004c6c79ef6fea015b133711fa925fb878c9dcc1b16",
+      "probe_sha256": "45d4ea615d096b8e018f0a66d1c305a6d430fe81bf21b26012ad50508dfe2ce4",
+      "slots": [
+        1,
+        8
+      ],
+      "seed": 60,
+      "count": 180,
+      "startup_poll_ms": 10,
+      "limits": {
+        "postgres": {
+          "cpu": {
+            "quota_us": 200000,
+            "period_us": 100000
+          },
+          "memory_bytes": 2147483648
+        },
+        "api": {
+          "cpu": {
+            "quota_us": 200000,
+            "period_us": 100000
+          },
+          "memory_bytes": 536870912
+        },
+        "worker": {
+          "cpu": {
+            "quota_us": 200000,
+            "period_us": 100000
+          },
+          "memory_bytes": 536870912
+        }
+      },
+      "eight": [
+        {
+          "cpu_us": {
+            "postgres": 7010867,
+            "api": 2204420,
+            "worker": 3072810
+          },
+          "slots": 1,
+          "submitters": 1,
+          "wal_bytes": 11206688,
+          "worker_us": 7728801,
+          "refill_us": 6114109,
+          "pending_protection": {
+            "mean": 0.428,
+            "peak": 1,
+            "oldest_us": 94898,
+            "empty_fraction": 0.5724,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 23.29,
+          "completion_per_s": 31.05,
+          "ready_per_s": 29.44,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 61,
+            "drain_us": 1564284,
+            "claim_to_completion_lock": {
+              "count": 240,
+              "total_us": 4932166,
+              "p50_us": 17094,
+              "p95_us": 32414,
+              "max_us": 58553
+            },
+            "completion_to_next_claim": {
+              "count": 239,
+              "total_us": 1570430,
+              "p50_us": 6156,
+              "p95_us": 8697,
+              "max_us": 21149
+            }
+          },
+          "overlap": {
+            "us": 6114109,
+            "completions": 179,
+            "replacements": 180,
+            "completion_per_s": 29.28,
+            "ready_per_s": 29.44,
+            "purged": 47,
+            "retired": 113,
+            "claim": {
+              "hold_fraction": 0.0965,
+              "empty_polls": 0
+            },
+            "queue": {
+              "mean": 62.375,
+              "peak": 66,
+              "oldest_us": 4078050,
+              "empty_fraction": 0.0,
+              "concurrent_fraction": 1.0
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 2272,
+            "claim_lock_hold": 4481,
+            "selection": 1679,
+            "capacity_wait": 46,
+            "lease_update": 587,
+            "execution_fence": 53,
+            "admission_lock_call": 3590,
+            "admission_lock_hold": 3363,
+            "activation_lock_call": 4681,
+            "activation_lock_hold": 2625,
+            "ready": 22391,
+            "pre_activation": 17321,
+            "activation": 7737,
+            "discovery": 11860,
+            "capacity": 8862
+          },
+          "reads": {
+            "discovery": 28,
+            "capacity": 28
+          },
+          "fresh_http_p95_ms": 41,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.0998,
+            "empty_polls": 0
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 1652749,
+              "wait_max_us": 1740127
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 55218,
+              "wait_max_us": 55218
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 243551,
+              "wait_max_us": 243551
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 37,
+              "wait_p95_us": 4037988,
+              "wait_max_us": 4078050
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 12,
+              "wait_p95_us": 682925,
+              "wait_max_us": 682925
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 380625,
+              "wait_max_us": 380625
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 7149470,
+            "api": 2143304,
+            "worker": 3226589
+          },
+          "slots": 1,
+          "submitters": 2,
+          "wal_bytes": 11124136,
+          "worker_us": 7949356,
+          "refill_us": 3964285,
+          "pending_protection": {
+            "mean": 0.892,
+            "peak": 2,
+            "oldest_us": 33479,
+            "empty_fraction": 0.42,
+            "concurrent_fraction": 0.3119
+          },
+          "seed_unfinished_at_refill": 59,
+          "paired_per_s": 22.64,
+          "completion_per_s": 30.19,
+          "ready_per_s": 45.41,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 139,
+            "drain_us": 3902845,
+            "claim_to_completion_lock": {
+              "count": 240,
+              "total_us": 5034963,
+              "p50_us": 17637,
+              "p95_us": 34052,
+              "max_us": 50230
+            },
+            "completion_to_next_claim": {
+              "count": 239,
+              "total_us": 1638092,
+              "p50_us": 6194,
+              "p95_us": 11113,
+              "max_us": 44640
+            }
+          },
+          "overlap": {
+            "us": 3964285,
+            "completions": 100,
+            "replacements": 180,
+            "completion_per_s": 25.23,
+            "ready_per_s": 45.41,
+            "purged": 2,
+            "retired": 45,
+            "claim": {
+              "hold_fraction": 0.0929,
+              "empty_polls": 0
+            },
+            "queue": {
+              "mean": 99.088,
+              "peak": 137,
+              "oldest_us": 4467137,
+              "empty_fraction": 0.0,
+              "concurrent_fraction": 1.0
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 3334,
+            "claim_lock_hold": 4523,
+            "selection": 1593,
+            "capacity_wait": 46,
+            "lease_update": 601,
+            "execution_fence": 54,
+            "admission_lock_call": 6132,
+            "admission_lock_hold": 3679,
+            "activation_lock_call": 4202,
+            "activation_lock_hold": 2955,
+            "ready": 27397,
+            "pre_activation": 22060,
+            "activation": 7990,
+            "discovery": 12225,
+            "capacity": 10068
+          },
+          "reads": {
+            "discovery": 18,
+            "capacity": 18
+          },
+          "fresh_http_p95_ms": 54,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.0987,
+            "empty_polls": 0
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 19,
+              "wait_p95_us": 2421869,
+              "wait_max_us": 2448708
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 275392,
+              "wait_max_us": 275392
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 391087,
+              "wait_max_us": 391087
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 0,
+              "wait_p95_us": 5064307,
+              "wait_max_us": 5112175
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 860613,
+              "wait_max_us": 860613
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 724727,
+              "wait_max_us": 724727
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 7732500,
+            "api": 2341149,
+            "worker": 3713526
+          },
+          "slots": 8,
+          "submitters": 1,
+          "wal_bytes": 11430592,
+          "worker_us": 6967639,
+          "refill_us": 6860486,
+          "pending_protection": {
+            "mean": 0.41,
+            "peak": 1,
+            "oldest_us": 142565,
+            "empty_fraction": 0.5898,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 25.83,
+          "completion_per_s": 34.44,
+          "ready_per_s": 26.24,
+          "worker_timing": {
+            "peak_ordinary_leases": 7,
+            "unfinished_after_last_ready": 1,
+            "drain_us": 21378,
+            "claim_to_completion_lock": {
+              "count": 240,
+              "total_us": 5955929,
+              "p50_us": 19908,
+              "p95_us": 42663,
+              "max_us": 77968
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 6860486,
+            "completions": 239,
+            "replacements": 180,
+            "completion_per_s": 34.84,
+            "ready_per_s": 26.24,
+            "purged": 89,
+            "retired": 175,
+            "claim": {
+              "hold_fraction": 0.1708,
+              "empty_polls": 212
+            },
+            "queue": {
+              "mean": 3.737,
+              "peak": 55,
+              "oldest_us": 1220642,
+              "empty_fraction": 0.7724,
+              "concurrent_fraction": 0.1133
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 37836,
+            "claim_lock_hold": 5689,
+            "selection": 1926,
+            "capacity_wait": 49,
+            "lease_update": 660,
+            "execution_fence": 60,
+            "admission_lock_call": 3661,
+            "admission_lock_hold": 3468,
+            "activation_lock_call": 3775,
+            "activation_lock_hold": 2926,
+            "ready": 27836,
+            "pre_activation": 17035,
+            "activation": 7388,
+            "discovery": 15005,
+            "capacity": 10002
+          },
+          "reads": {
+            "discovery": 31,
+            "capacity": 31
+          },
+          "fresh_http_p95_ms": 56,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.1806,
+            "empty_polls": 214
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 7420,
+              "wait_max_us": 379072
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 6205,
+              "wait_max_us": 6205
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 4077,
+              "wait_max_us": 4077
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 96,
+              "wait_p95_us": 13775,
+              "wait_max_us": 449012
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 12,
+              "wait_p95_us": 8596,
+              "wait_max_us": 8596
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 6047,
+              "wait_max_us": 6047
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 8248742,
+            "api": 2491369,
+            "worker": 4029146
+          },
+          "slots": 8,
+          "submitters": 2,
+          "wal_bytes": 13124088,
+          "worker_us": 5273938,
+          "refill_us": 5107712,
+          "pending_protection": {
+            "mean": 0.881,
+            "peak": 2,
+            "oldest_us": 122516,
+            "empty_fraction": 0.4074,
+            "concurrent_fraction": 0.2881
+          },
+          "seed_unfinished_at_refill": 58,
+          "paired_per_s": 34.13,
+          "completion_per_s": 45.51,
+          "ready_per_s": 35.24,
+          "worker_timing": {
+            "peak_ordinary_leases": 7,
+            "unfinished_after_last_ready": 2,
+            "drain_us": 28210,
+            "claim_to_completion_lock": {
+              "count": 240,
+              "total_us": 6374542,
+              "p50_us": 21677,
+              "p95_us": 44512,
+              "max_us": 90156
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 5107712,
+            "completions": 236,
+            "replacements": 180,
+            "completion_per_s": 46.2,
+            "ready_per_s": 35.24,
+            "purged": 118,
+            "retired": 156,
+            "claim": {
+              "hold_fraction": 0.2334,
+              "empty_polls": 192
+            },
+            "queue": {
+              "mean": 5.281,
+              "peak": 53,
+              "oldest_us": 1274420,
+              "empty_fraction": 0.6475,
+              "concurrent_fraction": 0.2392
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 41676,
+            "claim_lock_hold": 6305,
+            "selection": 2456,
+            "capacity_wait": 50,
+            "lease_update": 693,
+            "execution_fence": 85,
+            "admission_lock_call": 27670,
+            "admission_lock_hold": 4046,
+            "activation_lock_call": 30851,
+            "activation_lock_hold": 2998,
+            "ready": 49554,
+            "pre_activation": 34178,
+            "activation": 34631,
+            "discovery": 15057,
+            "capacity": 12150
+          },
+          "reads": {
+            "discovery": 24,
+            "capacity": 24
+          },
+          "fresh_http_p95_ms": 104,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.2477,
+            "empty_polls": 196
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 107358,
+              "wait_max_us": 385754
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 7332,
+              "wait_max_us": 7332
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 12353,
+              "wait_max_us": 12353
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 96,
+              "wait_p95_us": 292095,
+              "wait_max_us": 660027
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 12,
+              "wait_p95_us": 16429,
+              "wait_max_us": 16429
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 16298,
+              "wait_max_us": 16298
+            }
+          }
+        }
+      ],
+      "three": [
+        {
+          "cpu_us": {
+            "postgres": 7440056,
+            "api": 2443153,
+            "worker": 3429962
+          },
+          "slots": 1,
+          "submitters": 1,
+          "wal_bytes": 11093800,
+          "worker_us": 8399361,
+          "refill_us": 6679425,
+          "pending_protection": {
+            "mean": 0.398,
+            "peak": 1,
+            "oldest_us": 67342,
+            "empty_fraction": 0.602,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 59,
+          "paired_per_s": 21.43,
+          "completion_per_s": 28.57,
+          "ready_per_s": 26.95,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 68,
+            "drain_us": 1650327,
+            "claim_to_completion_lock": {
+              "count": 240,
+              "total_us": 5367618,
+              "p50_us": 18517,
+              "p95_us": 34232,
+              "max_us": 58107
+            },
+            "completion_to_next_claim": {
+              "count": 239,
+              "total_us": 1694876,
+              "p50_us": 6744,
+              "p95_us": 9290,
+              "max_us": 35471
+            }
+          },
+          "overlap": {
+            "us": 6679425,
+            "completions": 171,
+            "replacements": 180,
+            "completion_per_s": 25.6,
+            "ready_per_s": 26.95,
+            "purged": 41,
+            "retired": 115,
+            "claim": {
+              "hold_fraction": 0.0916,
+              "empty_polls": 0
+            },
+            "queue": {
+              "mean": 65.037,
+              "peak": 69,
+              "oldest_us": 4791820,
+              "empty_fraction": 0.0,
+              "concurrent_fraction": 1.0
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 2160,
+            "claim_lock_hold": 4597,
+            "selection": 1625,
+            "capacity_wait": 50,
+            "lease_update": 597,
+            "execution_fence": 58,
+            "admission_lock_call": 3957,
+            "admission_lock_hold": 3521,
+            "activation_lock_call": 2900,
+            "activation_lock_hold": 2915,
+            "ready": 21750,
+            "pre_activation": 17421,
+            "activation": 6535,
+            "discovery": 11410,
+            "capacity": 9335
+          },
+          "reads": {
+            "discovery": 31,
+            "capacity": 31
+          },
+          "fresh_http_p95_ms": 48,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.0985,
+            "empty_polls": 0
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 1867329,
+              "wait_max_us": 1920248
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 68400,
+              "wait_max_us": 68400
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 238685,
+              "wait_max_us": 238685
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 30,
+              "wait_p95_us": 4743309,
+              "wait_max_us": 4791820
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 12,
+              "wait_p95_us": 725451,
+              "wait_max_us": 725451
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 409814,
+              "wait_max_us": 409814
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 6980324,
+            "api": 2196115,
+            "worker": 2980465
+          },
+          "slots": 1,
+          "submitters": 2,
+          "wal_bytes": 11438992,
+          "worker_us": 7331835,
+          "refill_us": 3894017,
+          "pending_protection": {
+            "mean": 0.901,
+            "peak": 2,
+            "oldest_us": 37479,
+            "empty_fraction": 0.3956,
+            "concurrent_fraction": 0.2969
+          },
+          "seed_unfinished_at_refill": 59,
+          "paired_per_s": 24.55,
+          "completion_per_s": 32.73,
+          "ready_per_s": 46.22,
+          "worker_timing": {
+            "peak_ordinary_leases": 1,
+            "unfinished_after_last_ready": 141,
+            "drain_us": 3356237,
+            "claim_to_completion_lock": {
+              "count": 240,
+              "total_us": 4663936,
+              "p50_us": 17327,
+              "p95_us": 34270,
+              "max_us": 42935
+            },
+            "completion_to_next_claim": {
+              "count": 239,
+              "total_us": 1469726,
+              "p50_us": 5127,
+              "p95_us": 10089,
+              "max_us": 30973
+            }
+          },
+          "overlap": {
+            "us": 3894017,
+            "completions": 98,
+            "replacements": 180,
+            "completion_per_s": 25.17,
+            "ready_per_s": 46.22,
+            "purged": 1,
+            "retired": 37,
+            "claim": {
+              "hold_fraction": 0.0903,
+              "empty_polls": 0
+            },
+            "queue": {
+              "mean": 98.611,
+              "peak": 140,
+              "oldest_us": 4426740,
+              "empty_fraction": 0.0,
+              "concurrent_fraction": 1.0
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 2810,
+            "claim_lock_hold": 4457,
+            "selection": 1501,
+            "capacity_wait": 49,
+            "lease_update": 595,
+            "execution_fence": 59,
+            "admission_lock_call": 5509,
+            "admission_lock_hold": 3586,
+            "activation_lock_call": 4550,
+            "activation_lock_hold": 3018,
+            "ready": 27533,
+            "pre_activation": 21339,
+            "activation": 8564,
+            "discovery": 12909,
+            "capacity": 11449
+          },
+          "reads": {
+            "discovery": 18,
+            "capacity": 18
+          },
+          "fresh_http_p95_ms": 55,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.1013,
+            "empty_polls": 0
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 18,
+              "wait_p95_us": 2421785,
+              "wait_max_us": 2444323
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 280687,
+              "wait_max_us": 280687
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 387218,
+              "wait_max_us": 387218
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 0,
+              "wait_p95_us": 4869996,
+              "wait_max_us": 4935501
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 896826,
+              "wait_max_us": 896826
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 735479,
+              "wait_max_us": 735479
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 8045206,
+            "api": 2424630,
+            "worker": 3841179
+          },
+          "slots": 8,
+          "submitters": 1,
+          "wal_bytes": 12290864,
+          "worker_us": 7174598,
+          "refill_us": 7050141,
+          "pending_protection": {
+            "mean": 0.418,
+            "peak": 1,
+            "oldest_us": 164776,
+            "empty_fraction": 0.5817,
+            "concurrent_fraction": 0.0
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 25.09,
+          "completion_per_s": 33.45,
+          "ready_per_s": 25.53,
+          "worker_timing": {
+            "peak_ordinary_leases": 7,
+            "unfinished_after_last_ready": 1,
+            "drain_us": 27498,
+            "claim_to_completion_lock": {
+              "count": 240,
+              "total_us": 6165825,
+              "p50_us": 20146,
+              "p95_us": 44544,
+              "max_us": 70674
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 7050141,
+            "completions": 239,
+            "replacements": 180,
+            "completion_per_s": 33.9,
+            "ready_per_s": 25.53,
+            "purged": 93,
+            "retired": 176,
+            "claim": {
+              "hold_fraction": 0.1682,
+              "empty_polls": 211
+            },
+            "queue": {
+              "mean": 3.34,
+              "peak": 53,
+              "oldest_us": 1183687,
+              "empty_fraction": 0.7783,
+              "concurrent_fraction": 0.1044
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 34891,
+            "claim_lock_hold": 6129,
+            "selection": 2185,
+            "capacity_wait": 50,
+            "lease_update": 664,
+            "execution_fence": 78,
+            "admission_lock_call": 3377,
+            "admission_lock_hold": 3852,
+            "activation_lock_call": 2594,
+            "activation_lock_hold": 2990,
+            "ready": 25718,
+            "pre_activation": 17692,
+            "activation": 5921,
+            "discovery": 14991,
+            "capacity": 10995
+          },
+          "reads": {
+            "discovery": 32,
+            "capacity": 32
+          },
+          "fresh_http_p95_ms": 59,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.1789,
+            "empty_polls": 213
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 6515,
+              "wait_max_us": 335884
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 10423,
+              "wait_max_us": 10423
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 4991,
+              "wait_max_us": 4991
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 96,
+              "wait_p95_us": 8684,
+              "wait_max_us": 384200
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 12,
+              "wait_p95_us": 5321,
+              "wait_max_us": 5321
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 12154,
+              "wait_max_us": 12154
+            }
+          }
+        },
+        {
+          "cpu_us": {
+            "postgres": 7942638,
+            "api": 2448307,
+            "worker": 3972967
+          },
+          "slots": 8,
+          "submitters": 2,
+          "wal_bytes": 11753128,
+          "worker_us": 5221059,
+          "refill_us": 5088104,
+          "pending_protection": {
+            "mean": 0.946,
+            "peak": 2,
+            "oldest_us": 161013,
+            "empty_fraction": 0.3918,
+            "concurrent_fraction": 0.3376
+          },
+          "seed_unfinished_at_refill": 60,
+          "paired_per_s": 34.48,
+          "completion_per_s": 45.97,
+          "ready_per_s": 35.38,
+          "worker_timing": {
+            "peak_ordinary_leases": 7,
+            "unfinished_after_last_ready": 3,
+            "drain_us": 33476,
+            "claim_to_completion_lock": {
+              "count": 240,
+              "total_us": 6162761,
+              "p50_us": 21061,
+              "p95_us": 42046,
+              "max_us": 75482
+            },
+            "completion_to_next_claim": null
+          },
+          "overlap": {
+            "us": 5088104,
+            "completions": 237,
+            "replacements": 180,
+            "completion_per_s": 46.58,
+            "ready_per_s": 35.38,
+            "purged": 114,
+            "retired": 156,
+            "claim": {
+              "hold_fraction": 0.2331,
+              "empty_polls": 191
+            },
+            "queue": {
+              "mean": 5.594,
+              "peak": 54,
+              "oldest_us": 1257482,
+              "empty_fraction": 0.646,
+              "concurrent_fraction": 0.2496
+            }
+          },
+          "p95_us": {
+            "claim_lock_call": 41331,
+            "claim_lock_hold": 5718,
+            "selection": 1861,
+            "capacity_wait": 49,
+            "lease_update": 772,
+            "execution_fence": 69,
+            "admission_lock_call": 27038,
+            "admission_lock_hold": 3931,
+            "activation_lock_call": 24961,
+            "activation_lock_hold": 3065,
+            "ready": 53648,
+            "pre_activation": 38518,
+            "activation": 28804,
+            "discovery": 13459,
+            "capacity": 20291
+          },
+          "reads": {
+            "discovery": 23,
+            "capacity": 23
+          },
+          "fresh_http_p95_ms": 106,
+          "retries_503": 0,
+          "duplicate_checks": 24,
+          "conflict_checks": 24,
+          "claim": {
+            "hold_fraction": 0.2462,
+            "empty_polls": 193
+          },
+          "refill_fairness": {
+            "export_p0": {
+              "starts": 48,
+              "overlap_starts": 48,
+              "wait_p95_us": 69633,
+              "wait_max_us": 367361
+            },
+            "export_p1": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 6951,
+              "wait_max_us": 6951
+            },
+            "export_p2": {
+              "starts": 6,
+              "overlap_starts": 6,
+              "wait_p95_us": 11769,
+              "wait_max_us": 11769
+            },
+            "import_p0": {
+              "starts": 96,
+              "overlap_starts": 96,
+              "wait_p95_us": 312064,
+              "wait_max_us": 637008
+            },
+            "import_p1": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 18609,
+              "wait_max_us": 18609
+            },
+            "import_p2": {
+              "starts": 12,
+              "overlap_starts": 11,
+              "wait_p95_us": 15849,
+              "wait_max_us": 15849
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -892,7 +892,7 @@ async fn sweep_progress(fixture: &Fixture, source: SweepSource) -> TaskRetention
 async fn a_full_pass_of_held_manifests_allows_fresh_worker_cleanup() {
     let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::default()).await;
     let mut held = Vec::new();
-    for index in 0..SweepSource::Worker.purge_batch_limit() {
+    for index in 0..MAX_PURGE_BATCHES_PER_PASS {
         held.push(prepare_held_manifest(&fixture, &format!("held-{index}")).await);
     }
     // Record an attempt on every blocker. Polling promptly here would spin.
@@ -936,6 +936,15 @@ async fn a_full_pass_of_held_manifests_allows_fresh_worker_cleanup() {
 async fn held_old_manifest_does_not_prevent_new_unheld_cleanup() {
     let fixture = Fixture::new(Some(Duration::ZERO), TaskPurgeBudget::default()).await;
     let old = prepare_held_manifest(&fixture, "held").await;
+    assert_eq!(
+        fixture
+            .storage
+            .list_pending_task_purges(MAX_PURGE_BATCHES_PER_PASS)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     let (free, _) = fixture
         .complete("free", StorageTaskCompletionPayload::Import)
         .await;
@@ -1159,13 +1168,10 @@ async fn deferred_details_do_not_block_prepared_purges() {
 }
 
 #[rstest::rstest]
-#[case::worker(SweepSource::Worker, &[3, 6, 9])]
-#[case::administrator(SweepSource::Administrator, &[8, 9])]
+#[case::worker(SweepSource::Worker)]
+#[case::administrator(SweepSource::Administrator)]
 #[actix_web::test]
-async fn each_sweep_acknowledges_only_its_page_of_pending_purges(
-    #[case] source: SweepSource,
-    #[case] completed: &[usize],
-) {
+async fn each_sweep_acknowledges_only_its_page_of_pending_purges(#[case] source: SweepSource) {
     // Leave room in both physical budgets so only the manifest limit binds.
     let budget = TaskPurgeBudget::default();
     let fixture = Fixture::new(Some(Duration::ZERO), budget).await;
@@ -1186,7 +1192,7 @@ async fn each_sweep_acknowledges_only_its_page_of_pending_purges(
     }
     let pending = fixture.storage.list_pending_task_purges(9).await.unwrap();
     assert_eq!(pending.len(), 9);
-    for &count in completed {
+    for count in [8, 9] {
         assert!(matches!(
             sweep_progress(&fixture, source).await,
             TaskRetentionSweep::Protected {
