@@ -15,6 +15,41 @@ records #545's feature-specific submission outcomes and proposed preview/apply
 boundary. Its examples do not advertise unimplemented policy routes; audit and
 sink contracts remain coordinated separately in #550.
 
+The [29 December 2026 scope decision](performance/task_retention_measurement.md#29-december-2026-scope-decision)
+accepts task retention for Project 3. P6 remains unqualified. The performance
+sign-offs for #513 and #515 remain outstanding. [#785](https://github.com/hubuum/hubuum/issues/785)
+tracks further task scaling work.
+
+## Server acceptance review · 30 December 2026
+
+The [project board](https://github.com/orgs/hubuum/projects/3) lists nine
+completed server issues (#504–#512). The following nine implementation issues
+and two supporting contracts still have open work. These findings come from
+reviewing existing tests and measurements. Each row identifies a next check.
+The remaining issue criteria still apply.
+
+Start with #513 and #514. Both are prerequisites for #515. In the
+[dependency read measurements](performance/history_segment_prototype.md#reusing-the-blocks-shared-by-the-index-and-the-first-record-lookup),
+the small object exceeded the exact-read allowance by 95,548 bytes and the
+relation by 507,160 bytes. Opening the relation's four segments alone
+exceeded the allowance by 179,480 bytes. Keep hot copies while measuring
+concurrent reads. Production history expiry and live lifecycle delivery
+remain disabled.
+
+| Issue | Existing evidence | Next check |
+| --- | --- | --- |
+| [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed restore](history_retention.md) preserved the first removal receipt with a drained worker. A later hold blocked removal. | Kill the worker after the first removal. Reconcile the outstanding claim, replay under quarantine and verify receipts, audit facts and new holds. |
+| [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Collection fixtures](history_archive_reads.md#bounds-and-remaining-qualification) met catalog and lookup budgets. Exact dependency reads exceeded P2. | Reduce bytes fetched on open, repeat the dependency measurements and record worker memory, staging and retry traffic under concurrency. |
+| [#515](https://github.com/hubuum/hubuum/issues/515) Warm movement | Tests distinguish publication from source retirement. The [single-transfer median](performance/lifecycle_budgets.md) was 1.735 MiB/s. | Interrupt each phase and verify continuous authorized reads. Measure sustained P5 throughput, WAL and expiry lag after #513 and #514. |
+| [#516](https://github.com/hubuum/hubuum/issues/516) Durable waits | A second consumer can complete after cancellation of the first, even after a lost provider reply. | Combine partial readiness, duplicate notifications and worker replacement. Verify one resume, physical retry charges and the original deadline. |
+| [#517](https://github.com/hubuum/hubuum/issues/517) Cold retrieval | The release decision permits AWS retrieval to remain disabled. | Run both [elapsed-time cases](artifact_s3.md) for delayed access, expiry and cleanup. Live provider verification remains separate. |
+| [#518](https://github.com/hubuum/hubuum/issues/518) Erasure | [Reviewed catalog windows](deletion_recovery.md) cover selected copies. Primary-only and displaced-only versions need separate handling. | After #513 and #515, race deletion with pinned reads, retrieval and restore. Verify survivor access and keep completion blocked until every managed obligation settles. |
+| [#519](https://github.com/hubuum/hubuum/issues/519) Timeline and search | Segment fixtures cover missing dependencies. The public archive service supports point lookups. | After #514 and #516, exercise a bounded timeline across hot and archived data. Distinguish incomplete coverage from an empty result and invalidate stale cursors. |
+| [#520](https://github.com/hubuum/hubuum/issues/520) Migration | Warm filesystem assignments survive restart. | Interrupt after publication and before source retirement. Check read continuity, destination withdrawal and residual copies before extending to other adapters. |
+| [#521](https://github.com/hubuum/hubuum/issues/521) API admission | [Request measurements](performance/api_admission.md) cover two replicas and single-reader memory. Repeated block visits cannot establish physical bytes read. | Measure concurrent delegated reads with and without totals. Separate H5 candidate counts, scan bytes and peak memory through disconnect and retry. |
+| [#545](https://github.com/hubuum/hubuum/issues/545) Public contracts | Capability discovery and task UUID checks have server and client fixtures. | Check all clients against the same build through identity reuse, interrupted downloads, a new login and revoked access. |
+| [#550](https://github.com/hubuum/hubuum/issues/550) Audit and delivery | Recovery invalidates old reviews and marks earlier delivery history unknown. | Verify retry authorization, bounded catch-up and administrator status and acknowledgement under [the delivery contract](lifecycle_audit_contract.md). |
+
 ## Delivery order
 
 | Step | Issues | Review scope and acceptance gate |
@@ -41,8 +76,9 @@ available. Keep implementation prerequisites distinct from acceptance evidence.
 Consolidate related changes when it avoids repeating schema/interface work;
 independent foundations do not belong in one large PR just to share CI. Use a
 GitHub stack only for a strict linear dependency with independently reviewable
-layers. Each PR has at most one new migration version; never rewrite merged
-migrations.
+layers. The [Project 3 upgrade](deployment.md#project-3-workload-lifecycle)
+consolidates the project-only schema changes into one offline migration.
+Preserve the contents and versions of all migrations on `main` or in a release.
 
 ## Crate and trait ownership
 

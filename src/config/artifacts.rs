@@ -210,18 +210,6 @@ impl ArtifactOptions {
         }
         Ok(())
     }
-    #[cfg(any(test, feature = "integration-test-support"))]
-    pub(super) fn from_environment() -> Result<Self, ApiError> {
-        use clap::Parser;
-        #[derive(Parser)]
-        struct Environment {
-            #[command(flatten)]
-            options: ArtifactOptions,
-        }
-        Environment::try_parse_from(["hubuum-artifacts"])
-            .map(|args| args.options)
-            .map_err(|error| ApiError::BadRequest(error.to_string()))
-    }
 }
 
 #[cfg(test)]
@@ -262,7 +250,6 @@ mod tests {
     fn filesystem_archive_config_preserves_equals_in_directory() {
         use crate::config::{AppConfig, running::RunningConfig};
         use clap::Parser;
-        let _lock = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let directory = "/private/archive=warm";
         let id = DestinationId::generate();
         let option = format!("{}={directory}", String::from(id));

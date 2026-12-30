@@ -34,11 +34,11 @@ use uuid::Uuid;
 use crate::operations::event_record::append_event;
 use crate::{PostgresConnection, PostgresRuntime, PostgresStorageError};
 
+use super::database_now;
 use super::schema_evolution::mark_schema_work_failed_on;
 use super::task_rows::TaskRow;
 
 const DATABASE_UTC_NOW_SQL: &str = "clock_timestamp() AT TIME ZONE 'UTC'";
-const DATABASE_UTC_NOW_QUERY: &str = "SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now";
 const DATABASE_UTC_LEASE_EXPIRY_SQL_PREFIX: &str = "((clock_timestamp() AT TIME ZONE 'UTC') + (";
 const DATABASE_LEASE_EXPIRY_SQL_SUFFIX: &str = " * INTERVAL '1 millisecond'))";
 const LEASE_EXPIRED_MESSAGE: &str =
@@ -420,6 +420,7 @@ pub async fn recover_expired_task_leases(
                     &system_provenance(&stale_task)?,
                 )
                 .await?;
+                let now = terminal_task_time(connection).await?;
                 let row = diesel::update(tasks::tasks.filter(tasks::id.eq(stale_task.id)))
                     .set((
                         tasks::status.eq(recovered_status.as_str()),
@@ -573,7 +574,7 @@ pub(super) async fn complete_task_on_connection(
 ) -> Result<TaskRow, PostgresStorageError> {
     let (claimed, update) = terminal_state_update(update)?;
     require_claimed_execution(connection, claimed).await?;
-    finalize_task_connection(connection, claimed, update, event).await
+    finalize_task_connection(connection, claimed, update, event, None).await
 }
 
 pub async fn fail_task(
@@ -628,7 +629,7 @@ pub async fn fail_task(
                 super::task_control::lock_reindex_cleanup(connection, &[claimed.id]).await?;
                 live_claimed_task(connection, claimed).await?;
                 mark_reindex_failed(connection, &stored, &summary).await?;
-                finalize_task_connection(connection, claimed, update, event).await
+                finalize_task_connection(connection, claimed, update, event, None).await
             })
             .await?;
         runtime.record_computed_rebuild_finished("failed", Duration::ZERO);
@@ -640,7 +641,7 @@ pub async fn fail_task(
                 super::task_control::lock_reindex_cleanup(connection, &[claimed.id]).await?;
                 live_claimed_task(connection, claimed).await?;
                 mark_schema_work_failed_on(connection, TaskId::new(claimed.id)?).await?;
-                finalize_task_connection(connection, claimed, update, event).await
+                finalize_task_connection(connection, claimed, update, event, None).await
             })
             .await?
     } else {
@@ -649,7 +650,7 @@ pub async fn fail_task(
         runtime
             .with_control_transaction(async move |connection| {
                 super::task_retention::lock_on(connection).await?;
-                finalize_task_connection(connection, claimed, update, event).await
+                finalize_task_connection(connection, claimed, update, event, None).await
             })
             .await?
     };
@@ -707,11 +708,12 @@ async fn finalize_task(
             return super::task_control::finish_stopped_on(connection, row, reason, &provenance)
                 .await;
         }
-        if let Some(artifact) = artifact {
-            let ready_at = database_now(connection).await?.and_utc();
-            persist_artifact(connection, claimed, artifact, ready_at).await?;
-        }
-        let finalized = finalize_task_connection(connection, claimed, update, event).await?;
+        let publication = match artifact {
+            Some(artifact) => persist_artifact(connection, claimed, artifact).await?,
+            None => None,
+        };
+        let finalized =
+            finalize_task_connection(connection, claimed, update, event, publication).await?;
         if publishes_archive && finalized.status != StorageTaskStatus::Succeeded.as_str() {
             return Err(PostgresStorageError::conflict(
                 "Archive execution stopped during publication",
@@ -814,12 +816,16 @@ async fn publish_archive_result_on(
     Ok(())
 }
 
+// Exports and backups promise their full availability window from task completion.
+// Sample the terminal clock under the review fence once and use it for both the
+// output deadline and the terminal row in this transaction.
+struct PublishedOutputTime(NaiveDateTime);
+
 async fn persist_artifact(
     connection: &mut PostgresConnection,
     claimed: ClaimedTask,
     artifact: TaskArtifact,
-    ready_at: DateTime<Utc>,
-) -> Result<(), PostgresStorageError> {
+) -> Result<Option<PublishedOutputTime>, PostgresStorageError> {
     match artifact {
         TaskArtifact::ArchiveQuery(output) => {
             publish_archive_result_on(connection, claimed, &output).await?;
@@ -836,7 +842,8 @@ async fn persist_artifact(
                 .await?;
         }
         TaskArtifact::Export(artifact) => {
-            let (output, proof) = export_artifact(claimed.id, artifact, ready_at)?;
+            let ready_at = terminal_task_time(connection).await?;
+            let (output, proof) = export_artifact(claimed.id, artifact, ready_at.and_utc())?;
             if let Some(proof) = proof {
                 crate::artifacts::publish_for_task(
                     connection,
@@ -854,9 +861,11 @@ async fn persist_artifact(
                 .do_nothing()
                 .execute(connection)
                 .await?;
+            return Ok(Some(PublishedOutputTime(ready_at)));
         }
         TaskArtifact::Backup(artifact) => {
-            let (output, proof) = backup_artifact(claimed.id, artifact, ready_at)?;
+            let ready_at = terminal_task_time(connection).await?;
+            let (output, proof) = backup_artifact(claimed.id, artifact, ready_at.and_utc())?;
             if let Some(proof) = proof {
                 crate::artifacts::publish_for_task(
                     connection,
@@ -874,10 +883,11 @@ async fn persist_artifact(
                 .do_nothing()
                 .execute(connection)
                 .await?;
+            return Ok(Some(PublishedOutputTime(ready_at)));
         }
         TaskArtifact::RemoteCall(output) => upsert_remote_call_result(connection, output).await?,
     }
-    Ok(())
+    Ok(None)
 }
 
 async fn finalize_task_connection(
@@ -885,6 +895,7 @@ async fn finalize_task_connection(
     claimed: ClaimedTask,
     update: TaskStateUpdate,
     event: StorageTaskEventInput,
+    publication: Option<PublishedOutputTime>,
 ) -> Result<TaskRow, PostgresStorageError> {
     use crate::schema::tasks::dsl as tasks;
     let row = live_claimed_task(connection, claimed).await?;
@@ -918,14 +929,16 @@ async fn finalize_task_connection(
             ));
         }
     }
-    let recorded =
-        append_task_lifecycle_event(connection, &row, event, &worker_provenance(&row)?).await?;
-    let occurred_at = recorded.into_parts().0.occurred_at().naive_utc();
+    append_task_lifecycle_event(connection, &row, event, &worker_provenance(&row)?).await?;
     crate::reach_fault_point(
         crate::PostgresFaultPoint::TaskFinalizeAfterEvent,
         Some(connection),
     )
     .await?;
+    let finished_at = match publication {
+        Some(PublishedOutputTime(at)) => at,
+        None => terminal_task_time(connection).await?,
+    };
     let finalized = diesel::update(
         tasks::tasks
             .filter(tasks::id.eq(claimed.id))
@@ -941,12 +954,12 @@ async fn finalize_task_connection(
         tasks::started_at.eq(sql::<Nullable<Timestamp>>("COALESCE(")
             .bind::<Nullable<Timestamp>, _>(update.started_at)
             .sql(", started_at)")),
-        tasks::finished_at.eq(Some(occurred_at)),
+        tasks::finished_at.eq(Some(finished_at)),
         tasks::request_payload.eq::<Option<Value>>(None),
-        tasks::request_redacted_at.eq(Some(occurred_at)),
+        tasks::request_redacted_at.eq(Some(finished_at)),
         tasks::lease_token.eq::<Option<Uuid>>(None),
         tasks::lease_expires_at.eq::<Option<NaiveDateTime>>(None),
-        tasks::updated_at.eq(occurred_at),
+        tasks::updated_at.eq(finished_at),
     ))
     .returning(TaskRow::as_returning())
     .get_result::<TaskRow>(connection)
@@ -956,7 +969,7 @@ async fn finalize_task_connection(
     {
         let evidence =
             super::task_retention::task_identity_evidence_on(connection, finalized.id).await?;
-        if let Some(event) = evidence.archive_request_failed_event(occurred_at.and_utc())? {
+        if let Some(event) = evidence.archive_request_failed_event(finished_at.and_utc())? {
             super::event_record::append_archive_request_event(connection, event).await?;
         }
     }
@@ -1251,13 +1264,34 @@ pub(super) async fn maintenance_is_normal(
         .map_err(PostgresStorageError::from)
 }
 
-pub(crate) async fn database_now(
+// Terminal writers share the fence through commit. A review waits for any
+// already timestamped result to become visible before sampling its exclusive
+// upper bound. No task rows are locked by the reviewer. The volatile clock
+// expression runs after the lock function in FROM, even after a long wait.
+const TASK_REVIEW_FENCE: i64 = i64::from_be_bytes(*b"task-rvw");
+
+pub(super) async fn terminal_task_time(
     connection: &mut PostgresConnection,
 ) -> Result<NaiveDateTime, PostgresStorageError> {
-    Ok(diesel::sql_query(DATABASE_UTC_NOW_QUERY)
-        .get_result::<DatabaseTimeRow>(connection)
-        .await?
-        .now)
+    Ok(diesel::sql_query(
+        "SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now FROM pg_advisory_xact_lock_shared($1)",
+    )
+    .bind::<BigInt, _>(TASK_REVIEW_FENCE)
+    .get_result::<DatabaseTimeRow>(connection)
+    .await?
+    .now)
+}
+
+pub(super) async fn review_cutoff(
+    connection: &mut PostgresConnection,
+) -> Result<NaiveDateTime, PostgresStorageError> {
+    Ok(diesel::sql_query(
+        "SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now FROM pg_advisory_xact_lock($1)",
+    )
+    .bind::<BigInt, _>(TASK_REVIEW_FENCE)
+    .get_result::<DatabaseTimeRow>(connection)
+    .await?
+    .now)
 }
 
 async fn recovered_counts(

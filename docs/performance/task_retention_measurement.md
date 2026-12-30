@@ -1,16 +1,21 @@
 # Task retention measurement
 
-[Issue #561](https://github.com/hubuum/hubuum/issues/561) closed on 29 December 2026
-with sustained P6 performance still unqualified. The
-[task scaling investigation](task_scaling.md) continues separately under
-[#785](https://github.com/hubuum/hubuum/issues/785).
+**Project 3 accepts the task retention implementation. Sustained operation at
+10,000 protected receipts remains unqualified.** The maintainer
+[closed #561 by scope](https://github.com/hubuum/hubuum/issues/561#issuecomment-8194706578)
+on 29 December 2026. [#785](https://github.com/hubuum/hubuum/issues/785) tracks
+the [task scaling investigation](task_scaling.md) into admission contention,
+refill throughput and worker scaling.
+
 On 2026-11-01, the maintainer approved completing the functional implementation
 in [#544](https://github.com/hubuum/hubuum/pull/544) with P6 explicitly deferred,
 after reviewing the final diagnostic's failed timing bounds and complete drain.
 The 60-second expiry target, 300-second recovery target, resource ceilings and
-repeated-run criteria remain unchanged. This guide records diagnostics, not a
-claim that P6 has passed; dependent lifecycle performance acceptance still needs
-qualified evidence.
+repeated-run criteria remain unchanged. The performance sign-offs for
+[#513](https://github.com/hubuum/hubuum/issues/513) and [#515](https://github.com/hubuum/hubuum/issues/515)
+still require qualifying evidence. The decision leaves all safety and
+rollout restrictions in place, including those on live delivery, history
+retirement and production expiry.
 
 The task retention driver exercises production HTTP admission, authenticated
 checkpoint publication, real worker completion and maintenance, and read-only
@@ -20,8 +25,8 @@ with a separate remote-effect recovery probe. Running it does not by itself
 establish that the P6 target in [lifecycle budgets](lifecycle_budgets.md) passed;
 the raw denominators, occupancy, resource ceilings and recovery results matter.
 
-See the [19 December results](#19-december-2026-qualification-review) for the
-latest timing, refill and drain measurements.
+See the [29 December diagnostics](#29-december-2026-scope-decision) and the
+[19 December qualification series](#19-december-2026-qualification-review).
 
 ## Run the qualification series
 
@@ -696,8 +701,8 @@ remaining repeated local/shared, real-hour output, or recovery qualification.
 the [qualification workflow](https://github.com/hubuum/hubuum/actions/runs/49924932133)
 drained 67,378 tasks locally and 71,207 on the shared profile. Every verified
 p95 exceeded 60 seconds. Every run fell below 10,000 receipts before refill.
-The existing deferral and performance targets in
-[#561](https://github.com/hubuum/hubuum/issues/561) remain in effect.
+The deferral and performance targets in
+[#561](https://github.com/hubuum/hubuum/issues/561) remained in effect after this series.
 
 The [retained report](task_retention_lifecycle.json) records the source, image,
 binary and report digests, per-run counts, distributions, resource peaks,
@@ -775,7 +780,7 @@ and sustained-load acceptance remain open.
 
 ## 18 December 2026 qualification review
 
-**P6 remains open.** Every measured p95 on
+**P6 remained open after this series.** Every measured p95 on
 [`129f8782`](https://github.com/hubuum/hubuum/commit/129f87823284e8306ce2cbac921b4a5950aee9bf)
 met the 60-second limit. The five local reruns and five shared runs drained
 127,952 tasks. All ten dropped below 10,000 receipts. Four earlier local
@@ -1037,3 +1042,33 @@ resource peaks and timing totals. GitHub retains the raw
 and [probe](https://github.com/hubuum/hubuum/actions/runs/50532686833/artifacts/17333120082)
 archives for 90 days. All four archive digests matched GitHub. The source,
 container and binary identities agreed across the archives.
+
+## 29 December 2026 scope decision
+
+The [maintainer decision](https://github.com/hubuum/hubuum/issues/561#issuecomment-8194706578)
+ends P6 qualification work for Project 3. Three production diagnostics on
+[`9f5b7f5f`](https://github.com/hubuum/hubuum/commit/9f5b7f5f186fb3aabbf1669d1906f16a90f830e7)
+used the same application binaries, 10,000 initial receipts, 32 callers and a
+1,000-request refill cap. All 42,669 tasks drained. Across the 360-second
+steady windows, 21,024 detail deadlines and 16,838 receipt deadlines fell due.
+The observer verified all of them, with zero unknown or censored observations.
+
+| Profile | Drained | Refill occupancy | Detail p95 | Receipt p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Local, rotating storage | 13,149 | 97.09% | 15.763 s | 16.321 s |
+| Shared, rotating storage | 14,559 | 80.93% | 48.313 s | 36.724 s |
+| Shared, NVMe | 14,961 | 81.40% | 26.150 s | 33.369 s |
+
+Refill occupancy measures the time-weighted physical count relative to 10,000
+during seconds 120–360. Both shared runs fell substantially below target.
+All six verified expiry p95s met the 60-second limit, although 359 individual
+details on shared rotating storage took longer than 60 seconds to verify.
+The [proposed occupancy thresholds](https://github.com/hubuum/hubuum/issues/561#issuecomment-8191148514)
+remain diagnostic only.
+
+Separate drills verified cleanup of a sealed unpublished export within
+11.450 seconds of recovery and a protected export within 13.458 seconds of
+hold release. General orphan cleanup within 300 seconds remains unproven.
+Future qualification requires sustained refill, reference environment
+equivalence, five fresh runs per profile and the full safety and recovery
+probes on the final build.

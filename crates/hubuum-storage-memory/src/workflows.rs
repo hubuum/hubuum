@@ -1488,6 +1488,7 @@ impl RestoreStorage for MemoryStorage {
         replacement.history_lifecycle = state.history_lifecycle.clone();
         replacement.task_control = state.task_control.clone();
         replacement.task_reapplication = None;
+        replacement.lifecycle_baseline_incarnation = state.lifecycle_baseline_incarnation;
         replacement.application_control = ApplicationControlState::initial(&state.deletion_control);
         replacement.pending_restore = state.history_lifecycle.authority().revision().value() != 0
             || !state.deletion_control.intents().is_empty()

@@ -1791,6 +1791,7 @@ async fn standard_worker_parks_delayed_archive_under_its_original_capture() {
 
 /// Reopen the provider's saved release time and verify its exact published
 /// block. New clients share only the durable ticket and immutable store.
+#[derive(Clone, Copy)]
 enum ProviderReply {
     At(chrono::DateTime<Utc>),
     Direct,
@@ -1954,6 +1955,114 @@ impl hubuum_artifacts::ArchiveRetrievalProvider for DelayedArchiveProvider {
             }
         })
     }
+}
+
+#[rstest]
+#[case::acknowledged(ProviderReply::At(Utc::now()))]
+#[case::lost_reply(ProviderReply::Unreachable)]
+#[actix_web::test]
+async fn cancelling_the_dispatch_owner_preserves_an_already_joined_archive_task(
+    #[case] reply: ProviderReply,
+) {
+    use crate::services::archive::{ArchiveTaskDownload, reconcile_archive_retrieval};
+    use hubuum_artifacts::ArchiveRetrievalProvider;
+
+    with_overflow_backend(async |ctx| {
+        let (waiting, version, destination, requests) = park_delayed_archive(ctx, reply).await;
+        let operator = pin_operator(ctx);
+        let target = StorageRecordIdentity::new(ctx.resource, version);
+        let inventory = || operator.history_archive_copy_history(target, ctx.permit.fence());
+        let original = inventory().await.unwrap();
+        let blocks = requests.issued.len();
+        assert!(blocks > 0);
+        assert_eq!(original.retrieval_attempts().len(), blocks);
+
+        let provider = Arc::new(DelayedArchiveProvider {
+            requests: requests.clone(),
+            store: ctx.storage.artifact_store(),
+            reply: ProviderReply::Direct,
+        });
+        let api = task_reader_context(ctx, ctx.storage.clone())
+            .with_archive_retrieval_provider(destination, provider.clone());
+        let key = IdempotencyKey::new(prefix("joined_archive_consumer")).unwrap();
+        let other = submit_result_task(ctx, &api, version, key.clone()).await;
+        let stable = other.identity().unwrap();
+        assert_ne!(waiting.identity(), Some(stable));
+        let check_survivor = async |expected: HistoryArchiveRetrievalState| {
+            let id = uuid::Uuid::from_bytes(*stable.as_bytes());
+            let status = HistoryArchiveQuery::retrieval_status(
+                &api,
+                &ctx.subject,
+                None,
+                id,
+                ctx.archive_work.as_ref().unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(status.capture_id(), id);
+            assert_eq!(status.state(), expected);
+            assert_eq!(
+                inventory().await.unwrap().retrieval_attempts(),
+                original.retrieval_attempts()
+            );
+            assert_eq!(requests.issued.len(), blocks);
+        };
+        check_survivor(HistoryArchiveRetrievalState::Waiting).await;
+        let replay = submit_result_task(ctx, &api, version, key).await;
+        assert_eq!(replay.identity(), Some(stable));
+        check_survivor(HistoryArchiveRetrievalState::Waiting).await;
+
+        let cancelled = ctx
+            .storage
+            .request_task_cancellation(StorageTaskCancellationRequest::new(
+                &waiting,
+                EventContext::system(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cancelled.task().status(), StorageTaskStatus::Cancelled);
+        check_survivor(HistoryArchiveRetrievalState::Waiting).await;
+
+        // Observe every original ticket before the worker can claim the queued survivor.
+        let (worker, runtime, owner) = replacement_reader(ctx).await;
+        let storage = storage_handle(&worker);
+        for _ in 0..blocks {
+            let observed =
+                reconcile_archive_retrieval(&storage, destination, owner.permit(), async |poll| {
+                    assert!(original.retrieval_attempts().contains(&poll.attempt()));
+                    provider.observe(poll).await
+                })
+                .await
+                .unwrap();
+            assert_eq!(observed, Some(HistoryArchiveRetrievalObservation::Direct));
+        }
+        check_survivor(HistoryArchiveRetrievalState::Readable { until: None }).await;
+        let worker = worker.with_archive_retrieval_provider(destination, provider);
+        let finished = process_archive_request(&ctx.storage, &worker, &other).await;
+        assert_eq!(finished.identity(), Some(stable));
+        assert_eq!(finished.status(), StorageTaskStatus::Succeeded);
+        let output = ArchiveTaskDownload::read(&worker, &ctx.subject, None, stable, owner)
+            .await
+            .unwrap();
+        let document: serde_json::Value = serde_json::from_slice(output.bytes()).unwrap();
+        assert_eq!(document["row"]["version"], json!(version));
+        assert_eq!(document["capture_id"], json!(stable));
+        let cancelled_output = ctx
+            .with_archive(ctx.storage.history_archive_task_result(
+                waiting.identity().unwrap(),
+                ctx.principal,
+                &ctx.archive_permit,
+            ))
+            .await
+            .unwrap();
+        assert!(cancelled_output.is_none());
+        let after = inventory().await.unwrap();
+        assert_eq!(after.retrieval_attempts(), original.retrieval_attempts());
+        assert_eq!(after.result_copies().len(), 1);
+        assert_eq!(requests.issued.len(), blocks);
+        ctx.storage.unregister_runtime(runtime).await.unwrap();
+    })
+    .await;
 }
 
 #[actix_web::test]

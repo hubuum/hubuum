@@ -268,6 +268,7 @@ mod tests {
     #[case(StorageTaskStatus::Queued, false)]
     #[case(StorageTaskStatus::Validating, false)]
     #[case(StorageTaskStatus::Running, false)]
+    #[case(StorageTaskStatus::Waiting, false)]
     #[case(StorageTaskStatus::Succeeded, true)]
     #[case(StorageTaskStatus::Failed, true)]
     #[case(StorageTaskStatus::PartiallySucceeded, true)]

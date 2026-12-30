@@ -544,7 +544,7 @@ pub async fn task_review_cutoff(
     runtime: &PostgresRuntime,
 ) -> Result<DateTime<Utc>, PostgresStorageError> {
     runtime
-        .with_connection(async |connection| super::task_execution::database_now(connection).await)
+        .with_connection(async |connection| super::task_execution::review_cutoff(connection).await)
         .await
         .map(|now| now.and_utc())
 }
@@ -1130,9 +1130,7 @@ pub(super) async fn emit_queued_on(
     if task.kind == StorageTaskKind::ArchiveQuery.as_str() {
         let evidence =
             super::task_retention::task_identity_evidence_on(connection, task.id).await?;
-        let at = super::task_execution::database_now(connection)
-            .await?
-            .and_utc();
+        let at = super::database_now(connection).await?.and_utc();
         super::event_record::append_archive_request_event(
             connection,
             evidence.archive_request_accepted_event(at)?,

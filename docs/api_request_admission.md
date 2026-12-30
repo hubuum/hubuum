@@ -100,9 +100,8 @@ another pass over those candidates. A computed predicate also reserves a pass
 for its visibility check. The initial grouped page can count its own groups.
 
 Narrow the token or class scope, or omit the exact total on a continuation, to
-reduce the charge. Missing size evidence fails the request. Apply the grouped
-migration offline and reconcile runtime grants before deploying the API. The
-migration builds the measurements for existing objects. PostgreSQL buffer
+reduce the charge. Missing size evidence fails the request. The [Project 3 migration](deployment.md#project-3-workload-lifecycle)
+builds the measurements for existing objects. PostgreSQL buffer
 activity, query-planner scans and intermediate memory are measured separately.
 
 ## Ordinary history pages
@@ -350,10 +349,10 @@ and final integration checks remain open for #521.
 
 ## Upgrade
 
-Run migration `2026-11-03-000002_api_request_admission` with migration authority
-and refresh runtime function grants before deploying this slice. The migration
-creates only control tables/functions; it does not rewrite retained application
-data. Rollback requires draining request owners and stopping producers first.
+Follow the [Project 3 offline upgrade](deployment.md#project-3-workload-lifecycle).
+The migration installs admission controls and backfills measurements for
+existing data. Reconcile runtime function grants before deploying this API.
+Drain request owners and stop producers before rollback.
 The required storage capability is an incompatible storage-SDK 0.18 change;
 update all ten exact SDK dependencies and implement the
 [adapter upgrade contract](storage_adapter_sdk.md#upgrading-from-017-to-018).

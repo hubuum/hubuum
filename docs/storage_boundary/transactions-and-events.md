@@ -263,6 +263,10 @@ for an exception.
   `DeletionControlStorage::recover_application_control` preserves newer compatible
   authority, rotates local application identity and revokes only owners covered
   by the caller's actual exclusive process-isolation proof. Unknown domains block.
+  In that transaction rotate the source generation and clear the replay
+  receipt of every retained lifecycle delivery slot. A partial update must
+  roll back the incarnation change and all slot updates. Keep the original
+  audit, gap evidence, deadlines and reservations.
   Registration and drain housekeeping emit no application audit events. Physical
   deletion transitions retain required canonical audit facts without erased payload.
 - Deletion authority maintenance: `DeletionControlStorage::commit_deletion_control`
@@ -950,7 +954,8 @@ pressure receipt and canonical audit. Incomplete, ambiguous and over-budget
 scans cannot publish a partial gauge or mutate pressure. Intermediate gauges are
 no-ops; terminal capacity is reserved for active episodes. Independent recovery
 publication and read-back are required before service acknowledgement. Pressure
-observation authorizes no physical expiry, and P6 remains deferred.
+observation authorizes no physical expiry. [P6 qualification](../performance/task_retention_measurement.md#29-december-2026-scope-decision)
+remains outstanding.
 
 `RuntimeSettingsStorage::create_security_candidate` and
 `RuntimeSettingsStorage::verify_security_candidate` write only short-lived

@@ -13,6 +13,7 @@ pub struct ControlRecoveryOptions {
         long = "control-recovery-directory",
         id = "control_recovery_directory",
         env = "HUBUUM_CONTROL_RECOVERY_DIRECTORY",
+        hide_env_values = true,
         requires = "control_recovery_key"
     )]
     directory: Option<PathBuf>,
@@ -22,6 +23,7 @@ pub struct ControlRecoveryOptions {
         long = "control-recovery-key",
         id = "control_recovery_key",
         env = "HUBUUM_CONTROL_RECOVERY_KEY",
+        hide_env_values = true,
         requires = "control_recovery_directory"
     )]
     key: Option<PathBuf>,
@@ -41,13 +43,5 @@ impl ControlRecoveryOptions {
 
     pub(crate) fn configured(&self) -> bool {
         self.directory.is_some()
-    }
-
-    #[cfg(any(test, feature = "integration-test-support"))]
-    pub(crate) fn from_environment() -> Self {
-        Self {
-            directory: std::env::var_os("HUBUUM_CONTROL_RECOVERY_DIRECTORY").map(PathBuf::from),
-            key: std::env::var_os("HUBUUM_CONTROL_RECOVERY_KEY").map(PathBuf::from),
-        }
     }
 }

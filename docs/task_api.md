@@ -30,8 +30,10 @@ Access rules:
 - the submitting user can view the task
 - unscoped administrators can view any task under local authorization
 - a scoped token can read only tasks submitted by its principal, subject to
-  the configured policy backend and the separate restrictions on schema tasks
-  and output downloads
+  the configured policy backend and the separate restrictions on output downloads
+- Schema validation requires administrator access. Schema profiling tasks
+  follow the usual task visibility rules. Report access also requires the
+  permissions described in [schema profiling](schema_profiling.md).
 
 ## Task kinds
 
@@ -483,11 +485,11 @@ Sorting:
 
 Filters:
 
-- `kind` (optional, comma-separated): `import`, `export`, `backup`, `reindex`, `remote_call`, `schema_validation`
+- `kind` (optional, comma-separated): `import`, `export`, `backup`, `reindex`, `remote_call`, `schema_validation`, `schema_profiling`, `history_expiry`, `archive_query`
 - `status` (optional, comma-separated): `queued`, `validating`, `running`, `waiting`, `succeeded`, `failed`, `partially_succeeded`, `cancelled`
 - `submitted_by` (optional): admin-only filter by user ID; non-admin callers are always restricted to their own tasks regardless of this parameter
 - `terminal`: `true` selects succeeded, failed, partially succeeded, or cancelled;
-  `false` selects queued, validating, or running. Explicit statuses must agree.
+  `false` selects queued, validating, running or waiting. Explicit statuses must agree.
 - `created_after`, `created_before`, `started_after`, `started_before`,
   `finished_after`, `finished_before`: timezone-qualified RFC 3339 timestamps.
   Lower bounds are inclusive; upper bounds are exclusive. Null timestamps do

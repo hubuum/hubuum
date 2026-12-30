@@ -176,8 +176,7 @@ async fn output_availability_is_resolved_at_atomic_completion(#[case] kind: Stor
             },
             _ => unreachable!(),
         };
-        assert!(expires_at >= ready_at + chrono::Duration::hours(48));
-        assert!(expires_at < ready_at + chrono::Duration::hours(48) + chrono::Duration::seconds(2));
+        assert_eq!(expires_at, ready_at + chrono::Duration::hours(48));
         fixture.cleanup().await;
     }
 }
@@ -408,6 +407,38 @@ impl Fixture {
         }
         delete_backend_user(&self.backend, self.user).await;
     }
+}
+
+#[actix_web::test]
+async fn postgres_review_excludes_a_failure_still_being_finalized() {
+    let _permit = postgres_permit().await;
+    let fixture = Fixture::new(
+        BackendTestEnvironment::Postgres {
+            pool: pool().get_ref().clone(),
+        },
+        StorageTaskKind::Export,
+    )
+    .await;
+    let lease = fixture.claim().await;
+    let gate = PostgresFaultController::pausing(PostgresFaultPoint::TaskFinalizeAfterEvent);
+    let writer = gate.run(fixture.backend.fail_task(StorageTaskFailure::new(
+        lease,
+        "export failure",
+        StorageTaskEventInput::new("failed", "export failure"),
+    )));
+    let reviewer = async {
+        gate.wait_until_reached().await;
+        let cutoff = fixture.backend.task_review_cutoff().await.unwrap();
+        gate.resume();
+        cutoff
+    };
+    let (failed, cutoff) = timeout(Duration::from_secs(10), async {
+        tokio::join!(writer, reviewer)
+    })
+    .await
+    .unwrap();
+    assert!(failed.unwrap().finished_at().unwrap() >= cutoff);
+    fixture.cleanup().await;
 }
 
 #[actix_web::test]

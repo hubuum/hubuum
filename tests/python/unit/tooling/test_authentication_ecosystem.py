@@ -16,11 +16,18 @@ class CheckoutTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name).resolve()
+        directory = Path(self.directory.name).resolve()
+        key = directory / "fixture-signing-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "",
+                        "-C", "fixture@example.invalid", "-f", str(key)], check=True)
+        self.root = directory / "checkout"
+        self.root.mkdir()
         self.file = self.root / "consumer.py"
         self.file.write_text("print('public fixture')\n")
         for args in [("init", "--quiet"), ("add", "consumer.py"),
-                     ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-m", "fixture")]:
+                     ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "core.hooksPath=/dev/null",
+                      "-c", "gpg.format=ssh", "-c", "gpg.ssh.program=ssh-keygen",
+                      "-c", f"user.signingkey={key}", "commit", "-S", "--quiet", "-m", "fixture")]:
             subprocess.run(["git", "-C", str(self.root), *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.pin = {"source": ecosystem.git(self.root, "rev-parse", "HEAD"),
                     "tree": ecosystem.git(self.root, "rev-parse", "HEAD^{tree}")}

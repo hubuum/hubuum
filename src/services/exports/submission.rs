@@ -89,9 +89,15 @@ pub(super) async fn resolve_template(
     template_id.instance(context).await.map(Some)
 }
 
+#[derive(Debug)]
+pub(super) struct ExportQuery {
+    pub(super) options: QueryOptions,
+    pub(super) hydration: Option<RelationHydrationPlan>,
+}
+
 pub(super) fn validated_export_query_options<T>(
     runtime: &ExportRuntime<T>,
-) -> Result<QueryOptions, ApiError> {
+) -> Result<ExportQuery, ApiError> {
     if runtime.export.relation_context.is_some()
         && runtime
             .export
@@ -106,14 +112,18 @@ pub(super) fn validated_export_query_options<T>(
     }
 
     let mut query_options = prepare_query_options(&runtime.export)?;
-    resolve_relation_hydration_plan(runtime, &mut query_options)?;
-    Ok(query_options)
+    let hydration = resolve_relation_hydration_plan(runtime, &mut query_options)?;
+    Ok(ExportQuery {
+        options: query_options,
+        hydration,
+    })
 }
 
 pub(super) fn runtime_to_task_payload(
     runtime: ExportRuntime<ExportTemplateID>,
 ) -> Result<StoredExportTaskPayload, ApiError> {
     let max_items = validated_export_query_options(&runtime)?
+        .options
         .limit()
         .map(|limit| limit.saturating_sub(1));
     let mut export = runtime.export;

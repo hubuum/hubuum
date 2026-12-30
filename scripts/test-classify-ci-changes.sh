@@ -151,24 +151,10 @@ for policy_storage_input in crates/hubuum-storage-postgres/tests/history_lifecyc
   crates/hubuum-storage-memory/src/history_lifecycle/expiry/task_tests.rs \
   src/services/deletion_recovery/history_expiry.rs \
   crates/hubuum-storage-memory/src/history_lifecycle/expiry/progress_tests.rs \
-  crates/hubuum-storage-postgres/src/runtime/history_publication.rs \
-  crates/hubuum-storage-postgres/migrations/2026-11-19-000002_history_lifecycle/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-19-000002_history_lifecycle/down.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-27-000002_history_expiry_projection/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-27-000002_history_expiry_projection/down.sql; do
+  crates/hubuum-storage-postgres/src/runtime/history_publication.rs; do
   policy_storage_output="$(bash "$classifier" "$policy_storage_input")"
   assert_flag "$policy_storage_output" code true
   assert_flag "$policy_storage_output" rust true
-done
-
-for checkpoint_input in \
-  crates/hubuum-storage-postgres/migrations/2026-12-01-000001_archive_history_and_erasure/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-12-01-000001_archive_history_and_erasure/down.sql \
-  crates/hubuum-storage-postgres/migrations/2026-12-02-000001_archive_retrieval/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-12-02-000001_archive_retrieval/down.sql; do
-  checkpoint_output="$(bash "$classifier" "$checkpoint_input")"
-  assert_flag "$checkpoint_output" rust true
-  assert_flag "$checkpoint_output" container true
 done
 
 history_projection_output="$(bash "$classifier" src/models/history_lifecycle/operation_response_tests.rs)"
@@ -193,14 +179,6 @@ for history_handler in src/models/history/computed.rs src/api/v1/handlers/classe
 done
 
 for cursor_input in crates/hubuum-storage-postgres/src/cursor/query_plan_tests.rs \
-  crates/hubuum-storage-postgres/migrations/2026-10-29-000005_managed_deletion_cleanup/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-10-29-000005_managed_deletion_cleanup/down.sql \
-  crates/hubuum-storage-postgres/migrations/2026-10-29-000004_deletion_execution_fence/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-10-29-000004_deletion_execution_fence/down.sql \
-  crates/hubuum-storage-postgres/migrations/2026-10-29-000003_deletion_recovery_gate/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-10-29-000003_deletion_recovery_gate/down.sql \
-  crates/hubuum-storage-postgres/migrations/2026-10-29-000002_deletion_authority/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-10-29-000002_deletion_authority/down.sql \
   crates/hubuum-storage-postgres/migrations/2026-09-13-000001_byte_ordered_cursor_indexes/up.sql \
   crates/hubuum-storage-postgres/migrations/2026-09-13-000001_byte_ordered_cursor_indexes/down.sql; do
   cursor_output="$(bash "$classifier" "$cursor_input")"
@@ -234,8 +212,6 @@ for artifact_input in crates/hubuum-artifacts/Cargo.toml \
   crates/hubuum-storage-core/src/history_archive/tests.rs \
   crates/hubuum-storage-postgres/src/backend/history_archive.rs \
   crates/hubuum-storage-postgres/src/backend/history_archive/hot.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-03-000004_history_archive_reads/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-03-000004_history_archive_reads/down.sql \
   examples/history_segments.rs \
   crates/hubuum-storage-core/src/artifacts/manifest.rs crates/hubuum-artifacts/tests/protocol.rs \
   crates/hubuum-artifacts/src/producer.rs src/backups/producer.rs \
@@ -245,11 +221,7 @@ for artifact_input in crates/hubuum-artifacts/Cargo.toml \
   crates/hubuum-templates/src/spool.rs crates/hubuum-templates/src/spool/file.rs \
   src/config/artifacts.rs src/services/artifacts.rs \
   src/storage/context/artifacts.rs src/tasks/tests/artifact_pipeline.rs \
-  crates/hubuum-storage-postgres/migrations/2026-10-29-000001_artifact_outputs/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-10-29-000001_artifact_outputs/down.sql \
-  crates/hubuum-storage-postgres/src/artifacts.rs crates/hubuum-storage-postgres/tests/artifacts.rs \
-  crates/hubuum-storage-postgres/migrations/2026-10-27-000002_artifact_staging/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-10-27-000002_artifact_staging/down.sql; do
+  crates/hubuum-storage-postgres/src/artifacts.rs crates/hubuum-storage-postgres/tests/artifacts.rs; do
   artifact_output="$(bash "$classifier" "$artifact_input")"
   assert_flag "$artifact_output" code true
   assert_flag "$artifact_output" rust true
@@ -653,13 +625,19 @@ assert_flag "$treetop_docs_output" code false
 assert_flag "$treetop_docs_output" markdown true
 assert_flag "$treetop_docs_output" treetop_conformance true
 
-migration_output="$(bash "$classifier" \
-  crates/hubuum-storage-postgres/migrations/2026-08-03-000001_resource_revisions/up.sql)"
-assert_flag "$migration_output" code true
-assert_flag "$migration_output" container true
-assert_flag "$migration_output" artifacts true
-assert_flag "$migration_output" benchmarks true
-assert_flag "$migration_output" runtime_benchmark true
+for migration_input in \
+  crates/hubuum-storage-postgres/migrations/2026-08-03-000001_resource_revisions/up.sql \
+  crates/hubuum-storage-postgres/migrations/2026-12-29-000001_workload_lifecycle/up.sql \
+  crates/hubuum-storage-postgres/migrations/2026-12-29-000001_workload_lifecycle/down.sql; do
+  migration_output="$(bash "$classifier" "$migration_input")"
+  assert_flag "$migration_output" code true
+  assert_flag "$migration_output" rust true
+  assert_flag "$migration_output" container true
+  assert_flag "$migration_output" artifacts true
+  assert_flag "$migration_output" benchmarks true
+  assert_flag "$migration_output" runtime_benchmark true
+  assert_flag "$migration_output" operational_contract false
+done
 
 benchmark_output="$(bash "$classifier" .github/workflows/benchmarks.yml)"
 assert_flag "$benchmark_output" benchmarks true
@@ -921,23 +899,17 @@ if ((literal_include_count == 0)); then
   exit 1
 fi
 
-# Project storage migrations require native adapter and production image validation.
+# Native adapter tests and their shared SQL fixtures require full verification.
 for adapter_change_path in \
   crates/hubuum-storage-postgres/tests/archive_runtime_compatibility.rs \
-  crates/hubuum-storage-postgres/migrations/2026-11-11-000001_archive_runtime_compatibility/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-11-000001_archive_runtime_compatibility/down.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-19-000001_idle_task_scheduling/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-19-000001_idle_task_scheduling/down.sql; do
+  crates/hubuum-storage-postgres/tests/workload_lifecycle/mod.rs \
+  crates/hubuum-storage-postgres/src/backend/api_request_admission/tests.rs; do
   adapter_change_output="$(bash "$classifier" "$adapter_change_path")"
   assert_flag "$adapter_change_output" code true
   assert_flag "$adapter_change_output" rust true
   assert_flag "$adapter_change_output" container true
-  case "$adapter_change_path" in
-    */migrations/*) assert_flag "$adapter_change_output" operational_contract false ;;
-    *) assert_flag "$adapter_change_output" operational_contract true ;;
-  esac
+  assert_flag "$adapter_change_output" operational_contract true
 done
-
 
 for scheduler_report in scheduling_acceptance scheduling_integration task_scaling task_admission_batching task_checkpoint_sessions task_worker_sweeps task_cleanup_batches task_purge_preparation; do
   scheduler_report_output="$(bash "$classifier" "docs/performance/$scheduler_report.json")"
@@ -1231,7 +1203,7 @@ for session_schema in src/api/openapi.rs src/api/response.rs src/api/v1/handlers
 done
 
 # Durable-wait state and diagnostics are public response schemas. The storage
-# implementations and migration retain full native/container verification.
+# implementations retain full native/container verification.
 for wait_schema in src/models/task.rs src/api/handlers/meta.rs; do
   wait_output="$(bash "$classifier" "$wait_schema")"
   assert_flag "$wait_output" rust true
@@ -1240,9 +1212,7 @@ done
 for wait_input in crates/hubuum-storage-core/src/task_waiting.rs \
   crates/hubuum-storage-conformance/src/task_waiting.rs \
   crates/hubuum-storage-memory/src/task_waits.rs \
-  crates/hubuum-storage-postgres/src/operations/task_control.rs \
-  crates/hubuum-storage-postgres/migrations/2026-11-01-000001_task_waiting/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-01-000001_task_waiting/down.sql; do
+  crates/hubuum-storage-postgres/src/operations/task_control.rs; do
   wait_output="$(bash "$classifier" "$wait_input")"
   assert_flag "$wait_output" rust true
   assert_flag "$wait_output" container true
@@ -1251,13 +1221,6 @@ wait_contract_output="$(bash "$classifier" src/tests/storage_contract/task_waiti
 assert_flag "$wait_contract_output" rust true
 assert_flag "$wait_contract_output" container false
 
-for request_input in crates/hubuum-storage-postgres/migrations/2026-11-03-000002_api_request_admission/up.sql \
-  crates/hubuum-storage-postgres/migrations/2026-11-03-000002_api_request_admission/down.sql \
-  crates/hubuum-storage-postgres/src/backend/api_request_admission/tests.rs; do
-  request_output="$(bash "$classifier" "$request_input")"
-  assert_flag "$request_output" rust true
-  assert_flag "$request_output" container true
-done
 request_contract_output="$(bash "$classifier" src/tests/storage_contract/api_request_admission.rs)"
 assert_flag "$request_contract_output" rust true
 assert_flag "$request_contract_output" container false
@@ -1350,12 +1313,10 @@ for discovery_path in tests/python/integration/class_field_discovery.py tests/py
   assert_flag "$discovery_output" code true
 done
 
-# Fair scheduling touches runtime claims, restore contracts, measurement inputs,
-# and the production adapter's embedded migration.
+# Fair scheduling touches runtime claims, restore contracts and measurement inputs.
 for scheduler_path in crates/hubuum-storage-core/src/task_scheduling.rs \
   crates/hubuum-storage-memory/src/task_scheduling.rs \
   crates/hubuum-storage-postgres/src/scale_benchmark/scheduling.rs \
-  crates/hubuum-storage-postgres/migrations/2026-10-31-000001_task_scheduling/up.sql \
   tests/restore_contract/task_scheduling.rs; do
   scheduler_output="$(bash "$classifier" "$scheduler_path")"
   assert_flag "$scheduler_output" code true

@@ -23,11 +23,13 @@ Correctness CI runs for `project/**` pushes and PRs. Stable release publication,
 [PR #562](https://github.com/hubuum/hubuum/pull/562) separated the server project
 from stable `main` at `50e0d36f`. The stable line is based on `v0.0.21` and
 retains the independent fixes from PRs #537, #543, #554, #555 and #560, plus the
-generic isolated restore-test infrastructure. The complete project implementation
-and its unchanged SQL migration history remain on `project/workload-lifecycle`.
+generic isolated restore-test infrastructure. The project implementation remained on
+`project/workload-lifecycle`. Its development migrations have since been
+[consolidated for promotion](deployment.md#project-3-workload-lifecycle).
+Recreate disposable development databases from a clean `main` baseline.
 
 This source separation is **not a database downgrade**. Databases that have run
-project migrations must continue using the project build and retain their
+project migrations require their matching project build. Retain their
 independent deletion authority, recovery material and keys. Do not remove
 migration records, run project down migrations, or restore an older snapshot to
 bypass deletion decisions. The stable server rejects newer schema versions;

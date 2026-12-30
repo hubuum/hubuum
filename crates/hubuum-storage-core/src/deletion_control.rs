@@ -818,6 +818,8 @@ pub trait DeletionControlStorage: Send + Sync {
     ) -> Result<(), StorageError>;
     /// Root must hold actual exclusive process isolation for this exact domain.
     /// Unknown or mismatched registered domains block retirement.
+    /// Atomically invalidate all retained lifecycle gap reviews with the new
+    /// incarnation, preserving gaps, tombstones and delivery charges.
     async fn recover_application_control(
         &self,
         change: DeletionControlChange,

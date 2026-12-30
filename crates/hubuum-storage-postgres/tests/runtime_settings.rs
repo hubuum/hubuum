@@ -1,5 +1,7 @@
 #![cfg(feature = "integration-test-support")]
 
+pub mod workload_lifecycle;
+
 mod runtime_settings {
     mod lifecycle;
 }

@@ -1,5 +1,7 @@
 #![cfg(feature = "integration-test-support")]
 
+pub mod workload_lifecycle;
+
 use std::panic::{AssertUnwindSafe, resume_unwind};
 
 use diesel::QueryableByName;
@@ -56,7 +58,7 @@ impl TestContext {
                 connection.batch_execute(&format!("SET LOCAL ROLE {}", integration_test_database_roles().owner().as_str())).await?;
             }
             connection.batch_execute(&format!("CREATE SCHEMA {schema}; SET LOCAL search_path TO {schema};")).await?;
-            connection.batch_execute(include_str!("../migrations/2026-10-27-000002_artifact_staging/up.sql")).await?;
+            connection.batch_execute(workload_lifecycle::up("artifact_staging")).await?;
             if database_role_tests_enabled() {
                 let runtime = integration_test_database_roles().runtime().as_str().to_owned();
                 connection.batch_execute(&format!("GRANT USAGE ON SCHEMA {schema} TO {runtime}; GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {runtime}; GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA {schema} TO {runtime};")).await?;
@@ -442,7 +444,7 @@ async fn chunk_size_is_enforced_by_database_constraints() {
 #[tokio::test]
 async fn migration_can_be_reverted_before_feature_activation() {
     TestContext::run(async |context| {
-        context.admin_sql(include_str!("../migrations/2026-10-27-000002_artifact_staging/down.sql")).await;
+        context.admin_sql(workload_lifecycle::down("artifact_staging")).await;
         #[derive(QueryableByName)]
         struct Count { #[diesel(sql_type = Integer)] count: i32 }
         let count = with_connection(&context.pool, async |connection| {

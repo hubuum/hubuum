@@ -126,8 +126,9 @@ class OfflineReviewTests(unittest.TestCase):
 
     def test_managed_deletion_format_widening_preserves_every_old_predicate(self):
         migrations = Path(MODULE.__file__).resolve().parents[1] / "crates/hubuum-storage-postgres/migrations"
-        original = (migrations / "2026-10-29-000002_deletion_authority/up.sql").read_text()
-        replacement = (migrations / "2026-10-29-000005_managed_deletion_cleanup/up.sql").read_text()
+        upgrade = (migrations / "2026-12-29-000001_workload_lifecycle/up.sql").read_text()
+        original = upgrade.split("-- Begin deletion_authority\n", 1)[1].split("-- End deletion_authority", 1)[0]
+        replacement = upgrade.split("-- Begin managed_deletion_cleanup\n", 1)[1].split("-- End managed_deletion_cleanup", 1)[0]
         old_check = original.split("material JSONB NOT NULL CHECK ", 1)[1].split(");", 1)[0]
         new_check = replacement.split("ADD CONSTRAINT deletion_authority_material_check CHECK ", 1)[1].split(" NOT VALID;", 1)[0]
         widened = old_check.replace("material->>'format' = '1'", "material->>'format' IN ('1', '2')")

@@ -411,21 +411,27 @@ independently so retry behavior stays fixed during performance tests.
 
 ## Upgrade and rollback
 
-Existing PostgreSQL installations apply
-`2026-12-30-000001_task_purge_preparation` with
-`hubuum-admin --migrate`. It replaces the preparation function under
-the existing signature. A null scope or limit now fails with SQLSTATE
-`22023`. The storage API already requires a scope and a bounded limit.
-There is no new runtime setting or change to the memory adapter.
+The current branch includes the ordered query in
+`2026-12-29-000001_workload_lifecycle`. Follow the
+[offline Project 3 upgrade](../deployment.md#project-3-workload-lifecycle)
+from a supported main database or start with a fresh database. Stop
+writers, preserve PostgreSQL and independent recovery material and
+run the target build's `hubuum-admin --migrate` through backfill and
+grant reconciliation. Earlier project builds cannot upgrade in place.
+There is no supported per-feature downgrade. The query introduces no
+new runtime setting or change to the memory adapter. A null scope or
+limit now fails with SQLSTATE `22023`. The storage API already requires
+a scope and a bounded limit.
 
-On PostgreSQL 18.7 we applied the migration, prepared 64 of 128 tasks,
-reverted it and applied it again with Diesel's schema lock enabled.
-The rollback restored the original function body. The function OID,
-owner, grants, security settings, pending manifest, targets and control
-state survived both transitions. The next ticket advanced one revision
-and covered the other 64 tasks. If rolling back, revert this migration
-in order with the normal migration tooling. Keep existing purge intents
-and checkpoints.
+At the measured revision `5b91f086`, the experiment used a separate
+function migration. In an isolated PostgreSQL 18.7 database we prepared
+64 of 128 tasks, reverted that migration and reapplied it with Diesel's
+schema lock enabled. The rollback restored the previous body. The
+function OID, owner, grants, security settings, pending manifest,
+targets and control state survived both transitions. The next ticket
+advanced one revision and covered the other 64 tasks. This historical
+experiment does not provide a rollback procedure for a Project 3
+installation.
 
 The [PostgreSQL tests](https://github.com/hubuum/hubuum/blob/5b91f086/crates/hubuum-storage-postgres/tests/task_retention.rs)
 check both null parameters, count the real blocker calls for full,
@@ -434,9 +440,12 @@ is waiting for the parent lock. The unchanged eligible task must take
 the only slot. The older snapshot and late output attachment tests
 continue to enforce the publication fence.
 
-## Reproduction
+## Reproducing the original comparison
 
-Use the checkout at `5b91f086` and the pinned PostgreSQL 18.7 image
+These commands refer to the earlier experimental migration,
+`2026-12-30-000001_task_purge_preparation`, in the measured commit.
+Keep these fixtures isolated from all installations. Use a fresh
+checkout at `5b91f086` and the pinned PostgreSQL 18.7 image
 in the repository drivers. The only production delta from `ca1675ac`
 is the new migration. We used one Linux ARM64 release image in both
 arms. In the **previous** arm, immediately after migrating a fresh

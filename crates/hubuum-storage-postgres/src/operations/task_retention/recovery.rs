@@ -2,9 +2,8 @@
 
 use super::*;
 use crate::backend::deletion_control::{read_application_on, require_drained};
-use crate::operations::task_execution::{
-    append_task_lifecycle_event, database_now, system_provenance,
-};
+use crate::operations::database_now;
+use crate::operations::task_execution::{append_task_lifecycle_event, system_provenance};
 
 #[derive(QueryableByName)]
 struct RecoveryRow {

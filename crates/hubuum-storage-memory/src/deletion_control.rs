@@ -319,6 +319,7 @@ impl DeletionControlStorage for MemoryStorage {
         state.apply_deletion_authority(change.next().clone())?;
         state.history_publications = publications;
         state.runtime_registrations.clear();
+        state.lifecycle_capacity.invalidate_recovered_reviews();
         state.application_control = ApplicationControlState::quarantined(fence);
         state.task_reapplication = None;
         Ok(fence)
