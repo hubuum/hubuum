@@ -37,7 +37,7 @@ and live lifecycle delivery remain disabled.
 | Issue | Existing evidence | Next check |
 | --- | --- | --- |
 | [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed recovery](history_retention.md#a-worker-killed-after-the-first-removal) tests a killed collection worker, stale claim retirement, a new hold and replay of the original removal and audit facts. | Exercise other history families, external claims and remaining interruption points. Keep production admission gated. |
-| [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Dependency batches](performance/history_segment_prototype.md#smaller-dependency-segments) reduce the bytes fetched on open. The fixture also charges a cold retry to each concurrent task. | Measure the complete authorized lookup with catalog and artifact metadata, production worker memory, staging and retries. Repeat subset rewrites with the new file count. |
+| [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Dependency batches](performance/history_segment_prototype.md#smaller-dependency-segments) reduce the bytes fetched on open. The [linked collection tests](performance/history_archive_layouts.md#small-indexes-and-linked-collection-reads) cover ancestor revocation and cold retries after relocation. | Reduce catalog growth for short histories. Budget one authorized query across all pins and retries. Qualify staging and memory under deployment load. |
 | [#515](https://github.com/hubuum/hubuum/issues/515) Warm movement | Tests distinguish publication from source retirement. The [single-transfer median](performance/lifecycle_budgets.md) was 1.735 MiB/s. | Interrupt each phase and verify continuous authorized reads. Measure sustained P5 throughput, WAL and expiry lag after #513 and #514. |
 | [#516](https://github.com/hubuum/hubuum/issues/516) Durable waits | A second consumer can complete after cancellation of the first, even after a lost provider reply. | Combine partial readiness, duplicate notifications and worker replacement. Verify one resume, physical retry charges and the original deadline. |
 | [#517](https://github.com/hubuum/hubuum/issues/517) Cold retrieval | The release decision permits AWS retrieval to remain disabled. | Run both [elapsed-time cases](artifact_s3.md) for delayed access, expiry and cleanup. Live provider verification remains separate. |
@@ -134,8 +134,9 @@ status and acceptance evidence:
   and its [measurements](performance/task_retention_measurement.md).
 - #514: the [history segment prototype](performance/history_segment_prototype.md)
   and [authorized collection measurements](performance/history_archive_layouts.md)
-  support keeping the default block size. Complete dependency reads and worker
-  resource qualification remain open.
+  support keeping the default block size. The inclusive catalog limit and
+  cumulative exact-read comparison still need work. Complete dependency
+  reads and worker resource qualification remain open.
 - #516: #538 provides the dormant durable-waiting foundation. Provider
   integration and production activation remain pending.
 - #521: [measurement and acceptance work](performance/api_admission.md) is

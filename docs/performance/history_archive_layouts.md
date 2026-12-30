@@ -7,9 +7,10 @@ It also more than doubles the PostgreSQL statement count for the 3 MiB rows.
 
 This [#514](https://github.com/hubuum/hubuum/issues/514) experiment follows
 the [offline dependency comparison](history_segment_prototype.md#smaller-dependency-segments).
-It exercises authorized collection history and measures a separate filesystem
-rewrite workload. It changes no production policy. A dependency-bearing
-descriptor still cannot establish complete coverage for a collection query.
+It measures authorized collection reads and filesystem rewrites. See also the
+[follow-up on small indexes and linked reads](#small-indexes-and-linked-collection-reads).
+A dependency-bearing descriptor still cannot establish complete coverage
+for a collection query.
 The results do not authorize deleting hot rows or enabling live providers.
 
 ## Catalog cost
@@ -222,7 +223,147 @@ source .env
   --ignored --nocapture --test-threads=1
 ```
 
-The next check for #514 is to measure a complete authorized dependency graph
-including pin discovery, retries and provider requests. Keep the metadata
-check for many small catalogs and include concurrent workers, slow consumers,
-maximum-size rows and memory high-water marks before qualification.
+## Small indexes and linked collection reads
+
+The [follow-up samples](history_archive_coverage.json) come from
+[the archive diagnostics](https://github.com/hubuum/hubuum/commit/e9c1dedcad8e5692c554f4f2816e8f18df7c1d9f)
+with five measured runs per case after warm-up. Each table reports the
+nearest-rank p95 across runs. Totals are calculated within each run before
+taking percentiles. These measurements leave #514 open.
+
+### Cost including segment framing
+
+Fresh v3 staging tries Zstandard level 11 alongside level 3 for index columns
+of at most 8 KiB before compression. It keeps the original bytes on ties or
+growth. Larger indexes, durable claims, migrations and survivor rewrites
+retain their existing encoding. No reader change or data migration is needed.
+
+The 100,000-version pair keeps the same records, 1,000 resources, 3,000
+blocks and manifest sizes. The new frame was shorter for 4,990 of 5,000
+indexes. The other ten matched byte for byte. The totals below include all online and
+provider metadata plus the index and 101 bytes
+of header and footer per artifact. Each resource has 100 versions.
+
+| Versions | Block KiB | Index writer | Embedded index bytes | Total bytes | P1 limit | Over / 5 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10,000 | 64 | Fresh | 36,128 | 1,153,939 | 1,834,346 | 0 |
+| 10,000 | 16 | Fresh | 36,128 | 1,178,604 | 1,834,346 | 0 |
+| 100,000 | 64 | Level 3 | 368,990 | 8,943,099 | 8,916,091 | 5 |
+| 100,000 | 64 | Fresh | 354,997 | 8,940,596 | 8,916,091 | 4 |
+
+The indexes saved 13,835–14,110 bytes per pair. PostgreSQL provider overhead
+increased by 10,990–11,404 bytes under the same physical-column subtraction
+as above. Online allocation was unchanged within each pair. Net savings
+were only 2,503–3,003 bytes. The closest passing run had 349 bytes to spare.
+The largest overrun was 24,505 bytes. This leaves too little margin to
+rely on compression for short histories. The additional encoding CPU cost
+remains unmeasured. The comparisons use matched inputs within a pair.
+Allocation varies across runs and the earlier series used different inputs.
+
+### Following a collection to its ancestors
+
+Each lookup starts with a 791-byte leaf payload. The reader follows the
+parent collection ID and the logical identity captured in each verified row.
+It reads the parent and ancestor at the leaf's start time, stopping before
+the built-in root. Each of the three queries checks access and discovers
+its manifest through the original capture. The test simulates direct
+availability of block zero. After moving each source from 64 KiB to 16 KiB
+blocks, new execution owners resume the same captures. Every row, generation
+and original pin must still match.
+
+| Leaf lookup | Pass | Provider bytes | Reply bytes | Shared read bytes | Statements | Leaf P2 limit |
+| --- | --- | --- | --- | --- | --- | --- |
+| Exact | First | 69,891 | 448,301 | 696,320 | 1,843 | 1,054,904 |
+| Exact | Cold retry | 69,396 | 258,505 | 434,176 | 1,108 | 1,054,904 |
+| Exact | Both | 139,287 | 706,806 | 1,130,496 | 2,951 | 1,054,904 |
+| As-of | First | 69,891 | 448,187 | 811,008 | 1,843 | 2,109,808 |
+| As-of | Cold retry | 69,396 | 258,446 | 425,984 | 1,108 | 2,109,808 |
+| As-of | Both | 139,287 | 706,633 | 1,236,992 | 2,951 | 2,109,808 |
+
+Provider totals include discovery once on the first pass. The dataset stores
+discovery separately from the three per-capture charges in leaf-to-root order.
+The database measurements include authorization, enrollment on the first
+pass, execution, final access and settlement. Relocation and the final
+reservation audit fall outside the samples. Each pass starts with cold
+application relations. PostgreSQL shared reads can hit the host cache.
+Replies include provider data, so the columns cannot be added together.
+
+All three measures fit on each individual pass. Charging both passes to a
+single leaf exceeded the exact shared-read allowance in five of five runs.
+The as-of comparison fit throughout. This is a sensitivity check for a
+future combined operation. The actual six 16 MiB reservations total 96 MiB
+across **three independent captures**, 32 MiB each. Combining them unchanged
+would exceed the 64 MiB per-task H5 ceiling.
+
+Both adapters rejected the ancestor after its grant was revoked while
+allowing the two descendant reads. Both also returned
+`DependencyIncomplete` with no row and zero charged read bytes for an
+exact or as-of descriptor that listed an independently readable version.
+Separate access to a version cannot establish atomic dependency coverage.
+
+### Worker memory and paced downloads
+
+One release-mode worker process ran three standard scheduler loops against
+the default policy. The scheduler reserves one slot for internal work.
+The initial two-slot preflight ran the ordinary tasks sequentially and
+failed the overlap check. The measured runs kept the reservation and
+required two overlapping ordinary tasks. Both tasks succeeded on their
+first attempt in all five runs. Their recorded lifetimes overlapped for
+860–942 ms. This measures overlapping leases, without assuming simultaneous
+CPU use.
+
+The exact and as-of tasks read the same 4,190,971-byte encoded row with
+a repetitive description. A separate process served the immutable outputs.
+Two clients each logged in again, found their task and consumed its result
+at 1 MiB/s. They repeated the downloads with fresh logins. All 20 responses
+matched the expected digest, task identity, generation, coverage, version
+and description. The measured worker stayed registered during the downloads.
+The clients paced their reads after publication, so this exercises output
+replay separately from task execution.
+
+| Process | Median native peak bytes | Max native peak bytes | Max sampled bytes | Longest sample gap |
+| --- | --- | --- | --- | --- |
+| Worker | 99,811,328 | 102,252,544 | 102,154,240 | 37.250 ms |
+| Download API | 114,540,544 | 115,638,272 | 115,621,888 | 37.587 ms |
+
+Each process sampled its own RSS at a target period of 20 ms and recorded
+the kernel high-water mark including startup. The worker reported zero
+child-process peak bytes. The test excludes fixture setup, PostgreSQL and
+the HTTP clients from the two process readings. The 97.5 MiB worker peak
+is below H1's 512 MiB ceiling for this fixture. The test uses the release
+test harness on macOS arm64. It does not enforce deployment CPU or memory
+limits, capture database peak memory, stress a slow remote provider or
+cover all row shapes and simultaneous work across replicas. H1 remains open.
+
+### Repeating the follow-up
+
+Use the PostgreSQL setup above. Reset statement statistics only on a
+dedicated disposable server between invocations. A preliminary warm-up
+detected statement eviction and was excluded. No measured interval permitted
+eviction, skipped buffers or a counter reset.
+
+```bash
+source .env
+./run_tests.sh --lib -- --ignored --nocapture --test-threads=1 \
+  postgres_archive_catalog_allocation::case_1_ten_thousand \
+  postgres_archive_small_index_allocation postgres_archive_hierarchy_traffic
+```
+
+Run the worker probe on a separate disposable PostgreSQL 18.7 instance
+with two CPUs, 2 GiB and normal autovacuum. The split-role integration
+runner uses a test provisioning URL in `HUBUUM_DATABASE_URL`. Run each
+probe once to warm up and five more times with fresh databases.
+
+```bash
+cargo build --locked --bin hubuum-admin --features embedded-migrations
+python3 -I -S tests/python/run.py integration rust-tests \
+  --admin-binary "$PWD/target/debug/hubuum-admin" -- \
+  cargo test -p hubuum --lib --release --locked \
+  --features integration-test-support,embedded-migrations \
+  archive_worker_memory_and_slow_downloads -- --ignored --nocapture --test-threads=1
+```
+
+The next catalog experiment should reduce repeated per-resource metadata
+and measure the whole PostgreSQL allocation. A combined dependency query
+also needs authorized, generation-consistent pins and one shared retry
+budget before it can claim complete coverage.

@@ -610,9 +610,14 @@ The [initial PostgreSQL collection fixtures](performance/history_segment_prototy
 met their catalog and read allowances. A [paired layout comparison](performance/history_archive_layouts.md)
 found that 16 KiB blocks reduced small reads but exceeded the metadata
 allowance for 1,000 resources with 100 versions each. Default writes keep
-64 KiB blocks. Complete dependency reads, concurrent worker RSS, deployment
-resource accounting and other history families still need qualification
-against the [lifecycle budgets](performance/lifecycle_budgets.md).
+64 KiB blocks. [Follow-up measurements](performance/history_archive_layouts.md#small-indexes-and-linked-collection-reads)
+include segment framing, three separately authorized collection reads,
+a cold retry and concurrent worker memory. The 100,000-version catalog
+still exceeded the inclusive allowance in four of five runs.
+A descriptor with dependencies remains incomplete even when the caller
+can read each listed version independently. Complete dependency reads,
+deployment resource accounting and other history families still need
+qualification against the [lifecycle budgets](performance/lifecycle_budgets.md).
 
 A published mixed segment can stage a fresh replacement from exact resource and
 version UUIDs. Before staging, the batch admits up to 1,000 selected frames
