@@ -185,6 +185,7 @@ nav = [
       { "Task retention measurements" = "performance/task_retention_measurement.md" },
       { "Task admission and worker scaling" = "performance/task_scaling.md" },
       { "Protected task admission under load" = "performance/task_admission_batching.md" },
+      { "Checkpoint session costs" = "performance/task_checkpoint_sessions.md" },
       { "API admission measurements" = "performance/api_admission.md" },
       { "Release profiles" = "performance/release_profiles.md" },
       { "Runtime measurements" = "performance/runtime_hardening.md" },

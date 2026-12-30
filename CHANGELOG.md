@@ -752,6 +752,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Protected task admission and cleanup now avoid repeatedly encoding large
+  receipt ledgers while holding the checkpoint lock. Existing checkpoints
+  remain readable without migration (#785).
+
 - An API with one or two protected tasks waiting and no other local
   submissions reserving capacity now waits 2 ms for a batch to form.
   Bursts can still use the original 10 ms window. No configuration or

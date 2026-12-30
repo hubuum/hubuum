@@ -238,8 +238,9 @@ aggregate. The candidate used 1,716 container CPU seconds and generated
 946.7 MiB of WAL. The repeated control used 1,815 seconds and 976.5 MiB.
 Those totals include different amounts of work and drain time.
 
-**Next experiment.** Measure how long the APIs and maintenance workers
-each hold the repository session. On the candidate, successful session
+**[Follow-up experiment](task_checkpoint_sessions.md).** Measure how long
+the APIs and maintenance workers each hold the repository session.
+On the candidate, successful session
 acquisition took about 402 ms during the first wave, compared with
 10.6 ms for gathering. Test whether less work can be done while holding
 the session. Keep verification, durability, authority checks and ordered

@@ -7,6 +7,9 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Checkpoint session costs](task_checkpoint_sessions.md) compares the
+  time APIs and workers hold the lock and tests a cheaper way to encode
+  protected receipts.
 - [Protected admission under load](task_admission_batching.md) compares a
   shorter gathering window with the original publisher at low and high load.
 - [Shared service](#isolated-shared-baseline) measures the replacement
