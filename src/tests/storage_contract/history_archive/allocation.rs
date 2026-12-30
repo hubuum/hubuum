@@ -14,6 +14,7 @@ use hubuum_storage_memory::MemoryStorage;
 use hubuum_storage_postgres::test_support::measure_archive_catalog_allocation;
 use rstest::rstest;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::services::history::segments::{
     SegmentRecord, SegmentScope, VersionInterval, fixture::ArchiveLayout,
@@ -21,8 +22,8 @@ use crate::services::history::segments::{
 
 const LARGE_DESCRIPTION_BYTES: usize = 64 * 1024;
 
-// Reuse only identities across the two isolated stores. Materializing one
-// segment at a time keeps the 100k case independent of total payload size.
+// Reuse identities across the two isolated stores. Materialize one resource
+// at a time, regardless of the number of artifacts its catalog needs.
 struct Resource {
     identity: ResourceIdentity,
     versions: Vec<VersionIdentity>,
@@ -37,12 +38,15 @@ struct RetainedFixture {
     manifest_bytes: u64,
     block_count: u64,
     large_descriptions: usize,
+    record_digests: Vec<[u8; 32]>,
 }
+
+type ArtifactBlocks = (ArtifactManifest, Vec<Vec<u8>>);
 
 struct Publication {
     catalog: HistoryArchiveCatalog,
-    manifest: ArtifactManifest,
-    blocks: Vec<Vec<u8>>,
+    artifacts: Vec<ArtifactBlocks>,
+    record_digest: [u8; 32],
     descriptions: Vec<String>,
     record_bytes: u64,
     index_bytes: u64,
@@ -63,6 +67,9 @@ impl Publication {
         let mut rows = Vec::with_capacity(input.versions.len());
         let mut records = Vec::with_capacity(input.versions.len());
         let mut record_bytes = 0;
+        // Cover identities, intervals and complete descriptions independently
+        // of segment boundaries, block layout or catalog location.
+        let mut digest = Sha256::new();
         for (revision, &version) in input.versions.iter().enumerate() {
             let identity = StorageRecordIdentity::new(resource, version);
             let evidence = StorageIdentityEvidence::try_new(
@@ -98,48 +105,73 @@ impl Publication {
                 VersionInterval::new(resource, version, from, to).unwrap(),
                 row.payload().clone(),
             );
-            record_bytes += serde_json::to_vec(&record).unwrap().len() as u64 + 4;
+            let bytes = serde_json::to_vec(&record).unwrap();
+            record_bytes += bytes.len() as u64 + 4;
+            digest.update((bytes.len() as u32).to_le_bytes());
+            digest.update(bytes);
             rows.push(row);
             records.push(record);
         }
-        let artifact = input.artifact.clone();
-        let segment = layout.stage(&store, artifact, scope, records).await;
-        let reference = store.publish(segment.proof()).await.unwrap();
-        let manifest = segment.proof().manifest().clone();
-        let mut blocks = Vec::with_capacity(manifest.block_count() as usize);
-        for ordinal in 0..manifest.block_count() {
-            blocks.push(
-                store
-                    .block(manifest.identity(), ordinal)
-                    .await
-                    .unwrap()
-                    .unwrap(),
-            );
+        let rows_per_segment = match layout {
+            ArchiveLayout::Default => rows.len(),
+            ArchiveLayout::DependencyBatch => HISTORY_ARCHIVE_BATCH_ROWS,
+        };
+        let mut catalog = HistoryArchiveCatalog::empty(resource);
+        let mut artifacts = Vec::new();
+        let mut index_bytes = 0;
+        let mut records = records.into_iter();
+        for group in rows.chunks(rows_per_segment) {
+            let artifact = if artifacts.is_empty() {
+                input.artifact.clone()
+            } else {
+                ArtifactIdentity::new(destination.id())
+            };
+            let batch = records.by_ref().take(group.len()).collect();
+            let segment = layout.stage(&store, artifact, scope.clone(), batch).await;
+            assert_eq!(segment.record_count(), group.len());
+            index_bytes += segment.index_bytes() as u64;
+            let reference = store.publish(segment.proof()).await.unwrap();
+            let manifest = segment.proof().manifest().clone();
+            let mut blocks = Vec::with_capacity(manifest.block_count() as usize);
+            for ordinal in 0..manifest.block_count() {
+                blocks.push(
+                    store
+                        .block(manifest.identity(), ordinal)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                );
+            }
+            artifacts.push((manifest, blocks));
+            // Both writers obey the same catalog admission limit, including
+            // when a single default segment covers several additions.
+            for additions in group.chunks(HISTORY_ARCHIVE_BATCH_ROWS) {
+                let descriptors = additions
+                    .iter()
+                    .map(|row| {
+                        HistoryArchiveDescriptor::new(
+                            row,
+                            Vec::new(),
+                            segment.format_version(),
+                            reference.clone(),
+                        )
+                        .unwrap()
+                    })
+                    .collect();
+                catalog = catalog.publish(catalog.generation(), descriptors).unwrap();
+            }
         }
-        let descriptors = rows
-            .iter()
-            .map(|row| {
-                HistoryArchiveDescriptor::new(
-                    row,
-                    Vec::new(),
-                    segment.format_version(),
-                    reference.clone(),
-                )
-                .unwrap()
-            })
-            .collect();
         let descriptions = rows
             .iter()
             .map(|row| row.collection().description().to_owned())
             .collect();
-        let empty = HistoryArchiveCatalog::empty(resource);
         Self {
-            catalog: empty.publish(empty.generation(), descriptors).unwrap(),
-            manifest,
-            blocks,
+            catalog,
+            artifacts,
             descriptions,
             record_bytes,
-            index_bytes: segment.index_bytes() as u64,
+            record_digest: digest.finalize().into(),
+            index_bytes,
         }
     }
 }
@@ -155,6 +187,19 @@ async fn postgres_archive_catalog_allocation(
     #[case] versions: usize,
     #[case] versions_per_resource: usize,
 ) {
+    measure_pair(versions, versions_per_resource).await;
+}
+
+#[rstest]
+#[case::ten_thousand(10_000)]
+#[case::hundred_thousand(100_000)]
+#[actix_web::test]
+#[ignore = "PostgreSQL archive allocation for multiple artifacts per catalog"]
+async fn postgres_split_archive_catalog_allocation(#[case] versions: usize) {
+    measure_pair(versions, 5_000).await;
+}
+
+async fn measure_pair(versions: usize, versions_per_resource: usize) {
     let destination = Destination::new(DestinationId::generate(), "catalog-profile").unwrap();
     let resources: Vec<_> = (0..versions / versions_per_resource)
         .map(|_| Resource {
@@ -174,8 +219,11 @@ async fn postgres_archive_catalog_allocation(
     )
     .await;
     assert_eq!(baseline.record_bytes, batch.record_bytes);
-    assert_eq!(baseline.index_bytes, batch.index_bytes);
-    assert_eq!(baseline.segment_bytes, batch.segment_bytes);
+    assert_eq!(baseline.record_digests, batch.record_digests);
+    if versions_per_resource <= HISTORY_ARCHIVE_BATCH_ROWS {
+        assert_eq!(baseline.index_bytes, batch.index_bytes);
+        assert_eq!(baseline.segment_bytes, batch.segment_bytes);
+    }
     assert!(batch.block_count > baseline.block_count);
     assert!(batch.manifest_bytes > baseline.manifest_bytes);
 }
@@ -186,24 +234,34 @@ async fn measure(
     destination: &Destination,
     layout: ArchiveLayout,
 ) -> RetainedFixture {
+    let versions_per_resource = versions / resources.len();
+    let artifacts_per_resource = match layout {
+        ArchiveLayout::Default => 1,
+        ArchiveLayout::DependencyBatch => {
+            versions_per_resource.div_ceil(HISTORY_ARCHIVE_BATCH_ROWS)
+        }
+    };
     let mut retained = RetainedFixture::default();
     let publications = stream::iter(resources.iter().enumerate())
         .then(|(number, input)| Publication::build(number, input, destination, layout))
         .map(|publication| {
-            retained.block_count += u64::from(publication.manifest.block_count());
+            assert_eq!(publication.artifacts.len(), artifacts_per_resource);
+            retained.record_digests.push(publication.record_digest);
+            for (manifest, _) in &publication.artifacts {
+                retained.block_count += u64::from(manifest.block_count());
+                retained.segment_bytes += manifest.byte_size();
+                retained.manifest_bytes += manifest.encoded_len() as u64;
+            }
             retained.large_descriptions += publication
                 .descriptions
                 .iter()
                 .filter(|value| value.len() == LARGE_DESCRIPTION_BYTES)
                 .count();
             retained.record_bytes += publication.record_bytes;
-            retained.segment_bytes += publication.manifest.byte_size();
-            retained.manifest_bytes += publication.manifest.encoded_len() as u64;
             retained.index_bytes += publication.index_bytes;
             (
                 publication.catalog,
-                publication.manifest,
-                publication.blocks,
+                publication.artifacts,
                 publication.descriptions,
             )
         });
@@ -221,7 +279,8 @@ async fn measure(
         "ARCHIVE_CATALOG_ALLOCATION {}",
         json!({
             "versions": versions,
-            "versions_per_resource": versions / resources.len(),
+            "versions_per_resource": versions_per_resource,
+            "artifacts_per_resource": artifacts_per_resource,
             "layout": layout.label(),
             "block_bytes": layout.block_bytes(),
             "block_count": retained.block_count,
