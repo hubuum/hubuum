@@ -1,6 +1,7 @@
 //! Compose three independently authorized collection captures. This is not
 //! atomic graph coverage. Each edge must come from the previous verified row.
 mod budget;
+mod durable;
 
 use self::budget::{BudgetLimited, ReadBudget};
 use super::super::{prefix, with_overflow_backend};

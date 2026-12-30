@@ -306,11 +306,47 @@ expiry and temporary-copy expiry. Polling spends no read budget, even after
 the source becomes readable.
 
 Pending, missing, corrupt and expired temporary copies have distinct internal
-outcomes. Once every attached block is readable, the service reserves 16 MiB
+outcomes. Once every attached block is readable, an independent read reserves 16 MiB
 from the capture's 64-MiB cumulative read budget and reads the pinned segment.
 It verifies the archive identity, interval and payload and repeats the authority
 and availability checks before returning a row. The earliest temporary-copy
 deadline and the capture's original expiry bound this read.
+
+## Sharing a read allowance
+
+An internal caller following a retained collection to its ancestors can
+start a group with the leaf and join each new capture to its UUID. The
+leaf owns one 64 MiB allowance. Every capture keeps its own selection,
+generation, authorization and provider subscription. A member must share
+the root's principal, application fence and history epoch. It cannot
+outlive the root, own a nested group or change groups on retry.
+
+Before segment I/O, each grouped read reserves 8 MiB and enforces the
+same limit on actual work. The direct enrollment fixture separately
+reserves the full 4 MiB format ceiling before each manifest discovery.
+The ordinary 16 MiB attempt remains available to independent reads.
+Larger grouped work can stop at the smaller allowance. There is no
+automatic retry against a fresh independent budget.
+
+| Three enrolled captures | Additional reservation | Root total |
+| --- | --- | --- |
+| Discover three manifests | 3 × 4 MiB | 12 MiB |
+| Read each selection once | 3 × 8 MiB | 36 MiB |
+| Resume the original pins under new readers | 3 × 8 MiB | 60 MiB |
+| Attempt a further 8 MiB read | Rejected before I/O | 60 MiB |
+
+The table groups charges by operation. Discovery and execution can
+alternate. Child counters are already included in the root total.
+Reservations survive a lost reply. No refund depends on a worker proving
+that it stopped, and deleting a member cannot replenish the budget.
+Status inspection remains available without spending additional bytes.
+Withdrawing the root prevents new member charges.
+
+These controls apply to explicitly grouped, non-task collection captures.
+They do not turn three independent authorizations into an atomic graph
+read. Live provider planning, public task admission and complete dependency
+coverage remain outside this path. See the [storage contract](storage_boundary/contract.md#grouped-archive-reads)
+and [adapter upgrade](storage_adapter_sdk.md#upgrading-from-019-to-020).
 
 ## PostgreSQL catalog upgrade
 
@@ -592,8 +628,8 @@ Settlement checks the references again before it releases ownership.
 | One captured input manifest | 5 MiB |
 | Retained captures | 1,024 and 1 GiB staging reservations per backend |
 | Expired capture cleanup during admission | At most 16 captures |
-| Segment read attempt | 16 MiB reserved before I/O |
-| Cumulative read work per capture | 64 MiB; repeated attempts retain charges |
+| Segment read attempt | 16 MiB independently or 8 MiB in a group, reserved before I/O |
+| Cumulative read work | 64 MiB per independent capture or shared group, including repeated attempts |
 | Successful result | At most one bounded captured row |
 
 Memory candidate examination is capped cumulatively at 10,000 per operation.
@@ -617,8 +653,9 @@ exceeded the original inclusive allowance in four of five runs.
 The [short history comparison](performance/history_archive_budgets.md)
 also tests less compressible text. A bounded single block saved physical
 space and met the revised PostgreSQL target at the cost of larger early
-reads. It remains a test option. A sequential budget across three reads
-still leaves three independent durable captures.
+reads. It remains a test option. The earlier sequential model left
+three independent durable allowances. [Grouped reads](#sharing-a-read-allowance)
+now share a single durable limit when selected explicitly.
 A descriptor with dependencies remains incomplete even when the caller
 can read each listed version independently. Complete dependency reads,
 deployment resource accounting and other history families still need

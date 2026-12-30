@@ -350,6 +350,64 @@ mod tests {
             HistoryArchiveExecutionOwner::from_admitted(parent, producer, scope).unwrap(),
         )
     }
+
+    #[rstest::rstest]
+    #[case::matching("matching", true)]
+    #[case::expires_first("shorter", true)]
+    #[case::longer_lived_member("extension", false)]
+    #[case::independent("independent", false)]
+    #[case::nested("nested", false)]
+    #[case::replacement("other", false)]
+    #[case::other_principal("principal", false)]
+    #[case::other_epoch("epoch", false)]
+    #[case::expired("expired", false)]
+    #[case::authority_observed_expiry("observed", false)]
+    #[case::missing_root_charge("unaccounted", false)]
+    fn only_the_original_live_root_can_own_a_read(#[case] scenario: &str, #[case] expected: bool) {
+        use crate::{HistoryArchiveCapture, HistoryArchiveInput, HistoryArchiveReadGroup};
+        use chrono::DateTime;
+
+        let (_registry, owner) = fixture();
+        let (row, catalog, request) = super::super::tests::retained_fixture();
+        let instant = |second| DateTime::from_timestamp(second, 0).unwrap();
+        let capture = |group| {
+            let captured = HistoryArchiveCapture::capture_for_execution(
+                request.clone().with_read_group(group),
+                &catalog,
+                owner.permit(),
+                HistoryArchiveInput::Available(row.clone()),
+                instant(50),
+                None,
+            )
+            .unwrap();
+            serde_json::from_value::<HistoryArchiveCapture>(serde_json::to_value(captured).unwrap())
+                .unwrap()
+        };
+        let mut root = capture(HistoryArchiveReadGroup::start());
+        let mut member = capture(HistoryArchiveReadGroup::join(root.id()).unwrap());
+        let mut now = instant(60);
+        match scenario {
+            "matching" => {}
+            "shorter" => member.available_until = instant(99),
+            "extension" => member.available_until = instant(101),
+            "independent" => root.read_budget_root = None,
+            "nested" => root.read_budget_root = Some(Uuid::new_v4()),
+            "other" => root = capture(HistoryArchiveReadGroup::start()),
+            "principal" => member.principal = hubuum_domain::PrincipalIdentity::generate(),
+            "epoch" => {
+                member.execution.as_mut().unwrap().generation =
+                    HistoryPublicationGeneration::new(1).unwrap()
+            }
+            "expired" => now = instant(100),
+            "observed" => {
+                member = member.observe_expiry(instant(100));
+                member.validate_execution(owner.permit()).unwrap();
+            }
+            "unaccounted" => member.reserve(1, now).unwrap(),
+            _ => unreachable!(),
+        }
+        assert_eq!(member.validate_read_root(&root, now).is_ok(), expected);
+    }
     fn immediate<T>(future: impl Future<Output = T>) -> T {
         match std::pin::pin!(future)
             .as_mut()

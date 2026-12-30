@@ -75,8 +75,8 @@
     },
     {
       "migration": "crates/hubuum-storage-postgres/migrations/2026-12-29-000001_workload_lifecycle/up.sql",
-      "sha256": "24d986e3626329809a3aea7d877df96afcca158c07821956828aa78d2a79b8f4",
-      "reason": "Logical identities, task admission, scheduling, durable waits, protected deletion, archive ownership, retention and delivery accounting must change together. Older writers cannot enforce these controls. The upgrade widens task vocabularies, replaces policy functions, and backfills retained audit and object charges under bounded locks. The initial application incarnation anchors the delivery history assessment across recovery.",
+      "sha256": "df977d6ec80bed590f718f15bec925ce953ea9b0a8059f5da3c38a1a6960ab5f",
+      "reason": "Logical identities, task admission, scheduling, durable waits, protected deletion, archive ownership, retention and delivery accounting must change together. Older writers cannot enforce these controls. The upgrade widens task vocabularies, replaces policy functions, and backfills retained audit and object charges under bounded locks. The initial application incarnation anchors the delivery history assessment across recovery. Grouped archive reads require matching readers and database functions to charge both the member and the original root on every retry.",
       "upgrade_action": "Stop API, worker and recovery processes and back up PostgreSQL and independent recovery state. Run hubuum-admin --migrate to complete the identity and capacity backfills, reconcile grants and start matching binaries. Recreate disposable intermediate project databases from a supported baseline. Preserve later deletion authority and roll forward if protected state exists. See docs/deployment.md#project-3-workload-lifecycle.",
       "drop_constraints": {
         "artifact_attempts": [

@@ -416,6 +416,12 @@ impl From<DieselError> for PostgresStorageError {
                 if message == "hubuum_import_claim_expired" {
                     return Self::conflict("Import task claim expired before commit");
                 }
+                if message == "Archive shared read budget unavailable" {
+                    return Self::unavailable(message);
+                }
+                if message == "Archive cumulative read work exhausted" {
+                    return Self::input_too_large(message);
+                }
                 if message == "hubuum_archive_movement_pending" {
                     return Self::conflict(
                         "A previous archive producer still owns this collection version",

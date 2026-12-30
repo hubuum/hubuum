@@ -4,6 +4,27 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
+**Grouped archive reads in Project 3.** Existing method signatures and
+independent captures retain their behavior. Adapters supporting 0.20 must
+implement the [group contract](storage_boundary/contract.md#grouped-archive-reads)
+before accepting the new opt-in requests. The application dispatcher,
+PostgreSQL and memory adapters use the existing `HistoryArchiveStorage`
+operations. The external adapter example requires no signature changes.
+
+Use `HistoryArchiveCaptureRequest::with_read_group` with
+`HistoryArchiveReadGroup::start()` or `HistoryArchiveReadGroup::join(root)`.
+Persist the optional `read_budget_root` with the original execution binding.
+Use `HistoryArchiveCapture::validate_read_root` or its transactional equivalent
+under lock and `read_attempt_bytes()` for the attempt allowance. Direct
+reservations debit the requested amount. Resuming a grouped read must charge
+both the original root and the current pin before work escapes the transaction.
+Status inspection, authorization and physical retrieval ownership stay separate.
+
+Older readers reject the new capture field. Stop earlier binaries and apply
+the [consolidated Project 3 migration](deployment.md#project-3-workload-lifecycle)
+from a supported baseline before using groups. Recreate disposable databases
+initialized by earlier project builds. No released migration changes.
+
 **Breaking for task adapters on the 0.20 project branch.** Update
 `TaskQueueStorage::get_export_output` and `get_backup_output` to take
 `StorageTaskReadTarget`. The first element from

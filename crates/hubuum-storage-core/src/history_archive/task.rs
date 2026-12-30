@@ -429,6 +429,12 @@ impl HistoryArchiveCapture {
     ) -> Result<Self, StorageError> {
         let collection = request.reviewed_source.as_ref().map(|(id, _)| *id);
         let movement = request.movement.take();
+        let group = request.read_group.take();
+        if group.is_some() && (task.is_some() || movement.is_some() || collection.is_some()) {
+            return Err(StorageError::conflict(
+                "Grouped archive reads require independent collection captures",
+            ));
+        }
         if let Some(review) = &movement
             && (review.execution != permit.binding()
                 || review.reviewed_at.is_none_or(|at| at > now)
@@ -442,6 +448,15 @@ impl HistoryArchiveCapture {
         }
         let mut capture = Self::capture(request, catalog, permit.application(), input, now)?
             .bind_execution(permit)?;
+        if let Some(group) = group {
+            if capture.coverage != HistoryArchiveCoverageState::Complete {
+                return Err(StorageError::unavailable(
+                    "Archive read group requires a complete pin",
+                ));
+            }
+            capture.read_budget_root = Some(group.existing_root.unwrap_or(capture.id));
+            capture.validate()?;
+        }
         if let Some(review) = movement {
             review.movement.validate_capture(&capture)?;
             capture.movement = Some(review.movement);

@@ -9,6 +9,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Project 3 storage adapters can share one 64 MiB read allowance across
+  retained collection captures and retries. Upgrade matching adapters and
+  apply the [offline migration](docs/deployment.md#project-3-workload-lifecycle)
+  before using groups. Earlier readers reject grouped captures. Independent
+  queries and HTTP behavior are unchanged.
+
 - Storage adapters report a lifecycle delivery history gap after logical
   restore or physical recovery. The assessment survives a new reservation
   and acknowledgement. Live delivery and public gap review stay disabled.

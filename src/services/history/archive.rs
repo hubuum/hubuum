@@ -43,7 +43,7 @@ use hubuum_storage_core::{
     StorageIdentitySubject, StorageIdentityTarget, StorageRecordIdentity,
 };
 use hubuum_storage_core::{
-    HISTORY_ARCHIVE_READ_ATTEMPT_BYTES as ATTEMPT_BYTES, HistoryArchiveReadOutcome,
+    HistoryArchiveReadGroup, HistoryArchiveReadOutcome,
     HistoryArchiveReadWindow as ArchiveReadWindow, HistoryArchiveReceiptScope,
     HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalObservation, HistoryArchiveRetrievalPoll,
     HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState,
@@ -257,6 +257,7 @@ pub struct HistoryArchiveRequest {
     family: StorageBackupHistorySection,
     point: HistoryArchivePoint,
     available_until: DateTime<Utc>,
+    read_group: Option<HistoryArchiveReadGroup>,
 }
 impl HistoryArchiveRequest {
     pub const fn collection(
@@ -269,7 +270,20 @@ impl HistoryArchiveRequest {
             family: StorageBackupHistorySection::CollectionHistory,
             point,
             available_until,
+            read_group: None,
         }
+    }
+    /// The returned capture owns the cumulative allowance for its members.
+    #[must_use]
+    pub const fn start_read_group(mut self) -> Self {
+        self.read_group = Some(HistoryArchiveReadGroup::start());
+        self
+    }
+
+    /// A member retains its own selection, authorization and source checks.
+    pub fn join_read_group(mut self, root: Uuid) -> Result<Self, ApiError> {
+        self.read_group = Some(HistoryArchiveReadGroup::join(root)?);
+        Ok(self)
     }
     /// Other families remain explicitly unsupported, never complete-empty.
     pub const fn with_family(mut self, family: StorageBackupHistorySection) -> Self {
@@ -532,6 +546,10 @@ impl HistoryArchiveQuery {
                     request.available_until,
                 )
                 .for_retained_read();
+                let capture_request = match request.read_group {
+                    Some(group) => capture_request.with_read_group(group),
+                    None => capture_request,
+                };
                 let capture = match storage
                     .capture_history_archive(capture_request.clone(), &permit)
                     .await
@@ -905,6 +923,16 @@ impl HistoryArchiveQuery {
                     .archive_reader
                     .as_ref()
                     .expect("selected archive reader");
+                if capture.read_budget_root().is_some() {
+                    self.storage
+                        .reserve_history_archive_read(
+                            self.id,
+                            self.principal,
+                            u64::from(ArtifactLimits::format_ceiling().manifest_bytes()),
+                            &self.permit,
+                        )
+                        .await?;
+                }
                 let bytes = reader.published_manifest(location).await.unwrap();
                 let manifest = ArtifactManifest::decode(
                     &bytes,
@@ -1005,7 +1033,7 @@ impl HistoryArchiveQuery {
                         .reserve_history_archive_read(
                             self.id,
                             self.principal,
-                            ATTEMPT_BYTES as u64,
+                            capture.read_attempt_bytes() as u64,
                             &self.permit,
                         )
                         .await
@@ -1030,7 +1058,7 @@ impl HistoryArchiveQuery {
                 let store = self.archive_reader.as_ref().ok_or_else(|| {
                     ApiError::ServiceUnavailable("Captured archive destination unavailable".into())
                 })?;
-                let mut budget = ByteLimit::new(ATTEMPT_BYTES).start();
+                let mut budget = ByteLimit::new(capture.read_attempt_bytes()).start();
                 let read = async {
                     let (_, record) = RetainedHistorySegment::open_for_lookup(
                         store.as_ref(),

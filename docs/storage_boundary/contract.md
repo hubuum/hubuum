@@ -496,6 +496,22 @@ Any storage-boundary change must update, as applicable:
 
 If these artifacts disagree, the implementation is not complete.
 
+## Grouped archive reads
+
+An independent capture owns its 64 MiB cumulative read allowance. A
+retained collection capture can explicitly start a group or join one
+at admission. A group shares 64 MiB across every member, execution and
+retry. The adapter persists the original root capture UUID and rejects
+attempts to attach to another member. A root counts itself once. Each
+member also records its own contribution for inspection.
+
+Check the [transaction rules](transactions-and-events.md#history-archive-catalog-and-captured-query-control)
+on both original and replacement readers. A successful reservation
+survives a lost response, withdrawal and member reclamation. Exhaustion
+returns `InputTooLarge` before provider I/O. The service reports
+`BudgetLimited` with no row. Missing or stale authority fails closed.
+Membership conveys no authorization and makes no completeness claim.
+
 ## Task identity
 
 With a known UUID, compare the authorized task generation and numeric ID in

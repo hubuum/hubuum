@@ -1492,10 +1492,15 @@ impl HistoryArchiveStorage for PostgresStorage {
                     })?;
                 capture.validate_execution(permit)?;
                 let expected = capture.reserved_read_bytes() as i64;
-                capture.reserve(bytes, Utc::now())?;
-                if !save_on(connection, &capture, Some(expected), permit.application()).await? {
+                let reservation = capture.reserve(bytes, Utc::now());
+                // Even on local overflow a grouped pin must check its owner under lock.
+                // A failed reserve leaves the counter unchanged and rolls back this save.
+                if (reservation.is_ok() || capture.read_budget_root().is_some())
+                    && !save_on(connection, &capture, Some(expected), permit.application()).await?
+                {
                     return Err(PostgresStorageError::from(capture.staging_budget_error()));
                 }
+                reservation?;
                 Ok::<_, PostgresStorageError>(capture)
             })
             .await

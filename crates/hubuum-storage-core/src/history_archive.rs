@@ -38,6 +38,36 @@ pub const HISTORY_ARCHIVE_MAX_CAPTURES: usize = 1_024;
 pub const HISTORY_ARCHIVE_STAGING_BYTES: usize = 1024 * 1024 * 1024;
 pub const HISTORY_ARCHIVE_READ_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Opt in at capture creation. A root gets its ID from storage. Joining one
+/// does not confer access to it or authorize any dependency.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistoryArchiveReadGroup {
+    existing_root: Option<Uuid>,
+}
+
+impl HistoryArchiveReadGroup {
+    pub const fn start() -> Self {
+        Self {
+            existing_root: None,
+        }
+    }
+
+    pub fn join(root: Uuid) -> Result<Self, StorageError> {
+        if root.is_nil() {
+            return Err(invalid("Archive read budget requires a root capture"));
+        }
+        Ok(Self {
+            existing_root: Some(root),
+        })
+    }
+}
+
+// Only omission denotes a legacy independent capture. A damaged explicit
+// binding must never silently grant the member a fresh independent budget.
+fn read_budget_root<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Uuid>, D::Error> {
+    Uuid::deserialize(input).map(Some)
+}
+
 fn invalid(message: &str) -> StorageError {
     StorageError::invalid_input(message)
 }
@@ -783,6 +813,7 @@ pub struct HistoryArchiveCaptureRequest {
     generation: HistoryArchiveCatalogGeneration,
     available_until: Option<DateTime<Utc>>,
     retained_read: bool,
+    read_group: Option<HistoryArchiveReadGroup>,
     reviewed_source: Option<(CollectionId, task::ReviewedArchiveSource)>,
     movement: Option<movement::WarmCaptureRequest>,
 }
@@ -810,6 +841,7 @@ impl HistoryArchiveCaptureRequest {
             generation,
             available_until: None,
             retained_read: false,
+            read_group: None,
             reviewed_source: None,
             movement: None,
         }
@@ -824,6 +856,14 @@ impl HistoryArchiveCaptureRequest {
     #[must_use]
     pub const fn for_retained_read(mut self) -> Self {
         self.retained_read = true;
+        self
+    }
+
+    /// Bind a retained, non-task collection read to one durable allowance.
+    #[must_use]
+    pub const fn with_read_group(mut self, group: HistoryArchiveReadGroup) -> Self {
+        self.retained_read = true;
+        self.read_group = Some(group);
         self
     }
 
@@ -874,6 +914,7 @@ impl HistoryArchiveCaptureRequest {
 /// Construction is private to a validated capture; it has no wire format.
 #[derive(Clone, Eq, PartialEq)]
 pub struct HistoryArchiveBudgetEvidence {
+    read_group: Option<HistoryArchiveReadGroup>,
     principal: PrincipalIdentity,
     selection: HistoryArchiveSelection,
     generation: HistoryArchiveCatalogGeneration,
@@ -913,6 +954,7 @@ impl HistoryArchiveBudgetEvidence {
         now: DateTime<Utc>,
     ) -> Result<(), StorageError> {
         if self.principal != request.principal
+            || self.read_group != request.read_group
             || self.selection != request.selection
             || self.generation != request.generation
             || self.available_until != request.deadline_at(self.captured_at)
@@ -1017,6 +1059,8 @@ pub struct HistoryArchiveCapture {
     archive: Option<HistoryArchiveDescriptor>,
     coverage: HistoryArchiveCoverageState,
     reserved_read_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    read_budget_root: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     execution: Option<HistoryArchiveExecutionBinding>,
 }
@@ -1042,6 +1086,8 @@ struct CaptureInput {
     archive: Option<HistoryArchiveDescriptor>,
     coverage: HistoryArchiveCoverageState,
     reserved_read_bytes: u64,
+    #[serde(default, deserialize_with = "read_budget_root")]
+    read_budget_root: Option<Uuid>,
     #[serde(default)]
     execution: Option<HistoryArchiveExecutionBinding>,
 }
@@ -1065,6 +1111,7 @@ impl TryFrom<CaptureInput> for HistoryArchiveCapture {
             archive: raw.archive,
             coverage: raw.coverage,
             reserved_read_bytes: raw.reserved_read_bytes,
+            read_budget_root: raw.read_budget_root,
             execution: raw.execution,
         };
         capture.validate()?;
@@ -1080,6 +1127,11 @@ impl HistoryArchiveCapture {
         input: HistoryArchiveInput,
         now: DateTime<Utc>,
     ) -> Result<Self, StorageError> {
+        if request.read_group.is_some() {
+            return Err(StorageError::conflict(
+                "Grouped archive reads require a registered execution",
+            ));
+        }
         if request.movement.is_some() {
             return Err(StorageError::conflict(
                 "Warm archive capture requires its original worker execution",
@@ -1286,6 +1338,7 @@ impl HistoryArchiveCapture {
             archive,
             coverage,
             reserved_read_bytes: 0,
+            read_budget_root: None,
             execution: None,
         };
         capture.validate()?;
@@ -1294,6 +1347,9 @@ impl HistoryArchiveCapture {
     /// Retain only bounded authorization facts, never the hot payload or location.
     pub fn staging_budget_error(&self) -> StorageError {
         StorageError::history_archive_capacity(HistoryArchiveBudgetEvidence {
+            read_group: self.read_budget_root.map(|id| HistoryArchiveReadGroup {
+                existing_root: (id != self.id).then_some(id),
+            }),
             principal: self.principal,
             selection: self.selection.clone(),
             generation: self.generation,
@@ -1384,8 +1440,48 @@ impl HistoryArchiveCapture {
     pub const fn available_until(&self) -> DateTime<Utc> {
         self.available_until
     }
+    /// A root counts every debit, including its members. Member counters
+    /// are included in that total and must not be added a second time.
     pub const fn reserved_read_bytes(&self) -> u64 {
         self.reserved_read_bytes
+    }
+
+    pub const fn read_budget_root(&self) -> Option<Uuid> {
+        self.read_budget_root
+    }
+
+    /// Three discoveries (4 MiB each) and two reads of each pin must fit
+    /// the original 64 MiB even if every reader loses its completion reply.
+    pub const fn read_attempt_bytes(&self) -> usize {
+        if self.read_budget_root.is_some() {
+            8 * 1024 * 1024
+        } else {
+            HISTORY_ARCHIVE_READ_ATTEMPT_BYTES
+        }
+    }
+
+    /// The adapter must hold both records through admission or debit and
+    /// independently reject withdrawal and pending expiry of either source.
+    pub fn validate_read_root(&self, root: &Self, now: DateTime<Utc>) -> Result<(), StorageError> {
+        if self.read_budget_root != Some(root.id)
+            || root.read_budget_root != Some(root.id)
+            || self.principal != root.principal
+            || self.fence != root.fence
+            || self
+                .execution
+                .as_ref()
+                .zip(root.execution.as_ref())
+                .is_none_or(|(a, b)| a.history != b.history || a.generation != b.generation)
+            || self.available_until > root.available_until
+            || self.reserved_read_bytes > root.reserved_read_bytes
+            || self.coverage(now) != HistoryArchiveCoverageState::Complete
+            || root.coverage(now) != HistoryArchiveCoverageState::Complete
+        {
+            return Err(StorageError::unavailable(
+                "Archive read budget is unavailable",
+            ));
+        }
+        Ok(())
     }
     pub const fn captured_at(&self) -> DateTime<Utc> {
         self.captured_at
@@ -1405,6 +1501,22 @@ impl HistoryArchiveCapture {
         }
     }
     fn validate(&self) -> Result<(), StorageError> {
+        if let Some(root) = self.read_budget_root
+            && (root.is_nil()
+                || self.execution.is_none()
+                || self.task_id.is_some()
+                || self.movement.is_some()
+                || self.receipt_scope.is_some()
+                || self.authorization.is_none()
+                || self.archive.is_none()
+                || self.selection.family() != StorageBackupHistorySection::CollectionHistory
+                || !matches!(
+                    self.coverage,
+                    HistoryArchiveCoverageState::Complete | HistoryArchiveCoverageState::Expired
+                ))
+        {
+            return Err(invalid("Invalid grouped archive capture"));
+        }
         if let Some(movement) = &self.movement {
             movement.validate_capture(self)?;
         }

@@ -12,6 +12,13 @@
 # yields RecoveryGap, including for new reservations. Unassessed is not a
 # completeness assertion. See contract.md for the recovery boundary.
 
+# Workflow mutations HistoryArchiveStorage::capture_history_archive,
+# reserve_history_archive_read and resume_history_archive_retrieval use
+# the immutable read_budget_root when present. Debit both captures in
+# one transaction, counting a self-root only once. A member's charges
+# are included in the root total. Inspect and rejected debits spend zero.
+# See contract.md and transactions-and-events.md for lifetime and fencing.
+
 [query_profiles.group]
 shape = "page"
 filters = ["id", "name/groupname", "identity_scope", "description", "created_at", "updated_at", "revision"]
