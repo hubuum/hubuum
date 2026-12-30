@@ -23,6 +23,8 @@ use hubuum_storage_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, from_slice, to_writer};
 
+#[cfg(test)]
+pub(crate) mod fixture;
 mod index;
 mod rewrite;
 mod timeline;

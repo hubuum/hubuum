@@ -832,7 +832,7 @@ async fn worker_persists_the_provider_outcome_after_the_submitting_user_leaves(
     .await;
 }
 
-async fn record_for_consumer(
+pub(super) async fn record_for_consumer(
     ctx: &TestContext,
     source: &HistoryArchiveRetrievalSource,
     outcome: HistoryArchiveRetrievalObservation,

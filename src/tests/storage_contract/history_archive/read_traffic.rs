@@ -1,24 +1,29 @@
 //! Local P2 diagnostic for the application service with a PostgreSQL artifact store.
 mod pages;
+#[cfg(unix)]
+mod retry;
 
 use self::pages::PageProbe;
 use super::{TestContext, with_isolated_archive_backend};
+use crate::errors::ApiError;
 use crate::events::EventContext;
 use crate::permissions::{AppContext, LocalPermissionBackend};
 use crate::services::history::segments::{
-    HistorySegment, SegmentRecord, SegmentScope, VersionInterval,
+    SegmentRecord, SegmentScope, VersionInterval, fixture::ArchiveLayout,
 };
 use crate::storage::StorageBackendKind;
 use crate::test_support::archive_test_runtime_database_url;
 use chrono::Utc;
 use hubuum_artifacts::{ArtifactIdentity, Destination, DestinationId};
 use hubuum_storage_core::{
-    AuthorizationDataStorage, HistoryArchiveCoverageState, HistoryArchiveDescriptor,
-    HistoryArchivePoint, HistoryArchiveRow, HistoryArchiveStorage, StorageAuthorizationGrantKey,
+    AuthorizationDataStorage, HistoryArchiveCatalogGeneration, HistoryArchiveCoverageState,
+    HistoryArchiveDescriptor, HistoryArchivePoint, HistoryArchiveRetrievalSource,
+    HistoryArchiveRow, HistoryArchiveStorage, StorageAuthorizationGrantKey,
     StorageAuthorizationGrantMutation, StorageAuthorizationPermission, StorageBackupHistorySection,
     StorageCollectionUpdate,
 };
 use reqwest::Url;
+use rstest::rstest;
 use serde_json::json;
 use std::io;
 use std::sync::{
@@ -89,8 +94,28 @@ impl WireTraffic {
 }
 
 const REVISIONS: usize = 100;
+// Last small revision before the large descriptions. Earlier small frames
+// can share the header block under the default 64 KiB writer.
+const INTERIOR: usize = 96;
 
+struct Publication {
+    layout: ArchiveLayout,
+    source: HistoryArchiveRetrievalSource,
+    generation: HistoryArchiveCatalogGeneration,
+    index_bytes: usize,
+}
+
+#[cfg(unix)]
 pub(super) async fn publish_collection_segment(
+    ctx: &TestContext,
+    low_compression: Option<&str>,
+) -> Vec<HistoryArchiveRow> {
+    let rows = close_revisions(ctx, low_compression).await;
+    publish_layout(ctx, &rows, ArchiveLayout::Default).await;
+    rows
+}
+
+async fn close_revisions(
     ctx: &TestContext,
     low_compression: Option<&str>,
 ) -> Vec<HistoryArchiveRow> {
@@ -129,10 +154,18 @@ pub(super) async fn publish_collection_segment(
             );
         }
     }
+    rows
+}
+
+async fn publish_layout(
+    ctx: &TestContext,
+    rows: &[HistoryArchiveRow],
+    layout: ArchiveLayout,
+) -> Publication {
     ctx.with_archive(async {
         let store = ctx.storage.artifact_store();
-        let destination =
-            Destination::new(DestinationId::generate(), "p2-runtime-traffic").unwrap();
+        let id = DestinationId::generate();
+        let destination = Destination::new(id, format!("p2-{}", String::from(id))).unwrap();
         store.register_destination(&destination).await.unwrap();
         let scope = SegmentScope::new(StorageBackupHistorySection::CollectionHistory, ctx.resource);
         let records: Vec<_> = rows
@@ -151,14 +184,8 @@ pub(super) async fn publish_collection_segment(
                 )
             })
             .collect();
-        let segment = HistorySegment::stage(
-            store.as_ref(),
-            ArtifactIdentity::new(destination.id()),
-            scope,
-            records,
-        )
-        .await
-        .unwrap();
+        let id = ArtifactIdentity::new(destination.id());
+        let segment = layout.stage(store.as_ref(), id, scope, records).await;
         let location = store.publish(segment.proof()).await.unwrap();
         let descriptors = rows
             .iter()
@@ -177,28 +204,133 @@ pub(super) async fn publish_collection_segment(
             .history_archive_catalog(ctx.resource, &ctx.archive_permit)
             .await
             .unwrap();
-        ctx.storage
+        let published = ctx
+            .storage
             .publish_history_archive(catalog.generation(), descriptors, &ctx.archive_permit)
             .await
             .unwrap();
+        assert_eq!(published.versions().len(), rows.len());
+        assert!(
+            published
+                .versions()
+                .iter()
+                .all(|descriptor| descriptor.location() == &location)
+        );
+        Publication {
+            layout,
+            source: HistoryArchiveRetrievalSource::new(segment.proof().manifest().clone()),
+            generation: published.generation(),
+            index_bytes: segment.index_bytes(),
+        }
+    })
+    .await
+}
+
+fn local_grant(ctx: &TestContext) -> StorageAuthorizationGrantMutation {
+    StorageAuthorizationGrantMutation::new(
+        StorageAuthorizationGrantKey::new(
+            ctx.fixture.collection.id(),
+            ctx.fixture.owned_group.as_ref().unwrap().id(),
+        ),
+        [StorageAuthorizationPermission::ReadCollection],
+        false,
+        EventContext::system(),
+    )
+}
+
+async fn authorize_reader(ctx: &mut TestContext) {
+    ctx.storage
+        .apply_local_collection_grant(local_grant(ctx))
+        .await
+        .unwrap()
+        .into_value();
+    let bound = ctx.context.backend().clone();
+    ctx.context = AppContext::new(
+        bound.clone(),
+        Arc::new(LocalPermissionBackend::new(bound, "admin".into())),
+    );
+}
+
+#[rstest]
+#[case::exact(false)]
+#[case::as_of(true)]
+#[actix_web::test]
+async fn dependency_batch_rechecks_the_local_grant_at_access(#[case] as_of: bool) {
+    super::with_overflow_backend(async |ctx| {
+        authorize_reader(ctx).await;
+        let row = ctx.closed().await;
+        let publication = publish_layout(
+            ctx,
+            std::slice::from_ref(&row),
+            ArchiveLayout::DependencyBatch,
+        )
+        .await;
+        let point = if as_of {
+            HistoryArchivePoint::AsOf {
+                at: row.valid_from(),
+            }
+        } else {
+            HistoryArchivePoint::Exact {
+                version: row.identity().version(),
+            }
+        };
+        let view = ctx
+            .query(point.clone())
+            .await
+            .execute(&ctx.context, &ctx.subject, None)
+            .await
+            .unwrap()
+            .access(&ctx.context, &ctx.subject, None)
+            .await
+            .unwrap();
+        assert_eq!(view.generation(), publication.generation);
+        assert_eq!(view.row(), Some(&row));
+        assert!(view.charged_read_bytes() > 0);
+        #[cfg(unix)]
+        view.finish_in_process(&ctx.storage).await.unwrap();
+        let result = ctx
+            .query(point)
+            .await
+            .execute(&ctx.context, &ctx.subject, None)
+            .await
+            .unwrap();
+        ctx.storage
+            .revoke_local_collection_grant(local_grant(ctx))
+            .await
+            .unwrap()
+            .into_value();
+        assert!(matches!(
+            result.access(&ctx.context, &ctx.subject, None).await,
+            Err(ApiError::Forbidden(_))
+        ));
     })
     .await;
-    rows
 }
 
 #[actix_web::test]
 #[ignore = "P2 PostgreSQL archive service wire-traffic diagnostic"]
 async fn postgres_archive_service_wire_traffic() {
-    measure_service_traffic(None).await;
+    measure_service_traffic(None, &[ArchiveLayout::Default]).await;
 }
 
 #[actix_web::test]
 #[ignore = "P2 cold-buffer service diagnostic on an isolated PostgreSQL 18 database"]
 async fn postgres_archive_service_cold_page_traffic() {
-    measure_service_traffic(Some(PageProbe::new().await)).await;
+    measure_service_traffic(Some(PageProbe::new().await), &[ArchiveLayout::Default]).await;
 }
 
-async fn measure_service_traffic(pages: Option<PageProbe>) {
+// Replace the same catalog locations in both orders. The second pass must
+// observe the new generation while the immutable record contents stay fixed.
+#[rstest]
+#[case::default_first([ArchiveLayout::Default, ArchiveLayout::DependencyBatch])]
+#[case::batch_first([ArchiveLayout::DependencyBatch, ArchiveLayout::Default])]
+#[actix_web::test]
+#[ignore = "paired authorized P2 service traffic on isolated PostgreSQL 18"]
+async fn postgres_archive_service_layout_traffic(#[case] layouts: [ArchiveLayout; 2]) {
+    measure_service_traffic(Some(PageProbe::new().await), &layouts).await;
+}
+
+async fn measure_service_traffic(pages: Option<PageProbe>, layouts: &[ArchiveLayout]) {
     let traffic = Arc::new(WireTraffic::default());
     let mut runtime_url = Url::parse(&archive_test_runtime_database_url()).unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -214,29 +346,12 @@ async fn measure_service_traffic(pages: Option<PageProbe>) {
         StorageBackendKind::Postgres,
         runtime_url.as_str(),
         async |ctx| {
-            ctx.storage
-                .apply_local_collection_grant(StorageAuthorizationGrantMutation::new(
-                    StorageAuthorizationGrantKey::new(
-                        ctx.fixture.collection.id(),
-                        ctx.fixture.owned_group.as_ref().unwrap().id(),
-                    ),
-                    [StorageAuthorizationPermission::ReadCollection],
-                    false,
-                    EventContext::system(),
-                ))
-                .await
-                .unwrap()
-                .into_value();
-            let bound = ctx.context.backend().clone();
-            ctx.context = AppContext::new(
-                bound.clone(),
-                Arc::new(LocalPermissionBackend::new(bound, "admin".into())),
-            );
+            authorize_reader(ctx).await;
             let low_compression = match &pages {
                 Some(probe) => Some(probe.low_compression_description().await),
                 None => None,
             };
-            let rows = publish_collection_segment(ctx, low_compression.as_deref()).await;
+            let rows = close_revisions(ctx, low_compression.as_deref()).await;
             let mut shapes = vec![
                 ("256B", &rows[0]),
                 ("64KiB", &rows[98]),
@@ -245,68 +360,25 @@ async fn measure_service_traffic(pages: Option<PageProbe>) {
             if low_compression.is_some() {
                 shapes.push(("3MiB_low_compression", &rows[97]));
             }
-            for (shape, expected) in shapes {
-                for (kind, point, factor, slack) in [
-                    (
-                        "exact",
-                        HistoryArchivePoint::Exact {
-                            version: expected.identity().version(),
-                        },
-                        8,
-                        1024 * 1024,
-                    ),
-                    (
-                        "as_of",
-                        HistoryArchivePoint::AsOf {
-                            at: expected.valid_from(),
-                        },
-                        16,
-                        2 * 1024 * 1024,
-                    ),
-                ] {
-                    let pages_before = match &pages {
-                        Some(probe) => Some(probe.start_cold().await),
-                        None => None,
-                    };
-                    let start = traffic.observed();
-                    let query = ctx.query(point).await;
-                    let captured = traffic.observed();
-                    let prepared = query
-                        .execute(&ctx.context, &ctx.subject, None)
-                        .await
-                        .unwrap();
-                    let executed = traffic.observed();
-                    let view = prepared
-                        .access(&ctx.context, &ctx.subject, None)
-                        .await
-                        .unwrap();
-                    let accessed = traffic.observed();
-                    assert_eq!(view.coverage(), HistoryArchiveCoverageState::Complete);
-                    assert_eq!(view.row(), Some(expected));
-                    assert!(view.charged_read_bytes() > 0);
-                    let result_bytes = serde_json::to_vec(expected.payload()).unwrap().len() as u64;
-                    let allowance = (result_bytes * factor + slack).min(result_bytes + 2 * slack);
-                    if let (Some(probe), Some(before)) = (&pages, pages_before) {
-                        let delta = probe.finish(before).await;
-                        println!(
-                            "ARCHIVE_SERVICE_PAGES {}",
-                            json!({"shape":shape, "lookup":kind, "payload_bytes":result_bytes,
-                                "p2_allowance_bytes":allowance, "postgres":delta})
-                        );
-                    }
-                    println!(
-                        "ARCHIVE_SERVICE_WIRE {}",
-                        json!({
-                            "revisions": REVISIONS, "shape": shape, "lookup": kind,
-                            "payload_bytes": result_bytes, "p2_allowance_bytes": allowance,
-                            "provider_read_bytes": view.charged_read_bytes(),
-                            "capture_reply_bytes": captured[1] - start[1],
-                            "execute_reply_bytes": executed[1] - captured[1],
-                            "access_reply_bytes": accessed[1] - executed[1],
-                            "all_reply_bytes": accessed[1] - start[1],
-                            "all_request_bytes": accessed[0] - start[0],
-                        })
-                    );
+            if layouts.len() > 1 {
+                shapes.push(("256B_interior", &rows[INTERIOR]));
+            }
+            for (position, &layout) in layouts.iter().enumerate() {
+                let start = traffic.observed();
+                let publication = publish_layout(ctx, &rows, layout).await;
+                let end = traffic.observed();
+                let manifest = publication.source.manifest();
+                println!("ARCHIVE_SERVICE_PUBLICATION {}", json!({
+                    "layout": layout.label(), "position": position, "revisions": rows.len(),
+                    "block_bytes": manifest.block_bytes(), "block_count": manifest.block_count(),
+                    "index_bytes": publication.index_bytes, "manifest_bytes": manifest.encoded_len(),
+                    "stored_bytes": manifest.stored_bytes(),
+                    "request_bytes": end[0] - start[0], "reply_bytes": end[1] - start[1],
+                }));
+                measure_lookups(ctx, &traffic, pages.as_ref(), &publication, position, &shapes).await;
+                #[cfg(unix)]
+                if layouts.len() > 1 {
+                    retry::measure(ctx, &rows[INTERIOR], &publication.source, &traffic, layout.label()).await;
                 }
             }
         },
@@ -314,4 +386,83 @@ async fn measure_service_traffic(pages: Option<PageProbe>) {
     .await;
     relay.abort();
     assert!(relay.await.unwrap_err().is_cancelled());
+}
+
+async fn measure_lookups(
+    ctx: &TestContext,
+    traffic: &WireTraffic,
+    pages: Option<&PageProbe>,
+    publication: &Publication,
+    position: usize,
+    shapes: &[(&str, &HistoryArchiveRow)],
+) {
+    let layout = publication.layout;
+    for &(shape, expected) in shapes {
+        for (kind, point, factor, slack) in [
+            (
+                "exact",
+                HistoryArchivePoint::Exact {
+                    version: expected.identity().version(),
+                },
+                8,
+                1024 * 1024,
+            ),
+            (
+                "as_of",
+                HistoryArchivePoint::AsOf {
+                    at: expected.valid_from(),
+                },
+                16,
+                2 * 1024 * 1024,
+            ),
+        ] {
+            let pages_before = match pages {
+                Some(probe) => Some(probe.start_cold().await),
+                None => None,
+            };
+            let start = traffic.observed();
+            let query = ctx.query(point).await;
+            let captured = traffic.observed();
+            let prepared = query
+                .execute(&ctx.context, &ctx.subject, None)
+                .await
+                .unwrap();
+            let executed = traffic.observed();
+            let view = prepared
+                .access(&ctx.context, &ctx.subject, None)
+                .await
+                .unwrap();
+            let accessed = traffic.observed();
+            assert_eq!(view.coverage(), HistoryArchiveCoverageState::Complete);
+            assert_eq!(view.generation(), publication.generation);
+            assert_eq!(view.row(), Some(expected));
+            assert!(view.charged_read_bytes() > 0);
+            let result_bytes = serde_json::to_vec(expected.payload()).unwrap().len() as u64;
+            let allowance = (result_bytes * factor + slack).min(result_bytes + 2 * slack);
+            if let (Some(probe), Some(before)) = (pages, pages_before) {
+                let delta = probe.finish(before).await;
+                println!(
+                    "ARCHIVE_SERVICE_PAGES {}",
+                    json!({"layout":layout.label(), "position":position, "shape":shape, "lookup":kind, "payload_bytes":result_bytes,
+                                "p2_allowance_bytes":allowance, "postgres":delta})
+                );
+            }
+            println!(
+                "ARCHIVE_SERVICE_WIRE {}",
+                json!({
+                    "layout": layout.label(), "position": position,
+                    "revisions": REVISIONS, "shape": shape, "lookup": kind,
+                    "payload_bytes": result_bytes, "p2_allowance_bytes": allowance,
+                    "provider_read_bytes": view.charged_read_bytes(),
+                    "capture_reply_bytes": captured[1] - start[1],
+                    "execute_reply_bytes": executed[1] - captured[1],
+                    "access_reply_bytes": accessed[1] - executed[1],
+                    "all_reply_bytes": accessed[1] - start[1],
+                    "all_request_bytes": accessed[0] - start[0],
+                })
+            );
+            #[cfg(unix)]
+            view.finish_in_process(&ctx.storage).await.unwrap();
+        }
+    }
 }
