@@ -1,3 +1,11 @@
+#![cfg(feature = "integration-test-support")]
+
+// The registry is process-wide. Other API tests reconcile runtime settings
+// and can overwrite the worker gauges between recording and scraping them.
+// Keep the endpoint tests in their own process and serialize its scrapes.
+pub use hubuum::*;
+pub mod tests;
+
 use std::sync::LazyLock;
 use std::time::Duration;
 
