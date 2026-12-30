@@ -148,7 +148,7 @@ class InstallerFixture(unittest.TestCase):
             "SYSTEMD_SERVICE_NAME": "hubuum-legacy",
             "BACKEND_IMAGE": f"{SERVER}:{server_tag}",
             "FRONTEND_IMAGE": f'"{FRONTEND}:main"',
-            "POSTGRES_IMAGE": "docker.io/library/postgres:17-alpine",
+            "POSTGRES_IMAGE": "docker.io/library/postgres:18-alpine",
             "DATABASE_MANAGED": "true",
             "POSTGRES_DB": "hubuum",
             "POSTGRES_USER": "hubuum",

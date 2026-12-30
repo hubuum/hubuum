@@ -171,7 +171,7 @@ class MonitoringTests(InstallerFixture):
                     self.assertFalse(self.installation.exists())
 
     def test_postgres_data_directory_preserves_the_mounted_volume_layout(self):
-        for image in ("postgres:17", "postgres:18"):
+        for image in ("postgres:18", "postgres:18-alpine"):
             with self.subTest(image=image):
                 self.install("--postgres-image", image)
                 self.update()
