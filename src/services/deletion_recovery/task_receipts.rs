@@ -835,9 +835,15 @@ async fn wait_for_session(
     // every attempt still opens and verifies the independent repository.
     let deadline = Instant::now() + Duration::from_secs(1);
     while Instant::now() < deadline {
+        let attempt = std::time::Instant::now();
         let session;
         (request, session) = try_requested_session(configuration, request).await?;
         if let Some(session) = session {
+            // Measure only the successful attempt of an admission leader.
+            // Previous busy attempts and sleeps remain in admission_session.
+            if matches!(request, SessionRequest::Publisher) {
+                CheckpointOperation::AdmissionOpen.record_success_since(attempt);
+            }
             return Ok(Some(session));
         }
         sleep_until(deadline.min(Instant::now() + Duration::from_millis(10))).await;

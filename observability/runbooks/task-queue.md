@@ -17,20 +17,35 @@ failures. A missing series may mean the process has never run that operation.
 
 ```promql
 sum by (deployment, instance, operation, outcome) (
-  rate(hubuum_control_checkpoint_operation_duration_seconds_sum{operation=~"admission_.*"}[5m])
+  rate(hubuum_control_checkpoint_operation_duration_seconds_sum{operation=~"admission_.*|session_.*"}[5m])
 )
 /
 sum by (deployment, instance, operation, outcome) (
-  rate(hubuum_control_checkpoint_operation_duration_seconds_count{operation=~"admission_.*"}[5m])
+  rate(hubuum_control_checkpoint_operation_duration_seconds_count{operation=~"admission_.*|session_.*"}[5m])
 )
 ```
 
-| Operation | What the API publisher measures |
+| Operation | What the process measures |
 | --- | --- |
 | `admission_gather` | Time allowed for concurrent reservations to join before trying to open the repository |
 | `admission_session` | Opening and authenticating a session, including retries while another process owns the lock |
+| `admission_open` | Final successful API attempt, including dispatch, key validation, lock acquisition and authenticated read |
 | `admission_publish` | Capturing current database authority and publishing it when the session does not already cover the tickets |
 | `admission_activate` | Checking the application fence and activating one group of tickets, including the slowest transaction |
+| `session_read` | Reading and authenticating the current checkpoint while opening any session under lock, including directory sync |
+| `session_hold` | Time from acquiring the session lock through closing it, including reads, publication, activation or worker cleanup |
+
+On each API, compare successful `admission_session` and `admission_open`
+observations over the same interval. When counts match, subtract the mean
+open time from the mean session time to estimate time spent on prior busy
+attempts, sleeps and scheduling. Check failed acquisitions separately.
+
+Compare `session_hold` on APIs and workers to see who is holding the
+repository. A successful observation means the hold ended, even when a read
+or a later operation failed. Check `session_read` failures for authentication
+or I/O errors. The hold timer covers sessions only. Direct maintenance locks
+and sessions still open at scrape time are absent. The duration of a hold
+crossing an interval boundary is recorded in full at release.
 
 Check `hubuum_control_checkpoint_admission_timeouts_total` and contended lock
 attempts alongside session duration. A timeout counts refused callers. The

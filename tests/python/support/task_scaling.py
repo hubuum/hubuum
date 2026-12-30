@@ -2,10 +2,13 @@
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+import json
 from statistics import median
 
 from integration.corpus import read_json, require
 from integration.scheduling_benchmark import percentile
+from support.admission_sessions import admission_sessions
 from support.admission_stages import STAGES, admission_stages, refill_stages
 
 
@@ -111,7 +114,7 @@ def comparison(baseline, candidate):
         for name, field in fields.items():
             a, b = (median(field(row) for row, _ in group) for group in (before[key], after[key]))
             delta[name] = change(a, b)
-        for stage in STAGES:
+        for stage in (*STAGES, "admission_open", "session_read", "session_hold", "encode_sign", "gc"):
             samples = [[_stage_mean_us(row, stage) for row, _ in group] for group in (before[key], after[key])]
             if all(None not in group for group in samples):
                 delta[stage + "_success_mean_us"] = change(*map(median, samples))
@@ -373,6 +376,32 @@ def _nonterminal_through(row, end):
     return row["terminal_at_ms"] is None and last is not None and last >= end and last == row["last_observed_ms"]
 
 
+def _refill_refusals(root, origins, base, retries):
+    """Use completion clocks only when both API logs reconcile with native retries."""
+    events = []
+    for index in range(origins):
+        path = root / f"application-{index}.log"
+        if not path.is_file():
+            return None
+        with path.open("r", encoding="utf-8") as source:
+            for line in source:
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if (not isinstance(row, dict) or row.get("status") != 503 or row.get("method") != "POST"
+                        or row.get("path") != "/api/v1/imports"):
+                    continue
+                try:
+                    at = datetime.fromisoformat(row["time"])
+                    ms = (at - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
+                except (KeyError, TypeError, ValueError):
+                    return None
+                if ms >= base:
+                    events.append(ms)
+    return events if len(events) == retries else None
+
+
 def shared_waves(root):
     """Analyze an isolated run-N directory with aligned database, producer and observer clocks.
 
@@ -386,6 +415,7 @@ def shared_waves(root):
     require(cleanup["phase"] == "steady_refill_and_drain" and cleanup["steady_seconds"] == 360
             and cleanup["steady_until_ms"] == cuts[-1] and samples, "Expected 360 seconds of physical samples")
     original, arrivals, retries, initial = _wave_inputs(root, cleanup)
+    refusals = _refill_refusals(root, initial["origins"], base, retries)
     target = len(original)
     lifetimes = cleanup["raw_lifetimes"]
     rows = lifetimes.values()
@@ -423,6 +453,7 @@ def shared_waves(root):
                 unknown += 1
         windows[f"{120 * a}-{120 * b}"] = {
             **_wave_population(points, target, start, end), **bounds(start, end),
+            "refill_503_responses": None if refusals is None else sum(start <= t < end for t in refusals),
             "original_completed": completed, "original_outstanding": outstanding,
             "original_unknown": unknown, "expiry": _wave_expiry(rows, start, end)}
     # The production observer includes deadlines exactly on the steady cutoff.
@@ -430,4 +461,5 @@ def shared_waves(root):
             "refill_retries_503": retries, "full_drain": cleanup["completed"],
             "initial_stages": admission_stages(initial, root / "metrics"),
             "admission_stages": refill_stages(root, cleanup),
+            "admission_sessions": admission_sessions(root, cleanup),
             "steady_expiry": _wave_expiry(rows, base, cuts[-1], inclusive=True), "windows": windows}

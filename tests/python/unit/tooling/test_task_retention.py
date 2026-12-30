@@ -106,6 +106,30 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
                                 "--refill-max-batch", batch])
             measured.assert_not_called()
 
+    def test_snapshot_mode_does_not_require_or_resolve_a_host_admin(self):
+        for options in ([], ["--admin-binary", "absent"]):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as temporary, \
+                    patch.object(RETENTION, "measured_run") as measured:
+                RETENTION.main(["--image", "fixture", "--scale-binary", __file__,
+                                "--output-directory", str(Path(temporary) / "reports"),
+                                "--profile", "shared", "--container-snapshots", *options])
+                measured.assert_called_once()
+
+    def test_host_trace_still_requires_a_host_admin(self):
+        with patch("sys.stderr", new_callable=io.StringIO) as error, self.assertRaises(SystemExit):
+            RETENTION.main(["--image", "fixture", "--scale-binary", __file__,
+                            "--output-directory", "unused", "--profile", "shared"])
+        self.assertIn("--admin-binary is required", error.getvalue())
+
+    def test_session_scrapes_require_a_shared_snapshot_with_workers(self):
+        for extra in ([], ["--container-snapshots", "--admission-only"]):
+            with self.subTest(extra=extra), patch("sys.stderr", new_callable=io.StringIO) as error, \
+                    self.assertRaises(SystemExit):
+                RETENTION.main(["--image", "fixture", "--scale-binary", __file__, "--admin-binary", __file__,
+                                "--output-directory", "unused", "--profile", "shared",
+                                "--sample-checkpoint-sessions", *extra])
+            self.assertIn("checkpoint session sampling requires", error.getvalue())
+
     def test_direct_endpoint_uses_only_the_managed_network(self):
         deployment = RETENTION.RetentionDeployment.__new__(RETENTION.RetentionDeployment)
         deployment.name = "owned-fixture"
@@ -402,6 +426,43 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
         self.assertEqual(report["initial_cgroups"]["worker"]["usage_us"], 3)
         self.assertEqual(report["final_cgroups"]["worker"]["usage_us"], 7)
         self.assertNotIn("samples", report)
+
+    def test_snapshot_admin_runs_in_a_metered_sibling_and_only_for_status(self):
+        with tempfile.TemporaryDirectory(prefix="observer ' ") as temporary, \
+                patch.object(RETENTION.RetentionDeployment, "docker") as docker:
+            root = Path(temporary).resolve()
+            docker.return_value.stdout = "{}"
+            deployment = RETENTION.RetentionDeployment("fixture-image", root, profile="shared")
+            deployment.database_ip = "10.0.0.3"
+            deployment.host_url = "postgres://private-host"
+            monitor = MagicMock()
+            launcher = deployment.start_snapshot_admin(monitor)
+            name = deployment.name + "-observer-admin"
+            self.assertEqual(deployment.containers, [name])
+            monitor.add.assert_called_once_with(name)
+            docker.assert_called_with("run", "--detach", "--name", name, "--network", deployment.name,
+                                      "--no-healthcheck", *deployment.environment("source"),
+                                      "--entrypoint", "sleep", deployment.image, "infinity")
+            for private in (str(root), deployment.password, deployment.token_key, deployment.runtime_key):
+                self.assertNotIn(private, launcher.read_text())
+            engine = root / "docker"
+            engine.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\necho diagnostic >&2\nexit 17\n')
+            engine.chmod(0o700)
+            env = {**deployment.host_environment(), "PATH": str(root)}
+            args = ["--task-retention", "status", "--control-recovery-directory", str(deployment.repository),
+                    "--control-recovery-key", str(deployment.key), "--log-level", "error"]
+            result = subprocess.run([launcher, *args], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 17)
+            self.assertEqual(result.stderr, "diagnostic\n")
+            self.assertEqual(result.stdout.splitlines(), [
+                "exec", name, "hubuum-admin", "--task-retention", "status",
+                "--control-recovery-directory", "/control", "--control-recovery-key", "/control.key",
+                "--log-level", "error",
+            ])
+            for invalid in (["--task-retention", "run", *args[2:]], [*args, "--extra"], [*args[:5], "other", *args[6:]]):
+                with self.subTest(invalid=invalid):
+                    result = subprocess.run([launcher, *invalid], env=env, capture_output=True)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (64, b"", b""))
 
     def test_container_resources_require_the_declared_ceilings_and_no_oom(self):
         deployment = MagicMock()

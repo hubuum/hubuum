@@ -788,7 +788,7 @@ done
 
 for retention_driver in .github/workflows/task-retention-qualification.yml tests/python/integration/task_retention.py \
   tests/python/integration/task_scaling.py tests/python/support/task_scaling.py tests/python/support/admission_stages.py \
-  tests/python/support/task_effects.py tests/python/support/task_retention_recovery.py \
+  tests/python/support/admission_sessions.py tests/python/support/task_effects.py tests/python/support/task_retention_recovery.py \
   tests/python/support/task_retention_safety.py; do
   retention_driver_output="$(bash "$classifier" "$retention_driver")"
   assert_flag "$retention_driver_output" code true
@@ -939,7 +939,7 @@ for adapter_change_path in \
 done
 
 
-for scheduler_report in scheduling_acceptance scheduling_integration task_scaling task_admission_batching; do
+for scheduler_report in scheduling_acceptance scheduling_integration task_scaling task_admission_batching task_checkpoint_sessions; do
   scheduler_report_output="$(bash "$classifier" "docs/performance/$scheduler_report.json")"
   assert_flag "$scheduler_report_output" documentation true
   for scheduler_report_flag in code rust container artifacts benchmarks; do

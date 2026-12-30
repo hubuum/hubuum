@@ -130,12 +130,27 @@ impl StatusTurn {
     }
 }
 
+// Fields drop in declaration order. Close LOCK before reporting elapsed time,
+// including on a failed read or when a session is consumed for its checkpoint.
+struct SessionLock {
+    _file: File,
+    _hold: SessionHold,
+}
+
+struct SessionHold(Instant);
+
+impl Drop for SessionHold {
+    fn drop(&mut self) {
+        CheckpointOperation::SessionHold.record_success_since(self.0);
+    }
+}
+
 /// An owned publication session keeps cleanup and its completion checkpoint
 /// ordered against every other administrator using this repository.
 pub(super) struct CheckpointSession {
     repository: CheckpointRepository,
     checkpoint: DurableCheckpoint,
-    _lock: File,
+    _lock: SessionLock,
 }
 
 impl CheckpointSession {
@@ -391,6 +406,10 @@ impl CheckpointRepository {
             }
             return Ok(None);
         };
+        let lock = SessionLock {
+            _file: lock,
+            _hold: SessionHold(Instant::now()),
+        };
         // Release the turn before authentication or database work. A queued
         // status owns a distinct descriptor from the freshly opened directory.
         if matches!(request, SessionRequest::WaitingStatus(_)) {
@@ -400,7 +419,9 @@ impl CheckpointRepository {
                 .unlock()
                 .map_err(|_| unavailable("Cannot release control repository turn"))?;
         }
+        let read = CheckpointTimer::start(CheckpointOperation::SessionRead);
         let checkpoint = self.latest_locked()?;
+        read.finish(true);
         Ok(Some(CheckpointSession {
             repository: self,
             checkpoint,

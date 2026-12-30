@@ -199,7 +199,7 @@ for path in "$@"; do
       rust=true
       ;;
     docs/performance/scheduling_acceptance.json | docs/performance/scheduling_integration.json | \
-      docs/performance/task_scaling.json | docs/performance/task_admission_batching.json)
+      docs/performance/task_scaling.json | docs/performance/task_admission_batching.json | docs/performance/task_checkpoint_sessions.json)
       # Retained measurement evidence; no build or test consumes this report.
       ;;
     docs/generated/project_inventory.json | docs/querying.md | docs/webhook_notifications.md)
@@ -413,7 +413,7 @@ for path in "$@"; do
       ;;
     .github/workflows/task-retention-qualification.yml | tests/python/integration/task_retention.py | tests/python/support/task_effects.py | \
       tests/python/integration/task_scaling.py | tests/python/support/task_scaling.py | tests/python/support/admission_stages.py | \
-      tests/python/support/task_retention_recovery.py | tests/python/support/task_retention_safety.py)
+      tests/python/support/admission_sessions.py | tests/python/support/task_retention_recovery.py | tests/python/support/task_retention_safety.py)
       code=true
       rust=true
       container=true

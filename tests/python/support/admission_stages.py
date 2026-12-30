@@ -11,7 +11,8 @@ from integration.corpus import read_json, require
 
 
 STAGES = ("admission_gather", "admission_session", "admission_publish", "admission_activate")
-OPERATIONS = (*STAGES, "publish", "verify", "coalescing_wait")
+OPERATIONS = (*STAGES, "admission_open", "session_read", "session_hold",
+              "publish", "verify", "encode_sign", "gc", "coalescing_wait")
 OUTCOMES = ("success", "failure")
 LOCKS = ("acquired", "contended", "failure")
 PREFIX = "hubuum_control_checkpoint_"
@@ -39,7 +40,12 @@ SERIES = _series()
 
 def _scrape(path):
     with path.open("rb") as source:
-        data = source.read(4 * 1024 * 1024 + 1)
+        return read_counters(source)
+
+
+def read_counters(source):
+    """Apply the same bounds and fixed labels to archived and live scrapes."""
+    data = source.read(4 * 1024 * 1024 + 1)
     require(len(data) <= 4 * 1024 * 1024, "Oversized admission scrape")
     sample = {}
     for line in data.decode("utf-8").splitlines():
@@ -83,18 +89,20 @@ def _samples(report, directory):
     return "snapshot", [[_snapshot(row) for row in report[key]] for key in ("api_before", "api_after")]
 
 
-def _validate(previous, samples):
-    for i, sample in enumerate(samples):
-        for key, value in sample.items():
-            require(type(value) in (int, float) and isfinite(value) and value >= 0,
-                    "Missing or invalid admission counter")
-            if key != "started" and not (isinstance(key, tuple) and key[-1] == "seconds"):
-                require(int(value) == value, "Invalid admission count")
-        require(sample.get("started", 0) > 0 and "timeouts" in sample, "Missing API process evidence")
-        if previous:
-            require(sample["started"] == previous[i]["started"], "API restarted between samples")
-            require(all(k in sample and sample[k] >= v for k, v in previous[i].items()),
-                    "Missing or reset admission counter")
+def counter_delta(previous, sample):
+    """Check one process, allowing a lazy series to appear on first use."""
+    for key, value in sample.items():
+        require(type(value) in (int, float) and isfinite(value) and value >= 0,
+                "Missing or invalid admission counter")
+        if key != "started" and not (isinstance(key, tuple) and key[-1] == "seconds"):
+            require(int(value) == value, "Invalid admission count")
+    require(sample.get("started", 0) > 0 and "timeouts" in sample, "Missing process evidence")
+    if previous is None:
+        return None
+    require(sample["started"] == previous["started"], "Process restarted between samples")
+    require(all(k in sample and sample[k] >= v for k, v in previous.items()),
+            "Missing or reset admission counter")
+    return {k: v - previous.get(k, 0) for k, v in sample.items() if k != "started"}
 
 
 def _batches(inputs):
@@ -108,16 +116,37 @@ def _batches(inputs):
         if samples:
             before, after = samples
             require(not previous or len(previous) == len(before), "API origin count changed")
-            _validate(previous, before)
-            _validate(before, after)
-            for a, b in zip(before, after, strict=True):
-                deltas.append({k: v - a.get(k, 0) for k, v in b.items() if k != "started"})
+            for i, (a, b) in enumerate(zip(before, after, strict=True)):
+                counter_delta(previous[i] if previous else None, a)
+                deltas.append(counter_delta(a, b))
             previous = after
         batches.append((start, end, deltas))
     return source, batches
 
 
-def _totals(group, source):
+def _admission_retry_mean_ms(group):
+    """Successful sessions include the final open. Remove it once per call.
+
+    A scrape can separate the two observations. Check each producer before
+    pooling so mismatches across different producers cannot cancel out.
+    """
+    calls = retry_ns = 0
+    for delta in group:
+        count = delta.get(("admission_session", "success", "calls"), 0)
+        if count != delta.get(("admission_open", "success", "calls"), 0):
+            return None
+        if count:
+            elapsed = delta["admission_session", "success", "seconds"]
+            opened = delta["admission_open", "success", "seconds"]
+            difference = round((elapsed - opened) * 1_000_000_000)
+            if difference < 0:
+                return None
+            retry_ns += difference
+            calls += count
+    return round(retry_ns / calls / 1_000_000, 6) if calls else None
+
+
+def counter_totals(group, source):
     total = Counter()
     for delta in group:
         total.update(delta)
@@ -130,6 +159,7 @@ def _totals(group, source):
                           "seconds": round(total[op, outcome, "seconds"], 9)}
                 for outcome in OUTCOMES if raw or outcome == "success"}
     return {"admission_stages_available": all(op in operations for op in STAGES),
+            "admission_retry_mean_ms": _admission_retry_mean_ms(group),
             "operations": operations, "admission_timeouts": int(total["timeouts"]),
             "lock_attempts": {k: int(total[k]) for k in LOCKS if raw or k in total}}
 
@@ -138,7 +168,7 @@ def _window(source, batches, start, end):
     complete = [values for a, b, values in batches if start <= a and b <= end]
     crossing = sum(a < end and start < b for a, b, _ in batches) - len(complete)
     return {"complete_batches": len(complete), "crossing_batches": crossing,
-            "apis": [_totals(group, source) for group in zip(*complete, strict=True)]}
+            "apis": [counter_totals(group, source) for group in zip(*complete, strict=True)]}
 
 
 def admission_stages(report, directory):

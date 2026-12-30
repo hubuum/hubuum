@@ -417,7 +417,10 @@
             "admission_gather",
             "admission_session",
             "admission_publish",
-            "admission_activate"
+            "admission_activate",
+            "admission_open",
+            "session_read",
+            "session_hold"
           ]
         },
         {
@@ -473,7 +476,10 @@
             "admission_gather",
             "admission_session",
             "admission_publish",
-            "admission_activate"
+            "admission_activate",
+            "admission_open",
+            "session_read",
+            "session_hold"
           ]
         },
         {

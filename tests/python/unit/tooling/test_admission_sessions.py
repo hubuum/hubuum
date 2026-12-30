@@ -1,0 +1,100 @@
+"""Replay session intervals with scripted process counters and scrape clocks."""
+
+from io import BytesIO
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import call, patch
+
+from integration.corpus import read_json, write_json
+from support import admission_sessions as sessions
+
+
+BASE = 1_800_000_000_000
+ORIGINS = {role: f"http://127.0.0.1:{18080 + i}" for i, role in enumerate(sessions.ROLES)}
+
+
+def response(count):
+    lines = ["hubuum_process_start_time_seconds 150", "hubuum_control_checkpoint_admission_timeouts_total 0",
+             'unknown_metric{identity="private-value"} 9']
+    if count:
+        prefix = "hubuum_control_checkpoint_operation_duration_seconds_"
+        for op in ("session_read", "session_hold", "admission_open", "admission_session", "encode_sign", "gc"):
+            labels = f'{{operation="{op}",outcome="success"}}'
+            lines.extend((f"{prefix}count{labels} {count}", f"{prefix}sum{labels} {count / 10}"))
+    result = BytesIO("\n".join(lines).encode())
+    result.status = 200
+    return result
+
+
+class AdmissionSessionTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.path = self.root / sessions.FILE
+        self.cleanup = {"steady_started_ms": BASE}
+
+    def sample(self, counts=(0, 0, 1, 3, 4, 8, 9)):
+        # Brackets are ten milliseconds wide and end on the exact cutoff
+        # for two scrapes. The first and last straddle or follow the window.
+        offsets = (119_995, 120_010, 180_000, 239_990, 250_000, 359_990, 360_010)
+        ticks = [(BASE + offset + tick) * 1_000_000 for offset in offsets for _ in ORIGINS for tick in (0, 9)]
+        responses = [response(n * role) for n in counts for role in range(1, 5)]
+        sampler = sessions.SessionSampler(ORIGINS, self.root)
+        with patch.object(sessions, "MAX_ROUNDS", len(counts)), patch.object(sessions, "time") as clock, \
+                patch.object(sessions, "HTTPConnection") as connect, patch.object(sampler.stop, "wait", return_value=False):
+            clock.time_ns.side_effect = ticks
+            connect.return_value.getresponse.side_effect = responses
+            with sampler:
+                sampler.thread.join(timeout=2)
+            self.assertEqual(connect.return_value.request.call_args_list, [call("GET", "/metrics")] * len(responses))
+
+    def test_only_intervals_bounded_by_two_complete_scrapes_are_included(self):
+        self.sample()
+        windows = sessions.admission_sessions(self.root, self.cleanup)["windows"]
+        first = windows["120-240"]["roles"]["api-0"]
+        self.assertEqual((first["complete_intervals"], first["start_ms"], first["end_ms"]), (2, 120_010, 240_000))
+        self.assertEqual((first["min_coverage_ms"], first["max_coverage_ms"]), (119_970, 119_990))
+        self.assertEqual(first["operations"]["session_hold"]["success"], {"calls": 3, "seconds": 0.3})
+        full = windows["120-360"]["roles"]
+        self.assertEqual([full[k]["operations"]["session_read"]["success"]["calls"] for k in ORIGINS],
+                         [8, 16, 24, 32])
+        for op in ("gc", "encode_sign", "admission_open"):
+            self.assertEqual(first["operations"][op]["success"]["calls"], 3)
+
+    def test_private_labels_and_origins_are_not_recorded(self):
+        self.sample()
+        evidence = self.path.read_text(encoding="utf-8")
+        self.assertNotIn("private-value", evidence)
+        self.assertNotIn("127.0.0.1", evidence)
+
+    def test_counter_reset_aborts_and_persists_a_failed_sample(self):
+        with self.assertRaisesRegex(RuntimeError, "reset"):
+            self.sample((5, 4))
+        with self.assertRaisesRegex(ValueError, "Invalid session"):
+            sessions.admission_sessions(self.root, self.cleanup)
+
+    def test_replay_detects_restarts_even_outside_the_selected_window(self):
+        self.sample()
+        evidence = read_json(self.path)
+        evidence["roles"]["worker-1"][-1][evidence["columns"].index("started")] = 190
+        write_json(self.path, evidence)
+        with self.assertRaisesRegex(ValueError, "restarted"):
+            sessions.admission_sessions(self.root, self.cleanup)
+
+    def test_scrape_errors_are_visible_without_response_or_origin_data(self):
+        with patch.object(sessions, "_fetch", side_effect=OSError("private-value")):
+            with self.assertRaisesRegex(RuntimeError, "api-0"):
+                with sessions.SessionSampler(ORIGINS, self.root):
+                    pass
+        self.assertNotIn("private-value", self.path.read_text(encoding="utf-8"))
+
+    def test_role_names_and_origins_are_bounded(self):
+        for change in ({"other": "http://127.0.0.1"}, {"api-1": ORIGINS["api-0"]},
+                       {"api-1": "http://user@127.0.0.1:18081"}, {"worker-0": "http://127.0.0.1/path"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                sessions.SessionSampler({**ORIGINS, **change}, self.root)
+
+    def test_unsampled_runs_stay_available(self):
+        self.assertIsNone(sessions.admission_sessions(self.root, self.cleanup))

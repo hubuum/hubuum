@@ -10,7 +10,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Added
 
 - The existing checkpoint operation and duration metrics now distinguish
-  admission batching, session acquisition, publication and activation (#785).
+  admission batching, session acquisition, the successful opening attempt,
+  checkpoint reads under lock, session hold time, publication and activation (#785).
   Dashboards that total all operations should filter by stage to avoid
   counting nested work twice. See the [task queue runbook](observability/runbooks/task-queue.md).
 

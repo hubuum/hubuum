@@ -1,5 +1,6 @@
 """Production task timing must separate the two windows and reject gaps."""
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -264,6 +265,24 @@ class SharedWaveTests(unittest.TestCase):
         self.assertEqual(report["refill_retries_503"], 6)
         self.assertEqual(report["windows"]["120-240"]["fresh"], {"lower": 1, "upper": 1})
         self.assertEqual(report["windows"]["240-360"]["fresh"], {"lower": 0, "upper": 1})
+
+    def test_503_responses_use_server_completion_for_crossing_producers(self):
+        self.cleanup["refill_decisions"][1]["at_ms"] = 230_000
+        path = self.root / "cleanup-processes" / "refill-5.json"
+        write_json(path, dict(driver.read_json(path), producer_entered_ms=230_001))
+        for i, times in enumerate((["02:21", "02:23", "02:26"], ["03:59.999", "04:00", "06:00.001"])):
+            lines = [json.dumps({"time": f"1970-01-01T00:{t}Z", "method": "POST", "status": 503,
+                                 "path": "/api/v1/imports", "message": "private-request"}) for t in times]
+            (self.root / f"application-{i}.log").write_text("\n".join(lines))
+        windows = self.report()["windows"]
+        self.assertEqual(windows["120-240"]["refill_503_responses"], 4)
+        self.assertEqual(windows["240-360"]["refill_503_responses"], 1)
+        self.assertNotIn("private-", str(windows))
+
+    def test_incomplete_logs_cannot_turn_retries_into_zero_refusals(self):
+        for i in range(2):
+            (self.root / f"application-{i}.log").write_text("unrelated log line")
+        self.assertIsNone(self.report()["windows"]["120-240"]["refill_503_responses"])
 
     def test_only_a_query_entirely_before_the_cut_proves_an_early_retirement(self):
         samples = self.cleanup["physical_occupancy"]

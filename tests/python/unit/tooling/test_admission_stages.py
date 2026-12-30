@@ -29,6 +29,13 @@ def scrape(directory, phase, api, count, *, start=10, stages=True):
     return path
 
 
+def add_success(path, op, count, seconds):
+    metric = "hubuum_control_checkpoint_operation_duration_seconds_"
+    labels = f'{{operation="{op}",outcome="success"}}'
+    with path.open("a", encoding="utf-8") as target:
+        target.write(f"{metric}count{labels} {count}\n{metric}sum{labels} {seconds}\n")
+
+
 class AdmissionStageTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -59,7 +66,45 @@ class AdmissionStageTests(unittest.TestCase):
         self.assertTrue(api["admission_stages_available"])
         self.assertEqual(api["operations"]["admission_gather"]["success"], {"calls": 6, "seconds": 0.6})
         self.assertEqual(api["operations"]["coalescing_wait"]["failure"], {"calls": 3, "seconds": 0.3})
+        self.assertNotIn("admission_open", api["operations"])
+        self.assertIsNone(api["admission_retry_mean_ms"])
         self.assertNotIn("private_value", str(result))
+
+    def test_retry_mean_subtracts_only_final_opens_from_successful_sessions(self):
+        before = scrape(self.root, "before", 0, 10)
+        after = scrape(self.root, "after", 0, 14)
+        add_success(before, "admission_open", 20, 1.2)
+        add_success(after, "admission_open", 28, 1.6)
+        add_success(after, "session_read", 12, 0.8)
+        add_success(after, "session_hold", 11, 2.1)
+        api, = admission_stages({"origins": 1}, self.root)["apis"]
+        self.assertEqual(api["operations"]["admission_open"]["success"], {"calls": 8, "seconds": 0.4})
+        self.assertEqual(api["operations"]["session_read"]["success"], {"calls": 12, "seconds": 0.8})
+        self.assertEqual(api["operations"]["session_hold"]["success"], {"calls": 11, "seconds": 2.1})
+        self.assertEqual(api["admission_retry_mean_ms"], 50.0)
+
+    def test_zero_retry_time_requires_successes_with_matching_open_deltas(self):
+        before = scrape(self.root, "before", 0, 0)
+        add_success(before, "admission_open", 0, 0)
+        for sessions, opens, duration, expected in ((3, 6, 0.6, 0.0), (0, 0, 0, None),
+                                                    (3, 5, 0.4, None), (3, 6, 0.7, None)):
+            with self.subTest(sessions=sessions, opens=opens, duration=duration):
+                after = scrape(self.root, "after", 0, sessions)
+                add_success(after, "admission_open", opens, duration)
+                api, = admission_stages({"origins": 1}, self.root)["apis"]
+                self.assertEqual(api["admission_retry_mean_ms"], expected)
+
+    def test_weight_by_success_count_and_reject_offsetting_batch_mismatches(self):
+        first = self.batch(121_000, 122_000, 1)
+        second = self.batch(150_000, 151_000, 2)
+        # The first API reports 2 then 4 matching successes. The second
+        # reports 4 then 8 sessions but 5 then 7 final opens.
+        for api, counts in enumerate(((2, 4), (5, 7))):
+            add_success(first / f"after-admission-api-{api}.prom", "admission_open", counts[0], 0.1)
+            add_success(second / f"before-admission-api-{api}.prom", "admission_open", 200, 10)
+            add_success(second / f"after-admission-api-{api}.prom", "admission_open", 200 + counts[1], 10.1)
+        window = refill_stages(self.root, self.cleanup)["windows"]["120-240"]
+        self.assertEqual([api["admission_retry_mean_ms"] for api in window["apis"]], [66.666667, None])
 
     def test_old_scrapes_do_not_imply_zero_duration_for_new_stages(self):
         scrape(self.root, "before", 0, 10, stages=False)

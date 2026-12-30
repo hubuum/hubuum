@@ -44,11 +44,29 @@ python3 -I -S tests/python/run.py integration task-scaling \
 ```
 
 On a separate Docker VM, add `--container-snapshots` to the shared command.
-This diagnostic reads each container's effective CPU quota, memory limit,
-peak memory and CPU usage at registration and before shutdown. It cannot
-observe the Linux host's process tree, repository high-water mark or
-publication lock samples. It leaves `measurement_valid` false for qualification.
+Omit `--admin-binary` in this mode. The observer invokes the image's
+`hubuum-admin` inside a dedicated container with two CPUs and 512 MiB.
+This places status in the same kernel as the APIs and workers. On the Mac
+used here a host process and a Linux container could each take exclusive
+ownership of the same bind-mounted file. Two containers correctly excluded
+each other. The observer still reads back the reported checkpoint on the host.
+
+This diagnostic reads each container's CPU quota, memory limit, peak memory
+and CPU usage at registration and before shutdown. Use `observer-admin` for
+the status container's resource use. Per-pass host process costs cover the
+Docker client. This mode lacks the Linux host's process tree, repository
+high-water mark and publication lock samples. It leaves `measurement_valid`
+false for qualification.
 Keep the entire run directory private. Only share the aggregate `waves.json`.
+
+To compare checkpoint ownership, also pass `--sample-checkpoint-sessions`
+on **both** snapshot runs. During observation the driver staggers requests
+to the four metrics endpoints by 750 ms. Each request can refresh database
+gauges. The offline report includes counters for complete scrape intervals
+in seconds 120–240 and 120–360. Check the coverage bounds for each replica.
+The [timers](../../observability/runbooks/task-queue.md) record a whole
+operation at completion, including work begun before the first scrape.
+Missing data from older runs remain unavailable.
 
 The offline reader takes one or more existing run directories. It matches
 original task UUIDs to terminal clocks and joins each producer to its decision
@@ -61,6 +79,11 @@ retirements equals the number still present. HTTP retries add no arrivals.
 The time-weighted occupancy estimate carries each observed count forward to
 the next sample. Inspect the largest gap, unknown clocks, censored deadlines,
 expiry p95 and drain outcome before comparing runs.
+
+`refill_503_responses` counts import refusals by server completion time,
+including responses from producers that straddle a boundary. It is available
+only if the API logs reconcile with the client's total refill retries.
+`admission_stages` counts only producers entirely inside each window.
 
 ### Replaying the archived shared runs
 

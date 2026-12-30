@@ -190,6 +190,18 @@ busy session. A single unsuccessful session can affect many callers.
 | Candidate | 9 | 2 | 10.55 | 401.96 | 149.39 | 36.04 | 228 |
 | Control, repeat | 8 | 2 | 10.77 | 422.68 | 153.91 | 34.57 | 278 |
 
+Counting all import 503 responses by server completion time in the same
+window gives **283, 278 and 280** respectively. The candidate's crossing
+batches account for 50 of those responses. The complete-batch count alone
+overstates the reduction. The logs reconcile with the full refill retry
+totals below.
+
+In these three runs the host status process could acquire a lock even
+while a container held it. The API and worker containers did exclude
+each other. The [updated snapshot driver](task_scaling.md#start-with-the-shared-expiry-wave)
+runs status in a sibling container. Repeat both arms with the same driver
+before comparing status contention.
+
 The candidate acquired 280 sessions and failed to acquire 42. It needed
 243 fresh publications and activated 518 groups. These stages have different
 denominators. Session acquisition includes retry sleeps and verification

@@ -22,10 +22,13 @@ pub(crate) enum CheckpointOperation {
     AdmissionSession,
     AdmissionPublish,
     AdmissionActivate,
+    AdmissionOpen,
+    SessionRead,
+    SessionHold,
 }
 
 impl CheckpointOperation {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Read,
         Self::Write,
         Self::EncodeSign,
@@ -39,6 +42,9 @@ impl CheckpointOperation {
         Self::AdmissionSession,
         Self::AdmissionPublish,
         Self::AdmissionActivate,
+        Self::AdmissionOpen,
+        Self::SessionRead,
+        Self::SessionHold,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -56,7 +62,14 @@ impl CheckpointOperation {
             Self::AdmissionSession => "admission_session",
             Self::AdmissionPublish => "admission_publish",
             Self::AdmissionActivate => "admission_activate",
+            Self::AdmissionOpen => "admission_open",
+            Self::SessionRead => "session_read",
+            Self::SessionHold => "session_hold",
         }
+    }
+
+    pub(crate) fn record_success_since(self, started: Instant) {
+        operation_finished(self, true, started.elapsed());
     }
 }
 

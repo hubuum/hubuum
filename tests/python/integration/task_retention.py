@@ -4,6 +4,7 @@ The Rust frontend owns admission, lifecycle, and external-effect assertions.
 Raw constrained evidence must be evaluated before claiming the P6 target.
 """
 import argparse
+from contextlib import nullcontext
 import copy
 import hashlib
 import ipaddress
@@ -11,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import subprocess
 import threading
 import time
@@ -20,6 +22,7 @@ import uuid
 from integration.corpus import Api, Deployment, POSTGRES_IMAGE, require, wait_for
 from integration.scheduling_benchmark import cpu_limit
 from support import ROOT
+from support.admission_sessions import SessionSampler
 from support.task_effects import EffectFixture
 
 
@@ -560,6 +563,34 @@ class RetentionDeployment(Deployment):
         self.container_affinities[container] = mask
         return ["--entrypoint", "taskset", self.image, "-c", mask, "/entrypoint.sh"]
 
+    def start_snapshot_admin(self, monitor):
+        """Keep status, publishers and workers in the same kernel's flock domain."""
+        name = self.name + "-observer-admin"
+        self.containers.append(name)
+        self.docker("run", "--detach", "--name", name, "--network", self.name,
+                    "--no-healthcheck", *self.environment("source"),
+                    "--entrypoint", "sleep", self.image, "infinity")
+        monitor.add(name)
+        # The native observer accepts a single executable. It needs the host
+        # paths to read the reported checkpoint, but the admin uses its mounts
+        # and the sibling's own database environment. Preserve both output
+        # streams and the exit code, including the exact busy diagnostic.
+        command = ["docker", "exec", name, "hubuum-admin", "--task-retention", "status",
+                   "--control-recovery-directory", "/control", "--control-recovery-key",
+                   "/control.key", "--log-level", "error"]
+        launcher = self.root / "observer-admin"
+        with launcher.open("x", encoding="utf-8") as script:
+            script.write("""#!/bin/sh
+set -eu
+[ "$#" -eq 8 ] && [ "$1" = --task-retention ] && [ "$2" = status ] &&
+    [ "$3" = --control-recovery-directory ] && [ "$4" = "$HUBUUM_CONTROL_RECOVERY_DIRECTORY" ] &&
+    [ "$5" = --control-recovery-key ] && [ "$6" = "$HUBUUM_CONTROL_RECOVERY_KEY" ] &&
+    [ "$7" = --log-level ] && [ "$8" = error ] || exit 64
+""")
+            script.write("exec " + shlex.join(command) + "\n")
+        launcher.chmod(0o700)
+        return launcher.resolve()
+
     def start_worker(self, index=0):
         self.role = "worker"
         name = self.name + f"-worker-{index}"
@@ -802,6 +833,7 @@ def measured_run(arguments, root, run_index):
         monitor = (ContainerSnapshots(deployment) if arguments.container_snapshots
                    else Monitor(deployment, deployment.repository))
         completed = False
+        snapshot_admin = None
         try:
             with monitor:
                 monitor.add(deployment.name + "-db")
@@ -813,6 +845,10 @@ def measured_run(arguments, root, run_index):
                            "--output", str(root / "admission.json"), "--metric-directory", str(metrics)]
                 run_native(deployment, command, timeout=arguments.timeout)
                 if not arguments.admission_only:
+                    repository, key = deployment.repository, deployment.key
+                    if arguments.container_snapshots:
+                        snapshot_admin = deployment.start_snapshot_admin(monitor)
+                        repository, key = repository.resolve(), key.resolve()
                     if arguments.profile == "local":
                         deployment.docker("stop", "--time", "45", first_container)
                         active, container = deployment.start_measured_api(role="all")
@@ -827,15 +863,23 @@ def measured_run(arguments, root, run_index):
                         prepare_recovery_probe(arguments, deployment, origins, root, Api(origins[0], api.token))
                     observe = [str(arguments.scale_binary), "task-retention-observe",
                                     "--database-url", deployment.host_url, "--admission-report", str(root / "admission.json"),
-                                    "--admin-binary", str(arguments.admin_binary), "--repository", str(deployment.repository),
-                                    "--key-file", str(deployment.key), "--artifact-directory", str(root / "cleanup-processes"),
+                                    "--admin-binary", str(snapshot_admin or arguments.admin_binary),
+                                    "--repository", str(repository), "--key-file", str(key),
+                                    "--artifact-directory", str(root / "cleanup-processes"),
                                     "--output", str(root / "cleanup.json"), "--timeout-seconds", str(arguments.timeout)]
                     if arguments.steady_seconds:
                         observe += ["--steady-seconds", str(arguments.steady_seconds),
                                     "--refill-origins", *origins, "--refill-token-file", str(tokens),
                                     "--refill-workload", str(recipe),
                                     "--refill-max-batch", str(arguments.refill_max_batch)]
-                    run_native(deployment, observe, timeout=arguments.timeout + 180)
+                    sampler = nullcontext()
+                    if arguments.sample_checkpoint_sessions:
+                        endpoints = {name.removeprefix(deployment.name + "-"):
+                                     "http://" + deployment.host_endpoint(name, 8080)
+                                     for name in deployment.application_containers}
+                        sampler = SessionSampler(endpoints, root)
+                    with sampler:
+                        run_native(deployment, observe, timeout=arguments.timeout + 180)
                     if arguments.output_probe:
                         observe_output_probe(arguments, deployment, root)
                     if arguments.safety_probes:
@@ -850,6 +894,8 @@ def measured_run(arguments, root, run_index):
                                                                     "restored", suffix="whole-primary"))
             completed = True
         finally:
+            if snapshot_admin is not None:
+                snapshot_admin.unlink(missing_ok=True)
             write_json(root / "resources.json", {
                 "profile": ("task-retention-diagnostic-v1" if arguments.profile == "diagnostic"
                             else f"lifecycle-{arguments.profile}-v1"),
@@ -888,7 +934,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
     parser.add_argument("--scale-binary", type=Path, required=True)
-    parser.add_argument("--admin-binary", type=Path, required=True)
+    parser.add_argument("--admin-binary", type=Path,
+                        help="Required host hubuum-admin executable. Ignored with --container-snapshots, "
+                             "which uses the application image.")
     parser.add_argument("--output-directory", type=Path, required=True)
     parser.add_argument("--workload", type=Path, default=ROOT / "scale-benchmarks/lifecycle/task-retention-v1.json")
     parser.add_argument("--runs", type=int, default=1)
@@ -898,6 +946,8 @@ def main(argv=None):
     parser.add_argument("--profile", choices=("diagnostic", "local", "shared"), default="diagnostic")
     parser.add_argument("--container-snapshots", action="store_true",
                         help="Shared diagnostics only. Check cgroups inside Docker without a Linux host trace.")
+    parser.add_argument("--sample-checkpoint-sessions", action="store_true",
+                        help="Sample API and worker checkpoint counters during shared container diagnostics.")
     parser.add_argument("--steady-seconds", type=int, default=0)
     parser.add_argument("--refill-max-batch", type=int, default=256,
                         help="Maximum actual submissions per refill (1..1000); concurrency remains in the workload recipe")
@@ -913,6 +963,10 @@ def main(argv=None):
     parser.add_argument("--safety-probes", action="store_true",
                         help="Exercise held/dependent details, large child cleanup, and an interrupted external effect")
     arguments = parser.parse_args(argv)
+    if not arguments.container_snapshots and arguments.admin_binary is None:
+        parser.error("--admin-binary is required without --container-snapshots")
+    if arguments.sample_checkpoint_sessions and (not arguments.container_snapshots or arguments.admission_only):
+        parser.error("checkpoint session sampling requires container snapshots and workers")
     if arguments.container_snapshots and (arguments.profile != "shared" or arguments.cpu_affinity
                                           or arguments.recovery_probes or arguments.physical_recovery_probes
                                           or arguments.safety_probes or arguments.output_probe):
@@ -930,7 +984,8 @@ def main(argv=None):
                                     or arguments.safety_probes):
         parser.error("Output, recovery and safety probes require workers")
     arguments.scale_binary = arguments.scale_binary.resolve(strict=True)
-    arguments.admin_binary = arguments.admin_binary.resolve(strict=True)
+    if not arguments.container_snapshots:
+        arguments.admin_binary = arguments.admin_binary.resolve(strict=True)
     arguments.output_directory.mkdir(mode=0o700)
     failures = []
     for run_index in range(1, arguments.runs + 1):
