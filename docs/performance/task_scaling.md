@@ -7,6 +7,8 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Preparing task purges under load](task_purge_preparation.md) compares
+  grouped commits and ordered candidate checks during expiry and refill.
 - [Worker cleanup batch limits](task_cleanup_batches.md) compares three
   and eight pending batches per worker pass under the same expiry workload.
 - [Worker cleanup and receipt comparison](task_worker_sweeps.md) measures

@@ -354,13 +354,11 @@ and lease timings, and reads during refill.
 
 ## Next investigation
 
-Compare the cost of preparing several purge intents in one bounded
-transaction with the current sequence of individual preparations.
-Measure the time spent holding database locks as well as the checkpoint
-lock. Retain output priority, held-work rotation, lease fencing and
-proof of every intent before deletion. Keep the current publication
-and recovery rules. Check the effect on client retries and the peak
-number of expired details awaiting removal before adopting any change.
+The [purge preparation comparison](task_purge_preparation.md) tested
+whether one transaction could prepare several intents more cheaply.
+It also measured how long that transaction blocked admissions. The
+follow-up kept separate commits and reduced the number of checks
+needed to select a page of tasks.
 
 ## Reproduce the comparison
 

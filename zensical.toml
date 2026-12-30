@@ -188,6 +188,7 @@ nav = [
       { "Checkpoint session costs" = "performance/task_checkpoint_sessions.md" },
       { "Worker cleanup and receipt comparison" = "performance/task_worker_sweeps.md" },
       { "Worker cleanup batch limits" = "performance/task_cleanup_batches.md" },
+      { "Preparing task purges under load" = "performance/task_purge_preparation.md" },
       { "API admission measurements" = "performance/api_admission.md" },
       { "Release profiles" = "performance/release_profiles.md" },
       { "Runtime measurements" = "performance/runtime_hardening.md" },
