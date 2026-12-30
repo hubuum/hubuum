@@ -1,5 +1,6 @@
 """Replay session intervals with scripted process counters and scrape clocks."""
 
+from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 import tempfile
@@ -82,6 +83,19 @@ class AdmissionSessionTests(unittest.TestCase):
         write_json(self.path, evidence)
         with self.assertRaisesRegex(ValueError, "restarted"):
             sessions.admission_sessions(self.root, self.cleanup)
+
+    def test_replay_rejects_a_missing_histogram_column_even_from_first_use(self):
+        self.sample()
+        original = read_json(self.path)
+        for field in ("calls", "seconds"):
+            with self.subTest(field=field):
+                evidence = deepcopy(original)
+                index = evidence["columns"].index("session_hold.success." + field)
+                for row in evidence["roles"]["worker-0"]:
+                    row[index] = None
+                write_json(self.path, evidence)
+                with self.assertRaisesRegex(ValueError, "Incomplete admission histogram"):
+                    sessions.admission_sessions(self.root, self.cleanup)
 
     def test_scrape_errors_are_visible_without_response_or_origin_data(self):
         with patch.object(sessions, "_fetch", side_effect=OSError("private-value")):

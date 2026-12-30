@@ -54,11 +54,16 @@ def read_counters(source):
         if key is not None:
             require(key not in sample, "Duplicate admission metric")
             sample[key] = float(raw)
+    validate_histograms(sample)
+    return sample
+
+
+def validate_histograms(sample):
+    """Scrapes and their compact replays retain both count and duration."""
     for op in OPERATIONS:
         for outcome in OUTCOMES:
             require(((op, outcome, "seconds") in sample) == ((op, outcome, "calls") in sample),
                     "Incomplete admission histogram")
-    return sample
 
 
 def _snapshot(row):

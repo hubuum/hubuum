@@ -7,7 +7,7 @@ import time
 from urllib.parse import urlsplit
 
 from integration.corpus import read_json, require, write_json
-from support.admission_stages import SERIES, counter_delta, counter_totals, read_counters
+from support.admission_stages import SERIES, counter_delta, counter_totals, read_counters, validate_histograms
 
 
 ROLES = ("api-0", "api-1", "worker-0", "worker-1")
@@ -93,6 +93,7 @@ def _intervals(rows):
     for start, end, *values in rows:
         require(type(start) is type(end) is int and start < end, "Invalid scrape clock")
         sample = {k: v for k, v in zip(FIELDS, values, strict=True) if v is not None}
+        validate_histograms(sample)
         delta = counter_delta(previous, sample)
         if previous is not None:
             require(last_end <= start, "Overlapping session scrapes")
