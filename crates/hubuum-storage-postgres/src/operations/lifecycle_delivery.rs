@@ -12,9 +12,9 @@ use diesel_async::RunQueryDsl;
 use hubuum_domain::{CollectionId, PrincipalIdentity, ResourceIdentity, ResourceRevision};
 use hubuum_events_core::{EntityType, EventEnvelope};
 use hubuum_storage_core::{
-    LifecycleDeliveryBudget, LifecycleDeliveryChange, LifecycleDeliveryScope,
-    LifecycleDeliverySlot, LifecycleGap, LifecycleGapAcknowledgement, LifecycleGapHistory,
-    LifecycleGapReview, LifecycleGapTarget, lifecycle_visibility_deadline,
+    LifecycleDeliveryBudget, LifecycleDeliveryChange, LifecycleDeliveryContinuity,
+    LifecycleDeliveryScope, LifecycleDeliverySlot, LifecycleGap, LifecycleGapAcknowledgement,
+    LifecycleGapHistory, LifecycleGapReview, LifecycleGapTarget, lifecycle_visibility_deadline,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -142,7 +142,28 @@ pub(crate) async fn read(
     subscription: ResourceIdentity,
 ) -> Result<Option<LifecycleDeliverySlot>, PostgresStorageError> {
     runtime
-        .with_read_connection(async |conn| lookup(conn, uuid(subscription)).await)
+        .with_read_connection(async |conn| {
+            // One snapshot pairs the slot with its application history. Never expose
+            // the private incarnation or infer continuity from a missing control row.
+            slots::table
+                .find(uuid(subscription))
+                .select((
+                    Slot::as_select(),
+                    diesel::dsl::sql::<Bool>("public.hubuum_lifecycle_delivery_recovery_gap()"),
+                ))
+                .first::<(Slot, bool)>(conn)
+                .await
+                .optional()?
+                .map(|(row, recovered)| {
+                    let continuity = if recovered {
+                        LifecycleDeliveryContinuity::RecoveryGap
+                    } else {
+                        LifecycleDeliveryContinuity::Unassessed
+                    };
+                    row.decode().map(|slot| slot.with_continuity(continuity))
+                })
+                .transpose()
+        })
         .await
 }
 
@@ -387,6 +408,42 @@ async fn persist_gap(
 struct SourceRotation {
     #[diesel(sql_type = Bool)]
     complete: bool,
+}
+
+/// Physical recovery retains the ledger. Rotate every slot, including retired
+/// subscriptions, and reject a partial write before committing the new fence.
+pub(crate) async fn invalidate_recovered_reviews(
+    conn: &mut PostgresConnection,
+) -> Result<(), PostgresStorageError> {
+    lock_event_settings(conn).await?;
+    let rotation = diesel::sql_query(
+        "WITH targets AS MATERIALIZED (
+            SELECT subscription_uuid, gen_random_uuid() AS generation
+            FROM lifecycle_delivery_slots
+        ), rotated AS (
+            UPDATE lifecycle_delivery_slots s
+            SET source_generation=t.generation, acknowledged_revision=NULL,
+                acknowledged_configuration=NULL, acknowledged_generation=NULL, acknowledged_actor=NULL
+            FROM targets t WHERE s.subscription_uuid=t.subscription_uuid
+            RETURNING s.subscription_uuid, s.source_generation, s.acknowledged_revision,
+                s.acknowledged_configuration, s.acknowledged_generation, s.acknowledged_actor
+        )
+        SELECT NOT EXISTS (
+            SELECT subscription_uuid, generation FROM targets
+            EXCEPT
+            SELECT subscription_uuid, source_generation FROM rotated
+            WHERE num_nonnulls(acknowledged_revision, acknowledged_configuration,
+                               acknowledged_generation, acknowledged_actor) = 0
+        ) AS complete",
+    )
+    .get_result::<SourceRotation>(conn)
+    .await?;
+    if !rotation.complete {
+        return Err(PostgresStorageError::conflict(
+            "Incomplete lifecycle review invalidation during recovery",
+        ));
+    }
+    Ok(())
 }
 
 /// The caller still owns the archive claim and has just purged its source rows.

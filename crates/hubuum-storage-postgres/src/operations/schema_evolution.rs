@@ -2,7 +2,7 @@
 
 use diesel::{
     prelude::*,
-    sql_types::{BigInt, Bool, Integer, Jsonb, Nullable, Text},
+    sql_types::{BigInt, Bool, Integer, Jsonb, Nullable, Text, Timestamp},
 };
 use diesel_async::RunQueryDsl;
 use futures_util::TryStreamExt;
@@ -16,7 +16,7 @@ use hubuum_events_core::{
 };
 use hubuum_storage_core::{
     StorageAuditReceipt, StorageMutationOutcome, StorageTaskKind, StorageTaskLease,
-    schema_evolution::*,
+    StorageTaskStatus, schema_evolution::*,
 };
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -743,17 +743,10 @@ async fn finish_work_on(
         .object_epoch;
     work.finish(status, epoch as u64);
     save_work_on(connection, work).await?;
-    let task_status = if status == StorageSchemaWorkStatus::Complete {
-        "succeeded"
+    let (task_status, action) = if status == StorageSchemaWorkStatus::Complete {
+        (StorageTaskStatus::Succeeded, Action::Succeeded)
     } else {
-        "cancelled"
-    };
-    diesel::sql_query("UPDATE tasks SET status=$2,finished_at=clock_timestamp() AT TIME ZONE 'UTC',updated_at=clock_timestamp() AT TIME ZONE 'UTC',lease_token=NULL,lease_expires_at=NULL,request_payload=NULL,request_redacted_at=clock_timestamp() AT TIME ZONE 'UTC',summary=$3 WHERE id=$1")
-        .bind::<Integer,_>(work.task_id().id()).bind::<Text,_>(task_status).bind::<Text,_>("Schema validation finished").execute(connection).await?;
-    let action = if status == StorageSchemaWorkStatus::Complete {
-        Action::Succeeded
-    } else {
-        Action::Cancelled
+        (StorageTaskStatus::Cancelled, Action::Cancelled)
     };
     let document = AuditDocument::try_new(
         "Schema validation finished",
@@ -766,6 +759,30 @@ async fn finish_work_on(
         .with_context(context)
         .with_entity_id(EventEntityId::new(work.task_id().id())?);
     append_event(connection, &event).await?;
+    crate::reach_fault_point(
+        crate::PostgresFaultPoint::TaskFinalizeAfterEvent,
+        Some(connection),
+    )
+    .await?;
+    // Internal schema tasks have no submission receipt. The detail retention
+    // trigger uses finished_at. Recheck the locked row's lease after any review wait.
+    let finished_at = task_execution::terminal_task_time(connection).await?;
+    let changed = diesel::sql_query(
+        "UPDATE tasks SET status=$2, finished_at=$3, updated_at=$3, \
+             lease_token=NULL, lease_expires_at=NULL, request_payload=NULL, \
+             request_redacted_at=$3, summary='Schema validation finished' \
+         WHERE id=$1 AND lease_expires_at > (clock_timestamp() AT TIME ZONE 'UTC')",
+    )
+    .bind::<Integer, _>(work.task_id().id())
+    .bind::<Text, _>(task_status.as_str())
+    .bind::<Timestamp, _>(finished_at)
+    .execute(connection)
+    .await?;
+    if changed != 1 {
+        return Err(PostgresStorageError::conflict(
+            "Schema validation task lease expired before completion",
+        ));
+    }
     Ok(())
 }
 

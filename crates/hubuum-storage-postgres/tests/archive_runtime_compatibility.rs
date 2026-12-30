@@ -1,9 +1,13 @@
 #![cfg(feature = "integration-test-support")]
 
+pub mod workload_lifecycle;
+
 use diesel::sql_query;
 use diesel::sql_types::{BigInt, Bool, Text, Uuid as SqlUuid};
 use diesel_async::{RunQueryDsl, SimpleAsyncConnection};
-use hubuum_storage_core::{DeletionControlStorage, StorageExecutionPermit};
+use hubuum_storage_core::{
+    DeletionControlStorage, HistoryLifecycleStorage, StorageExecutionPermit,
+};
 use hubuum_storage_postgres::test_support::{
     IsolatedRestoreTarget, database_role_tests_enabled, integration_test_database_roles,
     integration_test_database_url, integration_test_restore_database_url,
@@ -17,22 +21,11 @@ use rstest::rstest;
 use std::{collections::BTreeMap, fs, path::Path};
 use tokio::sync::Mutex;
 
-const UP: &str =
-    include_str!("../migrations/2026-11-11-000001_archive_runtime_compatibility/up.sql");
-const DOWN: &str =
-    include_str!("../migrations/2026-11-11-000001_archive_runtime_compatibility/down.sql");
-const LIFECYCLE_DOWN: &str =
-    include_str!("../migrations/2026-11-19-000002_history_lifecycle/down.sql");
-const ARCHIVE_HISTORY_DOWN: &str =
-    include_str!("../migrations/2026-12-01-000001_archive_history_and_erasure/down.sql");
-const LIFECYCLE_VERSION: &str = "20261119000002";
-const ARCHIVE_HISTORY_VERSION: &str = "20261201000001";
-const SCHEDULER_UP: &str =
-    include_str!("../migrations/2026-11-19-000001_idle_task_scheduling/up.sql");
-const SCHEDULER_DOWN: &str =
-    include_str!("../migrations/2026-11-19-000001_idle_task_scheduling/down.sql");
+use workload_lifecycle::{DOWN, UP};
+
+const VERSION: &str = "20261229000001";
 const ROLLBACK: &str = "Rollback-only archive compatibility fixture";
-// These cases alter one shared function in the runner's separate restore
+// These cases change the schema in the runner's separate restore
 // database. Serialize only these migration fixtures; production concurrency
 // contracts retain their normal parallel coverage in the other test binaries.
 static MIGRATION_FIXTURE: Mutex<()> = Mutex::const_new(());
@@ -41,12 +34,6 @@ static MIGRATION_FIXTURE: Mutex<()> = Mutex::const_new(());
 struct Allowed {
     #[diesel(sql_type = Bool)]
     allowed: bool,
-}
-
-#[derive(diesel::QueryableByName)]
-struct Definition {
-    #[diesel(sql_type = Text)]
-    definition: String,
 }
 
 fn pool(database_url: String) -> PostgresPool {
@@ -62,6 +49,7 @@ fn pool(database_url: String) -> PostgresPool {
 }
 
 struct Fixture {
+    target: IsolatedRestoreTarget,
     admin: PostgresPool,
     backend: PostgresStorage,
 }
@@ -69,26 +57,31 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let migration_url = integration_test_restore_migration_database_url();
-        IsolatedRestoreTarget::new(&migration_url, &integration_test_database_url()).unwrap();
         Self {
+            target: IsolatedRestoreTarget::new(&migration_url, &integration_test_database_url())
+                .unwrap(),
             admin: pool(migration_url),
             backend: PostgresStorage::unobserved(pool(integration_test_restore_database_url())),
         }
     }
-}
 
-async fn become_owner(connection: &mut PostgresConnection) -> Result<(), PostgresStorageError> {
-    if database_role_tests_enabled() {
-        sql_query("SELECT set_config('role', $1, true)")
-            .bind::<Text, _>(integration_test_database_roles().owner().as_str())
-            .execute(connection)
+    async fn prepare(
+        &self,
+        connection: &mut PostgresConnection,
+    ) -> Result<(), PostgresStorageError> {
+        self.target.validate_connection(connection).await?;
+        if database_role_tests_enabled() {
+            sql_query("SELECT set_config('role', $1, true)")
+                .bind::<Text, _>(integration_test_database_roles().owner().as_str())
+                .execute(connection)
+                .await?;
+        }
+        // Match the production authority-before-registry lock order before DDL.
+        sql_query("SELECT public.hubuum_deletion_execution_allowed() AS allowed")
+            .get_result::<Allowed>(connection)
             .await?;
+        revert_later_migrations(connection, VERSION).await
     }
-    // Match the production authority-before-registry lock order before DDL.
-    sql_query("SELECT public.hubuum_deletion_execution_allowed() AS allowed")
-        .get_result::<Allowed>(connection)
-        .await?;
-    Ok(())
 }
 
 #[derive(diesel::QueryableByName)]
@@ -143,27 +136,21 @@ async fn entry(
         .map(|row| row.allowed)
 }
 
-async fn definition(connection: &mut PostgresConnection) -> Result<String, PostgresStorageError> {
-    Ok(sql_query("SELECT pg_get_functiondef('public.hubuum_archive_history_entry(uuid,uuid,uuid,bigint)'::regprocedure) AS definition")
-        .get_result::<Definition>(connection).await?.definition)
-}
-
+// Only the consolidated schema can be installed. Neither supported runtime
+// protocol may silently fall back to an unversioned registry.
 #[rstest]
-#[case::upgrade_legacy(true, false)]
-#[case::downgrade_legacy(false, false)]
-#[case::upgrade_versioned(true, true)]
-#[case::downgrade_versioned(false, true)]
+#[case::legacy(false)]
+#[case::online_v1(true)]
 #[tokio::test]
-async fn compatibility_migration_only_changes_unversioned_legacy_guards(
-    #[case] upgrade: bool,
-    #[case] versioned: bool,
-    #[values((UP, DOWN, "20261111000001"), (SCHEDULER_UP, SCHEDULER_DOWN, "20261119000001"))]
-    migration: (&str, &str, &str),
-) {
-    let (up, down, checkpoint) = migration;
+async fn archive_entry_requires_the_registered_protocol(#[case] online: bool) {
     let _serial = MIGRATION_FIXTURE.lock().await;
     let fixture = Fixture::new();
-    let registration = fixture.backend.register_runtime().await.unwrap();
+    let registration = if online {
+        fixture.backend.register_history_runtime(None).await
+    } else {
+        fixture.backend.register_runtime().await
+    }
+    .unwrap();
     let permit = fixture
         .backend
         .capture_application_execution(Some(registration.owner()))
@@ -171,46 +158,19 @@ async fn compatibility_migration_only_changes_unversioned_legacy_guards(
         .unwrap();
     let mut observed = None;
     let result = with_transaction(&fixture.admin, async |connection| {
-        become_owner(connection).await?;
-        revert_later_migrations(connection, LIFECYCLE_VERSION).await?;
-        // Test each historical guard at its own migration checkpoint.
-        sql_query("DELETE FROM public.__diesel_schema_migrations WHERE version > $1")
-            .bind::<Text, _>(checkpoint)
-            .execute(connection)
-            .await?;
-        if !versioned {
-            connection.batch_execute(LIFECYCLE_DOWN).await?;
-            connection
-                .batch_execute(if upgrade { down } else { up })
-                .await?;
-        }
-        let before = definition(connection).await?;
+        fixture.prepare(connection).await?;
+        let allowed = entry(connection, &permit).await?;
         connection
-            .batch_execute(if upgrade { up } else { down })
+            .batch_execute(
+                "SAVEPOINT missing_protocol;
+             ALTER TABLE hubuum_control.runtime_registrations DROP COLUMN history_protocol",
+            )
             .await?;
-        let after = definition(connection).await?;
-        if !upgrade && !versioned && checkpoint == "20261119000001" {
-            // The actual downgrade re-enables the prior, explicitly qualified layout.
-            connection
-                .batch_execute("SAVEPOINT scheduler_rollback")
-                .await?;
-            sql_query("DELETE FROM public.__diesel_schema_migrations WHERE version = $1")
-                .bind::<Text, _>(checkpoint)
-                .execute(connection)
-                .await?;
-            assert!(entry(connection, &permit).await?);
-            connection
-                .batch_execute("ROLLBACK TO SAVEPOINT scheduler_rollback")
-                .await?;
-        }
-        connection.batch_execute("SAVEPOINT entry_check").await?;
-        let allowed = entry(connection, &permit)
-            .await
-            .map_err(|error| error.to_string());
+        let unversioned = entry(connection, &permit).await;
         connection
-            .batch_execute("ROLLBACK TO SAVEPOINT entry_check")
+            .batch_execute("ROLLBACK TO SAVEPOINT missing_protocol")
             .await?;
-        observed = Some((before, after, allowed));
+        observed = Some((allowed, unversioned));
         Err::<(), _>(PostgresStorageError::invalid_input(ROLLBACK))
     })
     .await;
@@ -220,116 +180,91 @@ async fn compatibility_migration_only_changes_unversioned_legacy_guards(
         .await
         .unwrap();
     assert_eq!(result.unwrap_err().to_string(), ROLLBACK);
-    let (before, after, allowed) = observed.unwrap();
-    if versioned {
-        assert_eq!(
-            before, after,
-            "An installed versioned protocol must remain unchanged"
-        );
-    } else if upgrade {
-        assert!(allowed.unwrap());
-    } else {
-        assert!(
-            allowed
-                .unwrap_err()
-                .contains("Unversioned archive runtime schema is not supported")
-        );
-    }
-}
-
-#[tokio::test]
-async fn lifecycle_rollback_preserves_archive_entry_at_the_synchronized_checkpoint() {
-    let _serial = MIGRATION_FIXTURE.lock().await;
-    let fixture = Fixture::new();
-    let registration = fixture.backend.register_runtime().await.unwrap();
-    let permit = fixture
-        .backend
-        .capture_application_execution(Some(registration.owner()))
-        .await
-        .unwrap();
-    let mut allowed = None;
-    let result = with_transaction(&fixture.admin, async |connection| {
-        become_owner(connection).await?;
-        revert_later_migrations(connection, LIFECYCLE_VERSION).await?;
-        connection.batch_execute(LIFECYCLE_DOWN).await?;
-        sql_query("DELETE FROM public.__diesel_schema_migrations WHERE version = '20261119000002'")
-            .execute(connection)
-            .await?;
-        allowed = Some(entry(connection, &permit).await?);
-        Err::<(), _>(PostgresStorageError::invalid_input(ROLLBACK))
-    })
-    .await;
-    fixture
-        .backend
-        .unregister_runtime(registration)
-        .await
-        .unwrap();
-    assert_eq!(result.unwrap_err().to_string(), ROLLBACK);
-    assert_eq!(allowed, Some(true));
-}
-
-#[tokio::test]
-async fn unversioned_archive_guard_rejects_unknown_future_checkpoints() {
-    let _serial = MIGRATION_FIXTURE.lock().await;
-    let fixture = Fixture::new();
-    let registration = fixture.backend.register_runtime().await.unwrap();
-    let permit = fixture
-        .backend
-        .capture_application_execution(Some(registration.owner()))
-        .await
-        .unwrap();
-    let mut rejection = None;
-    let result = with_transaction(&fixture.admin, async |connection| {
-        become_owner(connection).await?;
-        revert_later_migrations(connection, LIFECYCLE_VERSION).await?;
-        connection.batch_execute(LIFECYCLE_DOWN).await?;
-        sql_query("INSERT INTO public.__diesel_schema_migrations(version) VALUES($1)")
-            .bind::<Text, _>("20990101000001")
-            .execute(connection)
-            .await?;
-        connection.batch_execute("SAVEPOINT entry_check").await?;
-        rejection = Some(
-            entry(connection, &permit)
-                .await
-                .map_err(|error| error.to_string()),
-        );
-        connection
-            .batch_execute("ROLLBACK TO SAVEPOINT entry_check")
-            .await?;
-        Err::<(), _>(PostgresStorageError::invalid_input(ROLLBACK))
-    })
-    .await;
-    fixture
-        .backend
-        .unregister_runtime(registration)
-        .await
-        .unwrap();
-    assert_eq!(result.unwrap_err().to_string(), ROLLBACK);
+    let (allowed, unversioned) = observed.unwrap();
+    assert!(allowed);
     assert!(
-        rejection
-            .unwrap()
+        unversioned
             .unwrap_err()
-            .contains("Unversioned archive runtime schema is not supported")
+            .to_string()
+            .contains("history_protocol")
     );
 }
 
+#[rstest]
+#[case::runtime(
+    "SELECT public.hubuum_register_history_runtime(gen_random_uuid(),gen_random_uuid(),NULL)",
+    "Cannot downgrade retained application reapplication, runtime ownership, or active task claims"
+)]
+// The database validates the envelope. The adapter tests exercise compressed
+// contents and the full round trip through the public archive functions.
+#[case::packed_catalog(
+    "INSERT INTO hubuum_control.history_archive_catalogs(resource,generation,packed,version_count)
+        SELECT id,1,decode('4855424301','hex') || uuid_send(id) || int8send(1) ||
+            int4send(1) || int4send(1) || decode('00','hex') || decode(repeat('11',48),'hex'),1
+        FROM (SELECT gen_random_uuid() AS id) f",
+    "Packed history archive catalogs remain"
+)]
 #[tokio::test]
-async fn packed_catalog_downgrade_refuses_to_discard_retained_rows() {
+async fn downgrade_preserves_retained_archive_state(#[case] setup: &str, #[case] reason: &str) {
     let _serial = MIGRATION_FIXTURE.lock().await;
     let fixture = Fixture::new();
     let result = with_transaction(&fixture.admin, async |connection| {
-        become_owner(connection).await?;
-        revert_later_migrations(connection, ARCHIVE_HISTORY_VERSION).await?;
-        // The database validates the envelope. The adapter tests validate the
-        // compressed contents and full round trip through the public functions.
-        sql_query("INSERT INTO hubuum_control.history_archive_catalogs(resource,generation,packed,version_count)
-            SELECT id,1,decode('4855424301','hex') || uuid_send(id) || int8send(1) ||
-                int4send(1) || int4send(1) || decode('00','hex') || decode(repeat('11',48),'hex'),1
-            FROM (SELECT gen_random_uuid() AS id) f").execute(connection).await?;
+        fixture.prepare(connection).await?;
+        connection.batch_execute(setup).await?;
         connection.batch_execute("SAVEPOINT downgrade").await?;
-        let failure = connection.batch_execute(ARCHIVE_HISTORY_DOWN).await.unwrap_err();
-        connection.batch_execute("ROLLBACK TO SAVEPOINT downgrade").await?;
-        assert!(failure.to_string().contains("Packed history archive catalogs remain"), "{failure}");
+        let failure = connection.batch_execute(DOWN).await.unwrap_err();
+        connection
+            .batch_execute("ROLLBACK TO SAVEPOINT downgrade")
+            .await?;
+        assert!(failure.to_string().contains(reason), "{failure}");
+        Err::<(), _>(PostgresStorageError::invalid_input(ROLLBACK))
+    })
+    .await;
+    assert_eq!(result.unwrap_err().to_string(), ROLLBACK);
+}
+
+#[tokio::test]
+async fn offline_round_trip_restores_task_review_clock_and_versioned_archive_entry() {
+    let _serial = MIGRATION_FIXTURE.lock().await;
+    let fixture = Fixture::new();
+    let result = with_transaction(&fixture.admin, async |connection| {
+        fixture.prepare(connection).await?;
+        connection.batch_execute(DOWN).await?;
+        let removed = sql_query("DELETE FROM public.__diesel_schema_migrations WHERE version=$1")
+            .bind::<Text, _>(VERSION)
+            .execute(connection)
+            .await?;
+        assert_eq!(removed, 1);
+        // The last released task review trigger predates the identity backfill.
+        // Updating acknowledgement alone must leave the lifecycle clock intact.
+        connection.batch_execute(
+            "SAVEPOINT task_review;
+             DO $review$
+             DECLARE task_id integer; before_review timestamp; after_review timestamp;
+             BEGIN
+                IF to_regnamespace('hubuum_control') IS NOT NULL THEN
+                    RAISE EXCEPTION 'Workload control objects survived downgrade';
+                END IF;
+                INSERT INTO public.tasks(kind,status,finished_at,created_at,updated_at)
+                    VALUES ('reindex','succeeded',now()-interval '1 hour',now()-interval '2 hours',now()-interval '1 hour')
+                    RETURNING id,updated_at INTO STRICT task_id,before_review;
+                UPDATE public.tasks SET acknowledged_at=now() WHERE id=task_id
+                    RETURNING updated_at INTO STRICT after_review;
+                IF before_review IS DISTINCT FROM after_review THEN
+                    RAISE EXCEPTION 'Downgrade discarded the task review clock';
+                END IF;
+             END $review$;
+             ROLLBACK TO SAVEPOINT task_review",
+        ).await?;
+        connection.batch_execute(UP).await?;
+        let installed = sql_query(
+            "SELECT public.hubuum_archive_history_requires_legacy_runtime() IS FALSE
+             AND public.hubuum_register_history_runtime(gen_random_uuid(),gen_random_uuid(),NULL)
+             AS allowed",
+        )
+        .get_result::<Allowed>(connection)
+        .await?;
+        assert!(installed.allowed);
         Err::<(), _>(PostgresStorageError::invalid_input(ROLLBACK))
     }).await;
     assert_eq!(result.unwrap_err().to_string(), ROLLBACK);

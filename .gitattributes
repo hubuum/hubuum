@@ -6,3 +6,5 @@ test-corpora/*.json text eol=lf
 docs/assets/atlas/*.json text eol=lf
 # Capture receipts bind the exact LF-terminated output bytes.
 docs/contracts/lifecycle-audit/*.jsonl text eol=lf
+# Keep the Project 3 offline review hash and fixture boundaries stable.
+crates/hubuum-storage-postgres/migrations/*_workload_lifecycle/*.sql text eol=lf

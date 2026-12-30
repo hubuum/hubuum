@@ -16,6 +16,11 @@ The normative semantics of that Rust surface are documented in the
 [storage contract](../storage_boundary/contract.md). The Rust declarations,
 semantic coverage inventory, and contract documentation must change together.
 
+SDK 0.20 adds `LifecycleDeliverySlot::invalidate_recovered_review` for
+physical recovery. Adapters must invalidate prior reviews and their replay
+receipts in the application incarnation transaction. See the
+[adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020).
+
 SDK 0.20 uses `StorageTaskReadTarget` for output and child reads. Follow the
 [task adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020)
 to retain any expected identity through reads and cancellation.
@@ -345,7 +350,8 @@ JSON v1 measure normalizes decimal numbers before compression. Preserve the
 append-only `HistorySizeTransition` journal and its terminal capacity reserves
 through independent checkpoints and restore. `HistorySizeObservation` requires
 service-side independent publication/readback before acknowledgement. It grants
-no physical expiry permission; P6 remains deferred.
+no physical expiry permission. [P6 qualification](../performance/task_retention_measurement.md#29-december-2026-scope-decision)
+remains outstanding.
 
 Size-bearing admission uses `HistorySizeCensus::for_family`, positive exhaustion
 and `HistoryExpirySizeSelection` for a second unchanged family pass. Preserve the
@@ -451,6 +457,12 @@ Documents without limits keep their original shape. Upgrade readers before
 writing limits, including readers of historical revisions. See the
 [adapter contract](../storage_adapter_sdk.md#lifecycle-delivery-settings)
 for the retained-row, byte and gap-slot calculations.
+
+SDK 0.20 adds `LifecycleDeliveryContinuity` and the
+`LifecycleDeliverySlot::continuity` and `with_continuity` methods.
+A recovered slot can carry an exact omission count while earlier notification
+history remains unknown. See the [adapter guidance](../storage_adapter_sdk.md#lifecycle-delivery-settings)
+for the required snapshot and compatibility rules.
 
 ## Reviewed hot-copy deletion
 

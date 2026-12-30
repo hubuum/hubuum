@@ -192,6 +192,13 @@ for unavailable destinations. Preserve the existing row on denial. Check
 again at dispatch. Neither test nor regular delivery can send a lifecycle
 audit document.
 
+Read the delivery slot and its continuity assessment from one storage
+snapshot. Compare the application incarnation with the initial incarnation
+of the delivery ledger. Preserve the latter across logical replacement
+and physical recovery. Report `RecoveryGap` on a mismatch even after
+re-reservation or acknowledgement. Otherwise report `Unassessed`.
+Never infer a complete notification history from an absent slot.
+
 When evaluating lifecycle delivery capacity for active slots,
 `EventFanoutStorage::process_event_fanout_batch` must reject an invalid audit
 contract version, projection or original scope before checking eligibility.
@@ -213,6 +220,13 @@ Logical restore invalidates retained delivery slots, acknowledgements and
 reservations together with the old event stream. New reservations for the
 same subscription UUID receive fresh gap IDs and source generations.
 Notification coverage before that restore is unknown.
+
+Physical recovery preserves retained gaps, reservations, expiry deadlines,
+subscription tombstones and the canonical audit. In the same transaction
+that rotates the application incarnation, rotate every slot's source
+generation and clear its acknowledgement receipt. Reject prior reviews,
+including exact replays. A visible gap can be reviewed again using its
+current generation. Recovery alone proves no notification coverage.
 
 Sink admission is atomic across workers and subscriptions. Configured spacing
 and provider cooldowns defer work by clearing its claim and setting its next

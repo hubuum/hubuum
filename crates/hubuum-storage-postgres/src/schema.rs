@@ -1216,6 +1216,7 @@ diesel::table! {
         #[max_length = 32]
         terminal_reason -> Nullable<Varchar>,
         discovery_metadata -> Nullable<Jsonb>,
+        acknowledged_at -> Nullable<Timestamp>,
         logical_identity -> Nullable<Jsonb>,
         receipt_generation -> Nullable<Uuid>,
         receipt_incarnation -> Nullable<Uuid>,
@@ -1231,7 +1232,6 @@ diesel::table! {
         task_checkpoint -> Nullable<Text>,
         wait_token -> Nullable<Uuid>,
         archive_wait_started_at -> Nullable<Timestamp>,
-        acknowledged_at -> Nullable<Timestamp>,
     }
 }
 

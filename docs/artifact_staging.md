@@ -177,9 +177,9 @@ or raise that shared limit if the copy cannot fit. Backups do not recursively
 embed retained backup outputs.
 Formats 6–11 remain readable; format 11 preserves its native logical identities.
 
-Stop older API/worker processes, take a database backup, and run
-`hubuum-admin --migrate` before starting matching binaries. This applies the new
-artifact-output migration and reconciles grants. Storage SDK implementers must
+The [Project 3 offline migration](deployment.md#project-3-workload-lifecycle)
+installs artifact outputs. Reconcile grants before starting matching binaries.
+Storage SDK implementers must
 follow the [0.9 upgrade guide](storage_adapter_sdk.md#upgrading-from-08-to-09).
 Before restarting, reduce `HUBUUM_EXPORT_MAX_OUTPUT_BYTES` and
 `HUBUUM_BACKUP_MAX_OUTPUT_BYTES` settings above `68719476736` (64 GiB); upgraded

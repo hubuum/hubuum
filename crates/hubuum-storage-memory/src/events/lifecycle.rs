@@ -101,6 +101,12 @@ impl MemoryState {
 }
 
 impl LifecycleCapacity {
+    pub(crate) fn invalidate_recovered_reviews(&mut self) {
+        for slot in self.slots.values_mut() {
+            slot.invalidate_recovered_review();
+        }
+    }
+
     pub(super) fn fanout(
         &self,
         events: &[&EventEnvelope],
@@ -186,6 +192,7 @@ impl LifecycleCapacity {
 mod tests {
     use super::*;
     use hubuum_storage_core::{
+        DeletionCheckpointIdentity,
         LifecycleDeliveryChange::{Complete, Reserve, Retire},
         LifecycleGapAcknowledgement, LifecycleGapReview, RuntimeSettingsStorage,
         StorageIdentitySubject, StorageRuntimeSettingsAssignment, StorageRuntimeSettingsGroup,
@@ -215,6 +222,60 @@ mod tests {
             .await
             .unwrap();
         storage
+    }
+
+    #[rstest::rstest]
+    #[case::same_incarnation(false, LifecycleDeliveryContinuity::Unassessed)]
+    #[case::physical_recovery(true, LifecycleDeliveryContinuity::RecoveryGap)]
+    #[tokio::test]
+    async fn delivery_continuity_follows_incarnation_across_reapplication(
+        #[case] recover: bool,
+        #[case] expected: LifecycleDeliveryContinuity,
+    ) {
+        let storage = configured().await;
+        let id = ResourceIdentity::generate();
+        storage
+            .change_lifecycle_delivery(
+                id,
+                Reserve {
+                    scope: LifecycleDeliveryScope::System,
+                },
+            )
+            .await
+            .unwrap();
+        let slot = async || storage.lifecycle_delivery_slot(id).await.unwrap().unwrap();
+        assert_eq!(
+            slot().await.continuity(),
+            LifecycleDeliveryContinuity::Unassessed
+        );
+
+        let authority = storage.read_deletion_control().await.unwrap();
+        let fence = if recover {
+            storage
+                .recover_application_control(
+                    authority.recover_from(&authority).unwrap(),
+                    RuntimeIsolationDomain::new(Uuid::new_v4(), 1, 2).unwrap(),
+                )
+                .await
+                .unwrap()
+        } else {
+            storage.read_application_control().await.unwrap().fence()
+        };
+        // Both paths advance the authority revision and release exposure.
+        // Only physical recovery replaces this application incarnation.
+        let checkpoint = DeletionCheckpointIdentity::new("c".repeat(64)).unwrap();
+        let receipt = storage
+            .reapply_deletion_decisions(authority, fence, checkpoint.clone())
+            .await
+            .unwrap();
+        storage
+            .release_application_exposure(
+                ApplicationExposureProof::new(receipt, None).unwrap(),
+                checkpoint,
+            )
+            .await
+            .unwrap();
+        assert_eq!(slot().await.continuity(), expected);
     }
 
     async fn append(storage: &MemoryStorage, scope: Value) -> hubuum_events_core::EventId {

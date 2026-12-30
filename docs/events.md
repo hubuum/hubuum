@@ -104,10 +104,9 @@ HTTP 413 with `api_capacity_source_bytes` means the selected page exceeded the
 allowance. Request fewer events or narrow the filter. A single oversized
 visible event can exceed the allowance on its own.
 
-Stop all event writers before applying the audit lookup migration. PostgreSQL
-measures existing event fields and snapshots during the migration. Allow time
-for that backfill, reconcile runtime grants and then start the matching API
-and workers.
+During the [Project 3 offline migration](deployment.md#project-3-workload-lifecycle),
+PostgreSQL measures existing event fields and snapshots. Allow time for that
+backfill and reconcile runtime grants before restarting writers.
 
 Every audit response retains the compatibility fields `actor_user_id` and
 `actor_kind` and also includes shared mutation provenance:

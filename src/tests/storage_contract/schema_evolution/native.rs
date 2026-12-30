@@ -161,6 +161,48 @@ async fn terminal_schema_task_timestamps_are_utc(
 }
 
 #[actix_web::test]
+async fn postgres_review_excludes_unpublished_schema_completion() {
+    let fixture = SchemaFixture::new(StorageBackendKind::Postgres, vec![]).await;
+    let revision = fixture.stage(json!(true), true).await;
+    let work = fixture
+        .request(revision.reference(), StorageSchemaWorkKind::Impact)
+        .await;
+    let task_id = work.task_id();
+    let lease = fixture.claim(task_id, 60_000).await;
+    let gate = PostgresFaultController::pausing(PostgresFaultPoint::TaskFinalizeAfterEvent);
+    let writer = gate.run(
+        fixture
+            .backend
+            .process_schema_work(lease, StorageSchemaBatchLimits::default()),
+    );
+    let reviewer = async {
+        gate.wait_until_reached().await;
+        let cutoff = fixture.backend.task_review_cutoff().await.unwrap();
+        gate.resume();
+        cutoff
+    };
+    let (finished, cutoff) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(writer, reviewer)
+    })
+    .await
+    .unwrap();
+    let (task, _) = fixture
+        .backend
+        .get_task_access(task_id)
+        .await
+        .unwrap()
+        .into_parts();
+    fixture.cleanup().await;
+
+    assert_eq!(
+        finished.unwrap().status(),
+        StorageSchemaWorkStatus::Complete
+    );
+    assert!(task.finished_at().unwrap() >= cutoff);
+    assert_eq!(task.request_redacted_at(), task.finished_at());
+}
+
+#[actix_web::test]
 async fn impact_report_polling_does_not_recount_or_read_objects() {
     let fixture = SchemaFixture::new(StorageBackendKind::Postgres, vec![json!({}); 16]).await;
     let candidate = fixture.stage(json!({"type":"object"}), true).await;

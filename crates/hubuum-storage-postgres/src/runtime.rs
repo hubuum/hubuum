@@ -1488,12 +1488,10 @@ mod tests {
     #[case::complete(None)]
     #[case::trace_schema(Some("20260903000002"))]
     #[case::trace_validation(Some("20260903000003"))]
-    #[case::artifact_outputs(Some("20261029000001"))]
-    #[case::project_waiting(Some("20261101000001"))]
-    #[case::project_archive(Some("20261103000004"))]
     #[case::runtime_settings(Some("20261106000001"))]
     #[case::runtime_policies(Some("20261110000001"))]
-    #[case::idle_task_scheduling(Some("20261119000001"))]
+    #[case::external_authentication(Some("20261206000001"))]
+    #[case::task_acknowledgements(Some("20261216000001"))]
     #[case::latest(Some(REQUIRED_DATABASE_MIGRATION_VERSION))]
     #[tokio::test]
     async fn readiness_requires_every_schema_checkpoint(#[case] missing: Option<&str>) {
@@ -1530,6 +1528,8 @@ mod tests {
     #[cfg(feature = "integration-test-support")]
     #[rstest::rstest]
     #[case::historical_unknown("20000101000001")]
+    #[case::project_waiting("20261101000001")]
+    #[case::project_gap_acknowledgement("20261219000001")]
     #[case::future("20990101000001")]
     #[tokio::test]
     async fn readiness_rejects_unknown_schema_versions(#[case] version: &str) {

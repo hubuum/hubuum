@@ -196,9 +196,9 @@ integer task ID does not restore its old token. Applications requiring a wait
 to survive logical replacement need a later durable provider-obligation contract;
 process restart alone preserves the currently stored wait.
 
-Migration `20261101000001` can be installed during a rolling upgrade while this
-foundation is dormant. Before enabling any consumer, drain old workers and deploy
-matching API/worker binaries. Closed REST task-status enums
+Durable waiting ships in the [Project 3 offline migration](deployment.md#project-3-workload-lifecycle).
+Drain old workers and deploy matching API and worker binaries even when no
+consumer uses waiting yet. Closed REST task-status enums
 must accept `waiting`; regenerate clients from OpenAPI. Administrator queue
 diagnostics expose `waiting_tasks` separately, leaving `active_tasks` limited to
 occupied validating/running work. Before downgrading, finish or cancel all tasks
@@ -207,7 +207,7 @@ checkpoint into an older worker's ordinary execution path.
 
 ## Upgrade and recovery
 
-The task-capacity migration requires stopped API and worker replicas. Take a database backup
+Keep all writers stopped throughout the upgrade. Take a database backup
 and, for split roles, reapply generated role setup/grants SQL as the database
 administrator so the owner can create the protected control schema. Run
 `hubuum-admin --migrate` to complete the resumable identity and capacity
