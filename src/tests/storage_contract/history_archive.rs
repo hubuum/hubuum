@@ -75,14 +75,27 @@ async fn with_isolated_archive_backend(
         // futures so debug builds fit on the default test thread stack.
         let outcome = AssertUnwindSafe(Box::pin(test(ctx))).catch_unwind().await;
         if kind == StorageBackendKind::Postgres {
-            hubuum_storage_postgres::test_support::delete_isolated_history_archive_captures(
-                &owner_pool,
-                &target,
-                ctx.permit.owner().unwrap().id(),
-                ctx.resource,
-            )
-            .await
-            .unwrap();
+            for resource in
+                std::iter::once(ctx.resource).chain(ctx.related_resources.iter().copied())
+            {
+                hubuum_storage_postgres::test_support::delete_isolated_history_archive_captures(
+                    &owner_pool,
+                    &target,
+                    ctx.permit.owner().unwrap().id(),
+                    resource,
+                )
+                .await
+                .unwrap();
+            }
+        }
+        // Children restrict deletion of the parent, even when a probe panics.
+        for id in ctx.related_collections.drain(..).rev() {
+            ctx.storage
+                .collection_store()
+                .delete_collection(id, &EventContext::system())
+                .await
+                .unwrap()
+                .into_value();
         }
         if let Err(panic) = outcome {
             resume_unwind(panic);
@@ -103,6 +116,10 @@ struct TestContext {
     user: BackendUserFixture,
     subject: StorageAuthenticationPrincipal,
     resource: ResourceIdentity,
+    #[cfg(feature = "integration-test-support")]
+    related_resources: Vec<ResourceIdentity>,
+    #[cfg(feature = "integration-test-support")]
+    related_collections: Vec<CollectionId>,
     principal: PrincipalIdentity,
     permit: StorageExecutionPermit,
     archive_permit: HistoryArchiveExecutionPermit,
@@ -185,6 +202,10 @@ impl TestContext {
             user,
             subject,
             resource,
+            #[cfg(feature = "integration-test-support")]
+            related_resources: Vec::new(),
+            #[cfg(feature = "integration-test-support")]
+            related_collections: Vec::new(),
             principal,
             permit,
             archive_permit,
@@ -247,10 +268,19 @@ impl TestContext {
         point: HistoryArchivePoint,
         ttl: TimeDelta,
     ) -> HistoryArchiveCapture {
+        self.capture_resource(self.resource, point, ttl).await
+    }
+
+    async fn capture_resource(
+        &self,
+        resource: ResourceIdentity,
+        point: HistoryArchivePoint,
+        ttl: TimeDelta,
+    ) -> HistoryArchiveCapture {
         let catalog = self
             .with_archive(
                 self.storage
-                    .history_archive_catalog(self.resource, &self.archive_permit),
+                    .history_archive_catalog(resource, &self.archive_permit),
             )
             .await
             .unwrap();
@@ -259,7 +289,7 @@ impl TestContext {
                 self.principal,
                 HistoryArchiveSelection::new(
                     StorageBackupHistorySection::CollectionHistory,
-                    self.resource,
+                    resource,
                     point,
                 ),
                 catalog.generation(),
@@ -271,15 +301,19 @@ impl TestContext {
         .unwrap()
     }
     async fn query(&self, point: HistoryArchivePoint) -> HistoryArchiveQuery {
+        self.collection_query(self.fixture.collection.id(), point)
+            .await
+    }
+    async fn collection_query(
+        &self,
+        collection: CollectionId,
+        point: HistoryArchivePoint,
+    ) -> HistoryArchiveQuery {
         match HistoryArchiveQuery::capture(
             &self.context,
             &self.subject,
             None,
-            HistoryArchiveRequest::collection(
-                self.fixture.collection.id(),
-                point,
-                Utc::now() + TimeDelta::hours(1),
-            ),
+            HistoryArchiveRequest::collection(collection, point, Utc::now() + TimeDelta::hours(1)),
         )
         .await
         .unwrap()

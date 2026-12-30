@@ -1,4 +1,7 @@
 //! Local P2 diagnostic for the application service with a PostgreSQL artifact store.
+mod dependency_denial;
+#[cfg(unix)]
+mod hierarchy;
 mod pages;
 #[cfg(unix)]
 mod retry;
@@ -58,6 +61,21 @@ struct WireTraffic {
 }
 
 impl WireTraffic {
+    async fn start() -> (Arc<Self>, Url, tokio::task::JoinHandle<()>) {
+        let traffic = Arc::new(WireTraffic::default());
+        let mut runtime_url = Url::parse(&archive_test_runtime_database_url()).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = listener.local_addr().unwrap();
+        let relay = tokio::spawn(traffic.clone().relay(
+            listener,
+            runtime_url.host_str().unwrap().to_owned(),
+            runtime_url.port().unwrap_or(5432),
+        ));
+        runtime_url.set_host(Some("127.0.0.1")).unwrap();
+        runtime_url.set_port(Some(local.port())).unwrap();
+        (traffic, runtime_url, relay)
+    }
+
     fn observed(&self) -> [u64; 2] {
         [
             self.requests.load(Ordering::Relaxed),
@@ -162,19 +180,21 @@ async fn publish_layout(
     rows: &[HistoryArchiveRow],
     layout: ArchiveLayout,
 ) -> Publication {
+    let resource = rows[0].identity().resource();
+    assert!(rows.iter().all(|row| row.identity().resource() == resource));
     ctx.with_archive(async {
         let store = ctx.storage.artifact_store();
         let id = DestinationId::generate();
         let destination = Destination::new(id, format!("p2-{}", String::from(id))).unwrap();
         store.register_destination(&destination).await.unwrap();
-        let scope = SegmentScope::new(StorageBackupHistorySection::CollectionHistory, ctx.resource);
+        let scope = SegmentScope::new(StorageBackupHistorySection::CollectionHistory, resource);
         let records: Vec<_> = rows
             .iter()
             .map(|row| {
                 SegmentRecord::new(
                     scope.clone(),
                     VersionInterval::new(
-                        ctx.resource,
+                        resource,
                         row.identity().version(),
                         row.valid_from(),
                         row.valid_to().unwrap(),
@@ -201,7 +221,7 @@ async fn publish_layout(
             .collect();
         let catalog = ctx
             .storage
-            .history_archive_catalog(ctx.resource, &ctx.archive_permit)
+            .history_archive_catalog(resource, &ctx.archive_permit)
             .await
             .unwrap();
         let published = ctx
@@ -331,17 +351,7 @@ async fn postgres_archive_service_layout_traffic(#[case] layouts: [ArchiveLayout
 }
 
 async fn measure_service_traffic(pages: Option<PageProbe>, layouts: &[ArchiveLayout]) {
-    let traffic = Arc::new(WireTraffic::default());
-    let mut runtime_url = Url::parse(&archive_test_runtime_database_url()).unwrap();
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let local = listener.local_addr().unwrap();
-    let relay = tokio::spawn(traffic.clone().relay(
-        listener,
-        runtime_url.host_str().unwrap().to_owned(),
-        runtime_url.port().unwrap_or(5432),
-    ));
-    runtime_url.set_host(Some("127.0.0.1")).unwrap();
-    runtime_url.set_port(Some(local.port())).unwrap();
+    let (traffic, runtime_url, relay) = WireTraffic::start().await;
     with_isolated_archive_backend(
         StorageBackendKind::Postgres,
         runtime_url.as_str(),

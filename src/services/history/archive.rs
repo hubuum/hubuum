@@ -879,6 +879,46 @@ impl HistoryArchiveQuery {
             .await
     }
 
+    /// Discover the enrolled source using the query's own producer and reader.
+    /// A fixture-wide permit cannot inspect a different execution's capture.
+    #[cfg(all(test, unix, feature = "integration-test-support"))]
+    pub(crate) async fn retrieval_source_for_test<S: AuthzSubject + ?Sized>(
+        &self,
+        context: &AppContext,
+        subject: &S,
+    ) -> Result<hubuum_storage_core::HistoryArchiveRetrievalSource, ApiError> {
+        use hubuum_artifacts::{ArtifactLimits, ArtifactManifest};
+        use hubuum_storage_core::HistoryArchiveRetrievalSource;
+
+        let scope = self
+            .permit
+            .reenter_scope(&self.storage.current_execution_scope())?;
+        self.storage
+            .run_in_scope(scope, async {
+                let capture = self.checked(context, subject, None).await?;
+                assert_eq!(
+                    capture.coverage(Utc::now()),
+                    HistoryArchiveCoverageState::Complete
+                );
+                let location = capture.archive().expect("retained fixture").location();
+                let reader = self
+                    .archive_reader
+                    .as_ref()
+                    .expect("selected archive reader");
+                let bytes = reader.published_manifest(location).await.unwrap();
+                let manifest = ArtifactManifest::decode(
+                    &bytes,
+                    location.identity(),
+                    ArtifactLimits::format_ceiling(),
+                )
+                .unwrap();
+                let source = HistoryArchiveRetrievalSource::new(manifest);
+                assert_eq!(source.reference(), location);
+                Ok(source)
+            })
+            .await
+    }
+
     /// Withdraw this capture from every shared provider block it requested.
     pub async fn withdraw_retrieval<S: AuthzSubject + ?Sized>(
         &self,

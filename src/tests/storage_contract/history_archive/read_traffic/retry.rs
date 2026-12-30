@@ -1,6 +1,6 @@
 //! Re-read one enrolled capture with a fresh execution and warm database caches.
 use super::super::retrieval::{block, record_for_consumer};
-use super::{TestContext, WireTraffic};
+use super::{ApiError, TestContext, WireTraffic};
 use crate::services::archive::{HistoryArchiveQuery, HistoryArchiveResumption, HistoryArchiveView};
 use hubuum_storage_core::{
     ExecutionStorage, HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveCoverageState,
@@ -10,6 +10,7 @@ use hubuum_storage_core::{
     StorageBackupHistorySection,
 };
 use serde_json::json;
+use uuid::Uuid;
 
 pub(super) async fn measure(
     ctx: &TestContext,
@@ -29,16 +30,7 @@ pub(super) async fn measure(
     let start = traffic.observed();
     let query = ctx.query(point).await;
     let id = query.id();
-    // A directly readable fixture block enrolls the original capture for resume.
-    let admission = query
-        .reserve_retrieval(&ctx.context, &ctx.subject, None, block(source, b"p2-retry"))
-        .await
-        .unwrap();
-    assert!(matches!(
-        admission,
-        HistoryArchiveRetrievalAdmission::New(_)
-    ));
-    record_for_consumer(ctx, source, HistoryArchiveRetrievalObservation::Direct).await;
+    enroll(ctx, &query, source).await;
     let first = query
         .execute(&ctx.context, &ctx.subject, None)
         .await
@@ -81,26 +73,7 @@ pub(super) async fn measure(
     let (first_bytes, _) = verify(first, 1).await;
 
     let retry_start = traffic.observed();
-    let storage = ctx.context.backend();
-    let application = storage.admit_application_work().await.unwrap();
-    let execution = storage
-        .current_execution_scope()
-        .with_application_access(application);
-    let owner = storage
-        .run_in_scope(execution, storage.admit_history_archive_execution())
-        .await
-        .unwrap();
-    let HistoryArchiveResumption::Read(result) =
-        HistoryArchiveQuery::resume_retrieval(&ctx.context, &ctx.subject, None, id, owner)
-            .await
-            .unwrap()
-    else {
-        panic!("directly readable capture must produce a second verified read")
-    };
-    let retry = result
-        .access(&ctx.context, &ctx.subject, None)
-        .await
-        .unwrap();
+    let retry = resume(ctx, id).await.unwrap();
     let retried = traffic.observed();
     let (retry_bytes, reserved) = verify(retry, 2).await;
     let payload = serde_json::to_vec(expected.payload()).unwrap().len();
@@ -115,4 +88,39 @@ pub(super) async fn measure(
             "reserved_read_bytes": reserved,
         })
     );
+}
+
+pub(super) async fn enroll(
+    ctx: &TestContext,
+    query: &HistoryArchiveQuery,
+    source: &HistoryArchiveRetrievalSource,
+) {
+    // A directly readable fixture block enrolls the original capture for resume.
+    let admission = query
+        .reserve_retrieval(&ctx.context, &ctx.subject, None, block(source, b"p2-retry"))
+        .await
+        .unwrap();
+    assert!(matches!(
+        admission,
+        HistoryArchiveRetrievalAdmission::New(_)
+    ));
+    record_for_consumer(ctx, source, HistoryArchiveRetrievalObservation::Direct).await;
+}
+
+pub(super) async fn resume(ctx: &TestContext, id: Uuid) -> Result<HistoryArchiveView, ApiError> {
+    let storage = ctx.context.backend();
+    let application = storage.admit_application_work().await.unwrap();
+    let execution = storage
+        .current_execution_scope()
+        .with_application_access(application);
+    let owner = storage
+        .run_in_scope(execution, storage.admit_history_archive_execution())
+        .await
+        .unwrap();
+    let HistoryArchiveResumption::Read(result) =
+        HistoryArchiveQuery::resume_retrieval(&ctx.context, &ctx.subject, None, id, owner).await?
+    else {
+        panic!("directly readable capture must produce a second verified read")
+    };
+    result.access(&ctx.context, &ctx.subject, None).await
 }

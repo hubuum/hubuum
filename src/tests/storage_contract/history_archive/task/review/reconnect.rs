@@ -80,6 +80,23 @@ struct ParkedArchive {
     pool: PostgresPool,
 }
 
+async fn enable_local_reader(ctx: &TestContext) {
+    http::enable_password(&ctx.storage, ctx.subject.name()).await;
+    ctx.storage
+        .apply_local_collection_grant(StorageAuthorizationGrantMutation::new(
+            StorageAuthorizationGrantKey::new(
+                ctx.fixture.collection.id(),
+                ctx.fixture.owned_group.as_ref().unwrap().id(),
+            ),
+            [StorageAuthorizationPermission::ReadCollection],
+            false,
+            EventContext::system(),
+        ))
+        .await
+        .unwrap()
+        .into_value();
+}
+
 async fn with_parked_archive(test: impl AsyncFnOnce(&TestContext, ParkedArchive)) {
     let runtime_url = crate::test_support::archive_test_runtime_database_url();
     let migration_url = crate::test_support::archive_test_migration_database_url();
@@ -91,20 +108,7 @@ async fn with_parked_archive(test: impl AsyncFnOnce(&TestContext, ParkedArchive)
     let pool = crate::test_support::postgres_test_pool(&migration_url, 2);
     with_isolated_archive_backend(StorageBackendKind::Postgres, &runtime_url, async |ctx| {
         let username = ctx.subject.name();
-        http::enable_password(&ctx.storage, username).await;
-        ctx.storage
-            .apply_local_collection_grant(StorageAuthorizationGrantMutation::new(
-                StorageAuthorizationGrantKey::new(
-                    ctx.fixture.collection.id(),
-                    ctx.fixture.owned_group.as_ref().unwrap().id(),
-                ),
-                [StorageAuthorizationPermission::ReadCollection],
-                false,
-                EventContext::system(),
-            ))
-            .await
-            .unwrap()
-            .into_value();
+        enable_local_reader(ctx).await;
         let (source, point) = published(ctx).await;
         let HistoryArchivePoint::Exact { version } = point else {
             unreachable!()

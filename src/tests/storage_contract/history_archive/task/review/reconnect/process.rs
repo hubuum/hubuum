@@ -1,5 +1,7 @@
 //! Start each runtime against the same isolated PostgreSQL and simulated provider.
 //! The only provider state carried between processes is the set of dispatched blocks.
+mod resources;
+
 use super::*;
 use crate::permissions::LocalPermissionBackend;
 use crate::test_support::{archive_test_runtime_database_url, postgres_test_pool};
@@ -23,6 +25,8 @@ pub(super) enum RuntimePhase {
     DeliverQueued(TaskId),
     FailWaiting(TaskId),
     Read,
+    MeasureWorker,
+    MeasureDownloads,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -142,6 +146,11 @@ async fn serve(context: AppContext, root: &Path) {
 async fn archive_runtime() {
     let root = std::env::current_dir().unwrap();
     let phase = serde_json::from_slice(&fs::read(root.join("phase")).unwrap()).unwrap();
+    let monitor = match phase {
+        RuntimePhase::MeasureWorker => Some(resources::Monitor::start(root.join("worker.json"))),
+        RuntimePhase::MeasureDownloads => Some(resources::Monitor::start(root.join("api.json"))),
+        _ => None,
+    };
     let settings: Settings =
         serde_json::from_slice(&fs::read(root.join("settings")).unwrap()).unwrap();
     LazyLock::force(&ARCHIVE_METRICS);
@@ -153,7 +162,10 @@ async fn archive_runtime() {
     let bound = storage.clone().with_runtime_owner(runtime.owner());
     let permissions = Arc::new(LocalPermissionBackend::new(bound.clone(), "admin".into()));
     let mut context = AppContext::new(bound.clone(), permissions);
-    if !matches!(phase, RuntimePhase::Read) {
+    if !matches!(
+        phase,
+        RuntimePhase::Read | RuntimePhase::MeasureWorker | RuntimePhase::MeasureDownloads
+    ) {
         let requests = Arc::new(DelayedRetrievals {
             ready_at: settings.ready_at,
             issued: IssuedBlocks::Directory(root.join("provider-grants")),
@@ -178,8 +190,12 @@ async fn archive_runtime() {
         );
     }
     let work = match phase {
-        RuntimePhase::Submit | RuntimePhase::Read => {
+        RuntimePhase::Submit | RuntimePhase::Read | RuntimePhase::MeasureDownloads => {
             serve(context.clone(), &root).await;
+            None
+        }
+        RuntimePhase::MeasureWorker => {
+            resources::execute_pair(&context, &root).await;
             None
         }
         RuntimePhase::Park(task) => {
@@ -206,4 +222,7 @@ async fn archive_runtime() {
         assert_eq!(after.status(), expected, "{:?}", after.summary());
     }
     storage.unregister_runtime(runtime).await.unwrap();
+    if let Some(monitor) = monitor {
+        monitor.finish();
+    }
 }
