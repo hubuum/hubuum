@@ -132,8 +132,10 @@ status and acceptance evidence:
   See [deletion recovery](deletion_recovery.md) for activation and recovery rules.
 - #512: task retention is implemented; see [task retention](task_retention.md)
   and its [measurements](performance/task_retention_measurement.md).
-- #514: an opt-in [history segment prototype](performance/history_segment_prototype.md)
-  provides experimental evidence; it does not enable production segmentation.
+- #514: the [history segment prototype](performance/history_segment_prototype.md)
+  and [authorized collection measurements](performance/history_archive_layouts.md)
+  support keeping the default block size. Complete dependency reads and worker
+  resource qualification remain open.
 - #516: #538 provides the dormant durable-waiting foundation. Provider
   integration and production activation remain pending.
 - #521: [measurement and acceptance work](performance/api_admission.md) is

@@ -947,7 +947,9 @@ existing claims and rewrite outputs keep their original policy.
 **P2 remains open for the service.** This offline graph supplies known
 pins and performs no source retirement. It omits authorization, catalog discovery,
 PostgreSQL, physical provider requests and production worker overhead.
-Validate catalog growth and subset rewrites with the extra artifacts,
-and measure full requests, slow consumers and largest rows before drawing
-conclusions about P1, P2, P8 or H1. Dependency-bearing descriptors remain
-incomplete in the collection API.
+The [authorized collection and rewrite comparison](history_archive_layouts.md)
+measures both block sizes, including catalogs with multiple artifacts.
+The smaller layout exceeded P1 for one distribution of 100,000 versions.
+Complete dependency requests, slow consumers and the largest supported rows
+still need measurement. Dependency-bearing descriptors remain incomplete
+in the collection API.

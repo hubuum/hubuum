@@ -606,13 +606,13 @@ and remain unqualified. Successful manifest calls charge actual bytes after a
 preflight envelope check; failed calls charge the retained manifest ceiling.
 Fetched index/data blocks always charge their full physical size.
 
-The PostgreSQL collection fixtures met their catalog allocation allowance at
-10,000 and 100,000 versions and their read allowances for 40 exact and as-of
-lookups. Concurrent worker RSS, deployment resource accounting, and other
-history families still need qualification against the
-[lifecycle budgets](performance/lifecycle_budgets.md). The
-[measurement report](performance/history_segment_prototype.md#large-description-observations-in-postgresql)
-gives the denominators, data sizes, and remaining cases.
+The [initial PostgreSQL collection fixtures](performance/history_segment_prototype.md#large-description-observations-in-postgresql)
+met their catalog and read allowances. A [paired layout comparison](performance/history_archive_layouts.md)
+found that 16 KiB blocks reduced small reads but exceeded the metadata
+allowance for 1,000 resources with 100 versions each. Default writes keep
+64 KiB blocks. Complete dependency reads, concurrent worker RSS, deployment
+resource accounting and other history families still need qualification
+against the [lifecycle budgets](performance/lifecycle_budgets.md).
 
 A published mixed segment can stage a fresh replacement from exact resource and
 version UUIDs. Before staging, the batch admits up to 1,000 selected frames
