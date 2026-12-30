@@ -108,9 +108,9 @@ expiry; the submission receipt response above is a separate typed contract.
 
 ## Upgrade and activation
 
-Stop older API, worker, restore and administrator binaries. Apply migration
-`2026-10-31-000008_task_retention`, reconcile database grants, and deploy matching
-binaries with the same independent control repository and authentication key.
+Complete the [Project 3 offline migration](deployment.md#project-3-workload-lifecycle),
+reconcile grants and deploy matching binaries with the same independent
+control repository and authentication key.
 Keep these outside supported database rollback, following
 [deletion recovery](deletion_recovery.md). The migration leaves receipt protection
 disabled until explicit activation; existing behavior remains available during
@@ -344,9 +344,9 @@ After the deadline, an independently protected sweep releases the reservation.
 An intentional new admission gets a fresh generation. An erase command naming
 the old generation cannot erase the replacement.
 
-Before deploying, stop older API, worker, administration and recovery binaries.
-Apply migration `2026-12-06-000002_erased_task_receipt_keys`, reconcile runtime
-grants, and upgrade every checkpoint reader before the first targeted erasure.
+The [Project 3 migration](deployment.md#project-3-workload-lifecycle) includes
+erased-key reservations. Reconcile runtime grants and upgrade every checkpoint
+reader before the first targeted erasure.
 Downgrade requires completing interrupted erasures and sweeping all reservations
 after their original deadlines. Keep a compatible reader for signed checkpoints
 containing reservations.
@@ -458,6 +458,6 @@ for ordinary selection and overdue promotion.
 
 This layer advances the SDK train from scheduling's 0.15 to 0.16. Upgrade all ten
 SDK crates together and implement the complete retention and combined recovery
-proof contracts. The earlier scheduler P3/P4 report measures the source before
-retention; it does not qualify retention's additional receipt checks. P6 remains
-a separate open acceptance gate.
+proof contracts. The earlier scheduler P3/P4 report predates retention's
+additional receipt checks. The [Project 3 scope decision](performance/task_retention_measurement.md#29-december-2026-scope-decision)
+accepts the implementation while P6 remains unqualified.

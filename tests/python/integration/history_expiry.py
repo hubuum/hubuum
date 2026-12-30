@@ -528,7 +528,8 @@ def run(args):
         "worker_cpu_limit": 2, "pool_size": 8,
         "warmup_runs_per_shape": 1, "fresh_measured_runs_per_shape": 5,
         "shapes": [args.shape] if args.shape else list(SHAPES),
-        "p6": "deferred to #561; these finite runs do not establish steady-state expiry lag",
+        "p6": ("Project 3 accepted task retention in #561. These finite runs cannot qualify "
+               "steady-state expiry lag or orphan cleanup."),
         "process_model": "real production worker pipeline in an isolated integration executable",
     }
     if args.repeat is not None:

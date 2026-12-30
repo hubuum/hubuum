@@ -120,6 +120,96 @@ async fn memory_deliveries(count: usize) -> MemoryAuditContractFixture {
     fixture
 }
 
+#[rstest]
+#[case(StorageBackendKind::Memory)]
+#[case(StorageBackendKind::Postgres)]
+#[actix_web::test]
+async fn manual_retry_reopens_exhausted_work_once(#[case] kind: StorageBackendKind) {
+    let _permit = postgres_permit().await;
+    let scope = test_scope();
+    let policy = EventDeliverySettings::builder()
+        .batch_size(1)
+        .lock_timeout_ms(30_000)
+        .transport_timeout_ms(1_000)
+        .retry_backoff_base_ms(1_000)
+        .retry_backoff_max_ms(10_000)
+        .max_attempts(1)
+        .build()
+        .unwrap();
+    let mut memory = None;
+    let mut postgres = None;
+    let (backend, claim) = match kind {
+        StorageBackendKind::Memory => {
+            let fixture = memory_deliveries(1).await;
+            let backend = fixture.backend.clone();
+            memory = Some(fixture);
+            let claim = backend
+                .claim_event_delivery_batch(policy)
+                .await
+                .unwrap()
+                .into_parts()
+                .0
+                .remove(0)
+                .into_parts()
+                .0;
+            (backend, claim)
+        }
+        StorageBackendKind::Postgres => {
+            let fixture = PostgresAuditContractFixture::new(scope.pool.get_ref().clone())
+                .await
+                .unwrap();
+            fixture.committed_mutation().await.unwrap();
+            let id = fixture.fanout_deliveries().await.unwrap()[0].id();
+            let claim = claim_event_delivery_by_id(&scope.pool, id, policy)
+                .await
+                .unwrap()
+                .into_parts()
+                .0;
+            let backend = fixture.backend.clone();
+            postgres = Some(fixture);
+            (backend, claim)
+        }
+    };
+    let id = claim.delivery_id();
+    assert!(backend.release_event_delivery_for_retry(id).await.is_err());
+    backend.begin_event_delivery(&claim).await.unwrap().unwrap();
+    backend
+        .mark_event_delivery_failed(&claim, policy, "exhausted")
+        .await
+        .unwrap();
+    assert_eq!(
+        backend.get_event_delivery(id).await.unwrap().status(),
+        EventDeliveryStatus::Dead
+    );
+    backend.release_event_delivery_for_retry(id).await.unwrap();
+    assert!(backend.release_event_delivery_for_retry(id).await.is_err());
+    let retry = if postgres.is_some() {
+        claim_event_delivery_by_id(&scope.pool, id, policy)
+            .await
+            .unwrap()
+    } else {
+        backend
+            .claim_event_delivery_batch(policy)
+            .await
+            .unwrap()
+            .into_parts()
+            .0
+            .remove(0)
+    };
+    let retry = retry.into_parts().0;
+    assert_eq!(retry.delivery_id(), id);
+    assert_eq!(retry.attempts(), 1);
+    backend.begin_event_delivery(&retry).await.unwrap().unwrap();
+    backend.mark_event_delivery_succeeded(&retry).await.unwrap();
+    assert!(backend.release_event_delivery_for_retry(id).await.is_err());
+    if let Some(fixture) = memory {
+        fixture.cleanup().await.unwrap();
+    }
+    if let Some(fixture) = postgres {
+        fixture.cleanup().await.unwrap();
+    }
+}
+
 #[actix_web::test]
 async fn preparation_timeout_remains_retryable_without_starting_transport() {
     let fixture = memory_deliveries(1).await;

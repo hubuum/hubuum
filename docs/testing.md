@@ -44,7 +44,8 @@ CI supplies the matching final release binary path, including the Windows target
 directory. This keeps renderer tests independent of Cargo's internal test-binary
 layout; installed applications continue to find the worker beside their binary.
 
-API task tests use 200 completion polls by default. A remote database containing
+Most API task tests allow 200 completion polls by default. Backup completion
+uses a 180-second default budget. A remote database containing
 the full suite's fixtures can need a longer wait, especially when a full backup
 occupies the shared test worker. Set `HUBUUM_TEST_TASK_POLL_ATTEMPTS=2000` for such
 runs. This positive-integer setting changes the functional tests' polling budget;
@@ -85,6 +86,12 @@ before the Cargo command to provision equivalent isolated restore and archive st
 Linux, macOS and Windows. The driver uses the built migration binary, preserves
 the application database settings and test exit status, and removes its temporary
 databases and roles even when migration or testing fails.
+
+Both runners supply synthetic credentials to every worker that can claim a
+remote job. If you run the `api_jobs` suite directly with Cargo, set
+`HUBUUM_REMOTE_SECRET_REMOTE_SHARED_TOKEN=shared-test-credential` and
+`HUBUUM_REMOTE_SECRET_REMOTE_SUCCESS_TOKEN=expected-token` for that command.
+
 Use Rust's shared fixtures and scoped names for application data. Never replace
 database concurrency or migration coverage with a Python mock.
 

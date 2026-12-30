@@ -123,9 +123,8 @@ present exactly once. Updates use the existing revision-checked policy endpoint.
 Weight changes interpret the durable rotation position modulo the new rotation;
 service history remains intact. Reduced capacity drains existing claims first.
 
-This is an offline upgrade. Stop API and worker replicas, take a database backup,
-run `hubuum-admin --migrate` and reconcile split-role grants, then start matching
-binaries. The migration creates the queued-task index and protected scheduler
+The [Project 3 offline migration](deployment.md#project-3-workload-lifecycle)
+creates the queued-task index and protected scheduler
 state and initializes the scheduling policy. Older workers cannot enforce these
 rules and must not coexist with upgraded workers. Retain the pre-upgrade database
 snapshot for rollback. Logical restore preserves fairness history but resets

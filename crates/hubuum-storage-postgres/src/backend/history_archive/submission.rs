@@ -1,6 +1,6 @@
 use super::*;
 use crate::operations::{
-    task_execution::database_now,
+    database_now,
     task_retention::{TaskKeySlot, read_on, task_key_slot_on},
 };
 use diesel::OptionalExtension;

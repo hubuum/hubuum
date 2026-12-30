@@ -335,6 +335,16 @@ overload and unavailable history explicit.
 
 ### Bounded delivery and gap evidence
 
+A delivery slot read compares the current application incarnation with the
+one recorded when the delivery ledger was installed. After logical restore
+or physical recovery, the storage result carries `RecoveryGap`, including
+on fresh reservations. Treat earlier notification history as unknown
+(`recovery_gap`). Visible omission counts describe the recorded gap only.
+Acknowledging a gap or retaining an audit row cannot establish earlier delivery.
+Without a recorded change the assessment remains `Unassessed`. Neither
+outcome establishes complete coverage. This check does not enable public
+delivery status or capture routes.
+
 The server persists the [delivery limits](runtime_settings.md#lifecycle-delivery-limits)
 on the `events` settings revision. Administrator discovery reports the field
 schema and the settings API reports the applied values. The storage SDK
@@ -360,8 +370,15 @@ transaction. PostgreSQL checks every expected token and the completion
 receipt before commit. A failed write leaves the original claim retryable.
 Logical restore discards claims, completion receipts, delivery reservations
 and review tokens from the replaced event stream. New slots start with fresh
-identities. Earlier notification coverage remains unknown. Physical recovery
-invalidation and the authorized HTTP routes remain activation requirements.
+identities. Earlier notification coverage remains unknown.
+
+Physical recovery preserves the event stream and its delivery charges. The
+recovery transaction rotates the source generation of every retained slot
+and clears its replay receipt when it changes the application incarnation.
+An operator must fetch a fresh review before acknowledging a visible gap
+again. The original gap, deadline and canonical acknowledgement audit remain
+intact. Reporting unknown coverage after recovery, capture fencing and the
+authorized HTTP routes remain activation requirements.
 
 PostgreSQL locks the source rows in ID order and serializes ledger changes
 on the `events` settings row. Retention skips locked source rows. A batch
@@ -561,8 +578,7 @@ checks and operator actions are described in [deletion recovery](deletion_recove
 An unscoped administrator can look up exact membership by event UUID after
 the ordinary audit row expires. For offline erasure, PostgreSQL rebuilds the
 protected index during migration and updates it with each control change.
-Refresh runtime grants after applying
-`2026-12-01-000001_archive_history_and_erasure`.
+Refresh runtime grants after applying the [Project 3 migration](deployment.md#project-3-workload-lifecycle).
 
 For hot-history expiry the endpoint consults the retained journal. A request,
 access restriction or cancellation returns the versions in the event's original

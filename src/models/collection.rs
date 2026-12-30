@@ -275,7 +275,7 @@ where
 /// * permission_type - Type of permission to check
 ///
 /// ## Returns
-/// * Ok(Vec<Collection>) - List of collections the user has the requested permission for.
+/// * `Ok(Vec<Collection>)` - List of collections the user has the requested permission for.
 ///   If no matching collections are found, an empty list is returned
 /// * Err(ApiError) - On query errors only.
 pub async fn user_can_on_any<C, U>(
@@ -366,7 +366,7 @@ where
 /// * permission_type - Type of permission to check
 ///
 /// ## Returns
-/// * Ok(Vec<Group>) - List of groups that have the requested permission
+/// * `Ok(Vec<Group>)` - List of groups that have the requested permission
 /// * Err(ApiError) - On query errors only.
 pub async fn groups_can_on<C>(
     backend: &C,

@@ -30,6 +30,7 @@
     "hubuum_register_runtime",
     "hubuum_unregister_runtime",
     "hubuum_application_control_read",
+    "hubuum_lifecycle_delivery_recovery_gap",
     "hubuum_application_execution_allowed",
     "hubuum_register_runtime_isolated",
     "hubuum_capture_application_execution",

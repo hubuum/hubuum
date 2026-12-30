@@ -1,4 +1,5 @@
 use super::*;
+use crate::workload_lifecycle;
 use diesel::sql_types::Integer;
 use futures_util::FutureExt;
 use hubuum_domain::{PrincipalId, TaskId, TaskIdentity, UserId};
@@ -644,14 +645,14 @@ async fn vocabulary_upgrade_preserves_every_existing_task_limit() {
     // Exercise only the vocabulary portion of the real migration. The full
     // lifecycle rollback has independent publication/history refusal guards;
     // this test does not bypass those guards to claim rollback is safe.
-    let down = include_str!("../../migrations/2026-11-19-000002_history_lifecycle/down.sql")
+    let down = workload_lifecycle::down("history_lifecycle")
         .split_once("-- No retained eighth-kind work exists after the rollback guard above.\n")
         .unwrap()
         .1
         .split_once("CREATE OR REPLACE FUNCTION public.hubuum_manage_logical_identity()")
         .unwrap()
         .0;
-    let up = include_str!("../../migrations/2026-11-19-000002_history_lifecycle/up.sql")
+    let up = workload_lifecycle::up("history_lifecycle")
         .split_once("-- Coordinated closed task vocabulary upgrade.")
         .unwrap()
         .1
@@ -665,7 +666,7 @@ async fn vocabulary_upgrade_preserves_every_existing_task_limit() {
         owner(connection).await?;
         connection.batch_execute("SAVEPOINT task_vocabulary_fixture").await?;
         // Recreate the eight-kind state against which the earlier migration shipped.
-        let (_, archive_down) = include_str!("../../migrations/2026-12-02-000001_archive_retrieval/down.sql")
+        let (_, archive_down) = workload_lifecycle::down("archive_retrieval")
             .split_once("-- Archive query task vocabulary.").unwrap();
         connection.batch_execute(archive_down).await?;
         let existing = sql_query("SELECT to_jsonb(EXISTS(SELECT 1 FROM public.tasks WHERE kind='history_expiry') OR EXISTS(SELECT 1 FROM hubuum_control.task_accounting WHERE kind='history_expiry')) AS material").get_result::<Material>(connection).await?.material;
@@ -686,7 +687,7 @@ async fn vocabulary_upgrade_preserves_every_existing_task_limit() {
         assert_eq!(after["revision"].as_i64(), before["revision"].as_i64().map(|revision| revision+1));
         assert_eq!(extra, serde_json::json!({"kind":"history_expiry","capacity":{"outstanding":64,"executing":1,"resident_bytes":67108864},"principal_outstanding":1}));
         assert_eq!(weight, serde_json::json!({"kind":"history_expiry","weight":1}));
-        let (_, archive_up) = include_str!("../../migrations/2026-12-02-000001_archive_retrieval/up.sql")
+        let (_, archive_up) = workload_lifecycle::up("archive_retrieval")
             .split_once("-- Archive query task vocabulary.").unwrap();
         connection.batch_execute(archive_up).await?;
         let mut latest = sql_query("SELECT policy AS material FROM hubuum_control.task_policy WHERE singleton").get_result::<Material>(connection).await?.material;

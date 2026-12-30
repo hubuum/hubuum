@@ -1,5 +1,7 @@
 #![cfg(feature = "integration-test-support")]
 
+pub mod workload_lifecycle;
+
 use chrono::{Duration, Utc};
 use diesel::sql_types::{Array, Jsonb, Text, Uuid as SqlUuid};
 use diesel::{QueryableByName, sql_query};
@@ -917,7 +919,7 @@ async fn publication_registry_rollback_preserves_revision_zero_obligations(
                 .execute(connection).await?;
         }
         connection.batch_execute("SAVEPOINT rejected_history_rollback").await?;
-        let rejected = connection.batch_execute(include_str!("../migrations/2026-11-19-000002_history_lifecycle/down.sql")).await;
+        let rejected = connection.batch_execute(workload_lifecycle::down("history_lifecycle")).await;
         assert!(rejected.unwrap_err().to_string().contains("Retained history lifecycle authority prevents rollback"));
         connection.batch_execute("ROLLBACK TO SAVEPOINT history_rollback_fixture").await?;
         Ok::<_, PostgresStorageError>(())

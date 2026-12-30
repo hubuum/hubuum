@@ -239,8 +239,10 @@ preflight must block deployment. Follow the recovery plan for the specific
 release pair.
 
 Back up PostgreSQL and the independent recovery repository together before
-applying project migrations. With writers stopped, run the target build's
-embedded migrator in a one-shot Job for [independent object collections](deployment.md#independent-object-collections).
+the [Project 3 offline upgrade](deployment.md#project-3-workload-lifecycle).
+With writers stopped, run the target build's embedded migrator in a one-shot
+Job. Follow the [independent object collections](deployment.md#independent-object-collections)
+procedure when upgrading from an earlier release.
 The old ownership revert command rejects this migration history. For
 recovery, restore a matching backup and keep v0.0.25 binaries offline.
 Earlier offline upgrades such as 0.0.16 to 0.0.17 still require a

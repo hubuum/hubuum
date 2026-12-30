@@ -41,9 +41,7 @@ pub async fn select_expired_task_receipts(
                 }
             }
             receipts.sort_by(|a, b| a.submission().cmp(b.submission()));
-            let floor = super::super::task_execution::database_now(connection)
-                .await?
-                .and_utc();
+            let floor = super::super::database_now(connection).await?.and_utc();
             Ok(Some(ReceiptExpiryBatch::with_reservations(
                 header.revision,
                 floor,

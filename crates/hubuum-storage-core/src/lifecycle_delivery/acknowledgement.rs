@@ -169,6 +169,14 @@ impl LifecycleDeliverySlot {
         self.source_generation = ResourceIdentity::generate();
     }
 
+    /// Fence every review from the previous application incarnation.
+    /// Unlike ordinary source purge, recovery also invalidates exact replays.
+    /// The original gap, its deadline and the canonical audit remain evidence.
+    pub fn invalidate_recovered_review(&mut self) {
+        self.invalidate_source();
+        self.acknowledged = None;
+    }
+
     pub fn is_acknowledged(self, now: DateTime<Utc>) -> bool {
         self.visible_gap(now)
             .zip(self.acknowledged)
@@ -258,6 +266,47 @@ mod tests {
     use super::*;
     use rstest::rstest;
 
+    fn current_review(
+        slot: LifecycleDeliverySlot,
+    ) -> (LifecycleGapTarget, LifecycleGapAcknowledgement) {
+        let target = LifecycleGapTarget {
+            subscription: ResourceIdentity::generate(),
+            actor: PrincipalIdentity::generate(),
+            collection: None,
+            configuration: ResourceRevision::INITIAL,
+        };
+        let review = LifecycleGapReview::new(
+            ResourceRevision::new(slot.gap().unwrap().revision()).unwrap(),
+            target.configuration,
+            slot.source_generation(),
+            target.actor,
+        );
+        let request = LifecycleGapAcknowledgement::new(
+            EventSubscriptionId::new(1).unwrap(),
+            PrincipalId::new(1).unwrap(),
+            slot.gap_id(),
+            review,
+        );
+        (target, request)
+    }
+
+    #[test]
+    fn acknowledging_a_visible_gap_does_not_restore_notification_history() {
+        let now = Utc::now();
+        let mut slot =
+            LifecycleDeliverySlot::try_new(LifecycleDeliveryScope::System, 5, None, None)
+                .unwrap()
+                .with_continuity(LifecycleDeliveryContinuity::RecoveryGap);
+        slot.record_omission(now, None).unwrap();
+        let (target, request) = current_review(slot);
+        let audit = slot
+            .acknowledge(target.subscription, request, target, now)
+            .unwrap();
+        assert!(audit.is_some());
+        assert!(slot.is_acknowledged(now));
+        assert_eq!(slot.continuity(), LifecycleDeliveryContinuity::RecoveryGap);
+    }
+
     #[derive(Clone, Copy, Debug)]
     enum Drift {
         Gap,
@@ -286,25 +335,8 @@ mod tests {
         let mut slot =
             LifecycleDeliverySlot::try_new(LifecycleDeliveryScope::System, 5, None, None).unwrap();
         slot.record_omission(now, None).unwrap();
-        let id = ResourceIdentity::generate();
-        let mut target = LifecycleGapTarget {
-            subscription: id,
-            actor: PrincipalIdentity::generate(),
-            collection: None,
-            configuration: ResourceRevision::INITIAL,
-        };
-        let review = LifecycleGapReview::new(
-            ResourceRevision::INITIAL,
-            target.configuration,
-            slot.source_generation(),
-            target.actor,
-        );
-        let request = LifecycleGapAcknowledgement::new(
-            EventSubscriptionId::new(1).unwrap(),
-            PrincipalId::new(1).unwrap(),
-            slot.gap_id(),
-            review,
-        );
+        let (mut target, request) = current_review(slot);
+        let id = target.subscription;
         match drift {
             Drift::Gap => slot.record_omission(now, None).unwrap(),
             Drift::Configuration => {

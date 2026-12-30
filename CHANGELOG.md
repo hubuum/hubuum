@@ -9,6 +9,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Storage adapters report a lifecycle delivery history gap after logical
+  restore or physical recovery. The assessment survives a new reservation
+  and acknowledgement. Live delivery and public gap review stay disabled.
+
 - Guard individual task actions, event and result pages, and downloads with
   `X-Hubuum-Expected-Task-Identity` after checking lifecycle capabilities.
   OpenAPI documents submission keys, accepted task locations, export warning
@@ -21,7 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - **Breaking for Project 3 storage adapters.** Handle
   `LifecycleDeliveryChange::Acknowledge` in the 0.20 SDK. Apply
-  `2026-12-19-000001_lifecycle_gap_acknowledgement` with writers offline.
+  the Project 3 migration with writers offline.
   The storage operation records reviewed gaps and their audit evidence.
   Public gap review, lifecycle sends and catch-up remain disabled.
 
@@ -76,7 +80,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Audit readers can filter `GET /api/v1/events` by `resource_uuid`,
   `version_uuid` or both. Historical membership covers warm archive movement,
   hot-history expiry and protected offline erasure according to the caller's
-  current access. Install the grouped audit lookup migration and reconcile
+  current access. Install the Project 3 migration and reconcile
   PostgreSQL runtime grants before deploying the updated API.
 
 - Warm archive workers record transfer start, successful verification, catalog
@@ -144,7 +148,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   finishes cancellation. Each transition uses the stable task UUID. After the
   original download deadline, maintenance records result expiry even when a hold
   preserves the bytes. **Breaking for deployment and downgrade.** Stop writers,
-  apply the archive result expiry migration and reconcile runtime grants before
+  apply the Project 3 migration and reconcile runtime grants before
   starting the new workers. Settle active preparations and drain pending expiry
   records before downgrading. **Breaking for storage adapter implementations.**
   Handle the new lease-fenced archive preparation access mode.
@@ -198,7 +202,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `DeletionControlStorage::handoff_archive_survivors` and
   `DeletionControlStorage::authorize_archive_segment_retirement`. Upgrade the server
   and migrator before the first archive withdrawal. The migrator reports an
-  offline upgrade while the archive-reader migration is pending. Stop API
+  offline upgrade while the Project 3 migration is pending. Stop API
   servers, workers and recovery tools before applying it. Retained format 4
   decisions require the upgraded reader and prevent downgrade.
 
@@ -249,7 +253,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   one success for its original task. A restored hot copy prevents completion.
   Workers revisit the oldest published movement waiting for their filesystem
   after 30 seconds, including after a restart.
-  Apply the source retirement migration and reconcile runtime grants during the
+  Apply the Project 3 migration and reconcile runtime grants during the
   coordinated offline upgrade, before restarting API, worker and recovery processes.
   Removing the source or erasing the record invalidates prior inventory reviews.
 - Administrators reviewing an exact archive version with `hubuum-admin --control-status`
@@ -268,7 +272,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - **Breaking task vocabulary and storage SDK 0.20 change.** Upgrade API and
   worker processes together for the new `archive_query` task kind. The
-  archive retrieval migration copies the installation's export limits and
+  Project 3 migration copies the installation's export limits and
   scheduler weight into this ordinary task class. Complete adapters must
   implement `lookup_history_archive_submission` to resolve the original task
   under the active key policy. A changed archive query can receive a key conflict
@@ -301,7 +305,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   their execution slots while awaiting a provider. A replacement worker resumes
   the original task after a wait or lost lease. Set
   `HUBUUM_ARCHIVE_RESULT_RETENTION_SECONDS` to change the default 48-hour
-  download window. Apply `2026-12-02-000002_archive_task_results` before
+  download window. Apply the Project 3 migration before
   starting these workers. Before downgrading, drain archive-capable workers and
   resolve waiting tasks, retained result copies, receipts and reservations.
   Terminal task backups omit the archive polling timestamp so backups made
@@ -330,11 +334,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `resume_history_archive_retrieval` so a newly authorized reader can reopen
   a subscription within its original read budget and source lifetime. Handle
   fresh-session `Withdraw` and retain the owner's `Withdrawn` state for retries
-  until capture reclamation. Fence prepared reads after cancellation. Apply migration
-  `2026-12-02-000001_archive_retrieval` and refresh runtime grants before
+  until capture reclamation. Fence prepared reads after cancellation. Apply the
+  Project 3 migration and refresh runtime grants before
   deploying the matching server. Downgrade requires resolving outstanding
-  physical retrieval obligations. Apply the source retirement migration and reconcile
-  grants to use destination-specific polling. A transient provider outage keeps
+  physical retrieval obligations. A transient provider outage keeps
   the original task waiting while it has polls and time remaining.
   **Breaking storage-adapter change.** Archive task admission now returns
   `HistoryArchiveTaskOutcome`. Reserve every block of an optional retrieval
@@ -357,7 +360,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   reviewed requests until the adapter implements this check.
 - Unscoped administrators can read the exact resource and version for a protected
   offline erasure event at `GET /api/v1/events/{event_uuid}/members`, including
-  after ordinary event retention. Apply the protected membership migration and
+  after ordinary event retention. Apply the Project 3 migration and
   refresh runtime database grants before serving the route.
 - **Breaking storage SDK 0.20 change.** Implement
   `AuditEventStorage::read_protected_erasure_membership` on each selectable
@@ -366,8 +369,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A filesystem archive transfer can release its producer, capture pin and
   reservation while the server is running. The published file and primary
   history remain available. **Breaking storage SDK 0.20 change.** Implement
-  `complete_history_archive_handoff`. Apply the consolidated migration
-  `2026-12-01-000001_archive_history_and_erasure` offline and refresh runtime
+  `complete_history_archive_handoff`. Apply the consolidated
+  Project 3 migration offline and refresh runtime
   grants before deploying producers. Once a live completion is recorded,
   schema recovery requires rolling forward.
 
@@ -380,8 +383,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   blocks archive rewrite planning for its exact version. The report also
   counts derived archive task results from reservation through physical cleanup.
   A retained result blocks reviewed hot-only deletion and archive rewrite
-  planning for the source version. Before downgrading the archive task result
-  migration, drain workers and clean up their retained results.
+  planning for the source version. Before rollback, drain archive workers and clean up
+  their retained results.
 
 - **Breaking storage SDK 0.20 change.** Pass the target version’s fenced copy
   history to `HistoryArchiveCleanupClaim::from_retained`. Upgrade recovery tools
@@ -413,14 +416,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `HistoryArchiveCopyHistory::from_sources` from the same snapshot. Operators
   receive the current generation, current location and all distinct recorded
   locations. Stop API and worker processes, back up the database, apply
-  `2026-12-01-000001_archive_history_and_erasure`, reconcile grants and start matching
+  the Project 3 migration, reconcile grants and start matching
   writers. Roll forward once displaced locations are recorded. Inventory coverage
   begins when the migration is installed.
 - Offline control recovery can settle a filesystem archive handoff after the
   producer stops. It verifies the original published bytes, preserves primary
   history and records completion before releasing the producer reservation.
   **Breaking storage adapter change.** Implement `load_history_archive_handoff`
-  and `settle_history_archive_handoff`. Apply the new migration offline and
+  and `settle_history_archive_handoff`. Apply the Project 3 migration offline and
   upgrade recovery tools together. A recorded completion requires roll-forward
   recovery.
 
@@ -450,7 +453,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   verifies each observed copy in its recorded destination before admitting a rewrite.
 
 - **Breaking storage SDK 0.20 change.** Complete adapters must implement
-  `handoff_history_archive`. Deploy the claim-receipt migration and update
+  `handoff_history_archive`. Deploy the Project 3 migration and update
   runtime function grants before running the filesystem producer. A verified
   archive becomes queryable when its catalog entry and claim receipt commit.
   The original producer can retry after a lost response. Reconcile committed
@@ -481,7 +484,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Empty passes independently protect pressure transitions before task success.
   Administrator operation evidence shows size selection witnesses without
   exposing retained object names or payloads.
-  Production activation remains gated and P6 remains deferred.
+  Production activation remains gated. Sustained 10,000-receipt performance
+  remains unqualified under P6.
 - **Breaking storage SDK 0.20 size admission/recovery:** complete adapters must
   preserve `HistoryExpirySizeAuthorization` with exact membership and enforce
   complete two-pass selection budgets. `HistoryExpiryAdmissionResult::scanned`
@@ -495,18 +499,18 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   sets using compact JSON v1 logical bytes and records independently protected
   pressure start/end transitions with durable hysteresis and audit evidence.
   Partial, ambiguous and over-budget scans fail closed. Size-driven deletion
-  and production expiry remain gated; P6 remains deferred.
+  and production expiry remain gated. P6 performance sign-off is outstanding.
 - **Breaking storage SDK 0.20 accounting capability:** complete adapters must
   implement `HistoryLifecycleStorage::observe_history_size` and preserve pressure
   transition lineage and reserved terminal capacity through recovery. Deploy
-  matching adapters and binaries with the history lifecycle migration and refreshed
+  matching adapters and binaries with the Project 3 migration and refreshed
   grants; older binaries cannot decode retained pressure facts.
 
 - **Breaking storage SDK 0.20 recovery capability:** complete adapters must
   implement `HistoryLifecycleStorage::reapply_history_expiry` for quarantined,
   independently protected exact-copy replay. Restore preserves first-removal
   clocks and refuses exposure while excluded or unresolved copies remain.
-  Upgrade external adapters and refresh lifecycle migration grants together.
+  Upgrade external adapters and refresh Project 3 runtime grants together.
 - Gated manual and periodic history expiry admission share one active task per
   exact stable family/scope. Coalesced requests preserve the original initiation
   and clocks; retained cleanup precedes fresh scans. Manual admission rechecks
@@ -560,7 +564,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   subsequent native batches preserve all earlier retained membership.
   Implement exact nonproductive
   `TaskArtifactStore::abort_task` cleanup using the original attempt/task/claim. Deploy the new
-  `2026-11-19-000002_history_lifecycle` migration after the idle scheduler migration;
+  Project 3 migration offline and
   refresh grants and preserve signed format-3 authority for roll-forward recovery.
   Archive entries now preserve the original history publication and producer
   owners for both supported protocols, and retained collection expiry prevents
@@ -587,7 +591,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `admission_scope` to expiry discovery constructors (`None` for legacy values).
   Upgrade adapters and exhaustive kind matches
   together. Stop older API, worker, restore
-  and administrator processes, back up the database, apply lifecycle migration
+  and administrator processes, back up the database, apply the Project 3 migration
   and refresh grants before starting matching binaries. Include the eighth kind and scheduling
   weight when editing task policy. Migration preserves all existing limits and
   adds one execution, 64 outstanding runs, 64 MiB resident capacity, one run per
@@ -621,16 +625,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Breaking storage SDK 0.19:** all ten SDK crates advance together. Complete
   adapters must implement `HistoryArchiveStorage` with persisted catalogs,
   bounded captured hot inputs, generation-checked pins and original registered
-  Legacy owner/application fences. Preserve bounded prepared-capture budget
+  owner and application fences. Preserve bounded prepared-capture budget
   evidence through adapter errors and reauthorize before budget projections.
   Recheck original authority after external authorization, and retain bounded
   expired-capture cleanup when admission is rejected for insufficient capacity.
   Update exact SDK dependencies together; see
-  `docs/storage_adapter_sdk.md` for the 0.18 to 0.19 upgrade. Deploy migration
-  `2026-11-03-000004_history_archive_reads` and refresh runtime grants. The fixed
-  Legacy restriction prevents combining this slice with online history expiry
-  until a later qualified integration. Public archive tasks/routes and source
-  retirement remain disabled; full #514 acceptance is still open.
+  `docs/storage_adapter_sdk.md` for the 0.18 to 0.19 upgrade. Deploy the
+  Project 3 migration and refresh runtime grants. Production still uses
+  Legacy before retained expiry. The adapter also checks the original history
+  scope for OnlineV1. Production online expiry and live AWS retrieval remain
+  disabled. Full #514 acceptance is still open.
 
 - **Breaking storage SDK 0.18:** all ten SDK crates advance together. Complete
   external adapters must implement `ApiRequestAdmissionStorage`, carry the
@@ -643,7 +647,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   ingress/execution/publication allowances and administrator policy revision
   updates. This is a partial slice of #521; H5 scan/candidate and hard-heap
   acceptance and automatic crashed-owner reconciliation remain open. Lost owners
-  remain charged until fenced operator recovery. Deploy the admission migration and refresh
+  remain charged until fenced operator recovery. Deploy the Project 3 migration and refresh
   runtime grants before upgrading. See `docs/api_request_admission.md`.
 
 - Preserve exact offline deletion membership and original lifecycle audit facts
@@ -845,13 +849,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   timelines, historical relationships and as-of class object populations.
   External policy decisions and token restrictions are applied before counting.
 
-- **Breaking upgrade for early Project 3 databases.** The project archive
-  expiry migration now uses version `20261205000001` to avoid the released
-  external authentication version. Before upgrading a project database that
-  ran the old expiry migration, stop writers, back up PostgreSQL and recovery
-  state, and [relabel the archive migration](docs/history_archive_reads.md#upgrading-a-december-6-project-database).
-  Stable installations do not need this step.
-
 - **Breaking for clients that request large audit totals.** Exact counts return
   HTTP 413 with `api_capacity_candidates` above 10,000 visible matching events.
   Narrow the filters or page with `include_total=false` to read a larger result.
@@ -892,14 +889,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - PostgreSQL retains the digest and JSON-encoded length of 1–4 MiB collection
   history descriptions for archive verification. Apply the migration with
   history writers stopped to backfill existing rows before starting updated
-  readers. Disposable test installations of earlier archive drafts must revert the
-  separate migrations with the old migrator or recreate the test database.
+  readers. Recreate disposable databases that used earlier archive drafts.
   Logical restore rebuilds the values from the restored history.
 
 - **Breaking for older PostgreSQL archive readers.** New publications store
   compact per-resource catalogs with complete version UUIDs and payload digests.
   Stop old API, worker and recovery binaries, back up the database, apply
-  `2026-12-01-000001_archive_history_and_erasure`, reconcile role grants and
+  the Project 3 migration, reconcile role grants and
   deploy matching binaries. Existing JSONB catalogs remain readable. Downgrade
   requires a pre-upgrade backup once packed rows exist.
 
@@ -951,7 +947,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `0.14.0` together; adapters must implement atomic
   `observe_deletion_checkpoint` and preserve lifecycle event identities and recording
   times through recovery. Stop older producers, apply
-  `2026-10-30-000001_protected_deletion_audit`, reconcile grants and deploy matching
+  the Project 3 migration, reconcile grants and deploy matching
   binaries. Retain the independent repository; format-3 evidence prevents downgrade.
   See the [0.14 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-013-to-014).
 
@@ -972,8 +968,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Reconcile task-owned artifacts before downgrading. New export replay rows and
   backup source rows are capped at 4 MiB; related template input is capped at
   8 MiB per batch and hydrated output at 4 MiB per row. Narrow oversized queries.
-- **Breaking operational change:** stop older producers, apply migration
-  `2026-10-31-000008_task_retention`, reconcile grants and deploy matching binaries.
+- **Breaking operational change:** stop older producers, apply the
+  Project 3 migration, reconcile grants and deploy matching binaries.
   Explicitly preview and enable finite legacy deduplication with the independent
   repository configured on every producer. Original terminal timestamps remain
   authoritative; old receipts may expire immediately. Existing task details
@@ -988,7 +984,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [0.16 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-015-to-016).
 
 - **Breaking operational change:** stop every older API, worker and administrator
-  process, apply the application-reapplication migration and reconcile grants,
+  process, apply the Project 3 migration and reconcile grants,
   then start matching binaries. Configure the independent repository on all
   producers. Keep its stable `RUNTIME_LOCK` file; do not copy, replace or unlink it
   to clear registrations. Recovery always requires fresh application reapplication.
@@ -1008,7 +1004,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   legacy unbound deletion obligations unchanged. See the
   [0.12 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-011-to-012).
 - **Breaking operational change:** stop every older API/worker process, apply the
-  managed-cleanup migration and reconcile grants before starting matching binaries.
+  Project 3 migration and reconcile grants before starting matching binaries.
   The migration rejects malformed or duplicate object-history version UUIDs;
   repair their identity provenance before retrying. Runtime registrations have no
   expiry: crashed processes or uncertain request/worker shutdown block offline
@@ -1018,7 +1014,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - **Breaking Rust SDK change:** upgrade all ten SDK crates to 0.11.0 and handle
   `MaintenanceState::RecoveryQuarantine` in adapter maintenance, readiness, and
   worker gates. Follow the [0.11 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-010-to-011).
-- **Breaking operational change:** stop runtime replicas, apply the recovery-gate
+- **Breaking operational change:** stop runtime replicas, apply the Project 3
   migration, and reconcile split-role grants before restarting matching binaries.
   Deployments requiring physical recovery protection must configure
   `HUBUUM_CONTROL_RECOVERY_DIRECTORY` and `HUBUUM_CONTROL_RECOVERY_KEY` outside
@@ -1030,7 +1026,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   together, preserve control authority across logical replacement, and implement
   the restore gate described in the [upgrade guide](docs/storage_adapter_sdk.md).
 - **Breaking operational/API change:** stop API and worker replicas and back up
-  the database before applying the scheduling migration and role grants. Restart
+  the database before applying the Project 3 migration and role grants. Restart
   matching binaries together. Administrator policy updates must include the new
   `scheduling` object; internal repairs now also obey per-kind execution caps.
   See [task scheduling](docs/task_scheduling.md).
@@ -1050,9 +1046,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   deadlines, and handle nonterminal `StorageTaskStatus::Waiting` without counting
   it as occupied execution. See the
   [0.17 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-016-to-017).
-- **Breaking operational change:** install durable-wait migration `20261101000001` during a
-  rolling upgrade while waiting remains dormant. Drain old workers and deploy
-  matching API/worker binaries before enabling consumers. Current executors
+- **Breaking operational change.** Drain old workers before the offline
+  Project 3 upgrade. Deploy matching API and worker binaries before enabling
+  durable waiting. Current executors
   reject stored checkpoints they cannot interpret. Finish or
   cancel all checkpointed tasks before downgrade; migration rollback refuses to
   discard them. Logical backups retain terminal tasks only and do not resume
@@ -1070,7 +1066,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   SDK dependencies together and follow the
   [0.8 upgrade guide](docs/storage_adapter_sdk.md#upgrading-from-07-to-08).
 
-- **Breaking operational change:** logical identity migration requires an offline
+- **Breaking operational change:** logical identity backfill requires an offline
   upgrade. Stop older API and worker processes and take a database backup. For
   split roles, reapply generated role setup/grants SQL as the database
   administrator before migration so the owner can create the control schema. Run
@@ -1090,12 +1086,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Upgrade
 
+- **Breaking for development databases.** Project 3 adds one offline migration,
+  `2026-12-29-000001_workload_lifecycle`, to the existing `main` history.
+  Stop writers, back up PostgreSQL and independent recovery material, run
+  `hubuum-admin --migrate` through backfill and reconcile grants before
+  restarting matching binaries. Recreate disposable databases from earlier PRs.
+  Keep any retained installation offline with its matching binaries and backups.
+  Never edit migration records. See the [upgrade guide](docs/deployment.md#project-3-workload-lifecycle).
+
 - **Breaking deployment change.** The
   [task acknowledgement migration](docs/deployment.md#shared-task-acknowledgements)
   requires downtime. Stop all writers, take a PostgreSQL snapshot, run
   `hubuum-admin --migrate` and restart with matching binaries. Existing tasks
   start unacknowledged. On Project 3, preserve the independent recovery
-  repository with the snapshot and apply the complete migration set.
+  repository with the snapshot and apply the Project 3 migration.
   Returning to v0.0.27 requires restoring the snapshot
   and discards later writes.
 - **Breaking storage SDK change.** External adapters must implement
@@ -1105,6 +1109,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   [adapter migration guide](docs/storage_adapter_sdk.md#shared-task-acknowledgements).
 
 ### Fixed
+
+- Physical recovery invalidates old lifecycle gap reviews, including retries
+  of a previous acknowledgement. Operators must review visible gaps again.
+  Recovery preserves the audit history and delivery reservations (#550).
 
 - Memory storage includes archive queries in task output state filters.
 
@@ -1126,6 +1134,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   snapshot. Retrying a submission during task completion could previously
   return HTTP 410 while the task details were still available (#561).
 
+- Bulk acknowledgement excludes results still being finalized at review time.
+- Event fan-out now respects lease ownership through dispatch. Delivery
+  workers use PostgreSQL time and scan the due queue in bounded windows.
+- In-memory retention preserves active deliveries and resumes interrupted
+  batches. Manual retries can reopen exhausted deliveries once per request.
+- Task filter documentation includes schema profiling and its output state.
+
 - OIDC discovery now reports a missing UserInfo endpoint when the group
   mapping requires it. Sign-in and renewal reject malformed access and
   refresh tokens. **Compatibility change for OIDC providers.** Return nonblank
@@ -1146,7 +1161,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   shared segment, including after relocation. The review fingerprint changes
   when one of those readers releases or moves its pin. **Breaking for storage
   SDK adapters.** Include physical reader pins with `with_segment_readers`
-  when building erasure inventories. Apply the archive segment reader index
+  when building erasure inventories. Apply the Project 3
   migration when upgrading PostgreSQL.
 
 - Archive erasure reviews now count query inputs that retain the selected
@@ -1158,7 +1173,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   **Breaking for storage SDK adapters.** Include retained query inputs and
   provider attempts in archive inventories, then recheck managed copies and
   holds in the removal transaction. Upgrade adapters, servers and workers
-  together and apply the archive capture erasure migration.
+  together and apply the Project 3 migration.
 
 - Managed erasure now preserves closed object-history rows under active
   retention holds, including when a restore brings a previously removed row
@@ -1261,8 +1276,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   Policy preview issuance reports HTTP 429 when review capacity is exhausted.
 - Pending history expiry reserves only the bytes currently charged to each
   policy. Artifact cleanup continues while the history checkpoint writer is busy.
-- The history lifecycle migration gives each history dependency index its own
-  statement timeout and checks rollback eligibility before dropping the task index.
+- The Project 3 migration builds each history dependency index separately
+  and checks rollback eligibility before dropping the task index.
 
 - History-aware HTTP rejects queued follow-up requests on a connection that
   already started an owned response. The first response can drain and retire
@@ -1330,7 +1345,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Gated history expiry control reads retain their original owner across
   receipt-only progress. Policy, hold and exclusion changes still fence them;
   response and external producer scopes keep full-revision fencing. Deploy
-  matching storage SDK adapters and the history lifecycle migration together as part
+  matching storage SDK adapters and the Project 3 migration together as part
   of the coordinated offline upgrade.
 
 - Retained history visibility uses indexed exact-copy and restore-ancestor
@@ -1350,11 +1365,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Gated history expiry reduces batch membership to the remaining retained
   completion capacity, preserving existing exclusions and reservations when
   workers select concurrently.
-
-- Rolling back the unmerged history lifecycle migration preserves Legacy archive
-  entry when the idle scheduler checkpoint remains installed.
-  Unknown future checkpoints still fail closed; retained lifecycle authority
-  continues to prevent rollback.
 
 - History lifecycle inspection and native admission preserve zero-length deletion
   tombstones and their subsequent read exclusions. Unknown restore ancestry stays
@@ -1398,8 +1408,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Runtime export and backup limits must fit the configured artifact worker
   reservation. Ordinary object-name lookups avoid history and audit admission
   limits. Artifact cleanup continues after a zero-block state transition, and
-  idle worker polls avoid scanning historical principals. The scheduler migration
-  also qualifies the Legacy archive registry at its new schema checkpoint.
+  idle worker polls avoid scanning historical principals.
 
 - The runtime permission proxy preserves external task-read, bulk-read and
   cancellation decisions instead of substituting default owner/admin behavior.
@@ -1408,12 +1417,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   policy stale. Reconciliation preserves an explicitly selected external
   permission backend when runtime ownership is released, rather than replacing
   it with a different global deployment default.
-
-- Collection archive captures remain available after project synchronization
-  brings in newer runtime-setting migrations. Apply
-  `2026-11-11-000001_archive_runtime_compatibility`; it qualifies the known Legacy
-  registry layout without enabling online expiry or replacing an installed
-  versioned history protocol. Unknown future checkpoints still fail closed.
 
 - Task cleanup reports retain their exact verified checkpoint instead of
   reacquiring a contended repository or mixing it with newer database state.
@@ -1451,8 +1454,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   bodies to finish or disconnect. Deletion recovery quarantine fences productive
   task transactions and output publication against committed deletion intents,
   while cancellation and failure settlement remain available. Apply the
-  execution-fence migration and reconcile runtime grants before restarting
-  matching workers; permanent deletion remains disabled.
+  Project 3 migration and reconcile runtime grants before restarting
+  matching workers. Permanent deletion remains disabled.
 
 - Retained history and task-event actor names no longer attach to a different
   principal when a restore timeline reuses an integer ID. Historical relation
@@ -1476,6 +1479,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   subscription and its pending deliveries intact.
 
 ### Security
+
+- Server and administrator help hide secret environment values, including
+  database credentials, telemetry headers, TLS passphrases and recovery paths.
 
 - Upgraded OIDC public-key validation and signature verification to `rsa` 0.10
   to resolve [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html).

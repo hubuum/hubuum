@@ -9,6 +9,7 @@ use hubuum_domain::{
 use hubuum_storage_core::*;
 use hubuum_storage_core::{StorageTaskClaimRequest, TaskWorkerId};
 use hubuum_storage_memory::MemoryStorage;
+use hubuum_storage_postgres::test_support::{TestTaskCreate, create_task, running_fixture_lease};
 use hubuum_storage_postgres::{
     PostgresFaultController, PostgresFaultPoint, PostgresPool, PostgresStorage,
 };
@@ -70,6 +71,53 @@ pub async fn with_preserved_restore_image<T>(
         .await
         .expect("restore original state and history");
     result.unwrap_or_else(|panic| resume_unwind(panic))
+}
+
+/// A real terminal backup and artifact without capturing the accumulated
+/// contents of the shared integration database for an authorization check.
+pub async fn seed_completed_backup(
+    pool: &PostgresPool,
+    administrator: i32,
+) -> Result<TaskId, ApiError> {
+    let storage = StorageHandle::postgres(pool.clone());
+    let request = BackupRequest {
+        include_history: false,
+    };
+    let document = capture_backup_document(
+        &StorageHandle::memory(),
+        &request,
+        StorageBackupBudget::new(1024 * 1024, 1_000).unwrap(),
+    )
+    .await?;
+    // Insert with a live lease so a concurrent worker cannot start a real backup.
+    let task = create_task(
+        pool,
+        TestTaskCreate::new(
+            StorageTaskKind::Backup,
+            StorageTaskStatus::Running,
+            PrincipalId::new(administrator)?,
+        )
+        .request_payload(Some(serde_json::to_value(request)?)),
+    )
+    .await
+    .map_err(StorageError::from)?;
+    let lease = running_fixture_lease(pool, task.id())
+        .await
+        .map_err(StorageError::from)?;
+    let expires = Utc::now() + chrono::Duration::hours(1);
+    let artifact = StorageBackupTaskArtifact::try_new(serde_json::to_vec(&document)?, expires)?;
+    storage
+        .complete_task(StorageTaskCompletion::new(
+            StorageTaskTerminalUpdate::new(
+                lease,
+                StorageTaskTerminalStatus::Succeeded,
+                StorageTaskResultCounts::try_new(1, 1, 0).unwrap(),
+            ),
+            StorageTaskEventInput::new("succeeded", "backup fixture"),
+            StorageTaskCompletionPayload::Backup(artifact),
+        ))
+        .await?;
+    Ok(task.id())
 }
 
 pub struct RestoreContractFixture {
@@ -581,6 +629,23 @@ impl RestoreContractFixture {
         }
     }
 
+    pub async fn retention_claim(&self) -> StorageEventRetentionBatch {
+        self.storage
+            .claim_event_retention_batch(
+                hubuum_domain::EventRetentionSettings::new(10_000, 10_000, 10).unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    pub async fn complete_retention(
+        &self,
+        id: StorageEventRetentionBatchId,
+    ) -> Result<StorageEventRetentionSummary, StorageError> {
+        self.storage.complete_event_retention_batch(id).await
+    }
+
     pub async fn restore_original(&self) -> Result<(), ApiError> {
         restore_snapshot(&self.storage, self.original.clone())
             .await
@@ -617,6 +682,23 @@ impl RestoreContractFixture {
         snapshot: StorageBackupSnapshot,
     ) -> Result<StorageRestoreIdentityContext, ApiError> {
         restore_snapshot(&self.storage, snapshot).await
+    }
+
+    pub fn actor_id(&self) -> PrincipalId {
+        self.actor_id
+    }
+
+    /// Recover the current signed image without changing the authority or replacing data.
+    pub async fn recover_current_image(
+        &self,
+        directory: &std::path::Path,
+        key: &std::path::Path,
+    ) -> Result<(), ApiError> {
+        use crate::services::deletion_recovery;
+        deletion_recovery::checkpoint(&self.storage, directory, key, false).await?;
+        deletion_recovery::recover(&self.storage, directory, key).await?;
+        deletion_recovery::reapply(&self.storage, directory, key).await?;
+        Ok(())
     }
 
     /// Initialize fixture repositories only before any policy or decision exists.

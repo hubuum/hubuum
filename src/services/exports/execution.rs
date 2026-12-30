@@ -27,15 +27,7 @@ where
         );
     }
     let runtime = prepare_export_runtime(payload.export, template)?;
-    validated_export_query_options(&runtime)?;
-    let collection_templates = match &runtime.template {
-        Some(template) => {
-            CollectionID::new(template.collection_id)?
-                .export_templates(pool, None)
-                .await?
-        }
-        None => Vec::new(),
-    };
+    let query = validated_export_query_options(&runtime)?;
     let exporter = PermissionAwareExport::new(backend, subject, scopes).await?;
     let metric_template_id = runtime
         .template
@@ -94,7 +86,7 @@ where
             execution,
             timings,
             total_metric,
-        } = collect_export_items(&exporter, task, &runtime, total_metric).await?;
+        } = collect_export_items(&exporter, task, &runtime, query, total_metric).await?;
 
         append_task_event(
             pool,
@@ -110,6 +102,14 @@ where
         let render_metric =
             metrics::export_phase_timer(metrics::ExportMetricPhase::Render, metric_template_id);
         crate::tasks::control::checkpoint()?;
+        let collection_templates = match &runtime.template {
+            Some(template) => {
+                CollectionID::new(template.collection_id)?
+                    .export_templates(pool, None)
+                    .await?
+            }
+            None => Vec::new(),
+        };
         // Await the bounded render job so its child has been reaped before the
         // worker acknowledges a stop and releases its claim.
         let artifact = build_export_artifact(
@@ -164,6 +164,7 @@ async fn collect_export_items<C, S>(
     exporter: &PermissionAwareExport<'_, C, S>,
     task: &ClaimedTask,
     runtime: &ExportRuntime,
+    query: submission::ExportQuery,
     total_metric: metrics::ExportPhaseTimer,
 ) -> Result<ExportRenderInput, ApiError>
 where
@@ -196,8 +197,10 @@ where
     // these scopes.
     let query_budget = export_query_budget();
     let export_storage = storage_handle(pool);
-    let mut query_options = prepare_query_options(&runtime.export)?;
-    let relation_hydration = resolve_relation_hydration_plan(runtime, &mut query_options)?;
+    let submission::ExportQuery {
+        options: mut query_options,
+        hydration: relation_hydration,
+    } = query;
     if runtime.template.is_some() {
         append_task_event(
             pool,

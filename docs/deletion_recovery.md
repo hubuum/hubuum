@@ -38,9 +38,9 @@ audit evidence can advance an existing physical reapplication proof only when
 its exact deletion decisions, bindings and copy outcomes are unchanged. Access
 remains restricted until the final receipt and required audit facts are protected.
 
-**Breaking operational change:** stop all older producers, apply
-`2026-10-30-000001_protected_deletion_audit`, reconcile grants, and deploy matching
-binaries before issuing new deletion commands. Preserve the independent repository
+**This upgrade requires downtime.** Follow the [Project 3 offline migration](deployment.md#project-3-workload-lifecycle)
+procedure, reconcile grants and deploy matching binaries before issuing new
+deletion commands. Preserve the independent repository
 and key. Downgrade refuses to discard retained format-3 evidence. The SDK's new
 checkpoint-observation capability and lifecycle catalog require adapter upgrades.
 
@@ -176,9 +176,10 @@ reprovisioning; do not delete files to bypass an uncertain recovery history.
 
 ## Offline control recovery and runtime gates
 
-Apply the recovery-gate migration and reconcile split-role grants with all API
-and worker replicas stopped. Configure both settings on every runtime replica,
-keeping configuration outside the primary database rollback boundary:
+The [Project 3 migration](deployment.md#project-3-workload-lifecycle) installs
+the recovery gate. Reconcile split-role grants with all writers stopped.
+Configure both settings on every runtime replica. Keep configuration outside
+the primary database rollback boundary.
 
 ```bash
 HUBUUM_CONTROL_RECOVERY_DIRECTORY=/independent/control
@@ -234,8 +235,8 @@ member keeps the producer reservation and the quarantine in place. A successful
 reconciliation keeps both the primary row and the archive. Repeating the
 command reads the completion recorded by the first transaction.
 
-Apply the reconciled-archive-handoffs migration offline with matching recovery
-tools. The first completion record requires roll-forward recovery.
+The same upgrade installs archive handoff reconciliation. Use matching
+recovery tools. The first completion record requires roll-forward recovery.
 
 After recovery, reapply every retained decision and protect the resulting receipt:
 
@@ -311,10 +312,9 @@ returns a conflict. Retry after the hold expires or is released, or after
 recovering the missing ownership evidence. A conflict during replay keeps the
 restored application quarantined.
 
-Before upgrading, stop every older API and worker process. Apply the managed
-cleanup migration and reconcile split-role grants, then start only matching
-binaries. Its UUID index rejects malformed or ambiguous historical version
-identities; repair their provenance before retrying. Older binaries do not
+The [Project 3 migration](deployment.md#project-3-workload-lifecycle) installs
+managed cleanup. Its UUID index rejects malformed or ambiguous historical version
+identities. Repair their provenance before retrying. Older binaries do not
 participate in the new runtime registration fence and must never remain active
 when cleanup is enabled.
 
@@ -446,9 +446,8 @@ consumers must provide an explicit bounded retirement policy before changing it.
 
 ## Upgrade and rollback
 
-Stop every older API, worker, restore executor and administrator producer before
-applying `2026-10-29-000006_application_reapplication`. Apply runtime grants and
-start only matching binaries. The migration must not discard retained owners.
+Follow the [offline upgrade procedure](deployment.md#project-3-workload-lifecycle).
+Apply runtime grants and start only matching binaries. Preserve retained owners.
 Configure the same independent repository and key on every producer before
 activating recovery guarantees. Do not roll back to an older executable that
 ignores application permits or the completion receipt.

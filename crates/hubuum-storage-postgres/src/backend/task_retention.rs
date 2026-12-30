@@ -154,9 +154,7 @@ impl TaskRetentionStorage for PostgresStorage {
             .with_control_transaction(async move |connection| {
                 retention::lock_on(connection).await?;
                 let before = authority::state_on(connection).await?;
-                let at = crate::operations::task_execution::database_now(connection)
-                    .await?
-                    .and_utc();
+                let at = crate::operations::database_now(connection).await?.and_utc();
                 let after = before.advance_receipt_erasure(&request, at)?;
                 if after != before {
                     let reservation =

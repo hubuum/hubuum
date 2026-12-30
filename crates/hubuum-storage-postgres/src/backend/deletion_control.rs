@@ -678,11 +678,15 @@ impl DeletionControlStorage for PostgresStorage {
             sql_query("DELETE FROM hubuum_control.history_publication_owners p WHERE (p.kind IN ('task_output','backup','archive_read') OR (p.kind IN ('http_response','export') AND p.isolation->>'renderer_isolation'='inherited_lock_v1')) AND NOT EXISTS(SELECT 1 FROM hubuum_control.history_archive_publication_claims a WHERE a.publication_id=p.id) AND NOT EXISTS(SELECT 1 FROM hubuum_control.history_publication_producers c WHERE c.publication_id=p.id)").execute(connection).await?;
             sql_query("DELETE FROM hubuum_control.runtime_registrations").execute(connection).await?;
             sql_query("DELETE FROM hubuum_control.task_execution_claims").execute(connection).await?;
+            crate::operations::lifecycle_delivery::invalidate_recovered_reviews(connection).await?;
             store_control(connection,change.next()).await?;
             let fence=ApplicationFence::new(Uuid::new_v4(),change.next().revision())?;
             sql_query("UPDATE hubuum_control.application_control SET incarnation=$1,reapplication_revision=NULL,released_revision=NULL,checkpoint=NULL WHERE id=1")
                 .bind::<SqlUuid,_>(fence.incarnation()).execute(connection).await?;
             sql_query("UPDATE hubuum_control.task_retention_control SET reapplied_incarnation=NULL,reapplied_revision=NULL WHERE id=1").execute(connection).await?;
+            if read_application_on(connection).await? != ApplicationControlState::quarantined(fence) {
+                return Err(PostgresStorageError::conflict("Recovery did not persist the quarantined application incarnation"));
+            }
             Ok::<_,PostgresStorageError>(fence)
         }).await.map_err(StorageError::from)
     }

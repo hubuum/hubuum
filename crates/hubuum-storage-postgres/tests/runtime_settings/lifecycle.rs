@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::workload_lifecycle;
 use hubuum_domain::{
     EventFanoutSettings, EventRetentionSettings, EventSubscriptionId, PrincipalId,
     PrincipalIdentity, ResourceIdentity, VersionIdentity,
@@ -11,10 +12,6 @@ use hubuum_storage_core::{
     StorageEventRetentionBatch, StorageEventRetentionSummary,
 };
 
-const CAPACITY: &str =
-    include_str!("../../migrations/2026-12-17-000001_lifecycle_delivery_capacity/up.sql");
-const ACKNOWLEDGEMENT: &str =
-    include_str!("../../migrations/2026-12-19-000001_lifecycle_gap_acknowledgement/up.sql");
 const SYSTEM: hubuum_storage_core::LifecycleDeliveryChange = Reserve {
     scope: LifecycleDeliveryScope::System,
 };
@@ -22,6 +19,8 @@ const POLICY_CHANGED: &str = "lifecycle.policy.changed";
 
 async fn fixture(slots: u64) -> Fixture {
     let f = Fixture::new(None).await;
+    let capacity = workload_lifecycle::up("lifecycle_delivery_capacity");
+    let acknowledgement = workload_lifecycle::up("lifecycle_gap_acknowledgement");
     let grants = if database_role_tests_enabled() {
         let role = integration_test_database_roles()
             .runtime()
@@ -42,7 +41,7 @@ async fn fixture(slots: u64) -> Fixture {
         CREATE TABLE event_subscriptions (LIKE public.event_subscriptions INCLUDING ALL);
         CREATE TABLE event_sinks (LIKE public.event_sinks INCLUDING ALL);
         CREATE TABLE event_sink_collection_grants (LIKE public.event_sink_collection_grants INCLUDING ALL);
-        {CAPACITY} {ACKNOWLEDGEMENT} {grants}"
+        {capacity} {acknowledgement} {grants}"
     ))
     .await
     .unwrap();
@@ -345,14 +344,13 @@ async fn clearing_limits_keeps_the_slot_and_records_omissions_across_replicas() 
 
 #[tokio::test]
 async fn downgrade_refuses_a_retained_tombstone() {
-    const DOWN: &str =
-        include_str!("../../migrations/2026-12-17-000001_lifecycle_delivery_capacity/down.sql");
+    let down = workload_lifecycle::down("lifecycle_delivery_capacity");
     let f = fixture(1).await;
     let id = ResourceIdentity::generate();
     let storage = f.replica();
     storage.change_lifecycle_delivery(id, SYSTEM).await.unwrap();
     storage.change_lifecycle_delivery(id, Retire).await.unwrap();
-    assert!(f.owner(DOWN).await.is_err());
+    assert!(f.owner(down).await.is_err());
     assert!(
         storage
             .lifecycle_delivery_slot(id)
@@ -367,7 +365,7 @@ async fn downgrade_refuses_a_retained_tombstone() {
         .unwrap();
     purge(&storage).await;
     assert!(storage.lifecycle_delivery_slot(id).await.unwrap().is_none());
-    f.owner(DOWN).await.unwrap();
+    f.owner(down).await.unwrap();
     f.cleanup().await;
 }
 
