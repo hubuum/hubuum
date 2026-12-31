@@ -6669,16 +6669,25 @@ REVOKE ALL ON FUNCTION public.hubuum_history_archive_reserve_retrieval(uuid,uuid
 
 -- A replacement API/worker process registers its own archive execution. No
 -- consumer session or expired original producer can lend it authority.
+CREATE FUNCTION hubuum_control.archive_retrieval_reader(
+    parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
+    image uuid, deletion bigint, history bigint, generation bigint) RETURNS boolean
+LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $worker$
+BEGIN
+    IF public.hubuum_archive_history_entry(runtime,runtime_token,image,deletion) IS NOT TRUE THEN RETURN false; END IF;
+    IF public.hubuum_history_producer_execution(parent,child,child_token) IS NOT TRUE THEN RETURN false; END IF;
+    IF public.hubuum_history_publication_execution(parent,parent_token,image,deletion,history,generation,'archive_read') IS NOT TRUE THEN RETURN false; END IF;
+    RETURN EXISTS (SELECT 1 FROM hubuum_control.history_publication_owners p WHERE p.id=parent AND p.runtime_id=runtime);
+END $worker$;
+REVOKE ALL ON FUNCTION hubuum_control.archive_retrieval_reader(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint) FROM PUBLIC;
+
 CREATE FUNCTION hubuum_control.archive_retrieval_poll_worker(
     parent uuid, parent_token uuid, child uuid, child_token uuid, runtime uuid, runtime_token uuid,
     image uuid, deletion bigint, history bigint, generation bigint) RETURNS boolean
 LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $worker$
 BEGIN
     IF current_setting('transaction_isolation') NOT IN ('read committed','read uncommitted') THEN RETURN false; END IF;
-    IF public.hubuum_archive_history_entry(runtime,runtime_token,image,deletion) IS NOT TRUE THEN RETURN false; END IF;
-    IF public.hubuum_history_producer_execution(parent,child,child_token) IS NOT TRUE THEN RETURN false; END IF;
-    IF public.hubuum_history_publication_execution(parent,parent_token,image,deletion,history,generation,'archive_read') IS NOT TRUE THEN RETURN false; END IF;
-    RETURN EXISTS (SELECT 1 FROM hubuum_control.history_publication_owners p WHERE p.id=parent AND p.runtime_id=runtime);
+    RETURN hubuum_control.archive_retrieval_reader(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation);
 END $worker$;
 REVOKE ALL ON FUNCTION hubuum_control.archive_retrieval_poll_worker(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint) FROM PUBLIC;
 
@@ -6830,30 +6839,44 @@ LANGUAGE plpgsql VOLATILE STRICT SECURITY DEFINER SET search_path=pg_catalog AS 
 DECLARE original jsonb; cutoff timestamptz; can_read boolean; bindings_match boolean; consumed bigint; checked_at timestamptz;
     task_number integer; task_resource text; debit bigint;
 BEGIN
-    IF hubuum_control.archive_retrieval_poll_worker(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
-        RAISE EXCEPTION 'Archive reader is unavailable' USING ERRCODE='55000';
+    IF access_mode='inspect_path' THEN
+        -- A path is inspected in one fixed snapshot after external policy I/O.
+        -- Do not lock captures here. The caller must also verify the original
+        -- execution for a direct reader without a consumer subscription.
+        IF current_setting('transaction_isolation') <> 'repeatable read'
+           OR hubuum_control.archive_retrieval_reader(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
+            RAISE EXCEPTION 'Archive path reader is unavailable' USING ERRCODE='55000';
+        END IF;
+        SELECT c.material,c.expires_at,c.retrieval_withdrawn INTO original,cutoff,withdrawn
+            FROM hubuum_control.history_archive_captures c
+            WHERE c.id=capture AND c.principal=actor AND c.material ? 'read_budget_root' AND NOT (c.material ? 'task_id');
+        IF NOT FOUND THEN RAISE EXCEPTION 'Archive path capture unavailable' USING ERRCODE='55000'; END IF;
+    ELSE
+        IF hubuum_control.archive_retrieval_poll_worker(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN
+            RAISE EXCEPTION 'Archive reader is unavailable' USING ERRCODE='55000';
+        END IF;
+        IF access_mode NOT IN ('inspect','reserve_read','withdraw') THEN
+            RAISE EXCEPTION 'Invalid archive retrieval access mode' USING ERRCODE='22023';
+        END IF;
+        -- Pin the task row before its capture, using the existing stable-identity index.
+        SELECT t.id,(t.discovery_metadata #>> '{data,target,collection_id}')::integer,
+            t.logical_identity #>> '{references,/discovery_metadata/data/target/collection_id,reference,identity}'
+            INTO task_number,task_collection,task_resource
+            FROM public.tasks t WHERE t.logical_identity #>> '{subject,identity,identity}'=capture::text
+              AND t.kind='archive_query' AND t.discovery_metadata #>> '{data,target,type}'='collection'
+              AND t.logical_identity #>> '{references,/submitted_by,reference,identity}'=actor::text
+              AND t.deleted_at IS NULL AND t.cancel_requested_at IS NULL AND t.status NOT IN ('failed','cancelled')
+              AND public.hubuum_task_admission_allowed(t.id) AND public.hubuum_task_outputs_visible(t.id)
+            FOR SHARE OF t;
+        SELECT c.material,c.expires_at,c.retrieval_withdrawn INTO original,cutoff,withdrawn
+            FROM hubuum_control.history_archive_captures c
+            WHERE c.id=capture AND c.principal=actor AND
+              (CASE WHEN c.material ? 'task_id' THEN (c.material->>'task_id')::integer=task_number
+                  AND c.material #>> '{selection,resource}'=task_resource AND task_collection IS NOT NULL
+               ELSE task_number IS NULL AND (c.retrieval_withdrawn OR EXISTS (
+                  SELECT 1 FROM hubuum_control.archive_retrieval_consumers sub WHERE sub.capture_id=c.id)) END)
+            FOR UPDATE OF c;
     END IF;
-    IF access_mode NOT IN ('inspect','reserve_read','withdraw') THEN
-        RAISE EXCEPTION 'Invalid archive retrieval access mode' USING ERRCODE='22023';
-    END IF;
-    -- Pin the task row before its capture, using the existing stable-identity index.
-    SELECT t.id,(t.discovery_metadata #>> '{data,target,collection_id}')::integer,
-        t.logical_identity #>> '{references,/discovery_metadata/data/target/collection_id,reference,identity}'
-        INTO task_number,task_collection,task_resource
-        FROM public.tasks t WHERE t.logical_identity #>> '{subject,identity,identity}'=capture::text
-          AND t.kind='archive_query' AND t.discovery_metadata #>> '{data,target,type}'='collection'
-          AND t.logical_identity #>> '{references,/submitted_by,reference,identity}'=actor::text
-          AND t.deleted_at IS NULL AND t.cancel_requested_at IS NULL AND t.status NOT IN ('failed','cancelled')
-          AND public.hubuum_task_admission_allowed(t.id) AND public.hubuum_task_outputs_visible(t.id)
-        FOR SHARE OF t;
-    SELECT c.material,c.expires_at,c.retrieval_withdrawn INTO original,cutoff,withdrawn
-        FROM hubuum_control.history_archive_captures c
-        WHERE c.id=capture AND c.principal=actor AND
-          (CASE WHEN c.material ? 'task_id' THEN (c.material->>'task_id')::integer=task_number
-              AND c.material #>> '{selection,resource}'=task_resource AND task_collection IS NOT NULL
-           ELSE task_number IS NULL AND (c.retrieval_withdrawn OR EXISTS (
-              SELECT 1 FROM hubuum_control.archive_retrieval_consumers sub WHERE sub.capture_id=c.id)) END)
-        FOR UPDATE OF c;
     IF NOT FOUND THEN RETURN; END IF;
     checked_at := clock_timestamp();
     IF deadline <= checked_at OR (original #>> '{fence,incarnation}')::uuid IS DISTINCT FROM image

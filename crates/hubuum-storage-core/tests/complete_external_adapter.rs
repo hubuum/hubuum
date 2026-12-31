@@ -8,6 +8,7 @@
 
 use hubuum_domain::PrincipalIdentity;
 use hubuum_domain::ResourceIdentity;
+use hubuum_storage_core::HistoryArchivePathCheck;
 use hubuum_storage_core::StorageTaskReadTarget;
 use hubuum_storage_core::artifacts::{DestinationId, TaskArtifactCleanup};
 use hubuum_storage_core::{
@@ -3309,6 +3310,12 @@ impl HistoryArchiveStorage for CompleteExternalAdapter {
         principal: PrincipalIdentity,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveCapture>, StorageError> {
+        fixture_result()
+    }
+    async fn validate_history_archive_path(
+        &self,
+        check: &HistoryArchivePathCheck,
+    ) -> Result<(), StorageError> {
         fixture_result()
     }
     async fn reserve_history_archive_read(

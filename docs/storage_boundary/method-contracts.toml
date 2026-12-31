@@ -17,8 +17,9 @@
 # the immutable read_budget_root when present. Debit both captures in
 # one transaction, counting a self-root only once. A member's charges
 # are included in the root total. Inspect and rejected debits spend zero.
-# For a direct grouped reader a zero-byte reservation must still check
-# the original execution, member and root before release of a path.
+# Point read HistoryArchiveStorage::validate_history_archive_path returns
+# one decision for a prepared path. Verify every reader, root, identity
+# and applicable grant in one storage snapshot without charging bytes.
 # See contract.md and transactions-and-events.md for lifetime and fencing.
 
 [query_profiles.group]

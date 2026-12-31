@@ -139,6 +139,8 @@ pub use queries::{
     load_authorization_collection_candidates, load_authorization_group_candidates,
     load_groups_with_collection_permission, load_principal_collection_permissions,
 };
+pub(crate) use queries::{group_member_on, principal_on};
 
 mod resources;
+pub(crate) use resources::collection_batch_on;
 pub use resources::{authorize_local_collection_batch, load_authorization_resources};

@@ -17,8 +17,11 @@ The normative semantics of that Rust surface are documented in the
 semantic coverage inventory, and contract documentation must change together.
 
 SDK 0.20 adds `HistoryArchiveReadGroup` to select shared accounting for
-retained collection reads. The [adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020)
-describes the required atomic debits and compatibility with independent pins.
+retained collection reads. Adapters must implement
+`HistoryArchiveStorage::validate_history_archive_path` for a single
+snapshot of all prepared readers. See the
+[adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020)
+for the required checks, atomic debits and compatibility with independent pins.
 
 SDK 0.20 adds `LifecycleDeliverySlot::invalidate_recovered_review` for
 physical recovery. Adapters must invalidate prior reviews and their replay

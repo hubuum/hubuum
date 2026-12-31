@@ -360,11 +360,21 @@ Each historical row must name the next collection by both numeric ID and
 captured UUID. Moving a segment leaves the original selection and catalog
 generation intact. Current parent relationships cannot fill gaps.
 
-The service submits the live and historical collection names for every
-selection in one authorization batch. It enforces the caller's token
-scope, checks the principal and group memberships again, then rechecks
-the original readers, collection identities, names and availability.
-It inspects the leaf last and checks every deadline before returning.
+The service checks the token scope and submits every live and historical
+collection name to the configured permission backend in one batch. It
+then checks the whole path in one storage snapshot. The caller's identity
+and groups, collection identities and names, root boundary and every
+reader must still match. For local policy the snapshot also verifies
+administrator membership or read access to every collection.
+
+All readers must share the same API request binding, if present.
+After authorization, a mixed group returns no rows or metadata without
+opening the final snapshot. Reusing a capture ID fails validation.
+
+For example, if a reader is withdrawn while the policy backend answers,
+the snapshot rejects the entire path. A withdrawal committed after the
+snapshot begins takes effect on the next check. The service checks all
+deadlines again before releasing any rows.
 
 | Condition | Result |
 | --- | --- |
@@ -375,10 +385,9 @@ It inspects the leaf last and checks every deadline before returning.
 
 At most eight selections can fit the 64 MiB allowance at 8 MiB per
 attempt, even without discovery. The service rejects longer input.
-Each adapter checks individual captures in sequence. The external policy
-decision and the storage checks do not share a transaction. This provides
-all-or-nothing disclosure for a prepared path. It does not freeze concurrent
-changes after a check. Public archive tasks still select one collection.
+The snapshot spends no read allowance and holds no transaction open
+during external policy evaluation or artifact access. External policy can
+change independently. Public archive tasks still select one collection.
 General dependency graphs, live provider planning and source retirement
 remain outside this operation.
 

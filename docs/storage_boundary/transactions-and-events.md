@@ -628,6 +628,15 @@ is permanent even if the caller never receives the reply. Bounded expiry
 cleanup can skip locked rows and retry later. It must never give a surviving
 member an independent allowance.
 
+After the configured permission check, validate all prepared readers and
+their authorization inputs in **one** snapshot. PostgreSQL uses repeatable
+read with the inspection-only `inspect_path` mode for grouped collection
+captures. Ordinary inspection, reservation and withdrawal retain their
+existing isolation and locking rules. Memory holds one read guard.
+Check all deadlines together at the end. The snapshot neither reserves
+bytes nor prevents changes after its observation point. Keep external
+policy and archive I/O outside the transaction.
+
 `HistoryArchiveStorage::reserve_history_archive_retrieval` binds a consumer's
 capture and block ordinal to one immutable provider ticket. Admission rechecks
 the captured location, original execution owner, current deletion authority and

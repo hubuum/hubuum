@@ -1136,6 +1136,79 @@ fn verify_handoff_source(
 }
 
 impl MemoryState {
+    fn archive_path_collection(
+        &self,
+        id: CollectionId,
+        resource: ResourceIdentity,
+    ) -> Result<&StorageCollection, StorageError> {
+        let missing = || StorageError::not_found("History request unavailable");
+        let target = StorageIdentityTarget::Resource {
+            kind: StorageIdentityResourceKind::Collection,
+            id: id.into(),
+        };
+        let identity = self
+            .logical_identities
+            .record_ref(target)
+            .map_err(|_| missing())?
+            .subject()
+            .and_then(StorageIdentitySubject::record_identity);
+        self.collections
+            .get(&id.id())
+            .filter(|_| identity.is_some_and(|row| row.resource() == resource))
+            .ok_or_else(missing)
+    }
+
+    fn check_archive_path_access(
+        &self,
+        check: &HistoryArchivePathCheck,
+    ) -> Result<(), StorageError> {
+        let missing = || StorageError::not_found("History request unavailable");
+        let actor = check.principal().principal_id();
+        let Some(StorageIdentitySubject::Principal { identity }) = self
+            .logical_identities
+            .record_ref(StorageIdentityTarget::Principal(actor))
+            .map_err(|_| missing())?
+            .subject()
+        else {
+            return Err(missing());
+        };
+        if !self.principals.contains_key(&actor.id())
+            || identity.known_identity() != Some(check.actor())
+            || &StorageAuthorizationPrincipal::new(actor, principal_group_ids(self, actor))
+                != check.principal()
+            || check.boundary().id() != ROOT_COLLECTION_ID
+            || self
+                .archive_path_collection(check.boundary(), check.boundary_resource())?
+                .parent_collection_id()
+                .is_some()
+        {
+            return Err(missing());
+        }
+        let require_grants = check
+            .local_admin()
+            .is_some_and(|query| !self.has_authorization_group_membership(query));
+        for pin in check.pins() {
+            if self
+                .archive_path_collection(pin.collection(), pin.resource())?
+                .name()
+                != pin.current_name()
+            {
+                return Err(missing());
+            }
+            if require_grants
+                && !principal_has_collection_permissions(
+                    self,
+                    actor,
+                    pin.collection(),
+                    &[StorageAuthorizationPermission::ReadCollection],
+                )
+            {
+                return Err(StorageError::permission_denied("Permission denied"));
+            }
+        }
+        Ok(())
+    }
+
     fn validate_archive_read_group(
         &self,
         capture: &HistoryArchiveCapture,
@@ -1753,6 +1826,48 @@ impl HistoryArchiveStorage for MemoryStorage {
         state.ready_archive_result(task, principal)
     }
 
+    async fn validate_history_archive_path(
+        &self,
+        check: &HistoryArchivePathCheck,
+    ) -> Result<(), StorageError> {
+        let state = self.state.read_history_archive(check.permit()).await?;
+        for pin in check.pins().iter().skip(1) {
+            self.state.check_archive_path_member(&state, pin.permit())?;
+        }
+        state.check_archive_path_access(check)?;
+        let now = Utc::now();
+        let archive = &state.history_archive;
+        for pin in check.pins() {
+            let permit = pin.permit();
+            entry(&state, permit)?;
+            let capture = archive
+                .captures
+                .get(&pin.id())
+                .filter(|capture| capture.principal() == check.actor())
+                .ok_or_else(|| StorageError::not_found("History request unavailable"))?;
+            state.validate_archive_read_group(capture, now)?;
+            match archive.retrievals.subscription_state(
+                capture,
+                permit.application().fence(),
+                now,
+            )? {
+                Some(readiness) => {
+                    let snapshot = HistoryArchiveRetrievalSnapshot::from_subscription(
+                        capture.clone(),
+                        pin.id(),
+                        check.actor(),
+                        readiness,
+                        permit,
+                        now,
+                    )?;
+                    pin.validate(snapshot.capture(), Some(&snapshot), now)?;
+                }
+                None => pin.validate(capture, None, now)?,
+            }
+        }
+        check.validate_time(Utc::now())
+    }
+
     async fn resume_history_archive_retrieval(
         &self,
         id: Uuid,
@@ -2335,6 +2450,69 @@ mod admission_tests {
         HistoryArchiveTaskAdmission, HistoryArchiveTaskQuery, TaskOutputMetadata,
     };
     use hubuum_task_core::IdempotencyKey;
+
+    #[rstest::rstest]
+    #[case::live(false)]
+    #[case::retired(true)]
+    #[tokio::test]
+    async fn archive_path_member_requires_live_producer(#[case] retired: bool) {
+        let storage = MemoryStorage::new();
+        let registration = storage.register_runtime().await.unwrap();
+        let application = storage
+            .capture_application_execution(Some(registration.owner()))
+            .await
+            .unwrap();
+        let scope = StorageExecutionScope::default().with_application_access(application);
+        let admit =
+            || storage.run_in_scope(scope.clone(), storage.admit_history_archive_execution());
+        let leaf = admit().await.unwrap();
+        let member = admit().await.unwrap();
+        let permit = member.permit().clone();
+        let drained = member
+            .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        if retired {
+            storage
+                .settle_history_producer(drained.producer())
+                .await
+                .unwrap();
+        }
+        let observed = storage
+            .run_in_scope(leaf.permit().execution_scope().clone(), async {
+                let guard = storage
+                    .state
+                    .read_history_archive(leaf.permit())
+                    .await
+                    .unwrap();
+                storage.state.check_archive_path_member(&guard, &permit)
+            })
+            .await;
+        if !retired {
+            storage
+                .settle_history_producer(drained.producer())
+                .await
+                .unwrap();
+        }
+        storage
+            .settle_history_publication(drained.into_publication())
+            .await
+            .unwrap();
+        let leaf = leaf
+            .after_drained(std::future::ready(Ok(())), std::future::ready(Ok(())))
+            .await
+            .unwrap();
+        storage
+            .settle_history_producer(leaf.producer())
+            .await
+            .unwrap();
+        storage
+            .settle_history_publication(leaf.into_publication())
+            .await
+            .unwrap();
+        storage.unregister_runtime(registration).await.unwrap();
+        assert_eq!(observed.is_err(), retired);
+    }
 
     #[tokio::test]
     async fn reviewed_cleanup_checks_recovered_archive_membership_before_removing_history() {

@@ -9,6 +9,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- **Breaking for Project 3 archive adapters, including earlier 0.20 builds.**
+  Implement `HistoryArchiveStorage::validate_history_archive_path` to check
+  the entire prepared collection path in a single snapshot before returning
+  rows. Stop old processes and apply the [offline migration](docs/deployment.md#project-3-workload-lifecycle)
+  with matching binaries. Recreate intermediate development databases.
+
 - Project 3 storage adapters can share one 64 MiB read allowance across
   retained collection captures and retries. Upgrade matching adapters and
   apply the [offline migration](docs/deployment.md#project-3-workload-lifecycle)

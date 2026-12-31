@@ -4,12 +4,19 @@ Status: accepted; current experimental release train is `0.20`.
 
 ## Upgrading from 0.19 to 0.20
 
-**Grouped archive reads in Project 3.** Existing method signatures and
-independent captures retain their behavior. Adapters supporting 0.20 must
-implement the [group contract](storage_boundary/contract.md#grouped-archive-reads)
-before accepting the new opt-in requests. The application dispatcher,
-PostgreSQL and memory adapters use the existing `HistoryArchiveStorage`
-operations. The external adapter example requires no signature changes.
+**Breaking for Project 3 archive adapters, including earlier 0.20 builds.**
+Implement `HistoryArchiveStorage::validate_history_archive_path(&self,
+check: &HistoryArchivePathCheck) -> Result<(), StorageError>` as an async
+method. The application dispatcher, PostgreSQL and memory adapters and
+the external adapter compile test now require this operation.
+
+Follow the [group contract](storage_boundary/contract.md#grouped-archive-reads).
+Check the leaf and up to seven ancestors in one snapshot after policy
+evaluation. Use `HistoryArchivePathPin::validate` with the stored capture
+and any live subscription. Recheck identities, local authority where
+requested, and the original execution of each reader. Finish with
+`HistoryArchivePathCheck::validate_time` using a fresh clock. Independent
+captures retain their behavior.
 
 Use `HistoryArchiveCaptureRequest::with_read_group` with
 `HistoryArchiveReadGroup::start()` or `HistoryArchiveReadGroup::join(root)`.

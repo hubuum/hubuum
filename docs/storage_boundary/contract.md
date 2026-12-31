@@ -513,11 +513,20 @@ returns `InputTooLarge` before provider I/O. The service reports
 Membership conveys no authorization and makes no completeness claim.
 
 For [collection path access](../history_archive_reads.md#checking-a-collection-path-before-access),
-the service checks every original capture again after policy evaluation.
-Inspect enrolled readers under their current permit and original read window.
-For a direct reader without a subscription, a zero-byte reservation checks
-the member and its root under the usual locks without spending capacity.
-Never turn a zero charge into an unconditional success.
+`HistoryArchiveStorage::validate_history_archive_path` checks one prepared
+path in a single storage snapshot after policy evaluation. Verify the
+principal's numeric and stable identities, exact groups, current collection
+names and identities, and the parentless root boundary. When the check
+includes a local admin query, require membership or a read grant on every
+selection, including inherited grants. Preserve the external backend's
+decision when local policy is absent.
+
+Check every execution owner, immutable capture, source, group and reader.
+All readers must share the same API request binding, including its absence.
+A direct reader must still own its original execution and have no
+subscription. An enrolled reader must retain its original read horizon.
+Reject withdrawal or expiry anywhere. A concurrent debit alone does not
+invalidate a path. Return one decision without charging or fetching data.
 
 ## Task identity
 

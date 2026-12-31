@@ -1,5 +1,6 @@
 //! Keep the prepared rows opaque until the caller requests the whole path.
 mod policy;
+mod snapshot;
 
 use super::{
     ApiError, ArchiveLayout, Hierarchy, HistoryArchiveCoverageState, HistoryArchivePoint,

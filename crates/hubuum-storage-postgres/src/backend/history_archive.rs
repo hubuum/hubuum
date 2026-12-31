@@ -7,6 +7,7 @@ use hubuum_storage_core::{
 };
 mod cleanup;
 mod packed;
+mod path;
 mod submission;
 use super::*;
 use crate::PostgresConnection;
@@ -1099,6 +1100,19 @@ impl HistoryArchiveStorage for PostgresStorage {
         self.runtime()
             .with_history_archive_connection(permit, async |connection| {
                 result::load(connection, task, principal).await
+            })
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn validate_history_archive_path(
+        &self,
+        check: &HistoryArchivePathCheck,
+    ) -> Result<(), StorageError> {
+        self.require_archive_owner(check.permit())?;
+        self.runtime()
+            .with_history_archive_snapshot(check.permit(), async |connection| {
+                path::validate_on(connection, check).await
             })
             .await
             .map_err(StorageError::from)

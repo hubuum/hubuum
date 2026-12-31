@@ -1,17 +1,17 @@
 //! Release an entire historical collection path or withhold every row.
 //! A shared read allowance alone proves neither ancestry nor permission.
 use super::*;
-use crate::permissions::{PermissionDecision, PermissionRequest, PrincipalRef};
+use crate::permissions::{PermissionBackend, PermissionDecision, PermissionRequest, PrincipalRef};
 use crate::storage::ImportStorage;
 use crate::traits::{scope_allows, scope_allows_resources};
-use hubuum_storage_core::{StorageIdentityEvidence, history_archive_encoded_size};
+use hubuum_storage_core::{
+    HistoryArchivePathCheck, HistoryArchivePathPin, StorageIdentityEvidence,
+    history_archive_encoded_size,
+};
 use serde::Deserialize;
 
 use HistoryArchiveCoverageState as Coverage;
 
-// At 8 MiB per grouped read even without discovery, at most eight pins
-// can succeed under H5. Bound the authorization request independently.
-const MAX_PINS: usize = 8;
 const RESULT_BYTES: usize = 16 * 1024 * 1024;
 
 /// A local projection. Each reader and join proof stays attached until
@@ -31,7 +31,7 @@ impl HistoryArchivePath {
         leaf: HistoryArchiveResult,
         ancestors: Vec<HistoryArchiveResult>,
     ) -> Result<Self, ApiError> {
-        if ancestors.len() >= MAX_PINS {
+        if ancestors.len() >= HistoryArchivePathCheck::MAX_PINS {
             return Err(ApiError::PayloadTooLarge(
                 "Archive path exceeds the read allowance".into(),
             ));
@@ -44,9 +44,8 @@ impl HistoryArchivePath {
         if !first.storage.same_instance(&storage) {
             return Err(archive_unavailable());
         }
-        let scope = first
-            .permit
-            .reenter_scope(&storage.current_execution_scope())?;
+        let ambient = storage.current_execution_scope();
+        let scope = first.permit.reenter_scope(&ambient)?;
         if storage
             .run_in_scope(scope.clone(), principal(context, &subject))
             .await?
@@ -54,73 +53,68 @@ impl HistoryArchivePath {
         {
             return Err(archive_unavailable());
         }
-        let mut pins = Vec::with_capacity(1 + ancestors.len());
+        let mut views = Vec::with_capacity(1 + ancestors.len());
+        let mut pins = Vec::with_capacity(views.capacity());
+        let mut same_group = true;
         for mut result in std::iter::once(leaf).chain(ancestors) {
             let query = &mut result.prepared.query;
             if query.principal != actor || !query.storage.same_instance(&storage) {
                 return Err(archive_unavailable());
             }
-            let (_, facts) = query.path_pin(Inspection::BeforePolicy).await?;
-            pins.push((result, facts));
-        }
-
-        // The policy call runs without a transaction. Other pins must enter
-        // their own, distinct execution scopes outside this one.
-        let boundary = storage
-            .run_in_scope(scope, async {
-                let principal_ref = PrincipalRef::load(context, &subject).await?;
-                let resources = pins.iter().flat_map(|(_, pin)| pin.resources()).collect();
-                authorize_path(context, &principal_ref, scopes, resources).await?;
-                if principal(context, &subject).await? != actor
-                    || PrincipalRef::load(context, &subject).await? != principal_ref
-                {
-                    return Err(archive_unavailable());
-                }
-                let root = storage.get_import_root_collection().await?;
-                Ok::<_, ApiError>(Link {
-                    collection: root.id(),
-                    resource: collection_resource(&storage, root.id()).await?,
-                })
-            })
-            .await?;
-
-        let mut views = Vec::with_capacity(pins.len());
-        let mut same_group = true;
-        // Recheck the shared owner last, after inspecting every member.
-        for (mut result, facts) in pins.into_iter().rev() {
-            let (capture, current) = result
-                .prepared
-                .query
-                .path_pin(Inspection::AfterPolicy)
-                .await?;
-            if current != facts {
-                return Err(archive_unavailable());
-            }
-            same_group &= facts.root == root_id;
+            let (capture, pin) = query.path_pin().await?;
+            same_group &= capture.read_budget_root() == Some(root_id);
+            pins.push(pin);
             views.push(result.into_view(&capture)?);
         }
-        views.reverse();
 
-        let mut coverage = if same_group {
-            path_coverage(&views, boundary)?
-        } else {
-            Coverage::DependencyIncomplete
-        };
-        // Include time spent checking later pins and bounding the result.
-        let now = Utc::now();
-        for view in &views {
-            let permit = view._owner.permit();
-            permit.validate_scope(&permit.reenter_scope(&storage.current_execution_scope())?)?;
-            if permit
-                .execution_deadline()
-                .is_some_and(|deadline| now >= deadline)
-            {
-                return Err(archive_unavailable());
-            }
-            if now >= view.available_until {
-                coverage = Coverage::Expired;
-            }
-        }
+        // Never call a policy provider while holding the final storage snapshot.
+        // Keep even the locally prepared views private through the last check.
+        let policy = context.permission_snapshot();
+        let coverage = storage
+            .run_in_scope(scope, async {
+                let authorized = storage.get_authorization_principal(subject).await?;
+                let reader = PrincipalRef::new(
+                    subject.id(),
+                    authorized.group_ids().iter().map(|id| id.id()),
+                );
+                let resources = pins
+                    .iter()
+                    .flat_map(|pin| {
+                        [pin.current_name(), pin.historical().name()].map(|name| {
+                            HistoryAuthorizationSnapshot::collection(
+                                pin.collection().id(),
+                                name.into(),
+                            )
+                            .into_resource()
+                        })
+                    })
+                    .collect();
+                authorize_path(policy.as_ref(), &reader, scopes, resources).await?;
+                if !same_group {
+                    return Ok::<_, ApiError>(Coverage::DependencyIncomplete);
+                }
+                let boundary = storage.get_import_root_collection().await?.id();
+                let resource = collection_resource(&storage, boundary).await?;
+                let coverage = path_coverage(
+                    &views,
+                    Link {
+                        collection: boundary,
+                        resource,
+                    },
+                )?;
+                let check = HistoryArchivePathCheck::new(
+                    pins,
+                    authorized,
+                    policy.local_admin_membership(subject)?,
+                    boundary,
+                    resource,
+                    &ambient,
+                )?;
+                storage.validate_history_archive_path(&check).await?;
+                check.validate_time(Utc::now())?;
+                Ok(coverage)
+            })
+            .await?;
         if coverage != Coverage::Complete {
             for view in &mut views {
                 view.row = None;
@@ -158,80 +152,44 @@ impl HistoryArchivePath {
     }
 }
 
-enum Inspection {
-    BeforePolicy,
-    AfterPolicy,
-}
-
-/// Keep only the immutable selection and the inputs to the decision. Concurrent
-/// reservations can increase the original capture's counter during policy I/O.
-#[derive(PartialEq)]
-struct PathPin {
-    root: Uuid,
-    current_name: String,
-    historical: HistoryArchiveAuthorization,
-    selection: HistoryArchiveSelection,
-    generation: HistoryArchiveCatalogGeneration,
-}
-
-impl PathPin {
-    fn resources(&self) -> [ResourceRef; 2] {
-        let id = self.historical.collection().id();
-        [self.current_name.as_str(), self.historical.name()]
-            .map(|name| HistoryAuthorizationSnapshot::collection(id, name.into()).into_resource())
-    }
-}
-
 impl HistoryArchiveQuery {
     async fn path_pin(
         &mut self,
-        phase: Inspection,
-    ) -> Result<(HistoryArchiveCapture, PathPin), ApiError> {
+    ) -> Result<(HistoryArchiveCapture, HistoryArchivePathPin), ApiError> {
         let storage = self.storage.clone();
         let scope = self
             .permit
             .reenter_scope(&storage.current_execution_scope())?;
         storage
             .run_in_scope(scope, async {
-                let capture =
-                    if matches!(phase, Inspection::AfterPolicy) && self.read_window.is_none() {
-                        // Direct reads have no subscription to inspect. Revalidate
-                        // withdrawal, expiry and the root under the adapter's locks.
-                        storage
-                            .reserve_history_archive_read(self.id, self.principal, 0, &self.permit)
-                            .await?
-                    } else {
-                        self.load_capture().await?
-                    };
-                let root = capture.read_budget_root().ok_or_else(archive_unavailable)?;
-                let historical = capture
-                    .authorization()
-                    .ok_or_else(archive_unavailable)?
-                    .clone();
+                let capture = self.load_capture().await?;
                 if capture.id() != self.id
                     || capture.principal() != self.principal
                     || capture.selection().resource() != self.resource
-                    || historical.collection() != self.collection
+                    || capture
+                        .authorization()
+                        .is_none_or(|facts| facts.collection() != self.collection)
+                    || capture.read_budget_root().is_none()
                 {
                     return Err(archive_unavailable());
                 }
                 self.bind_current_subscription(&capture).await?;
-                let facts = PathPin {
-                    root,
-                    current_name: live_collection_name(&storage, self.collection, self.resource)
-                        .await?,
-                    historical,
-                    selection: capture.selection().clone(),
-                    generation: capture.generation(),
-                };
-                Ok((capture, facts))
+                let current_name =
+                    live_collection_name(&storage, self.collection, self.resource).await?;
+                let pin = HistoryArchivePathPin::new(
+                    &capture,
+                    current_name,
+                    self.permit.clone(),
+                    self.read_window,
+                )?;
+                Ok((capture, pin))
             })
             .await
     }
 }
 
 async fn authorize_path(
-    context: &AppContext,
+    policy: &dyn PermissionBackend,
     principal: &PrincipalRef,
     scopes: Option<&TokenScope>,
     resources: Vec<ResourceRef>,
@@ -249,10 +207,7 @@ async fn authorize_path(
             permissions: vec![permission],
         })
         .collect();
-    let decisions = context
-        .permission_backend()
-        .authorize_many(principal, requests)
-        .await?;
+    let decisions = policy.authorize_many(principal, requests).await?;
     if decisions.len() != expected || decisions.iter().any(|d| *d != PermissionDecision::Allow) {
         return Err(denied());
     }

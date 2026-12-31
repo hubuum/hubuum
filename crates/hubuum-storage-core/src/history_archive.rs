@@ -1346,7 +1346,11 @@ impl HistoryArchiveCapture {
     }
     /// Retain only bounded authorization facts, never the hot payload or location.
     pub fn staging_budget_error(&self) -> StorageError {
-        StorageError::history_archive_capacity(HistoryArchiveBudgetEvidence {
+        StorageError::history_archive_capacity(self.read_evidence())
+    }
+
+    fn read_evidence(&self) -> HistoryArchiveBudgetEvidence {
+        HistoryArchiveBudgetEvidence {
             read_group: self.read_budget_root.map(|id| HistoryArchiveReadGroup {
                 existing_root: (id != self.id).then_some(id),
             }),
@@ -1359,7 +1363,7 @@ impl HistoryArchiveCapture {
             available_until: self.available_until,
             authorization: self.authorization.clone(),
             execution: self.execution.clone(),
-        })
+        }
     }
     pub const fn id(&self) -> Uuid {
         self.id
@@ -1935,6 +1939,13 @@ pub trait HistoryArchiveStorage: Send + Sync {
         principal: PrincipalIdentity,
         permit: &HistoryArchiveExecutionPermit,
     ) -> Result<Option<HistoryArchiveCapture>, StorageError>;
+    /// Recheck all prepared readers and live authorization facts in one
+    /// snapshot. The caller installs the leaf scope after checking every pin
+    /// against its original ambient context. Never charge read work here.
+    async fn validate_history_archive_path(
+        &self,
+        check: &HistoryArchivePathCheck,
+    ) -> Result<(), StorageError>;
     async fn reserve_history_archive_read(
         &self,
         id: Uuid,
@@ -1951,9 +1962,11 @@ mod primary_observation;
 pub use primary_observation::HistoryArchiveObservedPrimary;
 
 mod execution;
+mod path;
 pub use execution::{
     HistoryArchiveExecutionOwner, HistoryArchiveExecutionPermit, HistoryArchiveExecutionSettlement,
 };
+pub use path::{HistoryArchivePathCheck, HistoryArchivePathPin};
 
 mod publication;
 pub use publication::{
