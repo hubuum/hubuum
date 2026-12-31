@@ -6618,7 +6618,8 @@ BEGIN
         OR octet_length(ticket) NOT BETWEEN 1 AND 8192 THEN RETURN; END IF;
     original := hubuum_control.archive_retrieval_owned_capture(capture,actor,parent,parent_token,child,child_token,runtime,runtime_token);
     IF original IS NULL OR original #> '{archive,location}' IS DISTINCT FROM location
-        OR original->>'coverage' IS DISTINCT FROM 'complete' THEN RETURN; END IF;
+        OR (NOT (original ? 'read_budget_root') AND original->>'coverage' IS DISTINCT FROM 'complete')
+        THEN RETURN; END IF;
     image := (original #>> '{fence,incarnation}')::uuid;
     deletion := (original #>> '{fence,revision}')::bigint;
     subject := (original #>> '{selection,resource}')::uuid;
@@ -6629,6 +6630,11 @@ BEGIN
     PERFORM 1 FROM hubuum_control.history_archive_captures c WHERE c.id=capture AND c.principal=actor
         AND NOT c.retrieval_withdrawn AND c.material-'reserved_read_bytes'=original-'reserved_read_bytes' FOR SHARE;
     IF NOT FOUND THEN RETURN; END IF;
+    -- Check both grouped pins before reserving physical retrieval capacity.
+    -- Enrollment never spends a read attempt.
+    IF original ? 'read_budget_root' THEN
+        PERFORM hubuum_control.archive_read_budget(original,0,cutoff);
+    END IF;
     SELECT * INTO STRICT capacity FROM hubuum_control.archive_retrieval_capacity WHERE id=1 FOR UPDATE;
     IF cutoff IS NULL OR cutoff <= clock_timestamp() THEN RETURN; END IF;
     SELECT a.* INTO existing FROM hubuum_control.archive_retrieval_attempts a WHERE a.physical_identity=physical;
@@ -6766,6 +6772,36 @@ BEGIN
 END $record$;
 REVOKE ALL ON FUNCTION public.hubuum_history_archive_record_retrieval_observation(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint,timestamptz,uuid,uuid,bytea,jsonb,integer,integer,bytea,text,timestamptz) FROM PUBLIC;
 
+-- A descriptor with dependencies is readable only as a verified grouped
+-- source. Reading the frame never upgrades its own coverage to complete.
+CREATE FUNCTION hubuum_control.archive_read_group_pin(pin jsonb) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT SET search_path=pg_catalog AS $pin$
+    SELECT (jsonb_typeof(pin->'read_budget_root')='string'
+        AND NOT (pin ?| ARRAY['task_id','movement','receipt_scope'])
+        AND pin #>> '{selection,family}'='collection_history'
+        AND jsonb_typeof(pin->'authorization')='object'
+        AND CASE
+            WHEN deps='[]'::jsonb THEN pin->>'coverage'='complete'
+            WHEN jsonb_typeof(deps) IS DISTINCT FROM 'array' THEN false
+            WHEN jsonb_array_length(deps) BETWEEN 1 AND 128 THEN
+                pin->>'coverage'='dependency_incomplete'
+                AND descriptor->'format_version' IN ('1'::jsonb,'2'::jsonb,'3'::jsonb)
+                AND proof->'authorization'=pin->'authorization'
+                AND proof #> '{authorization,identity}'=descriptor->'identity'
+                AND proof->'valid_from'=descriptor->'valid_from'
+                AND proof->'valid_to'=descriptor->'valid_to'
+                AND proof->'payload_digest'=descriptor->'payload_digest'
+                AND (SELECT count(DISTINCT value) FROM jsonb_array_elements_text(deps)
+                     WHERE value <> descriptor #>> '{identity,version}'
+                       AND value ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
+                    = jsonb_array_length(deps)
+            ELSE false
+        END) IS TRUE
+    FROM (SELECT pin->'archive' AS descriptor, pin #> '{archive,dependencies}' AS deps,
+                 pin #> '{hot,verified_primary_v1}' AS proof) AS facts
+$pin$;
+REVOKE ALL ON FUNCTION hubuum_control.archive_read_group_pin(jsonb) FROM PUBLIC;
+
 -- A retained dependency and its referring capture share a single cumulative
 -- allowance. The caller locks the member first (or is inserting it), then
 -- this helper locks the self-rooted owner. Never follow a chain of owners.
@@ -6794,13 +6830,9 @@ BEGIN
     IF (anchor IS NOT NULL AND root_id::text=pin->>'read_budget_root'
         AND root_id<>'00000000-0000-0000-0000-000000000000'::uuid
         AND anchor->>'id'=root_id::text AND anchor->>'principal'=pin->>'principal'
-        AND NOT (anchor ?| ARRAY['task_id','movement','receipt_scope'])
-        AND anchor #>> '{selection,family}'='collection_history'
-        AND jsonb_typeof(anchor->'authorization')='object' AND anchor #> '{archive,dependencies}'='[]'::jsonb
-        AND NOT (pin ?| ARRAY['task_id','movement','receipt_scope'])
-        AND pin->>'coverage'='complete' AND pin #>> '{selection,family}'='collection_history'
-        AND jsonb_typeof(pin->'authorization')='object' AND pin #> '{archive,dependencies}'='[]'::jsonb
-        AND anchor->>'coverage'='complete' AND (anchor->>'available_until')::timestamptz>=cutoff
+        AND hubuum_control.archive_read_group_pin(anchor)
+        AND hubuum_control.archive_read_group_pin(pin)
+        AND (anchor->>'available_until')::timestamptz>=cutoff
         AND anchor->'fence'=pin->'fence'
         AND pin #>> '{execution,history,incarnation}'=pin #>> '{fence,incarnation}'
         AND (pin #>> '{execution,history,deletion_revision}')::bigint=(pin #>> '{fence,revision}')::bigint
@@ -6849,7 +6881,7 @@ BEGIN
         END IF;
         SELECT c.material,c.expires_at,c.retrieval_withdrawn INTO original,cutoff,withdrawn
             FROM hubuum_control.history_archive_captures c
-            WHERE c.id=capture AND c.principal=actor AND c.material ? 'read_budget_root' AND NOT (c.material ? 'task_id');
+            WHERE c.id=capture AND c.principal=actor AND hubuum_control.archive_read_group_pin(c.material);
         IF NOT FOUND THEN RAISE EXCEPTION 'Archive path capture unavailable' USING ERRCODE='55000'; END IF;
     ELSE
         IF hubuum_control.archive_retrieval_poll_worker(parent,parent_token,child,child_token,runtime,runtime_token,image,deletion,history,generation) IS NOT TRUE THEN

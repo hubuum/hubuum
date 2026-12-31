@@ -151,10 +151,7 @@ impl HistoryArchiveRetrievalSnapshot {
             || permit
                 .execution_deadline()
                 .is_some_and(|deadline| now >= deadline)
-            || (subscribed
-                && (capture.archive.is_none()
-                    || capture.authorization.is_none()
-                    || capture.coverage != super::HistoryArchiveCoverageState::Complete))
+            || (subscribed && (!capture.has_readable_frame() || capture.authorization.is_none()))
         {
             return Err(StorageError::unavailable(
                 "Original archive retrieval is unavailable",

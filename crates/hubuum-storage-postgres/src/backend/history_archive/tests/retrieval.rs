@@ -128,8 +128,40 @@ async fn settlement_counts_each_physical_attempt_once_for_the_same_block() {
     }).await;
 }
 
+// Supply only the fields consumed by the SQL guard, bypassing deserialization
+// so malformed inputs can reach the native authorization and accounting check.
+fn dependency_member(count: usize) -> Value {
+    let identity = serde_json::json!({"resource": Uuid::new_v4(), "version": Uuid::new_v4()});
+    let authorization = serde_json::json!({"collection": 1, "name": "test", "identity": identity});
+    let start = Utc::now() - chrono::Duration::seconds(2);
+    let end = start + chrono::Duration::seconds(1);
+    let digest = [42u8; 32];
+    let dependencies: Vec<_> = (0..count).map(|_| Uuid::new_v4()).collect();
+    serde_json::json!({
+        "coverage": "dependency_incomplete",
+        "authorization": authorization,
+        "archive": {
+            "identity": identity, "valid_from": start, "valid_to": end,
+            "payload_digest": digest, "format_version": 3, "dependencies": dependencies
+        },
+        "hot": {"verified_primary_v1": {
+            "authorization": authorization, "valid_from": start,
+            "valid_to": end, "payload_digest": digest
+        }}
+    })
+}
+
 #[rstest]
 #[case::live(serde_json::json!({}), StorageErrorKind::InputTooLarge)]
+#[case::bounded_dependencies(dependency_member(128), StorageErrorKind::InputTooLarge)]
+#[case::too_many_dependencies(dependency_member(129), StorageErrorKind::Unavailable)]
+#[case::empty_dependencies(dependency_member(0), StorageErrorKind::Unavailable)]
+#[case::unverified_dependency(serde_json::json!({
+    "coverage": "dependency_incomplete", "archive": {"dependencies": [Uuid::new_v4()]}
+}), StorageErrorKind::Unavailable)]
+#[case::false_complete(serde_json::json!({
+    "archive": {"dependencies": [Uuid::new_v4()]}
+}), StorageErrorKind::Unavailable)]
 #[case::missing(serde_json::json!({"read_budget_root": Uuid::new_v4()}), StorageErrorKind::Unavailable)]
 #[case::actor(serde_json::json!({"principal": Uuid::new_v4()}), StorageErrorKind::Unavailable)]
 #[case::longer_lifetime(serde_json::json!({"available_until": "infinity"}), StorageErrorKind::Unavailable)]

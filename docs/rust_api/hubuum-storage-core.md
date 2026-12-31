@@ -23,6 +23,11 @@ snapshot of all prepared readers. See the
 [adapter upgrade](../storage_adapter_sdk.md#upgrading-from-019-to-020)
 for the required checks, atomic debits and compatibility with independent pins.
 
+`HistoryArchiveCapture::can_read_retained` also admits a verified grouped
+frame with unresolved version dependencies. Preserve its incomplete
+coverage until the service verifies the complete group. This affects
+the history archive service and adapters using the 0.20 development SDK.
+
 SDK 0.20 adds `LifecycleDeliverySlot::invalidate_recovered_review` for
 physical recovery. Adapters must invalidate prior reviews and their replay
 receipts in the application incarnation transaction. See the

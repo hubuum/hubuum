@@ -512,9 +512,18 @@ returns `InputTooLarge` before provider I/O. The service reports
 `BudgetLimited` with no row. Missing or stale authority fails closed.
 Membership conveys no authorization and makes no completeness claim.
 
+For [version dependencies](../history_archive_reads.md#checking-version-dependencies),
+only a grouped, verified collection source can prepare a frame with
+nonempty dependencies. Keep its capture at `DependencyIncomplete`.
+`can_read_retained(now)` checks whether the frame can be read. The caller
+still needs authority, a reservation, verified frame contents and all
+required versions before releasing the result. Reject attempts to mark
+the individual capture complete. Independent captures and public tasks
+keep their existing incomplete outcome.
+
 For [collection path access](../history_archive_reads.md#checking-a-collection-path-before-access),
 `HistoryArchiveStorage::validate_history_archive_path` checks one prepared
-path in a single storage snapshot after policy evaluation. Verify the
+path or version group in a single snapshot after policy evaluation. Verify the
 principal's numeric and stable identities, exact groups, current collection
 names and identities, and the parentless root boundary. When the check
 includes a local admin query, require membership or a read grant on every

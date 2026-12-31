@@ -365,5 +365,6 @@ python3 -I -S tests/python/run.py integration rust-tests \
 
 The [short history comparison](history_archive_budgets.md) measures the
 whole PostgreSQL allocation for two description profiles. It also tests a
-shared retry allowance across three reads. Durable ownership of that
-allowance and atomic dependency coverage remain open.
+shared retry allowance across three reads. The subsequent
+[combined read](history_archive_budgets.md#combined-version-dependencies)
+uses a durable group and verifies dependency UUIDs before releasing rows.

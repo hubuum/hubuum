@@ -503,6 +503,23 @@ pub enum HistoryArchiveCoverageState {
     Unsupported,
 }
 
+impl HistoryArchiveCoverageState {
+    fn allows_frame(self, grouped: bool) -> bool {
+        self == Self::Complete || (grouped && self == Self::DependencyIncomplete)
+    }
+
+    fn matches_verified_frame(self, entry: &HistoryArchiveDescriptor, grouped: bool) -> bool {
+        let expected = if entry.dependencies().is_empty() {
+            Self::Complete
+        } else {
+            Self::DependencyIncomplete
+        };
+        entry.supported_format()
+            && expected.allows_frame(grouped)
+            && (self == expected || self == Self::Expired)
+    }
+}
+
 /// Coverage requires independent evidence of the original primary, either a
 /// hot row or its verified retirement. A catalog miss cannot prove an empty query.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -894,8 +911,10 @@ impl HistoryArchiveCaptureRequest {
             .iter()
             .filter(|entry| self.selection.covers_descriptor(entry));
         let entry = matches.next()?;
-        (matches.next().is_none() && entry.supported_format() && entry.dependencies.is_empty())
-            .then_some(entry)
+        (matches.next().is_none()
+            && entry.supported_format()
+            && (entry.dependencies.is_empty() || self.read_group.is_some()))
+        .then_some(entry)
     }
 
     pub const fn principal(&self) -> PrincipalIdentity {
@@ -1132,6 +1151,20 @@ impl HistoryArchiveCapture {
                 "Grouped archive reads require a registered execution",
             ));
         }
+        let capture = Self::observe(request, catalog, permit, input, now)?;
+        capture.validate()?;
+        Ok(capture)
+    }
+
+    // Preserve the read group while checking the adapter's primary projection.
+    // Both admission paths validate the resulting capture before returning it.
+    fn observe(
+        request: HistoryArchiveCaptureRequest,
+        catalog: &HistoryArchiveCatalog,
+        permit: &StorageExecutionPermit,
+        input: HistoryArchiveInput,
+        now: DateTime<Utc>,
+    ) -> Result<Self, StorageError> {
         if request.movement.is_some() {
             return Err(StorageError::conflict(
                 "Warm archive capture requires its original worker execution",
@@ -1314,14 +1347,15 @@ impl HistoryArchiveCapture {
         } else {
             HistoryArchiveCoverageState::Complete
         };
-        let (hot, archive) = match (request.retained_read, coverage, archive, verified) {
-            (true, HistoryArchiveCoverageState::Complete, Some(entry), Some(proof)) => {
+        let prepare = coverage.allows_frame(request.read_group.is_some());
+        let (hot, archive) = match (request.retained_read && prepare, archive, verified) {
+            (true, Some(entry), Some(proof)) => {
                 (Some(CapturedPrimary::Verified { proof }), Some(entry))
             }
             _ if matches!(hot, Some(CapturedPrimary::Verified { .. })) => (None, None),
-            (_, _, entry, _) => (hot, entry),
+            (_, entry, _) => (hot, entry),
         };
-        let capture = Self {
+        Ok(Self {
             id: Uuid::new_v4(),
             task_id: None,
             receipt_scope: None,
@@ -1340,9 +1374,7 @@ impl HistoryArchiveCapture {
             reserved_read_bytes: 0,
             read_budget_root: None,
             execution: None,
-        };
-        capture.validate()?;
-        Ok(capture)
+        })
     }
     /// Retain only bounded authorization facts, never the hot payload or location.
     pub fn staging_budget_error(&self) -> StorageError {
@@ -1384,8 +1416,21 @@ impl HistoryArchiveCapture {
         }
     }
 
+    /// Whether the capture admits work on its own retained frame. Group
+    /// membership allows a dependency-bearing frame to be verified, but it
+    /// cannot establish complete coverage or authorize disclosure.
+    pub fn can_read_retained(&self, now: DateTime<Utc>) -> bool {
+        now < self.available_until && self.has_readable_frame()
+    }
+
+    fn has_readable_frame(&self) -> bool {
+        self.archive.is_some() && self.coverage.allows_frame(self.read_budget_root.is_some())
+    }
+
     /// Resolve a verified segment frame against the captured primary. Compare the
     /// raw payload before the row constructor normalizes timestamp spellings.
+    /// A grouped frame with dependencies remains private until the service
+    /// validates all required versions and rechecks the readers together.
     pub fn resolve_retained_row(
         &self,
         identity: StorageRecordIdentity,
@@ -1397,7 +1442,7 @@ impl HistoryArchiveCapture {
             .archive
             .as_ref()
             .ok_or_else(|| invalid("Missing pinned archive descriptor"))?;
-        if self.coverage != HistoryArchiveCoverageState::Complete
+        if !self.has_readable_frame()
             || !descriptor.matches_frame(&HistoryArchiveFrame::new(
                 identity,
                 interval,
@@ -1478,8 +1523,8 @@ impl HistoryArchiveCapture {
                 .is_none_or(|(a, b)| a.history != b.history || a.generation != b.generation)
             || self.available_until > root.available_until
             || self.reserved_read_bytes > root.reserved_read_bytes
-            || self.coverage(now) != HistoryArchiveCoverageState::Complete
-            || root.coverage(now) != HistoryArchiveCoverageState::Complete
+            || !self.can_read_retained(now)
+            || !root.can_read_retained(now)
         {
             return Err(StorageError::unavailable(
                 "Archive read budget is unavailable",
@@ -1511,13 +1556,7 @@ impl HistoryArchiveCapture {
                 || self.task_id.is_some()
                 || self.movement.is_some()
                 || self.receipt_scope.is_some()
-                || self.authorization.is_none()
-                || self.archive.is_none()
-                || self.selection.family() != StorageBackupHistorySection::CollectionHistory
-                || !matches!(
-                    self.coverage,
-                    HistoryArchiveCoverageState::Complete | HistoryArchiveCoverageState::Expired
-                ))
+                || !matches!(self.hot, Some(CapturedPrimary::Verified { .. })))
         {
             return Err(invalid("Invalid grouped archive capture"));
         }
@@ -1557,13 +1596,10 @@ impl HistoryArchiveCapture {
         if let Some(CapturedPrimary::Verified { proof }) = &self.hot
             && (self.authorization.as_ref() != Some(&proof.authorization)
                 || self.selection.family() != StorageBackupHistorySection::CollectionHistory
-                || !matches!(
-                    self.coverage,
-                    HistoryArchiveCoverageState::Complete | HistoryArchiveCoverageState::Expired
-                )
                 || self.archive.as_ref().is_none_or(|entry| {
-                    !entry.supported_format()
-                        || !entry.dependencies().is_empty()
+                    !self
+                        .coverage
+                        .matches_verified_frame(entry, self.read_budget_root.is_some())
                         || !proof.matches(entry, &self.selection)
                 }))
         {

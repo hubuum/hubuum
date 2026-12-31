@@ -388,8 +388,38 @@ attempt, even without discovery. The service rejects longer input.
 The snapshot spends no read allowance and holds no transaction open
 during external policy evaluation or artifact access. External policy can
 change independently. Public archive tasks still select one collection.
-General dependency graphs, live provider planning and source retirement
-remain outside this operation.
+For explicit version references, use the separate operation below.
+
+## Checking version dependencies
+
+An archive descriptor can name other versions by UUID. For example, a
+collection version can refer to a second version that requires a third.
+The caller supplies all three prepared reads from the same group to
+`HistoryArchiveDependencies::access`. The first selection can be exact or
+as-of. Every other selection must be exact, even if an as-of lookup happens
+to return the same row. This keeps an older required version from being
+replaced by a newer one at the root's timestamp.
+
+The caller must already know the collections and versions to prepare.
+The service verifies each frame against its original descriptor, then
+follows the version references from the first row. Supply each required
+version once, in any order after the first. Two references can share a
+single verified version. A missing reference, duplicate version, cycle or
+unrelated extra row gives `DependencyIncomplete` with no rows, pins or
+joint deadline. Corruption and exhausted read budgets retain their own
+outcomes. All supplied readers require authorization.
+
+Only the combined result can establish complete coverage. Reading one
+dependent frame leaves its stored coverage at `DependencyIncomplete`.
+Neither a standalone result nor a parent path can release that row.
+The combined read uses the same final storage snapshot as a collection
+path and returns rows in the supplied order. Its `available_until()` is
+the earliest participating deadline. Eight pins, 64 MiB of cumulative
+read reservations and 16 MiB of encoded rows remain the limits.
+
+This internal operation covers retained collection history. Public tasks
+still select one collection. It adds no automatic discovery, live provider
+planning or source retirement.
 
 ## PostgreSQL catalog upgrade
 
@@ -624,8 +654,8 @@ facts; those facts must pass configured authorization before overflow coverage
 is exposed. Authorization or authority failures fail the operation instead
 of exposing a coverage distinction to an inaccessible caller.
 
-This slice supports collection history with no version dependencies. Other
-families, unknown formats and dependency-bearing descriptors are explicit
+Standalone reads support collection history without version dependencies.
+Other families, unknown formats and unresolved dependencies have explicit
 incomplete outcomes. A catalog miss by itself proves nothing about completeness.
 An authorized as-of query before the canonical resource's preserved creation time
 can produce a complete empty result. Unknown exact versions and uncovered time
@@ -673,7 +703,7 @@ Settlement checks the references again before it releases ownership.
 | Expired capture cleanup during admission | At most 16 captures |
 | Segment read attempt | 16 MiB independently or 8 MiB in a group, reserved before I/O |
 | Cumulative read work | 64 MiB per independent capture or shared group, including repeated attempts |
-| Successful result | At most one bounded captured row |
+| Successful result | One row per selection, up to eight in an internal group |
 
 Memory candidate examination is capped cumulatively at 10,000 per operation.
 PostgreSQL uses stable identity/time indexes and fetches at most two bounded
@@ -699,9 +729,9 @@ space and met the revised PostgreSQL target at the cost of larger early
 reads. It remains a test option. The earlier sequential model left
 three independent durable allowances. [Grouped reads](#sharing-a-read-allowance)
 now share a single durable limit when selected explicitly.
-A descriptor with dependencies remains incomplete even when the caller
-can read each listed version independently. Complete dependency reads,
-deployment resource accounting and other history families still need
+The [combined measurements](performance/history_archive_budgets.md#combined-version-dependencies)
+cover three referenced versions in one authorized group. Deployment
+resource accounting and other history families still need
 qualification against the [lifecycle budgets](performance/lifecycle_budgets.md).
 
 A published mixed segment can stage a fresh replacement from exact resource and

@@ -1,5 +1,6 @@
-//! Release an entire historical collection path or withhold every row.
+//! Release a verified collection path or version dependency graph as a unit.
 //! A shared read allowance alone proves neither ancestry nor permission.
+mod dependencies;
 use super::*;
 use crate::permissions::{PermissionBackend, PermissionDecision, PermissionRequest, PrincipalRef};
 use crate::storage::ImportStorage;
@@ -14,12 +15,8 @@ use HistoryArchiveCoverageState as Coverage;
 
 const RESULT_BYTES: usize = 16 * 1024 * 1024;
 
-/// A local projection. Each reader and join proof stays attached until
-/// consumption finishes, including when an incomplete path has no rows.
-pub struct HistoryArchivePath {
-    coverage: Coverage,
-    views: Vec<HistoryArchiveView>,
-}
+/// A path follows historical parent identity and time, in leaf-first order.
+pub struct HistoryArchivePath(Group);
 
 impl HistoryArchivePath {
     /// Supply the grouped leaf and its ancestors in order, excluding the
@@ -30,6 +27,115 @@ impl HistoryArchivePath {
         scopes: Option<&TokenScope>,
         leaf: HistoryArchiveResult,
         ancestors: Vec<HistoryArchiveResult>,
+    ) -> Result<Self, ApiError> {
+        Group::access(
+            context,
+            subject,
+            scopes,
+            leaf,
+            ancestors,
+            Projection::Ancestry,
+        )
+        .await
+        .map(Self)
+    }
+
+    pub const fn coverage(&self) -> Coverage {
+        self.0.coverage
+    }
+
+    pub fn pins(&self) -> &[HistoryArchiveView] {
+        self.0.pins()
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = &HistoryArchiveRow> {
+        self.pins().iter().filter_map(HistoryArchiveView::row)
+    }
+
+    #[cfg(all(test, unix, feature = "integration-test-support"))]
+    pub(crate) async fn finish_in_process(
+        self,
+        storage: &StorageHandle,
+    ) -> Result<(), StorageError> {
+        self.0.finish_in_process(storage).await
+    }
+}
+
+/// The root and the exact versions referenced by its verified descriptor
+/// and their transitive dependencies. This makes no ancestry claim.
+pub struct HistoryArchiveDependencies(Group);
+
+impl HistoryArchiveDependencies {
+    /// Supply each reachable version exactly once, in any order after the root.
+    pub async fn access<S: AuthzSubject + ?Sized>(
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        root: HistoryArchiveResult,
+        dependencies: Vec<HistoryArchiveResult>,
+    ) -> Result<Self, ApiError> {
+        Group::access(
+            context,
+            subject,
+            scopes,
+            root,
+            dependencies,
+            Projection::Versions,
+        )
+        .await
+        .map(Self)
+    }
+
+    pub const fn coverage(&self) -> Coverage {
+        self.0.coverage
+    }
+
+    pub fn pins(&self) -> &[HistoryArchiveView] {
+        self.0.pins()
+    }
+
+    /// The entire projection expires with the first reader. Each pin also
+    /// retains its own original deadline for accounting.
+    pub fn available_until(&self) -> Option<DateTime<Utc>> {
+        self.pins()
+            .iter()
+            .map(HistoryArchiveView::available_until)
+            .min()
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = &HistoryArchiveRow> {
+        self.pins().iter().filter_map(HistoryArchiveView::row)
+    }
+
+    #[cfg(all(test, unix, feature = "integration-test-support"))]
+    pub(crate) async fn finish_in_process(
+        self,
+        storage: &StorageHandle,
+    ) -> Result<(), StorageError> {
+        self.0.finish_in_process(storage).await
+    }
+}
+
+enum Projection {
+    Ancestry,
+    Versions,
+}
+
+/// A local projection. Each reader and join proof stays attached until
+/// consumption finishes, including when an incomplete path has no rows.
+struct Group {
+    coverage: Coverage,
+    views: Vec<HistoryArchiveView>,
+}
+
+impl Group {
+    async fn access<S: AuthzSubject + ?Sized>(
+        context: &AppContext,
+        subject: &S,
+        scopes: Option<&TokenScope>,
+        leaf: HistoryArchiveResult,
+        ancestors: Vec<HistoryArchiveResult>,
+        projection: Projection,
     ) -> Result<Self, ApiError> {
         if ancestors.len() >= HistoryArchivePathCheck::MAX_PINS {
             return Err(ApiError::PayloadTooLarge(
@@ -95,13 +201,16 @@ impl HistoryArchivePath {
                 }
                 let boundary = storage.get_import_root_collection().await?.id();
                 let resource = collection_resource(&storage, boundary).await?;
-                let coverage = path_coverage(
-                    &views,
-                    Link {
-                        collection: boundary,
-                        resource,
-                    },
-                )?;
+                let coverage = match projection {
+                    Projection::Ancestry => path_coverage(
+                        &views,
+                        Link {
+                            collection: boundary,
+                            resource,
+                        },
+                    )?,
+                    Projection::Versions => dependencies::coverage(&views)?,
+                };
                 let check = HistoryArchivePathCheck::new(
                     pins,
                     authorized,
@@ -115,20 +224,19 @@ impl HistoryArchivePath {
                 Ok(coverage)
             })
             .await?;
-        if coverage != Coverage::Complete {
-            for view in &mut views {
+        for view in &mut views {
+            if coverage == Coverage::Complete {
+                // Only the joint projection can discharge a pending dependency.
+                view.coverage = Coverage::Complete;
+            } else {
                 view.row = None;
             }
         }
         Ok(Self { coverage, views })
     }
 
-    pub const fn coverage(&self) -> Coverage {
-        self.coverage
-    }
-
-    /// Only a complete path exposes individual pins and their capture metadata.
-    pub fn pins(&self) -> &[HistoryArchiveView] {
+    /// Only complete groups expose individual pins and their capture metadata.
+    fn pins(&self) -> &[HistoryArchiveView] {
         if self.coverage == Coverage::Complete {
             &self.views
         } else {
@@ -136,15 +244,8 @@ impl HistoryArchivePath {
         }
     }
 
-    pub fn rows(&self) -> impl Iterator<Item = &HistoryArchiveRow> {
-        self.pins().iter().filter_map(HistoryArchiveView::row)
-    }
-
     #[cfg(all(test, unix, feature = "integration-test-support"))]
-    pub(crate) async fn finish_in_process(
-        self,
-        storage: &StorageHandle,
-    ) -> Result<(), StorageError> {
+    async fn finish_in_process(self, storage: &StorageHandle) -> Result<(), StorageError> {
         for view in self.views {
             view.finish_in_process(storage).await?;
         }
@@ -276,6 +377,10 @@ fn path_coverage(views: &[HistoryArchiveView], boundary: Link) -> Result<Coverag
     if expected != Some(boundary) {
         return Ok(Coverage::DependencyIncomplete);
     }
+    result_coverage(&rows)
+}
+
+fn result_coverage(rows: &[&HistoryArchiveRow]) -> Result<Coverage, ApiError> {
     match history_archive_encoded_size(&rows, RESULT_BYTES) {
         Ok(_) => Ok(Coverage::Complete),
         Err(error) if error.kind() == StorageErrorKind::InputTooLarge => {

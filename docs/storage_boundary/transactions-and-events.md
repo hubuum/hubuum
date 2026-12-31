@@ -614,12 +614,20 @@ Every access retains the original owner, fence, identities and deadline; externa
 I/O never holds a transaction. Service authorization remains configured and live.
 
 For a [grouped read](contract.md#grouped-archive-reads), check membership
-when creating the capture and again for every direct or resumed debit.
+when creating the capture, enrolling a retrieval and making each direct
+or resumed debit. Enrollment checks the group before reserving provider
+capacity and does not itself spend a read attempt.
 Lock the member before the root. The root must name itself, match the
 principal, application fence, history authority and publication generation,
 and remain available at least until the member expires. Reject pending
 source expiry, withdrawal and missing roots. Independent capture and
 provider authorization checks still apply to every source.
+
+For dependency-bearing frames, retain the verified primary commitment,
+the exact dependency UUIDs and `DependencyIncomplete` together. Both the
+member and its root can have dependencies. Check both records before any
+charge. The final snapshot covers every supplied reader after the service
+checks the references. No durable upgrade of coverage occurs.
 
 Commit the exact requested direct charge or the 8 MiB grouped retry charge
 to both records together. Use checked arithmetic and count a root read

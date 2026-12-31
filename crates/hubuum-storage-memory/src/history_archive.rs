@@ -1388,8 +1388,7 @@ impl MemoryState {
             self.history_archive.retrievals.withdraw(id);
         } else if access == HistoryArchiveRetrievalAccess::ReserveRead
             && observed.preparation_until().is_some()
-            && capture.archive().is_some()
-            && capture.coverage(now) == HistoryArchiveCoverageState::Complete
+            && capture.can_read_retained(now)
         {
             let bytes = capture.read_attempt_bytes() as u64;
             return self
@@ -1951,7 +1950,9 @@ impl HistoryArchiveStorage for MemoryStorage {
             .get(&request.capture())
             .filter(|capture| capture.principal() == request.principal())
             .ok_or_else(|| StorageError::not_found("Archive retrieval capture unavailable"))?;
-        request.validate_capture(capture, permit, Utc::now())?;
+        let now = Utc::now();
+        request.validate_capture(capture, permit, now)?;
+        state.validate_archive_read_group(capture, now)?;
         if expiry_pending(&state, capture.selection().resource()) {
             return Err(StorageError::conflict(
                 "Archive retrieval admission changed",

@@ -27,6 +27,16 @@ reservations debit the requested amount. Resuming a grouped read must charge
 both the original root and the current pin before work escapes the transaction.
 Status inspection, authorization and physical retrieval ownership stay separate.
 
+**Grouped version dependencies.** The 0.20 development SDK adds
+`HistoryArchiveCapture::can_read_retained(now)`. Use it at frame admission
+and on resume. An explicitly grouped, verified collection capture with a
+nonempty dependency list can prepare its frame while its stored coverage
+remains `DependencyIncomplete`. Check both the member and root before
+enrollment and charging. Preserve the exact descriptor, verified primary
+and original group on retry. A caller that used frame resolution as proof
+of completeness must check [the full group](history_archive_reads.md#checking-version-dependencies)
+before releasing rows. No additional trait method is required.
+
 Older readers reject the new capture field. Stop earlier binaries and apply
 the [consolidated Project 3 migration](deployment.md#project-3-workload-lifecycle)
 from a supported baseline before using groups. Recreate disposable databases

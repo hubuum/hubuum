@@ -9,6 +9,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Project 3 can verify a group of retained collection versions and all
+  their declared dependencies before releasing any rows. Public archive
+  tasks still select one collection. Adapters using the 0.20 development
+  SDK must [preserve incomplete coverage](docs/storage_adapter_sdk.md#upgrading-from-019-to-020)
+  on individual captures and deploy matching readers and database functions.
+
 - **Breaking for Project 3 archive adapters, including earlier 0.20 builds.**
   Implement `HistoryArchiveStorage::validate_history_archive_path` to check
   the entire prepared collection path in a single snapshot before returning

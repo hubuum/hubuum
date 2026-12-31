@@ -11,7 +11,8 @@ the [inclusive catalog measurements](history_archive_layouts.md#small-indexes-an
 It compares both the original targets and
 [revision 3](lifecycle_budgets.md#revision-3-for-short-collection-histories).
 The [per-run data](history_archive_budgets.json) include both allowances.
-Neither the combined read nor deployment resource use is qualified.
+The [combined read diagnostic](#combined-version-dependencies) below
+measures a separate three-version fixture. Deployment qualification remains open.
 
 ## What changed on disk
 
@@ -129,11 +130,69 @@ both adapters stopped before the last retry, recording two attempts for
 the leaf, two for the parent and one for the ancestor. Revoking the
 ancestor grant still denied access.
 
-**The durable reservations still total 96 MiB across three captures.**
-Each separately owns two 16 MiB attempts. The in-process model cannot
-coordinate concurrent owners or recover charges after a crash. A combined
-read still needs durable shared accounting, consistent pins and final
-authorization before it can claim complete dependency coverage.
+**In that fixture the durable reservations total 96 MiB across three
+captures.** Each separately owns two 16 MiB attempts. The later combined
+read below uses a shared durable allowance and one final storage snapshot.
+
+## Combined version dependencies
+
+The [grouped collection reader](../history_archive_reads.md#checking-version-dependencies)
+stayed within the approved revision 3 P2 limits in all 30 measured cases.
+All five cold exact retries exceeded the original cumulative shared-read
+limit by 67,400 bytes. No other comparison exceeded its original limit.
+No budget changed.
+
+Each fixture prepared three retained collection versions. The first
+descriptor named the second version by UUID and the second named the third.
+We supplied the three selections and used an exact or as-of root with two
+exact dependencies. The service verified the frames and authorization,
+checked the group in one storage snapshot and released three rows. After
+relocation from 64 KiB to 16 KiB blocks, fresh readers repeated the combined
+read using the original capture IDs. Both passes returned the original rows.
+
+The table shows cumulative p95 bytes across the initial read and one retry.
+Each row covers five fresh databases. Nearest-rank p95 is the largest
+observed sum for that signal. Each initial PostgreSQL read began with the
+application relations evicted. The retry either repeated eviction or kept
+the cache. Fixture order was fixed, so the two series have different first
+read counts. A shared-buffer miss can still hit the host cache.
+
+| Backend | Root | Retry | Provider | Database replies | Shared reads | Original P2 | Revision 3 shared |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Memory | Exact | Direct | 139,439 | n/a | n/a | 1,054,904 | n/a |
+| Memory | As-of | Direct | 139,439 | n/a | n/a | 2,109,808 | n/a |
+| PostgreSQL | Exact | Cold | 139,439 | 710,177 | 1,122,304 | 1,054,904 | 1,579,192 |
+| PostgreSQL | Exact | Warm | 139,439 | 710,236 | 868,352 | 1,054,904 | 1,579,192 |
+| PostgreSQL | As-of | Cold | 139,439 | 709,812 | 1,286,144 | 2,109,808 | 2,109,808 |
+| PostgreSQL | As-of | Warm | 139,439 | 709,556 | 892,928 | 2,109,808 | 2,109,808 |
+
+We charged both passes to the 791-byte root payload even though the
+combined rows encoded to 68,083 bytes. The [per-run data](history_archive_dependencies.json)
+separate first and retry bytes. Initial provider traffic includes manifest
+discovery. Replies already include provider traffic. Compare each column
+independently. Three discoveries and six attempts reserved 60 MiB against
+one 64 MiB root allowance. Each member's 20 MiB is included in that total.
+
+Samples cover service capture, local authorization, simulated direct
+enrollment of block zero, reads, joint validation and reader settlement.
+They exclude fixture creation, initial publication, relocation, cache setup
+and the final accounting audit. The fixture assumes known selections and
+does not measure graph discovery, other history families, HTTP, remote
+provider latency, deployment memory or concurrent workers.
+
+### Repeating the combined read
+
+Use the [split-role setup](history_archive_layouts.md#reproduction-and-scope)
+on a dedicated disposable PostgreSQL 18.7 instance with 8 KiB pages,
+two CPUs, 2 GiB RAM, autovacuum off and planning statistics enabled.
+Reset statement statistics on that instance before each invocation. Run
+once for warm-up and five times for measurement. Each invocation creates
+fresh test databases. The six cases emit `ARCHIVE_DEPENDENCIES` JSON.
+
+```bash
+source .env
+./run_tests.sh --lib -- --ignored --nocapture --test-threads=1 archive_dependency_traffic
+```
 
 ## Reproduction
 

@@ -273,14 +273,15 @@ impl HistoryArchiveExecutionSettlement {
 mod tests {
     use super::*;
     use crate::{
-        ApiRequestPolicy, ApplicationFence, HistoryArchiveCapture, HistoryArchiveInput,
-        HistoryArchivePathCheck, HistoryArchivePathPin, HistoryArchiveReadGroup,
-        HistoryArchiveReadWindow, HistoryArchiveRetrievalSnapshot, HistoryArchiveRetrievalState,
-        HistoryDeletionRevision, HistoryLifecycleControl, HistoryLifecycleSnapshot,
-        HistoryPublicationGeneration, HistoryPublicationRegistry, HistoryReadEpoch,
-        RuntimeRegistration, StorageApiRequestPermit, StorageCallSite, StorageQueryBudget,
-        TaskPolicyRevision,
+        ApiRequestPolicy, ApplicationFence, HistoryArchiveCapture, HistoryArchiveCoverageState,
+        HistoryArchiveInput, HistoryArchivePathCheck, HistoryArchivePathPin,
+        HistoryArchiveReadGroup, HistoryArchiveReadWindow, HistoryArchiveRetrievalSnapshot,
+        HistoryArchiveRetrievalState, HistoryArchiveRow, HistoryDeletionRevision,
+        HistoryLifecycleControl, HistoryLifecycleSnapshot, HistoryPublicationGeneration,
+        HistoryPublicationRegistry, HistoryReadEpoch, RuntimeRegistration, StorageApiRequestPermit,
+        StorageCallSite, StorageQueryBudget, TaskPolicyRevision,
     };
+    use hubuum_domain::VersionIdentity;
     use std::task::{Context, Poll, Waker};
     use uuid::Uuid;
 
@@ -370,6 +371,80 @@ mod tests {
             .unwrap();
             serde_json::from_value(serde_json::to_value(captured).unwrap()).unwrap()
         }
+    }
+
+    fn dependent_capture(
+        permit: &HistoryArchiveExecutionPermit,
+        grouped: bool,
+    ) -> (HistoryArchiveCapture, HistoryArchiveRow) {
+        let (row, mut catalog, request) = super::super::tests::retained_fixture();
+        catalog.versions[0]
+            .dependencies
+            .push(VersionIdentity::generate());
+        let request = if grouped {
+            request.with_read_group(HistoryArchiveReadGroup::start())
+        } else {
+            request.for_retained_read()
+        };
+        let capture = HistoryArchiveCapture::capture_for_execution(
+            request,
+            &catalog,
+            permit,
+            HistoryArchiveInput::Available(row.clone()),
+            chrono::DateTime::from_timestamp(50, 0).unwrap(),
+            None,
+        )
+        .unwrap();
+        (capture, row)
+    }
+
+    #[rstest::rstest]
+    #[case::matching_group(true, false, true)]
+    #[case::independent(false, false, false)]
+    #[case::omitted_dependency(true, true, false)]
+    fn retained_dependency_frame_requires_exact_grouped_evidence(
+        #[case] grouped: bool,
+        #[case] omit: bool,
+        #[case] allowed: bool,
+    ) {
+        let (_registry, owner) = fixture();
+        let (capture, row) = dependent_capture(owner.permit(), grouped);
+        let saved: HistoryArchiveCapture =
+            serde_json::from_value(serde_json::to_value(capture).unwrap()).unwrap();
+        assert_eq!(
+            saved.coverage(saved.captured_at()),
+            HistoryArchiveCoverageState::DependencyIncomplete
+        );
+        assert_eq!(saved.can_read_retained(saved.captured_at()), grouped);
+        let dependencies: &[VersionIdentity] = if omit {
+            &[]
+        } else {
+            saved.archive().unwrap().dependencies()
+        };
+        let resolved = saved.resolve_retained_row(
+            row.identity(),
+            row.valid_from()..row.valid_to().unwrap(),
+            dependencies,
+            row.payload().clone(),
+        );
+        assert_eq!(resolved.is_ok(), allowed);
+    }
+
+    #[rstest::rstest]
+    #[case::false_complete("/coverage", serde_json::json!("complete"))]
+    #[case::empty("/archive/dependencies", serde_json::json!([]))]
+    #[case::unsupported("/archive/format_version", serde_json::json!(99))]
+    #[case::missing_proof("/hot", serde_json::json!(null))]
+    #[case::missing_owner("/execution", serde_json::json!(null))]
+    fn grouped_dependencies_reject_inconsistent_material(
+        #[case] key: &str,
+        #[case] value: serde_json::Value,
+    ) {
+        let (_registry, owner) = fixture();
+        let (capture, _) = dependent_capture(owner.permit(), true);
+        let mut saved = serde_json::to_value(capture).unwrap();
+        *saved.pointer_mut(key).unwrap() = value;
+        assert!(serde_json::from_value::<HistoryArchiveCapture>(saved).is_err());
     }
 
     #[rstest::rstest]

@@ -758,6 +758,7 @@ DROP FUNCTION hubuum_control.archive_read_budget(jsonb,bigint,timestamptz);
 DROP FUNCTION hubuum_control.archive_retrieval_poll_worker(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint);
 DROP FUNCTION hubuum_control.archive_retrieval_reader(uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,bigint,bigint);
 DROP FUNCTION public.hubuum_history_archive_reserve_retrieval(uuid,uuid,jsonb,integer,bytea,integer,bytea,uuid,uuid,uuid,uuid,uuid,uuid);
+DROP FUNCTION hubuum_control.archive_read_group_pin(jsonb);
 DROP FUNCTION public.hubuum_history_archive_withdraw_retrieval(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid);
 DROP FUNCTION hubuum_control.archive_retrieval_owned_capture(uuid,uuid,uuid,uuid,uuid,uuid,uuid,uuid);
 DROP TRIGGER withdraw_cancelled_archive_task ON public.tasks;

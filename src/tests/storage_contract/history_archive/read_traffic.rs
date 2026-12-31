@@ -1,4 +1,6 @@
 //! Local P2 diagnostic for the application service with a PostgreSQL artifact store.
+#[cfg(unix)]
+mod dependencies;
 mod dependency_denial;
 #[cfg(unix)]
 mod hierarchy;
@@ -18,6 +20,7 @@ use crate::storage::StorageBackendKind;
 use crate::test_support::archive_test_runtime_database_url;
 use chrono::Utc;
 use hubuum_artifacts::{ArtifactIdentity, Destination, DestinationId};
+use hubuum_domain::{CollectionId, VersionIdentity};
 use hubuum_storage_core::{
     AuthorizationDataStorage, HistoryArchiveCatalogGeneration, HistoryArchiveCoverageState,
     HistoryArchiveDescriptor, HistoryArchivePoint, HistoryArchiveRetrievalSource,
@@ -200,6 +203,15 @@ async fn publish_layout(
     rows: &[HistoryArchiveRow],
     layout: ArchiveLayout,
 ) -> Publication {
+    publish_with_dependencies(ctx, rows, layout, &[]).await
+}
+
+async fn publish_with_dependencies(
+    ctx: &TestContext,
+    rows: &[HistoryArchiveRow],
+    layout: ArchiveLayout,
+    dependencies: &[VersionIdentity],
+) -> Publication {
     let resource = rows[0].identity().resource();
     assert!(rows.iter().all(|row| row.identity().resource() == resource));
     ctx.with_archive(async {
@@ -222,6 +234,8 @@ async fn publish_layout(
                     .unwrap(),
                     row.payload().clone(),
                 )
+                .with_dependencies(dependencies.to_vec())
+                .unwrap()
             })
             .collect();
         let id = ArtifactIdentity::new(destination.id());
@@ -232,7 +246,7 @@ async fn publish_layout(
             .map(|row| {
                 HistoryArchiveDescriptor::new(
                     row,
-                    vec![],
+                    dependencies.to_vec(),
                     segment.format_version(),
                     location.clone(),
                 )
@@ -267,9 +281,13 @@ async fn publish_layout(
 }
 
 fn local_grant(ctx: &TestContext) -> StorageAuthorizationGrantMutation {
+    grant_on(ctx, ctx.fixture.collection.id())
+}
+
+fn grant_on(ctx: &TestContext, collection: CollectionId) -> StorageAuthorizationGrantMutation {
     StorageAuthorizationGrantMutation::new(
         StorageAuthorizationGrantKey::new(
-            ctx.fixture.collection.id(),
+            collection,
             ctx.fixture.owned_group.as_ref().unwrap().id(),
         ),
         [StorageAuthorizationPermission::ReadCollection],

@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use hubuum_domain::PrincipalIdentity;
 use uuid::Uuid;
 
-use super::{HistoryArchiveCapture, HistoryArchiveCoverageState, HistoryArchiveExecutionPermit};
+use super::{HistoryArchiveCapture, HistoryArchiveExecutionPermit};
 use crate::StorageError;
 use crate::artifacts::{ArtifactError, ArtifactManifest, ArtifactReference, ArtifactResult};
 
@@ -147,7 +147,7 @@ impl HistoryArchiveRetrievalRequest {
             || !capture
                 .archive()
                 .is_some_and(|descriptor| descriptor.location() == self.block.reference())
-            || capture.coverage(now) != HistoryArchiveCoverageState::Complete
+            || !capture.can_read_retained(now)
         {
             return Err(StorageError::unavailable(
                 "Archive retrieval capture unavailable",

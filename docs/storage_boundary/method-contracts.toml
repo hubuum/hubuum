@@ -13,13 +13,17 @@
 # completeness assertion. See contract.md for the recovery boundary.
 
 # Workflow mutations HistoryArchiveStorage::capture_history_archive,
-# reserve_history_archive_read and resume_history_archive_retrieval use
+# reserve_history_archive_read, reserve_history_archive_retrieval and
+# resume_history_archive_retrieval use
 # the immutable read_budget_root when present. Debit both captures in
 # one transaction, counting a self-root only once. A member's charges
 # are included in the root total. Inspect and rejected debits spend zero.
 # Point read HistoryArchiveStorage::validate_history_archive_path returns
 # one decision for a prepared path. Verify every reader, root, identity
 # and applicable grant in one storage snapshot without charging bytes.
+# A verified grouped DependencyIncomplete frame may be prepared. Validate
+# member and root before enrollment. Never upgrade stored coverage or
+# substitute an independently captured version for a dependency.
 # See contract.md and transactions-and-events.md for lifetime and fencing.
 
 [query_profiles.group]

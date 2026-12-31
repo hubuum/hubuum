@@ -37,7 +37,7 @@ and live lifecycle delivery remain disabled.
 | Issue | Existing evidence | Next check |
 | --- | --- | --- |
 | [#513](https://github.com/hubuum/hubuum/issues/513) Hot expiry | [Signed recovery](history_retention.md#a-worker-killed-after-the-first-removal) tests a killed collection worker, stale claim retirement, a new hold and replay of the original removal and audit facts. | Exercise other history families, external claims and remaining interruption points. Keep production admission gated. |
-| [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Grouped reads](history_archive_reads.md#sharing-a-read-allowance) share a durable 64 MiB limit. [Collection path access](history_archive_reads.md#checking-a-collection-path-before-access) validates all readers and local permissions in one storage snapshot after the configured policy check. | Extend dependency coverage beyond collection paths. Validate the [short history candidate](performance/history_archive_budgets.md) in the service. Qualify staging and memory under deployment load. |
+| [#514](https://github.com/hubuum/hubuum/issues/514) Archive reads | [Grouped reads](history_archive_reads.md#sharing-a-read-allowance) share a durable 64 MiB limit. [Collection path access](history_archive_reads.md#checking-a-collection-path-before-access) validates all readers and local permissions in one storage snapshot after the configured policy check. | The [three-version diagnostic](performance/history_archive_budgets.md#combined-version-dependencies) met revision 3 P2. Validate the [short history candidate](performance/history_archive_budgets.md) in the service. Qualify staging and memory under deployment load. |
 | [#515](https://github.com/hubuum/hubuum/issues/515) Warm movement | Tests distinguish publication from source retirement. The [single-transfer median](performance/lifecycle_budgets.md) was 1.735 MiB/s. | Interrupt each phase and verify continuous authorized reads. Measure sustained P5 throughput, WAL and expiry lag after #513 and #514. |
 | [#516](https://github.com/hubuum/hubuum/issues/516) Durable waits | A second consumer can complete after cancellation of the first, even after a lost provider reply. | Combine partial readiness, duplicate notifications and worker replacement. Verify one resume, physical retry charges and the original deadline. |
 | [#517](https://github.com/hubuum/hubuum/issues/517) Cold retrieval | The release decision permits AWS retrieval to remain disabled. | Run both [elapsed-time cases](artifact_s3.md) for delayed access, expiry and cleanup. Live provider verification remains separate. |
@@ -137,8 +137,9 @@ status and acceptance evidence:
   support keeping the default block size. The [short history measurements](performance/history_archive_budgets.md)
   show when one block can save space under the revised PostgreSQL targets.
   [Grouped retry accounting](history_archive_reads.md#sharing-a-read-allowance)
-  covers direct and resumed reads. Complete dependency reads and worker
-  resource qualification remain open.
+  covers direct and resumed reads. The [three-version service measurement](performance/history_archive_budgets.md#combined-version-dependencies)
+  met revision 3 P2 in the tested cases. Discovery, other history families
+  and worker resource qualification remain open.
 - #516: #538 provides the dormant durable-waiting foundation. Provider
   integration and production activation remain pending.
 - #521: [measurement and acceptance work](performance/api_admission.md) is

@@ -9,7 +9,7 @@ use super::super::{prefix, with_overflow_backend};
 use super::{
     ApiError, ArchiveLayout, HistoryArchivePoint, HistoryArchiveRow, HistoryArchiveStorage,
     PageProbe, Publication, TestContext, WireTraffic, authorize_reader, local_grant,
-    publish_layout, retry, with_isolated_archive_backend,
+    publish_with_dependencies, retry, with_isolated_archive_backend,
 };
 use crate::events::EventContext;
 use crate::services::archive::HistoryArchiveQuery;
@@ -17,7 +17,7 @@ use crate::services::archive::HistoryArchiveView;
 use crate::storage::StorageBackendKind;
 use chrono::Duration;
 use hubuum_budget::ByteLimit;
-use hubuum_domain::{CollectionId, ResourceIdentity};
+use hubuum_domain::{CollectionId, ResourceIdentity, VersionIdentity};
 use hubuum_storage_core::StorageRecordIdentity;
 use hubuum_storage_core::{
     AuthorizationDataStorage, HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveCoverageState,
@@ -43,13 +43,14 @@ async fn record_identity(ctx: &TestContext, id: CollectionId) -> StorageRecordId
         .unwrap()
 }
 
-struct Member {
-    row: HistoryArchiveRow,
+pub(super) struct Member {
+    pub(super) row: HistoryArchiveRow,
+    dependencies: Vec<VersionIdentity>,
     publication: Publication,
 }
 
 impl Member {
-    async fn close(ctx: &mut TestContext, id: CollectionId, layout: ArchiveLayout) -> Self {
+    async fn close(ctx: &mut TestContext, id: CollectionId) -> HistoryArchiveRow {
         let identity = record_identity(ctx, id).await;
         if identity.resource() != ctx.resource {
             ctx.related_resources.push(identity.resource());
@@ -64,25 +65,22 @@ impl Member {
             .await
             .unwrap()
             .into_value();
-        let row = ctx
-            .capture_resource(
-                identity.resource(),
-                HistoryArchivePoint::Exact {
-                    version: identity.version(),
-                },
-                Duration::hours(1),
-            )
-            .await
-            .hot()
-            .unwrap()
-            .clone();
-        let publication = publish_layout(ctx, std::slice::from_ref(&row), layout).await;
-        Self { row, publication }
+        ctx.capture_resource(
+            identity.resource(),
+            HistoryArchivePoint::Exact {
+                version: identity.version(),
+            },
+            Duration::hours(1),
+        )
+        .await
+        .hot()
+        .unwrap()
+        .clone()
     }
 
     // Resolve the manifest from the admitted pin. A fixture's precomputed
     // reference must never substitute for a missing or mismatched capture.
-    async fn enroll(&self, ctx: &TestContext, query: &HistoryArchiveQuery) -> usize {
+    pub(super) async fn enroll(&self, ctx: &TestContext, query: &HistoryArchiveQuery) -> usize {
         let source = query
             .retrieval_source_for_test(&ctx.context, &ctx.subject)
             .await
@@ -92,7 +90,7 @@ impl Member {
         source.manifest().encoded_len()
     }
 
-    fn verify(&self, id: Uuid, view: &HistoryArchiveView) {
+    pub(super) fn verify(&self, id: Uuid, view: &HistoryArchiveView) {
         assert_eq!(view.capture_id(), id);
         assert_eq!(view.generation(), self.publication.generation);
         assert_eq!(view.coverage(), HistoryArchiveCoverageState::Complete);
@@ -125,15 +123,27 @@ impl ParentLink {
     }
 }
 
-struct Hierarchy {
+pub(super) struct Hierarchy {
     // Leaf first. The fixture is an oracle. Discovery follows the authorized
     // parent ID and the immutable correspondence, never a current parent row.
-    members: [Member; 3],
+    pub(super) members: [Member; 3],
     boundary: ParentLink,
 }
 
 impl Hierarchy {
     async fn create(ctx: &mut TestContext, layout: ArchiveLayout) -> Self {
+        Self::with_edges(ctx, layout, [&[]; 3]).await
+    }
+
+    pub(super) async fn linked(ctx: &mut TestContext, edges: [&[usize]; 3]) -> Self {
+        Self::with_edges(ctx, ArchiveLayout::Default, edges).await
+    }
+
+    async fn with_edges(
+        ctx: &mut TestContext,
+        layout: ArchiveLayout,
+        edges: [&[usize]; 3],
+    ) -> Self {
         authorize_reader(ctx).await;
         let ancestor = ctx.fixture.collection.id();
         let boundary = ctx.fixture.collection.parent_collection_id().unwrap();
@@ -163,12 +173,32 @@ impl Hierarchy {
         };
         let parent = child(ancestor, 64 * 1024).await;
         let leaf = child(parent, 256).await;
+        // Close all three versions before writing the first frame. This also
+        // allows tests to name an as-yet unpublished or cyclic dependency.
+        let rows = [
+            Member::close(ctx, leaf).await,
+            Member::close(ctx, parent).await,
+            Member::close(ctx, ancestor).await,
+        ];
+        let versions = rows.each_ref().map(|row| row.identity().version());
+        let publish = async |row: HistoryArchiveRow, targets: &[usize]| {
+            let dependencies: Vec<_> = targets.iter().map(|&i| versions[i]).collect();
+            let publication =
+                publish_with_dependencies(ctx, std::slice::from_ref(&row), layout, &dependencies)
+                    .await;
+            Member {
+                row,
+                dependencies,
+                publication,
+            }
+        };
+        let [leaf, parent, ancestor] = rows;
         Self {
             boundary,
             members: [
-                Member::close(ctx, leaf, layout).await,
-                Member::close(ctx, parent, layout).await,
-                Member::close(ctx, ancestor, layout).await,
+                publish(leaf, edges[0]).await,
+                publish(parent, edges[1]).await,
+                publish(ancestor, edges[2]).await,
             ],
         }
     }
@@ -244,9 +274,15 @@ impl Hierarchy {
         Ok(result)
     }
 
-    async fn relocate(&self, ctx: &TestContext, layout: ArchiveLayout) {
+    pub(super) async fn relocate(&self, ctx: &TestContext, layout: ArchiveLayout) {
         for member in &self.members {
-            let moved = publish_layout(ctx, std::slice::from_ref(&member.row), layout).await;
+            let moved = publish_with_dependencies(
+                ctx,
+                std::slice::from_ref(&member.row),
+                layout,
+                &member.dependencies,
+            )
+            .await;
             assert_ne!(
                 member.publication.source.reference(),
                 moved.source.reference()

@@ -104,7 +104,7 @@ impl HistoryArchivePathPin {
         if self.id != capture.id
             || self.facts != capture.read_evidence()
             || capture.archive.as_ref() != Some(&self.descriptor)
-            || capture.coverage(now) != HistoryArchiveCoverageState::Complete
+            || !capture.can_read_retained(now)
         {
             return Err(unavailable());
         }
