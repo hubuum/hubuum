@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use hubuum_domain::TaskIdentity;
+use serde::Serializer;
 
 use super::*;
 use crate::{ApplicationReapplication, DeletionControlCapture, HistoryExposureProtection};
@@ -15,12 +17,22 @@ pub struct TaskControlState {
     activation: TaskReceiptActivation,
     receipt_expiry_floor: DateTime<Utc>,
     hold_release_revision: TaskControlRevision,
-    receipts: Vec<TaskReceipt>,
+    // Publishing a checkpoint clones the authority while holding the repository
+    // lock. Share the validated ledger until a successor changes a receipt.
+    #[serde(serialize_with = "serialize_receipts")]
+    receipts: Arc<Vec<TaskReceipt>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     reserved_keys: BTreeMap<ProtectedTaskKey, ErasedReceiptReservation>,
     policies: BTreeMap<TaskRetentionPolicyRevision, TaskRetentionPolicy>,
     holds: BTreeMap<TaskHoldId, TaskRetentionHold>,
     purge_batches: BTreeMap<TaskPurgeBatchId, TaskPurgeDecision>,
+}
+
+fn serialize_receipts<S: Serializer>(
+    receipts: &[TaskReceipt],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    receipts.serialize(serializer)
 }
 
 #[derive(Deserialize)]
@@ -57,7 +69,7 @@ impl TaskControlStateBuilder {
         self
     }
     pub fn receipts(mut self, value: Vec<TaskReceipt>) -> Self {
-        self.state.receipts = value;
+        self.state.receipts = Arc::new(value);
         self
     }
     pub fn policies(
@@ -96,7 +108,7 @@ impl TaskControlState {
                 activation: TaskReceiptActivation::Disabled,
                 receipt_expiry_floor: DateTime::<Utc>::UNIX_EPOCH,
                 hold_release_revision: TaskControlRevision::new(0).expect("zero revision"),
-                receipts: Vec::new(),
+                receipts: Arc::default(),
                 reserved_keys: BTreeMap::new(),
                 policies: BTreeMap::from([(initial_policy.revision(), initial_policy)]),
                 holds: BTreeMap::new(),
@@ -278,20 +290,20 @@ impl TaskControlState {
             Ok(index) => {
                 let old = &next.receipts[index];
                 if old == &receipt {
-                    return Ok(self.clone());
+                    return Ok(next);
                 }
                 if !receipt.covers(old) {
                     return Err(invalid(
                         "Task receipt generation must expire before replacement",
                     ));
                 }
-                next.receipts[index] = receipt;
+                Arc::make_mut(&mut next.receipts)[index] = receipt;
             }
             Err(index) => {
                 if receipt.ticket().created_revision() != self.revision.next()? {
                     return Err(invalid("New task receipt must bind its creation revision"));
                 }
-                next.receipts.insert(index, receipt);
+                Arc::make_mut(&mut next.receipts).insert(index, receipt);
             }
         }
         next.finish_change()
@@ -362,7 +374,7 @@ impl TaskControlState {
             ));
         }
         let mut next = self.clone();
-        next.receipts.remove(index);
+        Arc::make_mut(&mut next.receipts).remove(index);
         next.reserved_keys
             .insert(request.key().clone(), *request.reservation());
         next.finish_change()
@@ -414,7 +426,7 @@ impl TaskControlState {
                     "Task expiry does not cover the exact terminal receipt generation",
                 ));
             }
-            next.receipts.remove(index);
+            Arc::make_mut(&mut next.receipts).remove(index);
         }
         for (key, expected) in batch.reservations() {
             match next.reserved_keys.get(key) {
@@ -631,7 +643,7 @@ impl TaskControlState {
                 return Err(invalid("Erased receipt generations must be unique"));
             }
         }
-        for receipt in &self.receipts {
+        for receipt in self.receipts() {
             if self
                 .reserved_keys
                 .contains_key(receipt.reference().submission().protected_key())
@@ -685,7 +697,7 @@ impl TaskControlState {
                 .map_err(|_| invalid("Cannot encode erased key reservations"))?
                 .len();
             let receipt_bytes = reservation_bytes
-                + serde_json::to_vec(&self.receipts)
+                + serde_json::to_vec(self.receipts())
                     .map_err(|_| invalid("Cannot encode task receipts"))?
                     .len();
             if receipt_bytes > self.policy().max_receipt_bytes() as usize
@@ -725,7 +737,7 @@ impl TryFrom<StateInput> for TaskControlState {
             activation: v.activation,
             receipt_expiry_floor: v.receipt_expiry_floor,
             hold_release_revision: v.hold_release_revision,
-            receipts: v.receipts,
+            receipts: Arc::new(v.receipts),
             reserved_keys: v.reserved_keys,
             policies: v.policies,
             holds: v.holds,

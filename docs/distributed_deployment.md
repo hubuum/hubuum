@@ -401,10 +401,48 @@ maintenance. API and worker replicas may use different pool sizes even though
 they share the same setting name in their respective process configuration.
 See [Performance](performance.md) for measurement and pool metrics.
 
-Scale task workers by increasing worker replicas or `HUBUUM_TASK_WORKERS`.
-Correctness does not depend on optimizing the active-task capacity count query;
-that query's higher-scale optimization remains follow-up work in
-[issue #67](https://github.com/hubuum/hubuum/issues/67).
+### Sizing Hubuum task workers
+
+Set `HUBUUM_TASK_WORKERS` to choose how many tasks one Hubuum process
+can run at once. Scale the number of `worker` replicas to add independent
+processes. Each replica has its own pool, lease renewals and recovery scans.
+Include any `all` processes in the slot and connection budgets. An `api`
+process contributes no task slots.
+
+For example, four `worker` replicas with `HUBUUM_TASK_WORKERS=2` register
+eight slots. If all eight are eligible and one is reserved for internal
+work, up to seven ordinary tasks can run. The reservation applies once
+across the deployment. A single slot is shared. Check `scheduling` in
+`GET /api/v1/admin/task-capacity` for the [active limits and reservation
+mode](task_scheduling.md#worker-availability-and-reservations).
+
+The [worker scaling measurements](performance/task_worker_processes.md)
+used a preloaded queue, two slots per Hubuum process and PostgreSQL 18.7.
+Each entry is the mean number of completed tasks per second over two
+runs. The CPU limits below apply to the database container.
+
+| Hubuum processes | Ordinary slots | Small imports, 4 CPUs | Large imports, 4 CPUs | Large imports, 8 CPUs |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 38.24 | 3.77 | 3.89 |
+| 2 | 3 | 97.53 | 6.99 | 8.53 |
+| 4 | 7 | 118.33 | 13.44 | 14.13 |
+| 8 | 15 | 118.38 | 12.93 | 23.29 |
+
+Small imports planned one collection. Four processes already kept the
+retention lock busy 93% of the time. With eight total slots, one process
+completed 124.93 tasks/s and eight single-slot processes completed 113.59.
+Multiple processes can still be useful for availability.
+
+Large imports planned 128 collections. With eight processes, PostgreSQL
+hit its four-CPU quota in every sampled period. Raising the quota to
+eight CPUs eliminated throttling and allowed the extra processes to
+increase throughput. These local results depend on the task mix and host.
+
+To size a deployment, keep the queue supplied and change one setting at a
+time. First vary slots per process, then vary the replica count with slots
+fixed. Compare successful completions, oldest queued age, pool waits and
+database CPU throttling. Test live submission and cleanup separately.
+Workers can drain an existing queue faster than clients can refill it.
 
 ## Storage And Networking Checklist
 

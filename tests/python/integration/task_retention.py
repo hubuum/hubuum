@@ -626,9 +626,12 @@ set -eu
         refusals = []
         completed = False
 
+        def container_state():
+            return json.loads(self.docker("inspect", "--format", "{{json .State}}", name).stdout)
+
         def ready():
             nonlocal attempts, attempt_started
-            state = json.loads(self.docker("inspect", "--format", "{{json .State}}", name).stdout)
+            state = container_state()
             if state["Status"] == "exited":
                 logs = self.docker("logs", "--since", state["StartedAt"], name)
                 failures = []
@@ -655,6 +658,13 @@ set -eu
                 return False
             try:
                 endpoint = "http://" + self.host_endpoint(name, 8080) + path
+            except RuntimeError:
+                # An exiting worker can lose its port between inspect and
+                # lookup. Let the normal exit-code and log checks decide.
+                if container_state()["Status"] == "exited":
+                    return False
+                raise
+            try:
                 with urllib.request.urlopen(endpoint, timeout=1) as response:
                     return response.status == 200
             except OSError:

@@ -238,6 +238,18 @@ class TaskRetentionMeasurementTests(unittest.TestCase):
             request.assert_called_with("http://127.0.0.1:12345/metrics", timeout=1)
             self.assertTrue(json.loads((deployment.root / "startup-worker-0.json").read_text())["completed"])
 
+    def test_startup_rechecks_a_worker_that_loses_its_port_during_exit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            deployment = RETENTION.RetentionDeployment.__new__(RETENTION.RetentionDeployment)
+            deployment.root, deployment.name = Path(temporary), "fixture"
+            deployment.host_endpoint = MagicMock(side_effect=RuntimeError("no public port"))
+            running = SimpleNamespace(stdout=json.dumps({"Status": "running", "Running": True}))
+            exited = SimpleNamespace(stdout=json.dumps({"Status": "exited", "ExitCode": 1, "StartedAt": "t"}))
+            deployment.docker = MagicMock(side_effect=[running, exited, exited, SimpleNamespace(stdout="", stderr="")])
+            with patch.object(RETENTION.time, "sleep"), self.assertRaisesRegex(RuntimeError, "exited during startup"):
+                deployment.wait_for_startup("fixture-worker-0", "/metrics")
+            deployment.docker.assert_called_with("logs", "--since", "t", "fixture-worker-0")
+
     def test_startup_retries_only_recorded_lock_refusal(self):
         busy = "Recovery startup gate: Control repository is busy; retry without bypassing protection"
         with tempfile.TemporaryDirectory() as temporary:

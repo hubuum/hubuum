@@ -139,7 +139,7 @@ backend contract.
 
 | Variable | Default | Description |
 | -------- | ------- | ----------- |
-| `HUBUUM_TASK_WORKERS` | About half the detected CPU count, minimum `1` | Number of background task workers |
+| `HUBUUM_TASK_WORKERS` | About half the detected CPU count, minimum `1` | Task execution slots per `worker` or `all` process. See [Sizing Hubuum task workers](distributed_deployment.md#sizing-hubuum-task-workers). |
 | `HUBUUM_TASK_POLL_INTERVAL_MS` | `5000` | Safety-net idle polling interval for background task workers; committed task inserts normally wake workers through the selected storage backend |
 | `HUBUUM_TASK_LEASE_SECONDS` | `60` | Durable task lease duration |
 | `HUBUUM_TASK_HEARTBEAT_SECONDS` | `20` | Lease renewal interval; must be shorter than the lease |

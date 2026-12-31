@@ -2444,7 +2444,7 @@ DO $$ BEGIN
     END IF;
 END $$;
 DROP INDEX public.task_retention_terminal_settlement;
-DROP FUNCTION public.hubuum_task_receipt_settlement_pending(INTEGER);
+DROP FUNCTION public.hubuum_pending_task_receipt_settlements(BIGINT);
 DROP FUNCTION public.hubuum_task_purge_execute(JSONB,JSONB,INTEGER,BIGINT);
 ALTER FUNCTION public.hubuum_guard_artifact_attempt() RESET search_path;
 ALTER FUNCTION public.hubuum_guard_artifact_chunk() RESET search_path;

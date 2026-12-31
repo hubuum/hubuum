@@ -911,7 +911,7 @@ for adapter_change_path in \
   assert_flag "$adapter_change_output" operational_contract true
 done
 
-for scheduler_report in scheduling_acceptance scheduling_integration task_scaling task_admission_batching task_checkpoint_sessions task_worker_sweeps task_cleanup_batches task_purge_preparation task_admission_phases task_retention_locks task_queue_selection; do
+for scheduler_report in scheduling_acceptance scheduling_integration task_scaling task_admission_batching task_checkpoint_sessions task_worker_sweeps task_cleanup_batches task_purge_preparation task_admission_phases task_retention_locks task_queue_selection task_admission_insert task_worker_processes; do
   scheduler_report_output="$(bash "$classifier" "docs/performance/$scheduler_report.json")"
   assert_flag "$scheduler_report_output" documentation true
   for scheduler_report_flag in code rust container artifacts benchmarks; do

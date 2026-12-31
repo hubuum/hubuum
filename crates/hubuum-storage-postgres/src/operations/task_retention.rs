@@ -428,14 +428,46 @@ pub(crate) async fn settle_on(
     connection: &mut PostgresConnection,
     task: &TaskRow,
 ) -> Result<(), PostgresStorageError> {
-    let header = read_on(connection).await?;
+    #[derive(QueryableByName)]
+    struct SettlementRow {
+        #[diesel(sql_type = Jsonb)]
+        header: Value,
+        #[diesel(sql_type = Nullable<Jsonb>)]
+        evidence: Option<Value>,
+        #[diesel(sql_type = Nullable<Jsonb>)]
+        receipt: Option<Value>,
+    }
+
+    // Recovery can settle several tasks in one transaction. Each settlement
+    // needs the revision left by its predecessor. The coordinator and task
+    // are already locked, so one snapshot covers all three reads.
+    let row = diesel::sql_query(
+        "SELECT h.header, t.logical_identity AS evidence,
+                CASE WHEN t.id IS NOT NULL THEN public.hubuum_task_receipt_for_task(
+                    (t.logical_identity #>> '{subject,identity,identity}')::uuid
+                ) END AS receipt
+         FROM public.hubuum_task_retention_read() AS h(header)
+         LEFT JOIN public.tasks t ON t.id=$1 AND h.header #>> '{activation,state}' <> 'disabled'",
+    )
+    .bind::<Integer, _>(task.id)
+    .get_result::<SettlementRow>(connection)
+    .await?;
+    let header: ControlHeader = decode(row.header)?;
     if matches!(header.activation, TaskReceiptActivation::Disabled) {
         return Ok(());
     }
-    let identity = task_identity_on(connection, task.id).await?;
-    let Some(receipt) = receipt_for_task_on(connection, identity).await? else {
+    let evidence = row.evidence.ok_or_else(|| {
+        PostgresStorageError::database("Terminal task has no logical identity evidence")
+    })?;
+    let identity = task_identity(&decode(evidence)?)?;
+    let Some(receipt) = row.receipt.map(decode::<TaskReceipt>).transpose()? else {
         return Ok(());
     };
+    if receipt.reference().task() != identity {
+        return Err(PostgresStorageError::conflict(
+            "Task receipt does not match the terminal task identity",
+        ));
+    }
     let status = StorageTaskStatus::from_persisted(&task.status)
         .ok_or_else(|| PostgresStorageError::database("Invalid terminal task status"))?;
     let finished_at = task

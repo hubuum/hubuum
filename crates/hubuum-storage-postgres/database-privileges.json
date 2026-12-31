@@ -80,7 +80,7 @@
     "hubuum_task_purge_prepare",
     "hubuum_task_purges_pending",
     "hubuum_task_purge_execute",
-    "hubuum_task_receipt_settlement_pending",
+    "hubuum_pending_task_receipt_settlements",
     "hubuum_api_request_policy_read",
     "hubuum_api_request_policy_replace",
     "hubuum_api_request_admit",

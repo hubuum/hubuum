@@ -284,28 +284,143 @@ def retention_lock_summary(marks, start_us, end_us):
             "by_operation": by_operation}
 
 
-def summarize(seed, refill, marks, reads):
-    admissions = seed + refill
+def _first_locks(rows):
+    # A nested re-acquisition is already part of the first lock hold.
+    result = {}
+    for row in rows:
+        require(type(row.get("start_us")) is type(row.get("end_us")) is int
+                and row["start_us"] <= row["end_us"] <= row["commit_us"], "Invalid lock timing")
+        if row["xid"] not in result or row["start_us"] < result[row["xid"]]["start_us"]:
+            result[row["xid"]] = row
+    return result
+
+
+def _transition_lock(event, locks, name):
+    lock = locks.get(event["xid"])
+    require(lock and type(event.get("start_us")) is int and event["start_us"] <= lock["start_us"]
+            and lock["commit_us"] == event["commit_us"], f"Invalid {name} lock timing")
+    return lock
+
+
+def _task_trace(admissions, marks):
+    """Match each admission to one complete, ordered execution."""
+    require(admissions and all(type(a.get("task_id")) is int for a in admissions), "Missing fresh task")
     tasks = {a["task_id"]: a for a in admissions}
     require(len(tasks) == len(admissions), "Repeated fresh task")
     by_phase = defaultdict(list)
     for mark in marks:
-        require(mark["commit_us"] is not None, "Missing transaction commit clock")
+        require(type(mark.get("commit_us")) is int, "Missing transaction commit clock")
+        if mark.get("phase") in ("purged", "retired"):
+            require(type(mark.get("start_us")) is int and mark["commit_us"] >= mark["start_us"],
+                    f"Missing deadline or early {mark['phase']} commit")
+        require(type(mark.get("xid")) in (str, int) and type(mark.get("phase")) is str,
+                "Missing transaction or phase")
         by_phase[mark["phase"]].append(mark)
 
-    def indexed(phase):
-        rows = [row for row in by_phase[phase] if row["task"] is not None]
-        result = {row["task"]: row for row in rows}
-        require(len(rows) == len(result) and result.keys() == tasks.keys(),
-                f"Missing, unexpected or repeated {phase} transition")
-        return result
+    events = {}
+    for phase in ("prepared", "ready", "selection", "lease", "fence", "succeeded"):
+        events[phase] = {}
+        for row in by_phase[phase]:
+            if phase == "selection" and "task" in row and row["task"] is None:
+                continue
+            task = row.get("task")
+            require(type(task) is int and task in tasks and task not in events[phase],
+                    f"Unexpected or repeated {phase} transition")
+            events[phase][task] = row
+        require(events[phase].keys() == tasks.keys(), f"Missing {phase} transition")
 
-    prepared = indexed("prepared")
-    ready = indexed("ready")
-    selection = indexed("selection")
-    leases = indexed("lease")
-    fences = indexed("fence")
-    finished = indexed("succeeded")
+    locks = _first_locks(by_phase["lock"])
+    for i, chosen in events["selection"].items():
+        lease, fence = events["lease"][i], events["fence"][i]
+        lock = locks.get(chosen["xid"])
+        require(lock and lease["xid"] == fence["xid"] == chosen["xid"]
+                and events["prepared"][i]["commit_us"] <= events["ready"][i]["commit_us"]
+                <= chosen["commit_us"] <= events["succeeded"][i]["commit_us"]
+                and type(chosen.get("start_us")) is type(chosen.get("end_us")) is int
+                and type(lease.get("end_us")) is type(fence.get("start_us")) is type(fence.get("end_us")) is int
+                and lock["end_us"] <= chosen["start_us"] <= chosen["end_us"]
+                <= lease["end_us"] <= fence["start_us"] <= fence["end_us"]
+                <= chosen["commit_us"] == lease["commit_us"] == fence["commit_us"] == lock["commit_us"],
+                "Incomplete or out-of-order claim")
+    return tasks, by_phase, events, locks
+
+
+def worker_drain(seed, marks, registered_us, processes, slots):
+    """Measure a preloaded queue over [p40, p90) of terminal commit clocks.
+
+    All workers must have registered by the start. Credit completions to
+    the process that took the lease, including claims before the window.
+    Leases include time spent waiting to settle. The separate whole-drain
+    rate includes startup skew from the first poll to the final commit.
+    """
+    require(type(processes) is type(slots) is int and processes > 0 and slots > 0,
+            "Invalid worker configuration")
+    tasks, by_phase, events, locks = _task_trace(seed, marks)
+    require(by_phase.keys().isdisjoint({"purged", "retired"}), "Expiry during worker drain")
+    require(by_phase.keys() <= events.keys() | {"lock", "activation_lock", "task_insert"},
+            "Unexpected or unsuccessful worker transition")
+    for poll in by_phase["selection"]:
+        require(poll["xid"] in locks and type(poll.get("start_us")) is type(poll.get("end_us")) is int
+                and locks[poll["xid"]]["end_us"] <= poll["start_us"] <= poll["end_us"] <= poll["commit_us"],
+                "Incomplete scheduler timing")
+    first = min(row["start_us"] for row in by_phase["selection"])
+    require(max(row["commit_us"] for row in by_phase["ready"]) <= first, "Drain began before all tasks were ready")
+    commits = [row["commit_us"] for row in by_phase["succeeded"]]
+    start, end = percentile(commits, 40), percentile(commits, 90)
+    require(type(registered_us) is int and start < end, "Incomplete registration or empty drain window")
+    if registered_us > start:
+        completed = sum(commit <= registered_us for commit in commits)
+        raise ValueError(f"Late worker registration after {completed} of {len(commits)} completions. "
+                         "Increase --seed for the entire comparison.")
+    # The entire seed was ready before the first poll. Its depth can only
+    # decrease, so the last claim gives an exact check even for tiny gaps.
+    require(max(row["commit_us"] for row in by_phase["lease"]) >= end, "Ready queue emptied during drain window")
+
+    activation_locks = _first_locks(by_phase["activation_lock"])
+    by_process = [0] * processes
+    backlog = []
+    leases = [[] for _ in range(processes)]
+    durations = []
+    before_lock = []
+    for i in tasks:
+        prepared, ready = events["prepared"][i], events["ready"][i]
+        _transition_lock(prepared, locks, "admission")
+        _transition_lock(ready, activation_locks, "activation")
+        require(prepared["commit_us"] <= ready["start_us"], "Invalid activation window")
+        lease, done = events["lease"][i], events["succeeded"][i]
+        process = lease.get("process")
+        require(type(process) is int and 0 <= process < processes, "Unknown worker process")
+        claim, finish = lease["commit_us"], done["commit_us"]
+        lock = locks.get(done["xid"])
+        require(lock and claim <= lock["start_us"] <= lock["end_us"] <= lock["commit_us"] == finish,
+                "Missing or invalid completion lock")
+        backlog.append((ready["commit_us"], claim))
+        leases[process].append((claim, finish))
+        if start <= finish < end:
+            by_process[process] += 1
+            durations.append(finish - claim)
+            before_lock.append(lock["start_us"] - claim)
+    require(all(by_process), "Worker process without a completion in the drain window")
+    last = max(commits)
+    require(all(queue_summary(active, first, last)["peak"] <= slots for active in leases),
+            "More active leases than slots in one worker process")
+    active = queue_summary((interval for group in leases for interval in group), start, end)
+    completed = sum(by_process)
+    return {"start_us": start, "end_us": end, "completed": completed,
+            "completed_per_s": rate(completed, end - start), "by_process": by_process,
+            "leases": active, "backlog": queue_summary(backlog, start, end),
+            "active_lease_us": _duration_summary(durations),
+            "claim_to_completion_lock": _duration_summary(before_lock),
+            "retention_lock": retention_lock_summary(marks, start, end),
+            "whole_drain_per_s": rate(len(tasks), last - first)}
+
+
+def summarize(seed, refill, marks, reads):
+    admissions = seed + refill
+    tasks, by_phase, events, locks = _task_trace(admissions, marks)
+    prepared, ready = events["prepared"], events["ready"]
+    selection, leases, fences, finished = events["selection"], events["lease"], events["fence"], events["succeeded"]
+
     replacements = {a["task_id"] for a in refill}
     producer_start = min(prepared[i]["start_us"] for i in replacements)
     producer_end = max(ready[i]["commit_us"] for i in replacements)
@@ -317,15 +432,7 @@ def summarize(seed, refill, marks, reads):
     def during(rows):
         return sum(start <= row["commit_us"] <= end for row in rows)
 
-    def first_locks(phase):
-        # A nested re-acquisition is already part of the first lock hold.
-        result = {}
-        for row in sorted(by_phase[phase], key=lambda row: row["start_us"]):
-            result.setdefault(row["xid"], row)
-        return result
-
-    locks = first_locks("lock")
-    activation_locks = first_locks("activation_lock")
+    activation_locks = _first_locks(by_phase["activation_lock"])
     timings = defaultdict(list)
     waits = defaultdict(list)
     starts = defaultdict(int)
@@ -337,11 +444,6 @@ def summarize(seed, refill, marks, reads):
         chosen, lease, fence = selection[i], leases[i], fences[i]
         lock = locks[chosen["xid"]]
         claim = chosen["commit_us"]
-        require(lease["xid"] == fence["xid"] == chosen["xid"]
-                and prepared[i]["commit_us"] <= queued <= claim <= finished[i]["commit_us"]
-                and lock["start_us"] <= lock["end_us"] <= chosen["start_us"] <= chosen["end_us"]
-                <= lease["end_us"] <= fence["start_us"] <= fence["end_us"] <= claim,
-                "Incomplete or out-of-order claim")
         timings["claim_lock_call"].append(lock["end_us"] - lock["start_us"])
         timings["claim_lock_hold"].append(claim - lock["end_us"])
         timings["selection"].append(chosen["end_us"] - chosen["start_us"])
@@ -362,19 +464,13 @@ def summarize(seed, refill, marks, reads):
             starts[group] += start <= claim <= end
     for i in replacements:
         for name, event, lookup in (("admission", prepared[i], locks), ("activation", ready[i], activation_locks)):
-            lock = lookup[event["xid"]]
-            require(event["start_us"] <= lock["start_us"] <= lock["end_us"] <= event["commit_us"]
-                    and lock["commit_us"] == event["commit_us"], f"Invalid {name} lock timing")
+            lock = _transition_lock(event, lookup, name)
             timings[name + "_lock_call"].append(lock["end_us"] - lock["start_us"])
             timings[name + "_lock_hold"].append(lock["commit_us"] - lock["end_us"])
         require(prepared[i]["commit_us"] <= ready[i]["start_us"], "Invalid activation window")
         timings["ready"].append(ready[i]["commit_us"] - prepared[i]["commit_us"])
         timings["pre_activation"].append(ready[i]["start_us"] - prepared[i]["commit_us"])
         timings["activation"].append(ready[i]["commit_us"] - ready[i]["start_us"])
-    for phase in ("purged", "retired"):
-        for row in by_phase[phase]:
-            require(row["start_us"] is not None and row["commit_us"] >= row["start_us"],
-                    f"Missing deadline or early {phase} commit")
 
     completions = during(finished.values())
     arrivals = during(ready[i] for i in replacements)

@@ -1,5 +1,6 @@
 //! Durable cancellation, execution admission and stop acknowledgement.
 
+use chrono::NaiveDateTime;
 use diesel::dsl::sql;
 use diesel::prelude::*;
 use diesel::sql_types::{Bool, Integer, Nullable, Text, Timestamp};
@@ -241,12 +242,10 @@ pub async fn resume_task(
 /// an idle poll stop after the oldest eligible row, even with a large history.
 pub(super) async fn resume_due_archive_wait(
     connection: &mut PostgresConnection,
+    poll_at: NaiveDateTime,
 ) -> Result<(), PostgresStorageError> {
     use crate::schema::tasks::dsl as tasks;
-    diesel::sql_query("SELECT public.hubuum_task_capacity_lock()")
-        .execute(connection)
-        .await?;
-    let cutoff = database_now(connection).await? - HistoryArchiveRetrievalPoll::RECHECK_INTERVAL;
+    let cutoff = poll_at - HistoryArchiveRetrievalPoll::RECHECK_INTERVAL;
     let row = tasks::tasks
         .filter(sql::<Bool>(
             "kind='archive_query' AND status='waiting' AND deleted_at IS NULL",
@@ -353,6 +352,9 @@ pub(super) async fn lock_reindex_cleanup(
     task_ids: &[i32],
 ) -> Result<(), PostgresStorageError> {
     use crate::schema::class_computation_state::dsl as state;
+    if task_ids.is_empty() {
+        return Ok(());
+    }
     let classes = state::class_computation_state
         .filter(
             state::active_task_id.eq_any(task_ids.iter().copied().map(Some).collect::<Vec<_>>()),

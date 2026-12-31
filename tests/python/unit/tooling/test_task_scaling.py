@@ -10,6 +10,7 @@ from integration import task_scaling as driver
 from integration.corpus import write_json
 from support.task_scaling import (
     checkpoint_deltas, claim_occupancy, comparison, queue_summary, retention_lock_summary, shared_waves, summarize,
+    worker_drain,
 )
 
 
@@ -375,6 +376,135 @@ class TaskScalingTests(unittest.TestCase):
                 else:
                     candidate["failed"] = ["1"]
                 comparison(self.matrix(), candidate)
+
+
+class WorkerDrainTests(unittest.TestCase):
+    def setUp(self):
+        self.seed = [admission(i) for i in range(1, 11)]
+        self.rows = []
+        for i in range(1, 11):
+            claim = 900 + 100 * i
+            rows = marks(i, 20 * i - 10, 20 * i, claim, claim + 50)
+            next(row for row in rows if row["phase"] == "lease")["process"] = int(i not in (3, 4, 5, 7))
+            done = rows[-1]
+            done.update(xid=f"finish-{i}", end_us=claim + 46)
+            self.rows.extend([*rows, dict(done, phase="lock", start_us=claim + 38, end_us=claim + 42)])
+
+    def report(self, registered=1200):
+        return worker_drain(self.seed, list(reversed(self.rows)), registered, 2, 2)
+
+    def test_common_window_counts_terminal_commits_and_clips_leases(self):
+        result = self.report(1350)
+        self.assertEqual((result["start_us"], result["end_us"], result["completed"]), (1350, 1850, 5))
+        self.assertEqual(result["completed_per_s"], 10_000)
+        self.assertEqual(result["by_process"], [3, 2])
+        self.assertEqual(result["whole_drain_per_s"], 10_204.08)
+        self.assertEqual((result["leases"]["mean"], result["backlog"]["mean"]), (0.5, 3.5))
+        self.assertEqual(result["active_lease_us"]["p95_us"], 50)
+        self.assertEqual(result["claim_to_completion_lock"]["total_us"], 5 * 38)
+        self.assertEqual(result["retention_lock"]["by_operation"]["completion"]["call"]["count"], 5)
+
+    def test_tied_boundaries_keep_all_start_completions_and_exclude_all_end_completions(self):
+        for row in self.rows:
+            if row["xid"] in ("finish-2", "finish-3", "finish-8"):
+                at = 1850 if row["xid"] == "finish-8" else 1350
+                row.update(start_us=at, end_us=at, commit_us=at)
+        result = self.report()
+        self.assertEqual(result["by_process"], [4, 2])
+        self.assertEqual((result["completed"], result["completed_per_s"]), (6, 12_000))
+
+    def test_registration_after_first_measured_completion_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "registration after 4 of 10 completions"):
+            self.report(1351)
+
+    def test_all_seed_tasks_must_be_ready_before_first_poll(self):
+        for row in self.rows:
+            if row["xid"] == "200":
+                row["commit_us"] = 971
+        with self.assertRaisesRegex(ValueError, "all tasks were ready"):
+            self.report()
+
+    def test_seed_must_include_admission_and_activation_locks(self):
+        for phase in ("lock", "activation_lock"):
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "lock timing"):
+                rows = [row for row in self.rows if not (row["phase"] == phase and row["commit_us"] < 30)]
+                worker_drain(self.seed, rows, 1200, 2, 2)
+
+    def test_empty_queue_before_last_window_boundary_is_rejected(self):
+        for row in self.rows:
+            if row["xid"] == "1900":
+                for key in ("start_us", "end_us", "commit_us"):
+                    if row[key] is not None:
+                        row[key] -= 60
+        with self.assertRaisesRegex(ValueError, "queue emptied"):
+            self.report()
+
+    def test_worker_active_only_in_warmup_or_tail_does_not_count(self):
+        for row in self.rows:
+            if row["phase"] == "lease":
+                row["process"] = int(row["task"] in (1, 10))
+        with self.assertRaisesRegex(ValueError, "without a completion"):
+            self.report()
+
+    def test_process_identity_must_resolve_even_on_a_warmup_lease(self):
+        lease = next(row for row in self.rows if row["phase"] == "lease")
+        for process in (None, True, -1, 2):
+            with self.subTest(process=process), self.assertRaisesRegex(ValueError, "Unknown worker process"):
+                lease["process"] = process
+                self.report()
+
+    def test_lease_attribution_cannot_exceed_one_process_capacity(self):
+        # Tasks 4 and 5 both run on process zero. The second process's spare
+        # slot cannot make overlapping leases on a single slot plausible.
+        for row in self.rows:
+            if row["xid"] == "finish-4":
+                row.update(start_us=1420, end_us=1425, commit_us=1430)
+        with self.assertRaisesRegex(ValueError, "More active leases"):
+            worker_drain(self.seed, self.rows, 1200, 2, 1)
+
+    def test_missing_or_foreign_transitions_reject_the_whole_drain(self):
+        for phase in ("prepared", "ready", "selection", "lease", "fence", "succeeded"):
+            row = next(row for row in self.rows if row["phase"] == phase)
+            for extra in ([], [row, row], [dict(row, task=101)]):
+                with self.subTest(phase=phase, extra=extra), self.assertRaises(ValueError):
+                    worker_drain(self.seed, [r for r in self.rows if r is not row] + extra, 1200, 2, 2)
+
+    def test_unexpected_outcome_outside_window_invalidates_run(self):
+        for phase in ("failed", "partially_succeeded", "cancelled", "unknown"):
+            with self.subTest(phase=phase), self.assertRaises(ValueError):
+                worker_drain(self.seed, [*self.rows, dict(self.rows[-1], phase=phase)], 1200, 2, 2)
+
+    def test_worker_drain_rejects_expiry_even_after_the_timed_window(self):
+        for phase in ("purged", "retired"):
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "Expiry during worker drain"):
+                expiry = dict(self.rows[-1], phase=phase, start_us=2000, commit_us=2100)
+                worker_drain(self.seed, [*self.rows, expiry], 1200, 2, 2)
+
+    def test_incomplete_completion_lock_cannot_be_omitted_from_percentiles(self):
+        self.rows.pop()
+        with self.assertRaisesRegex(ValueError, "completion lock"):
+            self.report()
+
+    def test_worker_process_matrix_reverses_order_with_fixed_slots(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(driver, "measure_workers") as measure, \
+                patch.object(driver.subprocess, "check_output", return_value="pinned"), patch("builtins.print"):
+            measure.return_value = {"completed_per_s": 10}
+            root = Path(directory) / "reports"
+            driver.main(["--image", "fixture", "--worker-processes", "1", "2", "4", "8",
+                         "--slots", "2", "--seed", "2400", "--runs", "2", "--scale-binary", __file__,
+                         "--output-directory", str(root)])
+            self.assertEqual([call.args[2:] for call in measure.call_args_list],
+                             [(2, n) for n in (1, 2, 4, 8, 8, 4, 2, 1)])
+
+    def test_large_worker_drain_uses_a_smaller_queue_without_refill(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(driver, "measure_workers") as measure, \
+                patch.object(driver.subprocess, "check_output", return_value="pinned"), patch("builtins.print"):
+            measure.return_value = {"completed_per_s": 10}
+            root = Path(directory) / "reports"
+            driver.main(["--image", "fixture", "--worker-processes", "4", "--workload", "large",
+                         "--scale-binary", __file__, "--output-directory", str(root)])
+            report = json.loads((root / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual((report["workload"], report["seed"], report["count"]), ("large", 400, 0))
 
 
 class SharedWaveTests(unittest.TestCase):

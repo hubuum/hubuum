@@ -3292,15 +3292,20 @@ REVOKE ALL ON FUNCTION public.hubuum_task_purge_execute(JSONB,JSONB,INTEGER,BIGI
 -- Internal schema/computed supersession may occur inside a class transaction.
 -- Its short conservative receipt lag is reconciled under coordinator-before-task
 -- ordering, preserving the original terminal clock without replaying work.
-CREATE FUNCTION public.hubuum_task_receipt_settlement_pending(task INTEGER) RETURNS BOOLEAN
+-- Join once per recovery pass. Checking each terminal task through a
+-- separate privileged function scans settled history on every worker.
+CREATE FUNCTION public.hubuum_pending_task_receipt_settlements(max_tasks BIGINT)
+RETURNS TABLE(task_id INTEGER)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
-    SELECT EXISTS(SELECT 1 FROM public.tasks t JOIN hubuum_control.task_receipts r
+    SELECT t.id FROM public.tasks t JOIN hubuum_control.task_receipts r
         ON r.task_identity=(t.logical_identity #>> '{subject,identity,identity}')::uuid
-        AND r.generation=t.receipt_generation WHERE t.id=task
+        AND r.generation=t.receipt_generation
+    WHERE t.receipt_generation IS NOT NULL
         AND t.status IN ('succeeded','failed','partially_succeeded','cancelled')
-        AND r.material #>> '{outcome,state}'='may_execute')
+        AND r.material #>> '{outcome,state}'='may_execute'
+    ORDER BY t.finished_at,t.id LIMIT least(greatest(max_tasks,0),1000)
 $$;
-REVOKE ALL ON FUNCTION public.hubuum_task_receipt_settlement_pending(INTEGER) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.hubuum_pending_task_receipt_settlements(BIGINT) FROM PUBLIC;
 CREATE INDEX task_retention_terminal_settlement ON public.tasks(finished_at,id)
     WHERE receipt_generation IS NOT NULL AND status IN ('succeeded','failed','partially_succeeded','cancelled'); -- hubuum-compat: bounded-transactional-index
 

@@ -1,3 +1,4 @@
+use std::ptr;
 use std::time::Duration;
 
 use chrono::{TimeZone, Utc};
@@ -182,6 +183,32 @@ fn ordered_receipts() -> [TaskReceipt; 5] {
             TaskSubmissionIdentity::new(principal, ProtectedTaskKey::new(key.repeat(64)).unwrap());
         receipt_for(StorageTaskKind::Import, identity)
     })
+}
+
+#[test]
+fn checkpoint_clones_share_receipts_until_settlement() {
+    let original = receipt(StorageTaskKind::Import);
+    let admitted = state().with_receipt(original.clone()).unwrap();
+    let checkpoint = admitted.clone();
+    assert!(ptr::eq(admitted.receipts(), checkpoint.receipts()));
+
+    let terminal = settled(&original);
+    let next = admitted.with_receipt(terminal.clone()).unwrap();
+    assert_eq!(checkpoint.receipts(), &[original]);
+    assert_eq!(next.receipts(), &[terminal]);
+}
+
+#[rstest]
+#[case::empty(Vec::new())]
+#[case::populated(ordered_receipts().to_vec())]
+fn checkpoint_receipts_preserve_the_vector_encoding(#[case] receipts: Vec<TaskReceipt>) {
+    let expected = serde_json::to_string(&receipts).unwrap();
+    let snapshot = snapshot_after(&state(), receipts);
+    let encoded = serde_json::to_string(&snapshot).unwrap();
+    assert!(encoded.contains(&format!(r#""receipts":{expected}"#)));
+
+    let restored: TaskControlState = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(serde_json::to_string(&restored).unwrap(), encoded);
 }
 
 #[rstest]

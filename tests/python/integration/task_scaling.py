@@ -12,23 +12,27 @@ import time
 
 from integration.corpus import POSTGRES_IMAGE, digest, read_json, require, wait_for, write_json
 from integration.task_retention import (
-    TASK_PROBE, ProbedRetentionDeployment, configure_api_request_policy, run_native, workload_principals,
+    TASK_PROBE, ProbedRetentionDeployment, configure_api_request_policy, enable_checkpoint_logging,
+    run_native, workload_principals,
 )
 from support import ROOT
 from support.admission_stages import admission_stages
-from support.task_scaling import checkpoint_deltas, comparison, shared_waves, summarize
+from support.task_scaling import checkpoint_deltas, comparison, shared_waves, summarize, worker_drain
 
 
 RECIPE = ROOT / "scale-benchmarks/lifecycle/task-retention-v1.json"
 CAPACITY = "/api/v1/admin/task-capacity"
 WORKLOADS = ("small", "mixed", "large", "replay")
 SEED_CONCURRENCY = 8
+DRAIN_CONCURRENCY = 32
+DRAIN_SEEDS = {"small": 4000, "large": 400}
 
 
 class ScalingDeployment(ProbedRetentionDeployment):
-    def __init__(self, image, root, slots):
-        super().__init__(image, root)
+    def __init__(self, image, root, slots, *, drain=False):
+        super().__init__(image, root, profile="shared" if drain else "diagnostic")
         self.slots = slots
+        self.drain = drain
 
     @property
     def worker_count(self):
@@ -42,23 +46,31 @@ class ScalingDeployment(ProbedRetentionDeployment):
         self.admin("source", "--control-checkpoint", "/control", "--control-checkpoint-key",
                    "/control.key", "--initialize-control-checkpoint")
         self.admin("source", "--task-retention", "set-policy", "--task-retention-deduplication-seconds",
-                   "2", "--task-retention-details-seconds", "1")
+                   "3600" if self.drain else "2", "--task-retention-details-seconds", "1800" if self.drain else "1")
         preview = json.loads(self.admin("source", "--task-retention", "preview"))
         self.admin("source", "--task-retention", "enable", "--task-retention-confirmation",
                    preview["preview"]["confirmation"])
         self.install_probe()
+        if self.drain:
+            # A lease comes from a worker's own connection. Resolve its Docker
+            # address to a process ordinal before saving any diagnostic data.
+            self.sql("ALTER TABLE task_probe.marks ADD COLUMN peer inet DEFAULT inet_client_addr()")
         origin, container = self.start_measured_api()
         api = self.login(origin, "source", "admin")
         current = api.get(CAPACITY)["policy"]
         policy = copy.deepcopy(current["policy"])
-        policy["scheduling"]["execution_slots"] = self.slots
+        policy["scheduling"]["execution_slots"] = 64 if self.drain else self.slots
         policy["principal"]["outstanding"] = 5000
         for kind in policy["kinds"]:
             if kind["kind"] in ("import", "export"):
                 kind["principal_outstanding"] = 5000
         api.request("PUT", CAPACITY, {"expected_revision": current["revision"], "policy": policy})
         require(api.get(CAPACITY)["policy"]["policy"] == policy, "Capacity policy readback changed")
-        configure_api_request_policy(api, SEED_CONCURRENCY, self.root.parent / "api-request-policy.json")
+        configure_api_request_policy(api, DRAIN_CONCURRENCY if self.drain else SEED_CONCURRENCY,
+                                     self.root.parent / "api-request-policy.json")
+        if self.drain:
+            enable_checkpoint_logging(api)
+            write_json(self.root.parent / "capacity-policy.json", policy)
         return api, container
 
 
@@ -178,6 +190,79 @@ def measure(args, root, slots, submitters):
                 **summarize(seed, refill, marks, samples)}
 
 
+def _registered_at(deployment, expected):
+    # Both startup checks and every slot's first scheduler registration
+    # must precede the measurement, including the last process to start.
+    sample = None
+
+    def registered():
+        nonlocal sample
+        sample = deployment.sql(
+            "SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint "
+            "FROM hubuum_control.task_workers JOIN hubuum_control.task_policy USING (generation) "
+            f"WHERE expires_at > clock_timestamp() HAVING count(*) = {expected}")
+        return bool(sample)
+
+    wait_for("worker registrations", registered, timeout=60, interval=0.1)
+    return int(sample)
+
+
+def measure_workers(args, root, slots, processes):
+    """Drain an already admitted queue on independent worker containers."""
+    root.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(dir=root) as temporary, ScalingDeployment(
+            args.image, Path(temporary), slots, drain=True) as deployment:
+        deployment.startup_poll_seconds = args.startup_poll_ms / 1000
+        api, server = deployment.prepare()
+        tokens = deployment.root / "tokens.json"
+        write_json(tokens, workload_principals(api, DRAIN_CONCURRENCY))
+        tokens.chmod(0o600)
+        seed = submit(deployment, args.scale_binary, api.base, tokens, root, "seed",
+                      recipe(args.workload, args.seed, DRAIN_CONCURRENCY))["admissions"]
+        workers = [deployment.start_worker(index) for index in range(processes)]
+        registered_us = _registered_at(deployment, processes * slots)
+        write_json(root / "registration.json", {"registered_us": registered_us})
+        wait_for("worker drain", lambda: int(deployment.sql(
+            "SELECT count(*) FROM task_probe.marks WHERE phase IN "
+            "('succeeded','failed','partially_succeeded','cancelled')")) >= len(seed), timeout=600)
+        schedule = api.get(CAPACITY)["scheduling"]
+        require(schedule["eligible_slots"] == processes * slots, "Worker registration mismatch")
+        require(schedule["successful_claims"] == len(seed), "Claim count mismatch")
+        peers = {deployment.network_address(worker, "IPAddress"): i for i, worker in enumerate(workers)}
+        claims = json.loads(deployment.sql(
+            "SELECT json_object_agg(task, host(peer)) FROM task_probe.marks WHERE phase='lease'"))
+        deployment.save_marks(root)
+        marks = read_json(root / "marks.json")
+        for mark in marks:
+            if mark["phase"] == "lease":
+                mark["process"] = peers[claims[str(mark["task"])]]
+        write_json(root / "marks.json", marks)
+        containers = {"postgres": deployment.name + "-db", "api": server,
+                      **{f"worker-{i}": w for i, w in enumerate(workers)}}
+        resources = {role: deployment.resources(name) for role, name in containers.items()}
+        write_json(root / "resources.json", resources)
+        for i, worker in enumerate(workers):
+            log = deployment.docker("logs", worker)
+            sweeps = [line for line in (log.stdout + "\n" + log.stderr).splitlines()
+                      if "Task retention sweep completed" in line]
+            (root / f"sweeps-{i}.log").write_text("\n".join(sweeps) + "\n", encoding="utf-8")
+        return {"processes": processes, "slots_per_process": slots, "resources": resources,
+                **worker_drain(seed, marks, registered_us, processes, slots)}
+
+
+def measurement_cases(args):
+    """Reverse process or submitter order on alternate fresh deployments."""
+    for run in range(1, args.runs + 1):
+        if args.worker_processes:
+            cases = [(slots, n) for slots in args.slots for n in args.worker_processes]
+            for slots, n in (cases if run % 2 else reversed(cases)):
+                yield run, f"run-{run}-workers-{n}-slots-{slots}", slots, n
+        else:
+            for slots in args.slots:
+                for clients in ([1, 2] if run % 2 else [2, 1]):
+                    yield run, f"run-{run}-slots-{slots}-clients-{clients}", slots, clients
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -185,16 +270,31 @@ def main(argv=None):
     source.add_argument("--retention-run", type=Path, nargs="+", metavar="RUN",
                         help="Analyze existing 360-second run directories without starting Docker")
     parser.add_argument("--baseline", type=Path, help="Compare matched runs with an earlier report.json")
-    parser.add_argument("--workload", choices=WORKLOADS, default="mixed")
+    parser.add_argument("--workload", choices=WORKLOADS)
     parser.add_argument("--scale-binary", type=Path, default=ROOT / "target/release/hubuum-scale-benchmark")
     parser.add_argument("--output-directory", type=Path, required=True)
-    parser.add_argument("--slots", type=int, choices=(1, 2, 4, 8), nargs="+", default=[1, 2, 4, 8])
-    parser.add_argument("--seed", type=int, default=60)
-    parser.add_argument("--count", type=int, default=180)
+    parser.add_argument("--slots", type=int, choices=(1, 2, 4, 8), nargs="+",
+                        help="Execution slots per process (default 2 for worker drains)")
+    parser.add_argument("--worker-processes", type=int, choices=(1, 2, 4, 8), nargs="+",
+                        help="Drain a preloaded queue with these numbers of independent worker containers")
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--count", type=int)
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--startup-poll-ms", type=int, default=10, choices=(10, 500),
                         help="Readiness retry interval before refill, independent of worker polling")
     args = parser.parse_args(argv)
+    drain = args.worker_processes is not None
+    args.workload = args.workload or ("small" if drain else "mixed")
+    if drain:
+        if args.retention_run or args.baseline or args.count is not None or args.workload not in DRAIN_SEEDS:
+            parser.error("--worker-processes requires --image and small or large imports without refill")
+        if len(set(args.worker_processes)) != len(args.worker_processes):
+            parser.error("use --runs to repeat a process count")
+    args.slots = args.slots or ([2] if drain else [1, 2, 4, 8])
+    if args.seed is None:
+        args.seed = DRAIN_SEEDS[args.workload] if drain else 60
+    if args.count is None:
+        args.count = 0 if drain else 180
     if args.retention_run:
         if args.baseline:
             parser.error("--baseline compares short matrices only")
@@ -204,7 +304,9 @@ def main(argv=None):
         for index, report in enumerate(waves, 1):
             print(f"Run {index}, seconds 120–240", json.dumps(report["windows"]["120-240"]))
         return
-    if not (1 <= args.runs <= 5 and 1 <= args.seed <= 1000 and 1 <= args.count <= 3000):
+    if drain and not (1 <= args.runs <= 5 and 100 <= args.seed <= 5000):
+        parser.error("worker drains require 1..5 runs and 100..5000 seed tasks")
+    if not drain and not (1 <= args.runs <= 5 and 1 <= args.seed <= 1000 and 1 <= args.count <= 3000):
         parser.error("expected 1..5 runs, 1..1000 seed tasks and 1..3000 replacements")
     if len(set(args.slots)) != len(args.slots):
         parser.error("use --runs to repeat a slot count")
@@ -212,30 +314,34 @@ def main(argv=None):
     args.image = subprocess.check_output(
         ["docker", "image", "inspect", "--format", "{{.Id}}", args.image], text=True, timeout=30).strip()
     args.output_directory.mkdir(mode=0o700)
-    template = json.dumps(recipe(args.workload, args.count, 1), sort_keys=True).encode()
+    spec = recipe(args.workload, args.seed, DRAIN_CONCURRENCY) if drain else recipe(args.workload, args.count, 1)
+    template = json.dumps(spec, sort_keys=True).encode()
     report = {"format_version": 1, "postgres_image": POSTGRES_IMAGE, "image": args.image,
               "workload": args.workload, "recipe_sha256": hashlib.sha256(template).hexdigest(),
               "scale_sha256": digest(args.scale_binary), "probe_sha256": digest(TASK_PROBE),
               "startup_poll_ms": args.startup_poll_ms, "slots": args.slots,
               "runs": args.runs, "seed": args.seed, "count": args.count, "results": []}
+    if drain:
+        report["worker_processes"] = args.worker_processes
     failures = []
-    for run in range(args.runs):
-        for slots in args.slots:
-            for submitters in ([1, 2] if run % 2 == 0 else [2, 1]):
-                name = f"run-{run + 1}-slots-{slots}-clients-{submitters}"
-                print(name, flush=True)
-                try:
-                    result = measure(args, args.output_directory / name, slots, submitters)
-                    report["results"].append({"run": run + 1, **result})
-                    print(json.dumps(result["overlap"]), flush=True)
-                    if not result["overlap"]["retired"] or not result["overlap"]["purged"]:
-                        raise ValueError(f"{name} did not overlap both cleanup paths")
-                except Exception as error:
-                    failures.append(error)
-                    report.setdefault("failed", []).append(name)
-                    print(f"{name} failed: {error}", flush=True)
-                finally:
-                    write_json(args.output_directory / "report.json", report)
+    measure_case = measure_workers if drain else measure
+    for run, name, slots, concurrency in measurement_cases(args):
+        print(name, flush=True)
+        try:
+            result = measure_case(args, args.output_directory / name, slots, concurrency)
+            report["results"].append({"run": run, **result})
+            if drain:
+                print(result["completed_per_s"], "tasks/s", flush=True)
+            else:
+                print(json.dumps(result["overlap"]), flush=True)
+                if not result["overlap"]["retired"] or not result["overlap"]["purged"]:
+                    raise ValueError(f"{name} did not overlap both cleanup paths")
+        except Exception as error:
+            failures.append(error)
+            report.setdefault("failed", []).append(name)
+            print(f"{name} failed: {error}", flush=True)
+        finally:
+            write_json(args.output_directory / "report.json", report)
     if failures:
         raise ExceptionGroup("Incomplete task scaling comparison", failures)
     if args.baseline:

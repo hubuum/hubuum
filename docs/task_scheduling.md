@@ -76,6 +76,11 @@ shared worker leases and report `single_slot`, `insufficient_workers`,
 `insufficient_internal_workers` or `no_ordinary_workers`. `unsupported_kinds`
 separately identifies classes with no live supporting worker.
 
+For examples of how process count and `HUBUUM_TASK_WORKERS` combine,
+see [Sizing Hubuum task workers](distributed_deployment.md#sizing-hubuum-task-workers).
+The [worker measurements](performance/task_worker_processes.md) vary
+processes, slots per process and database CPU limits independently.
+
 ## Public diagnostics contract
 
 The scheduler extends `scheduling` in `GET /api/v1/admin/task-capacity` and

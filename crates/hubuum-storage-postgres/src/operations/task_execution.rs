@@ -146,11 +146,13 @@ pub async fn claim_next_task(
     let claim = runtime
         .with_transaction(async move |connection| {
             super::task_retention::lock_on(connection).await?;
-            if !maintenance_is_normal(connection).await? {
-                return Ok(None);
-            }
             if request.kinds().contains(StorageTaskKind::ArchiveQuery) {
-                super::task_control::resume_due_archive_wait(connection).await?;
+                let Some(poll_at) = lock_archive_poll(connection).await? else {
+                    return Ok(None);
+                };
+                super::task_control::resume_due_archive_wait(connection, poll_at).await?;
+            } else if !maintenance_is_normal(connection).await? {
+                return Ok(None);
             }
             let worker =
                 Uuid::parse_str(&request.worker().as_string()).expect("typed worker identity");
@@ -320,14 +322,30 @@ pub async fn recover_expired_task_leases(
             super::task_retention::lock_on(connection).await?;
             use crate::schema::tasks::dsl as tasks;
             let now = database_now(connection).await?;
-            let terminal=tasks::tasks.filter(tasks::receipt_generation.is_not_null())
+            // Select the same ordered prefix before applying the byte budget.
+            // Size and lock only tasks that still need a settlement.
+            let terminal = tasks::tasks.filter(tasks::receipt_generation.is_not_null())
                 .filter(tasks::status.eq_any(StorageTaskStatus::TERMINAL.map(StorageTaskStatus::as_str)))
-                .filter(sql::<Bool>("id IN (WITH candidates AS MATERIALIZED (SELECT t.id,octet_length(to_jsonb(t)::text)::bigint AS bytes FROM public.tasks t WHERE receipt_generation IS NOT NULL AND status IN ('succeeded','failed','partially_succeeded','cancelled') AND public.hubuum_task_receipt_settlement_pending(t.id) ORDER BY finished_at,id LIMIT ").bind::<BigInt,_>(batch_size)
-                    .sql("), bounded AS (SELECT id,bytes,sum(CASE WHEN bytes<=16777216 THEN bytes ELSE 0 END) OVER (ORDER BY id) AS total FROM candidates) SELECT id FROM bounded WHERE bytes<=16777216 AND total<=16777216)"))
+                .filter(sql::<Bool>("id IN (WITH candidates AS MATERIALIZED (
+                    SELECT t.id, octet_length(to_jsonb(t)::text)::bigint AS bytes
+                    FROM public.hubuum_pending_task_receipt_settlements(")
+                    .bind::<BigInt,_>(batch_size)
+                    .sql(") pending JOIN public.tasks t ON t.id=pending.task_id
+                ), bounded AS (
+                    SELECT id, bytes, sum(CASE WHEN bytes<=16777216 THEN bytes ELSE 0 END)
+                        OVER (ORDER BY id) AS total FROM candidates
+                ) SELECT id FROM bounded WHERE bytes<=16777216 AND total<=16777216)"))
                 .order((tasks::finished_at.asc(),tasks::id.asc())).limit(batch_size)
                 .for_update().skip_locked().select(TaskRow::as_select()).load::<TaskRow>(connection).await?;
             let terminal_ids=terminal.iter().map(|task|task.id).collect::<Vec<_>>();
-            let used_bytes=diesel::select(sql::<BigInt>("(SELECT COALESCE(sum(octet_length(to_jsonb(t)::text)),0)::bigint FROM public.tasks t WHERE id=ANY(").bind::<Array<Integer>,_>(terminal_ids).sql("))")).get_result::<i64>(connection).await?;
+            let used_bytes = if terminal_ids.is_empty() {
+                0
+            } else {
+                diesel::select(sql::<BigInt>(
+                    "(SELECT COALESCE(sum(octet_length(to_jsonb(t)::text)),0)::bigint FROM public.tasks t WHERE id=ANY(")
+                    .bind::<Array<Integer>,_>(terminal_ids).sql("))"))
+                    .get_result::<i64>(connection).await?
+            };
             for task in &terminal { super::task_retention::settle_on(connection,task).await?; }
             let remaining=batch_size-terminal.len() as i64;
             let remaining_bytes=16_777_216-used_bytes;
@@ -1256,12 +1274,42 @@ fn active_statuses() -> [&'static str; 2] {
     ]
 }
 
+/// Standard workers check for waiting archive consumers on every poll.
+/// Take capacity only after the maintenance check passes, and sample the
+/// clock after the lock wait. The due-row query gets a fresh snapshot.
+async fn lock_archive_poll(
+    connection: &mut PostgresConnection,
+) -> Result<Option<NaiveDateTime>, PostgresStorageError> {
+    #[derive(QueryableByName)]
+    struct Poll {
+        #[diesel(sql_type = Bool)]
+        allowed: bool,
+        #[diesel(sql_type = Nullable<Timestamp>)]
+        poll_at: Option<NaiveDateTime>,
+    }
+    // Read the non-null decision too. A missing authority can yield SQL
+    // NULL and must still fail the poll, even when CASE skips capacity.
+    let poll = diesel::sql_query(
+        "WITH gate AS MATERIALIZED (
+            SELECT public.hubuum_deletion_execution_allowed() AND state='normal' AS allowed
+            FROM public.system_maintenance WHERE id=1
+         )
+         SELECT allowed, CASE WHEN allowed THEN (
+             SELECT clock_timestamp() AT TIME ZONE 'UTC' FROM public.hubuum_task_capacity_lock()
+         ) END AS poll_at FROM gate",
+    )
+    .get_result::<Poll>(connection)
+    .await?;
+    if poll.allowed != poll.poll_at.is_some() {
+        return Err(PostgresStorageError::database("Invalid archive poll clock"));
+    }
+    Ok(poll.poll_at)
+}
+
 pub(super) async fn maintenance_is_normal(
     connection: &mut PostgresConnection,
 ) -> Result<bool, PostgresStorageError> {
     use crate::schema::system_maintenance::dsl as maintenance;
-    // Keep the claim's existing maintenance round trip while retaining the
-    // authority lock until the new lease and its accounting commit together.
     maintenance::system_maintenance
         .filter(maintenance::id.eq(1_i16))
         .select(sql::<Bool>(

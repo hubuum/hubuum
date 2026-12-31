@@ -7,6 +7,10 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Scaling worker processes](task_worker_processes.md) measures how fast
+  one, two, four and eight worker processes drain an existing queue.
+- [Inserting protected tasks](task_admission_insert.md) separates the key
+  lookup, task insert and receipt preparation under the retention lock.
 - [Selecting tasks during refill](task_queue_selection.md) measures how many
   task and index entries PostgreSQL visits during worker polls.
 - [Exclusive retention lock time](task_retention_locks.md) compares
@@ -103,6 +107,14 @@ Transactions without a matching transition or scheduler mark appear under
 `other`. Rollbacks leave no marks. If the database clock moves backwards
 during a lock call, intersecting windows report `retention_lock.unavailable`.
 Other windows and independent cleanup observations remain usable.
+
+For admissions with two exclusive calls, the probe times the task insert
+from the statement timestamp through the after-row triggers. The reader
+reports time before the insert (`pre_insert`), the statement through that
+point (`task_insert`), and the interval until the receipt function requests
+the same lock (`pre_receipt`). The surrounding intervals include client
+work and round trips. Older traces group all three under `pre_relock`.
+`relock` and `post_relock` cover the second call and the rest of the hold.
 
 Each `claim` and `empty_poll` group with counter data includes `scheduler_work`.
 It covers complete scheduler calls in transactions that committed in the window.
@@ -215,6 +227,37 @@ Among deadlines in the steady interval, verification lag p95 was 11.481 s
 for 17,489 detail removals and 11.200 s for 13,773 receipt retirements.
 All eligible deadlines were observed. The local result reproduces the
 first-wave shortfall. Sustained 10,000-task operation remains unqualified.
+
+## Scale worker processes with a backlog
+
+To isolate execution from producer speed, submit all tasks to a single API
+before starting workers. Hold `--slots` fixed to vary process count. Each
+process runs in its own container with its own pool and maintenance loop.
+Use `--worker-processes 1 --slots 1 2 4 8` to vary concurrency inside one
+process. The [worker measurements](task_worker_processes.md) distinguish
+those two experiments.
+
+```bash
+python3 -I -S tests/python/run.py integration task-scaling \
+  --image hubuum-server:baseline --worker-processes 1 2 4 8 \
+  --slots 2 --seed 4000 --runs 2 --output-directory target/worker-drain
+```
+
+This mode uses protected dry-run imports. The default workload queues
+4,000 tasks with one collection each. Pass `--workload large` and omit
+`--seed` to queue 400 tasks with 128 collections each. Each repetition
+starts with fresh databases and reverses the previous order. The rate covers commits
+from the 40th percentile of completion times up to the 90th percentile.
+The driver rejects a run if registration overlaps this interval, the
+queue runs dry or any process contributes no completions. Increase the
+seed if startup consumes too much of the queue. `whole_drain_per_s` includes
+the first scheduler call through the last completion.
+
+Keep the raw directories private. In `report.json`, compare `by_process`,
+`leases` and `retention_lock` alongside `completed_per_s`. Lease time includes
+waiting to record completion. The fixed execution ceiling is 64. The
+[internal reservation](../task_scheduling.md#worker-availability-and-reservations)
+still applies. Use the shared expiry workload to check concurrent refill.
 
 ## Compare shorter workloads
 

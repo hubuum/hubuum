@@ -81,14 +81,12 @@ In the revised deployments, exclusive retention holds occupied 79.0% and
 and 49.9. Successful selection accounted for 8.3 and 9.0 seconds within
 those claims.
 
-The next useful measurement is the first part of
-[protected submission](../../crates/hubuum-storage-postgres/src/operations/task_queue.rs).
-It averaged 4.01 and 3.89 ms of the 4.91 and 4.77 ms admission holds before
+The first part of [protected submission](../../crates/hubuum-storage-postgres/src/operations/task_queue.rs)
+averaged 4.01 and 3.89 ms of the 4.91 and 4.77 ms admission holds before
 the [receipt function](../../crates/hubuum-storage-postgres/src/operations/task_retention.rs)
-took the same lock again. Separate duplicate lookup, capacity checks and
-task insertion from application and task identity reads and receipt encoding
-before changing those operations. The repeated lock call itself took only
-46–47 µs on average.
+took the same lock again. That call took only 46–47 µs on average.
+The [follow-up measurement](task_admission_insert.md) separates the key
+and capacity checks from the insert and receipt preparation.
 
 ## Small imports and mixed exports
 
@@ -265,8 +263,8 @@ each version with its own control.
 ## Reproducing the comparison
 
 Use the [shared prerequisites](task_scaling.md#start-with-the-shared-expiry-wave).
-From a source tree with these edits, build the control from `a98f71c8` and
-the candidate from the current source. Run the same updated driver and probe
+From a clean checkout of `c50ba6d1`, build the control from `a98f71c8` and
+the candidate from that checkout. Run the same driver and probe
 against both images. Finish building before measuring. Start each run on
 an empty database and keep raw directories private.
 

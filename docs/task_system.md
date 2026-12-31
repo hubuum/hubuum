@@ -540,21 +540,22 @@ This ensures the queue does not leave orphaned active tasks on normal error path
 
 ## Scaling model
 
-Today’s design scales in two dimensions:
-
 ### Vertical within one process
 
-Increase:
-
-- `HUBUUM_TASK_WORKERS`
+`HUBUUM_TASK_WORKERS` sets the number of concurrent execution slots
+in each `worker` or `all` process. The loops share a database pool.
+With the default internal reservation, one slot and two slots both
+allow one ordinary task at a time in a single-process deployment.
 
 ### Horizontal across processes
 
-Run more app instances pointing at the same database.
-
-This works because claiming is DB-coordinated with `SKIP LOCKED`.
-
-The design does not require an external queue for correctness.
+Run more `worker` replicas against the same PostgreSQL database.
+Each replica adds slots and a connection pool. All replicas share the
+[scheduler limits](task_scheduling.md#worker-availability-and-reservations).
+`SKIP LOCKED` avoids waiting on a busy task row. Claims can still wait
+for shared capacity and retention state. See [Sizing Hubuum task
+workers](distributed_deployment.md#sizing-hubuum-task-workers) for the
+one-, two-, four- and eight-process comparison.
 
 ## Limitations and current assumptions
 
