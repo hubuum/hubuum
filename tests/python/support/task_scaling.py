@@ -143,6 +143,24 @@ def _duration_summary(values):
             "p95_us": percentile(values, 95), "max_us": max(values)}
 
 
+def _scheduler_work(polls):
+    """Report whole calls by commit. Older probes have no work counters."""
+    fields = ("task_entries", "task_blocks")
+    if not any(key in poll for poll in polls for key in fields):
+        return None
+    require(all(type(poll.get(key)) is int and poll[key] >= 0 for poll in polls for key in fields),
+            "Missing or invalid scheduler work counters")
+    require(all(poll["task"] is None or poll["task_entries"] > 0 for poll in polls),
+            "Successful selection without task work")
+
+    def distribution(values):
+        return {"total": sum(values), "p50": percentile(values, 50),
+                "p95": percentile(values, 95), "max": max(values)}
+
+    return {"calls": len(polls), "over_1024_entries": sum(p["task_entries"] > 1024 for p in polls),
+            **{key: distribution([p[key] for p in polls]) for key in fields}}
+
+
 def _retention_operation(rows, acquired, commit):
     """Classify the transaction once, even when cleanup removed several rows."""
     phases = {row["phase"]: row for row in rows}
@@ -209,6 +227,7 @@ def retention_lock_summary(marks, start_us, end_us):
         transactions[row["xid"]].append(row)
 
     timings = {op: defaultdict(list) for op in ("claim", "empty_poll", "completion", "admission", "cleanup", "other")}
+    polls = {"claim": [], "empty_poll": []}
     observed = defaultdict(int)
     for rows in transactions.values():
         locks = [r for r in rows if r["phase"] == "lock"]
@@ -229,6 +248,8 @@ def retention_lock_summary(marks, start_us, end_us):
         op, phases = _retention_operation(rows, acquired, commit)
         observed[op] += max(0, min(end_us, commit) - max(start_us, acquired))
         if start_us <= commit < end_us:
+            if op in polls:
+                polls[op].append(next(row for row in rows if row["phase"] == "selection"))
             timings[op]["call"].append(acquired - lock["start_us"])
             timings[op]["hold"].append(commit - acquired)
             for name, duration in phases.items():
@@ -245,6 +266,8 @@ def retention_lock_summary(marks, start_us, end_us):
             "phases": {k: _duration_summary(v) for k, v in samples.items()
                        if k not in ("call", "hold") and len(v) == len(samples["hold"])},
         }
+        if op in polls and (work := _scheduler_work(polls[op])) is not None:
+            by_operation[op]["scheduler_work"] = work
     return {"window_us": window, "observed_hold_us": total, "hold_fraction": round(total / window, 4),
             "by_operation": by_operation}
 

@@ -7,6 +7,8 @@ Project 3 release gate. The [P6 workload](task_retention_measurement.md) and
 [scheduler acceptance runs](../task_scheduling.md#measurement) have their own
 targets and fixtures.
 
+- [Selecting tasks during refill](task_queue_selection.md) measures how many
+  task and index entries PostgreSQL visits during worker polls.
 - [Exclusive retention lock time](task_retention_locks.md) compares
   worker claims, terminal settlement, admission and cleanup across expiry waves.
 - [Where admission time goes](task_admission_phases.md) separates
@@ -101,6 +103,15 @@ Transactions without a matching transition or scheduler mark appear under
 `other`. Rollbacks leave no marks. If the database clock moves backwards
 during a lock call, intersecting windows report `retention_lock.unavailable`.
 Other windows and independent cleanup observations remain usable.
+
+Each `claim` and `empty_poll` group with counter data includes `scheduler_work`.
+It covers complete scheduler calls in transactions that committed in the window.
+`task_entries` adds sequentially returned task rows and entries returned by
+all task indexes. `task_blocks` counts requests for their blocks, including
+cache hits. The distributions include totals, p50, p95 and maxima. The
+`over_1024_entries` count uses the same threshold as the queue regression test.
+The two counter reads fall outside selection time and inside the retention
+hold. Older traces omit these counters. Match probe hashes when comparing runs.
 
 The offline reader takes one or more existing run directories. It matches
 original task UUIDs to terminal clocks and joins each producer to its decision

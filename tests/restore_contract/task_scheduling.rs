@@ -1,8 +1,9 @@
 use diesel::QueryableByName;
-use diesel::sql_types::{BigInt, Integer, Text};
+use diesel::sql_types::{BigInt, Bool, Integer, Text};
 use hubuum::events::EventContext;
 use hubuum::tests::asserts::expect_legacy_task;
 use hubuum_storage_core::*;
+use hubuum_storage_postgres::{PostgresConnection, PostgresStorageError};
 
 use super::task_capacity::{set_policy, with_fixture};
 use super::*;
@@ -543,6 +544,66 @@ struct TaskRowsVisited {
     heap_rows: i64,
     #[diesel(sql_type = BigInt)]
     candidate_entries: i64,
+    #[diesel(sql_type = Bool)]
+    bitmap_scans: bool,
+}
+
+#[derive(QueryableByName)]
+struct QueueHead {
+    #[diesel(sql_type = Integer)]
+    id: i32,
+}
+
+async fn prepare_queue_principals(
+    connection: &mut PostgresConnection,
+) -> Result<(), PostgresStorageError> {
+    diesel::sql_query("CREATE TEMP TABLE scheduler_plan_principals ON COMMIT DROP AS \
+        WITH added AS (INSERT INTO principals(kind,name) \
+            SELECT 'service_account','scheduler-plan-' || gen_random_uuid() FROM generate_series(1,32) RETURNING id) \
+        SELECT id,row_number() OVER (ORDER BY id) AS ordinal FROM added")
+        .execute(connection).await?;
+    diesel::sql_query("SET LOCAL hubuum.reconcile_task_capacity='on'")
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+async fn select_queue_head_within_budget(
+    connection: &mut PostgresConnection,
+    maximum_rows: i64,
+) -> Result<i32, PostgresStorageError> {
+    let counters = "SELECT current_setting('enable_bitmapscan')::boolean AS bitmap_scans, \
+        seq_tup_read+idx_tup_fetch AS heap_rows, \
+        seq_tup_read+(SELECT sum(pg_stat_get_xact_tuples_returned(indexrelid))::bigint \
+            FROM pg_index WHERE indrelid='public.tasks'::regclass) AS candidate_entries \
+        FROM pg_stat_xact_user_tables WHERE schemaname='public' AND relname='tasks'";
+    let before = diesel::sql_query(counters)
+        .get_result::<TaskRowsVisited>(connection)
+        .await?;
+    let selected = diesel::sql_query(
+        "SELECT public.hubuum_schedule_task($1::uuid,ARRAY['import','export'],60000) AS id",
+    )
+    .bind::<Text, _>(TaskWorkerId::generate().as_string())
+    .get_result::<QueueHead>(connection)
+    .await?;
+    let after = diesel::sql_query(counters)
+        .get_result::<TaskRowsVisited>(connection)
+        .await?;
+    assert_eq!(
+        before.bitmap_scans, after.bitmap_scans,
+        "scheduler changed the caller's plan settings"
+    );
+    let heap_rows = after.heap_rows - before.heap_rows;
+    assert!(
+        (1..=maximum_rows).contains(&heap_rows),
+        "queue-head selection visited {heap_rows} task rows (maximum {maximum_rows})"
+    );
+    let candidate_entries = after.candidate_entries - before.candidate_entries;
+    assert!(
+        (1..=1024).contains(&candidate_entries),
+        "queue-head selection visited {candidate_entries} table and index entries (maximum 1024)"
+    );
+    Ok(selected.id)
 }
 
 #[rstest]
@@ -564,12 +625,7 @@ async fn selecting_queue_heads_does_not_scan_the_complete_backlog(
             DEFAULT_DB_STATEMENT_TIMEOUT_MS,
         );
         with_transaction(&pool, async |connection| {
-            diesel::sql_query("CREATE TEMP TABLE scheduler_plan_principals ON COMMIT DROP AS \
-                WITH added AS (INSERT INTO principals(kind,name) \
-                    SELECT 'service_account','scheduler-plan-' || gen_random_uuid() FROM generate_series(1,32) RETURNING id) \
-                SELECT id,row_number() OVER (ORDER BY id) AS ordinal FROM added")
-                .execute(connection).await?;
-            diesel::sql_query("SET LOCAL hubuum.reconcile_task_capacity='on'").execute(connection).await?;
+            prepare_queue_principals(connection).await?;
             // An idle-queue probe must also skip an older heap prefix of unsupported work.
             diesel::sql_query("INSERT INTO tasks(kind,status,submitted_by) \
                 SELECT 'backup','queued',p.id FROM generate_series(1,2048) \
@@ -601,19 +657,107 @@ async fn selecting_queue_heads_does_not_scan_the_complete_backlog(
             // Exercise the parameter-independent plans used by warmed workers,
             // including a due promotion while no queued task is overdue.
             diesel::sql_query("SET LOCAL plan_cache_mode='force_generic_plan'").execute(connection).await?;
-            let counters = "SELECT seq_tup_read+idx_tup_fetch AS heap_rows, \
-                seq_tup_read+(SELECT sum(pg_stat_get_xact_tuples_returned(indexrelid))::bigint \
-                    FROM pg_index WHERE indrelid='public.tasks'::regclass) AS candidate_entries \
-                FROM pg_stat_xact_user_tables WHERE schemaname='public' AND relname='tasks'";
-            let before = diesel::sql_query(counters).get_result::<TaskRowsVisited>(connection).await?;
-            diesel::sql_query("SELECT public.hubuum_schedule_task($1::uuid,ARRAY['import','export'],60000)")
-                .bind::<Text,_>(TaskWorkerId::generate().as_string()).execute(connection).await?;
-            let after = diesel::sql_query(counters).get_result::<TaskRowsVisited>(connection).await?;
-            let heap_rows = after.heap_rows - before.heap_rows;
-            assert!((1..=maximum_rows).contains(&heap_rows), "queue-head selection visited {heap_rows} task rows (maximum {maximum_rows})");
-            let candidate_entries = after.candidate_entries - before.candidate_entries;
-            assert!((1..=1024).contains(&candidate_entries), "queue-head selection visited {candidate_entries} table and index entries (maximum 1024)");
-            Ok::<_,hubuum_storage_postgres::PostgresStorageError>(())
+            select_queue_head_within_budget(connection, maximum_rows).await
+        }).await.unwrap();
+    }).await;
+}
+
+#[rstest]
+#[case::single_entry(1)]
+#[case::nearly_empty(2)]
+#[case::small_backlog(64)]
+#[tokio::test]
+async fn selecting_queue_heads_with_stale_statistics_skips_an_unavailable_head(
+    #[case] sampled_queue: i32,
+) {
+    with_fixture(StorageBackendKind::Postgres, async |_fixture| {
+        let pool = postgres_test_pool_with_timeout(
+            &database_url(),
+            1,
+            DEFAULT_DB_STATEMENT_TIMEOUT_MS,
+        );
+        with_transaction(&pool, async |connection| {
+            diesel::sql_query("SAVEPOINT stale_queue").execute(connection).await?;
+            prepare_queue_principals(connection).await?;
+            diesel::sql_query("INSERT INTO tasks(kind,status,submitted_by,created_at,finished_at) \
+                SELECT 'import','succeeded',p.id,now()-interval '1 minute',now()-interval '30 seconds' \
+                FROM generate_series(1,1600) n JOIN scheduler_plan_principals p ON p.ordinal=1+n%32")
+                .execute(connection).await?;
+            diesel::sql_query("INSERT INTO tasks(kind,status,submitted_by,created_at,recovery_unavailable) \
+                SELECT 'import','queued',p.id,now()-interval '10 seconds'+n*interval '1 millisecond',n=1 \
+                FROM generate_series(1,$1) n CROSS JOIN scheduler_plan_principals p WHERE p.ordinal=1")
+                .bind::<Integer,_>(sampled_queue).execute(connection).await?;
+            diesel::sql_query("ANALYZE public.tasks").execute(connection).await?;
+            diesel::sql_query("ANALYZE hubuum_control.task_accounting").execute(connection).await?;
+
+            // Leave task estimates stale. The first 1,050 imports belong to one principal,
+            // so scanning in global age order for each of the other 31 is expensive.
+            diesel::sql_query("INSERT INTO tasks(kind,status,submitted_by,created_at) \
+                SELECT 'import','queued',p.id,now()-interval '10 seconds'+n*interval '1 millisecond' \
+                FROM generate_series($1+1,1100) n JOIN scheduler_plan_principals p \
+                    ON p.ordinal=CASE WHEN n<=1050 THEN 1 ELSE 2+n%31 END")
+                .bind::<Integer,_>(sampled_queue).execute(connection).await?;
+            diesel::sql_query("ANALYZE hubuum_control.task_principal_service").execute(connection).await?;
+            diesel::sql_query("UPDATE hubuum_control.task_scheduler SET last_promoted_at=successful_claims,ordinary_position=0")
+                .execute(connection).await?;
+            let expected = diesel::sql_query("SELECT t.id FROM tasks t JOIN scheduler_plan_principals p \
+                ON t.submitted_by=p.id WHERE p.ordinal=1 AND t.status='queued' \
+                ORDER BY t.created_at,t.id OFFSET 1 LIMIT 1")
+                .get_result::<QueueHead>(connection).await?;
+            let selected = select_queue_head_within_budget(connection, 1024).await?;
+            assert_eq!(selected, expected.id);
+            diesel::sql_query("ROLLBACK TO SAVEPOINT stale_queue").execute(connection).await?;
+            Ok::<_, PostgresStorageError>(())
+        }).await.unwrap();
+    }).await;
+}
+
+#[tokio::test]
+async fn unsupported_backlog_does_not_probe_every_past_principal() {
+    #[derive(QueryableByName)]
+    struct TaskBlocks {
+        #[diesel(sql_type = BigInt)]
+        blocks: i64,
+    }
+
+    #[derive(QueryableByName)]
+    struct Poll {
+        #[diesel(sql_type = Bool)]
+        idle: bool,
+    }
+
+    with_fixture(StorageBackendKind::Postgres, async |_fixture| {
+        let pool = postgres_test_pool_with_timeout(
+            &database_url(),
+            1,
+            DEFAULT_DB_STATEMENT_TIMEOUT_MS,
+        );
+        with_transaction(&pool, async |connection| {
+            diesel::sql_query("SAVEPOINT unsupported_backlog").execute(connection).await?;
+            prepare_queue_principals(connection).await?;
+            diesel::sql_query("INSERT INTO hubuum_control.task_principal_service(kind,principal_identity,last_served) \
+                SELECT 'import',gen_random_uuid(),n FROM generate_series(1,2048) n")
+                .execute(connection).await?;
+            diesel::sql_query("INSERT INTO tasks(kind,status,submitted_by) \
+                SELECT 'backup','queued',p.id FROM generate_series(1,2048) n \
+                JOIN scheduler_plan_principals p ON p.ordinal=1+n%32")
+                .execute(connection).await?;
+            diesel::sql_query("ANALYZE public.tasks").execute(connection).await?;
+            diesel::sql_query("ANALYZE hubuum_control.task_principal_service").execute(connection).await?;
+            // Empty index lookups return no entries. Count block requests, including buffer hits.
+            let counters = "SELECT pg_stat_get_xact_blocks_fetched('public.tasks'::regclass) \
+                + sum(pg_stat_get_xact_blocks_fetched(indexrelid))::bigint AS blocks \
+                FROM pg_index WHERE indrelid='public.tasks'::regclass";
+            let before = diesel::sql_query(counters).get_result::<TaskBlocks>(connection).await?;
+            let poll = diesel::sql_query("SELECT public.hubuum_schedule_task( \
+                gen_random_uuid(),ARRAY['import'],60000) IS NULL AS idle")
+                .get_result::<Poll>(connection).await?;
+            let after = diesel::sql_query(counters).get_result::<TaskBlocks>(connection).await?;
+            assert!(poll.idle);
+            let blocks = after.blocks - before.blocks;
+            assert!((1..=256).contains(&blocks), "idle poll requested {blocks} task blocks");
+            diesel::sql_query("ROLLBACK TO SAVEPOINT unsupported_backlog").execute(connection).await?;
+            Ok::<_, PostgresStorageError>(())
         }).await.unwrap();
     }).await;
 }

@@ -164,6 +164,33 @@ class TaskScalingTests(unittest.TestCase):
                          {"pre_selection": 5, "selection": 10, "lease_update": 5,
                           "pre_fence": 5, "fence": 2, "post_fence": 8})
 
+    def test_scheduler_work_counts_claims_and_empty_polls_by_commit(self):
+        for row in self.rows:
+            if row["phase"] == "selection":
+                row.update(task_entries=1023 + row["task"], task_blocks=20 * row["task"])
+        self.rows.extend([
+            dict(phase="lock", xid="empty", start_us=222, end_us=223, commit_us=230),
+            dict(phase="selection", xid="empty", start_us=224, end_us=229, commit_us=230,
+                 task=None, task_entries=0, task_blocks=4),
+        ])
+        groups = retention_lock_summary(self.rows, 100, 300)["by_operation"]
+        work = groups["claim"]["scheduler_work"]
+        self.assertEqual((work["calls"], work["over_1024_entries"]), (2, 1))
+        self.assertEqual(work["task_entries"], {"total": 2049, "p50": 1024, "p95": 1025, "max": 1025})
+        self.assertEqual(work["task_blocks"]["total"], 60)
+        self.assertEqual(groups["empty_poll"]["scheduler_work"]["task_blocks"]["total"], 4)
+
+    def test_scheduler_work_requires_complete_nonnegative_counters(self):
+        polls = [row for row in self.rows if row["phase"] == "selection"]
+        legacy = retention_lock_summary(self.rows, 0, 400)["by_operation"]["claim"]
+        self.assertNotIn("scheduler_work", legacy)
+        for row in polls:
+            row.update(task_entries=1, task_blocks=3)
+        for entries, blocks in ((None, 3), (1, -1), (True, 3), (0, 3)):
+            with self.subTest(entries=entries, blocks=blocks), self.assertRaises(ValueError):
+                polls[1].update(task_entries=entries, task_blocks=blocks)
+                retention_lock_summary(self.rows, 0, 400)
+
     def test_receipt_admission_relock_splits_one_hold_even_if_marks_are_unordered(self):
         rows = [dict(phase="lock", xid="x", start_us=15, end_us=16, commit_us=20),
                 dict(phase="prepared", xid="x", commit_us=20),

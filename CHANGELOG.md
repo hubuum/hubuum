@@ -763,6 +763,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- PostgreSQL workers use a single ordered index to find each principal's
+  oldest eligible task during queue refills. The Project 3 offline migration
+  includes the index and the scheduler's query settings (#785).
+
 - PostgreSQL checks deployment, principal and task-kind capacity in one
   pass during admission. Workers also skip a duplicate task read and clock
   check when completing work without an artifact. The Project 3 offline

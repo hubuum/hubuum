@@ -13,7 +13,8 @@ build averaged 44.18 completions/s against 36.61 on the control. It
 accepted 3.7% more replacements including the last batch. Mean submission
 p95 increased from 1,324 to 1,369 ms. The average number of HTTP 503s
 per 1,000 replacements rose from 33.7 to 36.1. Scheduler selection
-slowed sharply in both combined runs and one control.
+slowed sharply in both combined runs and one control. The
+[follow-up](task_queue_selection.md) measures work per scheduler call.
 
 ## Shared workload
 
@@ -214,8 +215,8 @@ reservation that outlives its task.
 ## Why claim times vary
 
 The scheduler looks up the oldest eligible task for a principal within
-a task kind. The partial `tasks_scheduler_queue` index includes that
-principal in its key. The `task_claim_order` index orders tasks by
+a task kind. In these builds the partial `tasks_scheduler_queue` index included
+that principal in its key. The `task_claim_order` index ordered tasks by
 status, kind, creation time and ID. With the latter plan, PostgreSQL
 can walk the same backlog repeatedly to find each principal's first
 eligible task.
@@ -286,10 +287,9 @@ and 6,948 fresh admissions in the first wave. Both still retired over
 results show how selection can slow down, while the exact plans during
 the three slow deployments remain unknown.
 
-We left the scheduler and its indexes unchanged. The next experiment
-should measure candidates examined per claim across both small and
-large queue estimates. Preserve service order, promotion, admission
-checks and `SKIP LOCKED` when testing a way to bound that work.
+We left the scheduler and its indexes unchanged for this comparison.
+The [next experiment](task_queue_selection.md) measures candidates examined
+per claim across small and large queue estimates.
 
 ## Short workloads
 
@@ -318,8 +318,8 @@ still applies. These deployments did not reproduce the failure.
 Use the [shared workload prerequisites](task_scaling.md#start-with-the-shared-expiry-wave).
 The first image needs the instrumented server and the counting writer
 with the original completion path and original Project 3 SQL. Build in
-a disposable source directory. Run the measurement drivers from this
-revision in all cases.
+a disposable source directory. Run the commands below from a clean checkout of
+`a98f71c8` to pin both the migration and the measurement probe used here.
 
 ```bash
 set -euo pipefail

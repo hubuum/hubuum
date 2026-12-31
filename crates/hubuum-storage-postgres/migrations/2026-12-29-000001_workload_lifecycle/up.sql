@@ -2262,12 +2262,13 @@ CREATE TABLE hubuum_control.task_principal_service (
     PRIMARY KEY (kind, principal_identity)
 );
 
--- Locate a principal's oldest queued task without scanning its backlog. This
--- index is built offline; service history is protected control-plane state.
+-- Use one ordered index for supported kinds and principal queue heads.
+-- A competing (status, kind, created_at, id) index can repeatedly walk other
+-- principals' tasks when statistics still describe a nearly empty queue.
 CREATE INDEX tasks_scheduler_queue ON public.tasks (
-    kind, (coalesce((logical_identity #>> '{references,/submitted_by,reference,identity}')::UUID,
+    status, kind, (coalesce((logical_identity #>> '{references,/submitted_by,reference,identity}')::UUID,
         '00000000-0000-0000-0000-000000000000'::UUID)), created_at, id
-) WHERE status='queued'; -- hubuum-compat: bounded-transactional-index
+); -- hubuum-compat: bounded-transactional-index
 
 CREATE FUNCTION hubuum_register_task_principal() RETURNS TRIGGER
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $function$
@@ -2650,7 +2651,6 @@ CREATE UNIQUE INDEX task_legacy_submission_key ON public.tasks (submitted_by, id
 CREATE INDEX task_retention_eligible ON public.tasks (detail_expires_at, id)
     WHERE detail_expires_at IS NOT NULL; -- hubuum-compat: bounded-transactional-index
 CREATE INDEX task_stable_identity ON public.tasks ((logical_identity #>> '{subject,identity,identity}')); -- hubuum-compat: bounded-transactional-index
-CREATE INDEX task_claim_order ON public.tasks (status, kind, created_at, id); -- hubuum-compat: bounded-transactional-index
 CREATE INDEX import_task_results_purge ON public.import_task_results (task_id, id); -- hubuum-compat: bounded-transactional-index
 
 CREATE FUNCTION public.hubuum_task_retention_read() RETURNS JSONB
@@ -9212,10 +9212,14 @@ CREATE TRIGGER check_migration_owner BEFORE INSERT OR UPDATE OF status,kind,requ
     EXECUTE FUNCTION hubuum_control.check_migration_owner();
 
 -- Older polls leave the migration source unset and retain their original eligibility.
+-- A bitmap scan loses queue order. Sorting its results can check every
+-- queued task before LIMIT 1, especially just after a refill. Discourage
+-- that plan only during scheduling, including its eligibility checks.
 CREATE OR REPLACE FUNCTION hubuum_schedule_task(worker UUID, supported TEXT[], lease_ms BIGINT) RETURNS INTEGER
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $function$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog SET enable_bitmapscan = off AS $function$
 DECLARE started TIMESTAMPTZ := clock_timestamp(); lock_wait BIGINT; p hubuum_control.task_policy; s hubuum_control.task_scheduler;
     settings JSONB; snapshot JSONB; selected RECORD; rotation TEXT[]; pos INTEGER; promote BOOLEAN; overdue_before TIMESTAMP;
+    oldest_queued TIMESTAMP; oldest_kind TEXT;
     total_used BIGINT; ordinary_used BIGINT; internal_capable_ordinary BIGINT; ordinary_allowed BOOLEAN; reserved BIGINT;
 BEGIN
     IF lease_ms <= 0 OR cardinality(supported) NOT BETWEEN 1 AND 9
@@ -9237,15 +9241,24 @@ BEGIN
             lock_wait)
         ON CONFLICT(worker_identity) DO UPDATE SET kinds=EXCLUDED.kinds,expires_at=EXCLUDED.expires_at,generation=EXCLUDED.generation,
             task_identity=NULL,lease_token=NULL,last_lock_wait_us=EXCLUDED.last_lock_wait_us;
-    -- Register idle workers before returning so reserved capacity still reflects
-    -- the live worker population. Read one supported head in tasks_scheduler_queue
-    -- order. Unordered EXISTS can scan the heap past an arbitrarily long
-    -- prefix of terminal tasks or unsupported kinds.
-    IF (SELECT t.id FROM public.tasks t WHERE t.status='queued' AND t.kind=ANY(supported)
-        ORDER BY t.kind, coalesce((t.logical_identity #>> '{references,/submitted_by,reference,identity}')::UUID,
-            '00000000-0000-0000-0000-000000000000'::UUID), t.created_at, t.id LIMIT 1) IS NULL THEN
-        RETURN NULL;
-    END IF;
+    -- Register idle workers before returning. The status/created_at index
+    -- gives the oldest queued timestamp without sorting supported tasks.
+    -- With stale statistics even min(created_at) can aggregate all queued
+    -- rows. Ask for the first timestamp in index order explicitly.
+    SELECT created_at,kind INTO oldest_queued,oldest_kind FROM public.tasks
+        WHERE status='queued' ORDER BY created_at LIMIT 1;
+    IF NOT FOUND THEN RETURN NULL; END IF;
+    -- An unrelated backlog must not send an idle worker through every
+    -- historical principal. Seek to each advertised kind and check the
+    -- first key there. With equality alone a stale plan can scan the heap.
+    IF oldest_kind <> ALL(supported) AND NOT EXISTS (
+        SELECT FROM unnest(supported) AS advertised(kind)
+        WHERE advertised.kind = (
+            SELECT t.kind FROM public.tasks t
+            WHERE t.status='queued' AND t.kind >= advertised.kind
+            ORDER BY t.kind LIMIT 1
+        )
+    ) THEN RETURN NULL; END IF;
     snapshot := public.hubuum_task_scheduling_snapshot();
     settings := p.policy->'scheduling';
     reserved := (settings->>'internal_reserved_slots')::BIGINT;
@@ -9263,15 +9276,9 @@ BEGIN
         JOIN jsonb_array_elements(settings->'weights') w ON w->>'kind'=kind
         CROSS JOIN LATERAL generate_series(1,(w->>'weight')::INTEGER) weight_slot;
     pos := s.ordinary_position % cardinality(rotation);
-    promote := s.successful_claims+1-s.last_promoted_at >= (settings->>'promotion_interval')::BIGINT;
     overdue_before := (clock_timestamp() AT TIME ZONE 'UTC')-(settings->>'overdue_seconds')::INTEGER*interval '1 second';
-    IF promote THEN
-        -- The existing status/created_at index proves absence cheaply. A due
-        -- promotion must not force every ordinary poll to inspect all heads
-        -- while the queue is still young. Eligibility is checked below.
-        SELECT coalesce(min(created_at)<=overdue_before,FALSE) INTO promote
-            FROM public.tasks WHERE status='queued';
-    END IF;
+    promote := s.successful_claims+1-s.last_promoted_at >= (settings->>'promotion_interval')::BIGINT
+        AND oldest_queued <= overdue_before;
     WITH occupied AS MATERIALIZED (
         SELECT * FROM hubuum_control.task_accounting WHERE generation=p.generation AND lease_token IS NOT NULL
     ), totals AS (SELECT count(*) FILTER (WHERE internal) AS internal,

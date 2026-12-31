@@ -9,7 +9,9 @@ CREATE UNLOGGED TABLE task_probe.marks (
     started timestamptz,
     ended timestamptz,
     capacity_wait_us bigint,
-    kind text
+    kind text,
+    task_entries bigint,
+    task_blocks bigint
 );
 
 CREATE FUNCTION task_probe.transition() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -58,15 +60,29 @@ BEGIN
     RETURN result;
 END $$;
 
+-- Use the same transaction-local work counters as the scheduler benchmark.
+-- Include both the idle check and the queue-head search. Blocks include hits.
+CREATE VIEW task_probe.scheduler_work AS
+    SELECT sum(pg_stat_get_xact_tuples_returned(relation))::bigint AS entries,
+           sum(pg_stat_get_xact_blocks_fetched(relation))::bigint AS blocks
+    FROM (
+        SELECT 'public.tasks'::regclass::oid AS relation
+        UNION ALL SELECT indexrelid FROM pg_index WHERE indrelid='public.tasks'::regclass
+    ) inputs;
+
 ALTER FUNCTION public.hubuum_schedule_task(uuid, text[], bigint) SET SCHEMA task_probe;
 CREATE FUNCTION public.hubuum_schedule_task(worker uuid, supported text[], lease_ms bigint)
 RETURNS integer LANGUAGE plpgsql AS $$
-DECLARE t timestamptz := clock_timestamp(); chosen integer; finished timestamptz;
+DECLARE t timestamptz; chosen integer; finished timestamptz; initial task_probe.scheduler_work;
 BEGIN
+    SELECT * INTO STRICT initial FROM task_probe.scheduler_work;
+    t := clock_timestamp();
     chosen := task_probe.hubuum_schedule_task(worker, supported, lease_ms);
     finished := clock_timestamp();
-    INSERT INTO task_probe.marks VALUES ('selection', chosen, t, finished,
-        (SELECT last_lock_wait_us FROM hubuum_control.task_workers WHERE worker_identity = worker));
+    INSERT INTO task_probe.marks (phase, task, started, ended, capacity_wait_us, task_entries, task_blocks)
+    SELECT 'selection', chosen, t, finished,
+        (SELECT last_lock_wait_us FROM hubuum_control.task_workers WHERE worker_identity = worker),
+        entries-initial.entries, blocks-initial.blocks FROM task_probe.scheduler_work;
     RETURN chosen;
 END $$;
 
@@ -89,6 +105,6 @@ CREATE VIEW task_probe.timeline AS
         (extract(epoch FROM started) * 1000000)::bigint AS start_us,
         (extract(epoch FROM ended) * 1000000)::bigint AS end_us,
         (extract(epoch FROM pg_xact_commit_timestamp(xmin)) * 1000000)::bigint AS commit_us,
-        capacity_wait_us
+        capacity_wait_us, task_entries, task_blocks
     FROM task_probe.marks;
 COMMIT;

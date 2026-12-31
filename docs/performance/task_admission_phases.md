@@ -418,7 +418,7 @@ covered callers' results and checkpoint ordering.
 ## Reproducing the measurements
 
 Use the [shared run prerequisites](task_scaling.md#start-with-the-shared-expiry-wave).
-Start with this revision and build the counted image. To build the
+Start from a clean checkout of `a98f71c8` and build the counted image. To build the
 profiled image in a disposable source copy, use the original receipt size
 implementation from `230665c0`. The two builds must share the same
 instrumentation, PostgreSQL version, workload generator and migration.

@@ -2208,7 +2208,16 @@ async fn task_delete_triggers_and_many_child_indexes_are_reviewed_explicitly() {
     let pool = integration_test_migration_pool(1);
     let (triggers,indexed)=with_transaction(&pool,async |connection| {
         let triggers=sql_query("WITH RECURSIVE relations(oid) AS (SELECT 'public.tasks'::regclass::oid UNION SELECT c.conrelid FROM pg_constraint c JOIN relations p ON p.oid=c.confrelid WHERE c.contype='f') SELECT jsonb_build_object('table',t.tgrelid::regclass::text,'trigger',t.tgname) AS material FROM pg_trigger t WHERE NOT t.tgisinternal AND (t.tgtype&8)=8 AND t.tgrelid IN (SELECT oid FROM relations) ORDER BY t.tgrelid::regclass::text,t.tgname").load::<Material>(connection).await?;
-        let indexed=sql_query("SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public' AND tablename='import_task_results' AND indexdef LIKE '%(task_id, id)%') AND EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public' AND tablename='schema_impact_findings' AND indexdef LIKE '%(task_id, object_id)%') AND EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public' AND tablename='tasks' AND indexdef LIKE '%(status, kind, created_at, id)%') AS allowed").get_result::<Flag>(connection).await?.allowed;
+        let indexed=sql_query(
+            "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public'
+                AND tablename='import_task_results' AND indexdef LIKE '%(task_id, id)%')
+             AND EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public'
+                AND tablename='schema_impact_findings' AND indexdef LIKE '%(task_id, object_id)%')
+             AND EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public'
+                AND tablename='tasks' AND indexdef LIKE
+                '%(status, kind, COALESCE(%logical_identity%/submitted_by,reference,identity%uuid%), created_at, id)')
+             AS allowed"
+        ).get_result::<Flag>(connection).await?.allowed;
         Ok::<_,PostgresStorageError>((triggers.into_iter().map(|row|row.material).collect::<Vec<_>>(),indexed))
     }).await.unwrap();
     assert!(

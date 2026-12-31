@@ -191,6 +191,7 @@ nav = [
       { "Preparing task purges under load" = "performance/task_purge_preparation.md" },
       { "Where admission time goes" = "performance/task_admission_phases.md" },
       { "Exclusive retention lock time" = "performance/task_retention_locks.md" },
+      { "Selecting tasks during refill" = "performance/task_queue_selection.md" },
       { "API admission measurements" = "performance/api_admission.md" },
       { "Release profiles" = "performance/release_profiles.md" },
       { "Runtime measurements" = "performance/runtime_hardening.md" },

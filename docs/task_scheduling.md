@@ -33,9 +33,19 @@ not assumed.
 PostgreSQL orders principal service history before reading task queue heads, so
 ordinary selection can stop once the first eligible service-history tie is
 resolved. New principals with equal history still compare creation time and task
-ID. A due promotion compares overdue heads across eligible groups; an indexed
-check skips that comparison when no queued task is old enough. Both paths retain
+ID. After registering the worker, PostgreSQL reads the oldest queued timestamp
+in index order. An empty queue ends the poll. If the oldest task has an
+unsupported kind, the worker checks for queued work of its advertised kinds
+before consulting principal history. A due promotion compares overdue
+heads across eligible groups only when that timestamp is old enough.
+Both paths retain
 `SKIP LOCKED`, capacity checks and the same transactional scheduling counters.
+
+The [refill measurements](performance/task_queue_selection.md) cover PostgreSQL
+16 and 18 with stale and refreshed statistics. The queue index orders tasks by
+status, kind, principal identity, creation time and ID. Only the scheduler
+function discourages bitmap scans so a worker can stop at the first eligible
+row in each group. Other queries keep the caller's planner settings.
 
 ## Worker availability and reservations
 
@@ -124,7 +134,7 @@ Weight changes interpret the durable rotation position modulo the new rotation;
 service history remains intact. Reduced capacity drains existing claims first.
 
 The [Project 3 offline migration](deployment.md#project-3-workload-lifecycle)
-creates the queued-task index and protected scheduler
+creates the scheduler index and protected scheduler
 state and initializes the scheduling policy. Older workers cannot enforce these
 rules and must not coexist with upgraded workers. Retain the pre-upgrade database
 snapshot for rollback. Logical restore preserves fairness history but resets
@@ -328,10 +338,11 @@ The group query now explicitly remains inline, preserving its ordering for the
 outer selection. The existing native row-read limits remain unchanged.
 
 The [compatibility plan report](performance/scheduling_postgres_compatibility.json)
-retains both versions of the query on PostgreSQL 16 and 18. Ordinary selection
-reads two task rows; a due promotion with no overdue work reads three, including
-the minimum-timestamp probe. All four plan scenarios pass on both versions after
-the fix. This verifies query plans and live-row counts; it adds no latency
+retains both versions of the query on PostgreSQL 16 and 18. In that experiment
+ordinary selection read two task rows. A due promotion with no overdue work
+read three, including a separate minimum-timestamp probe. All four plan
+scenarios passed on both versions after the fix. This verifies query plans
+and live-row counts. It adds no latency
 measurement or general physical-work bound to the earlier comparison.
 
 ## Handoff acceptance, 2026-10-31
