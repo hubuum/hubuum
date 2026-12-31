@@ -12,7 +12,10 @@ It compares both the original targets and
 [revision 3](lifecycle_budgets.md#revision-3-for-short-collection-histories).
 The [per-run data](history_archive_budgets.json) include both allowances.
 The [combined read diagnostic](#combined-version-dependencies) below
-measures a separate three-version fixture. Deployment qualification remains open.
+measures a separate three-version fixture. A [short history retry after
+relocation](history_archive_relocation.md) exceeded the revised shared-read
+limit in both layouts for the first small exact row with a cold retry.
+Deployment qualification remains open.
 
 ## What changed on disk
 

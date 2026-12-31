@@ -353,6 +353,9 @@ Run the worker probe on a separate disposable PostgreSQL 18.7 instance
 with two CPUs, 2 GiB and normal autovacuum. The split-role integration
 runner uses a test provisioning URL in `HUBUUM_DATABASE_URL`. Run each
 probe once to warm up and five more times with fresh databases.
+Use the repeated near-limit case for this comparison. The
+[Linux follow-up](history_archive_relocation.md#concurrent-tasks-under-linux-limits)
+also covers low-compression text and two short-history layouts.
 
 ```bash
 cargo build --locked --bin hubuum-admin --features embedded-migrations
@@ -360,7 +363,8 @@ python3 -I -S tests/python/run.py integration rust-tests \
   --admin-binary "$PWD/target/debug/hubuum-admin" -- \
   cargo test -p hubuum --lib --release --locked \
   --features integration-test-support,embedded-migrations \
-  archive_worker_memory_and_slow_downloads -- --ignored --nocapture --test-threads=1
+  archive_worker_memory_and_slow_downloads::case_1_near_limit_repeated \
+  -- --ignored --nocapture --test-threads=1
 ```
 
 The [short history comparison](history_archive_budgets.md) measures the

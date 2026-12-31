@@ -7,6 +7,8 @@ mod hierarchy;
 mod pages;
 #[cfg(unix)]
 mod retry;
+#[cfg(unix)]
+mod short_retry;
 
 use self::pages::PageProbe;
 use super::{TestContext, allocation::DescriptionProfile, with_isolated_archive_backend};
@@ -119,10 +121,10 @@ const REVISIONS: usize = 100;
 // can share the header block under the default 64 KiB writer.
 const INTERIOR: usize = 96;
 
-struct Publication {
+pub(super) struct Publication {
     layout: ArchiveLayout,
-    source: HistoryArchiveRetrievalSource,
-    generation: HistoryArchiveCatalogGeneration,
+    pub(super) source: HistoryArchiveRetrievalSource,
+    pub(super) generation: HistoryArchiveCatalogGeneration,
     index_bytes: usize,
 }
 
@@ -136,7 +138,7 @@ pub(super) async fn publish_collection_segment(
     rows
 }
 
-enum Revisions<'a> {
+pub(super) enum Revisions<'a> {
     Mixed(Option<&'a str>),
     Short,
 }
@@ -167,7 +169,10 @@ impl Revisions<'_> {
     }
 }
 
-async fn close_revisions(ctx: &TestContext, shape: Revisions<'_>) -> Vec<HistoryArchiveRow> {
+pub(super) async fn close_revisions(
+    ctx: &TestContext,
+    shape: Revisions<'_>,
+) -> Vec<HistoryArchiveRow> {
     let mut rows = Vec::with_capacity(REVISIONS);
     for revision in 0..=REVISIONS {
         let current = ctx
@@ -198,7 +203,7 @@ async fn close_revisions(ctx: &TestContext, shape: Revisions<'_>) -> Vec<History
     rows
 }
 
-async fn publish_layout(
+pub(super) async fn publish_layout(
     ctx: &TestContext,
     rows: &[HistoryArchiveRow],
     layout: ArchiveLayout,

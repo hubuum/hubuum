@@ -725,8 +725,11 @@ a cold retry and concurrent worker memory. The 100,000-version catalog
 exceeded the original inclusive allowance in four of five runs.
 The [short history comparison](performance/history_archive_budgets.md)
 also tests less compressible text. A bounded single block saved physical
-space and met the revised PostgreSQL target at the cost of larger early
-reads. It remains a test option. The earlier sequential model left
+space and met the revised PostgreSQL metadata target at the cost of
+larger early reads. It remains a test option. [Cold exact retries after
+relocation](performance/history_archive_relocation.md) exceeded the
+shared-read target for the first small row in both layouts.
+The earlier sequential model left
 three independent durable allowances. [Grouped reads](#sharing-a-read-allowance)
 now share a single durable limit when selected explicitly.
 The [combined measurements](performance/history_archive_budgets.md#combined-version-dependencies)
