@@ -512,6 +512,13 @@ returns `InputTooLarge` before provider I/O. The service reports
 `BudgetLimited` with no row. Missing or stale authority fails closed.
 Membership conveys no authorization and makes no completeness claim.
 
+For [collection path access](../history_archive_reads.md#checking-a-collection-path-before-access),
+the service checks every original capture again after policy evaluation.
+Inspect enrolled readers under their current permit and original read window.
+For a direct reader without a subscription, a zero-byte reservation checks
+the member and its root under the usual locks without spending capacity.
+Never turn a zero charge into an unconditional success.
+
 ## Task identity
 
 With a known UUID, compare the authorized task generation and numeric ID in

@@ -1,7 +1,8 @@
-//! Compose three independently authorized collection captures. This is not
-//! atomic graph coverage. Each edge must come from the previous verified row.
+//! Compare independent collection reads with grouped path access. Each
+//! historical edge must come from the previous verified row.
 mod budget;
 mod durable;
+mod path;
 
 use self::budget::{BudgetLimited, ReadBudget};
 use super::super::{prefix, with_overflow_backend};

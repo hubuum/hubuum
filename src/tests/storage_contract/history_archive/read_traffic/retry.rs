@@ -1,7 +1,9 @@
 //! Re-read one enrolled capture with a fresh execution and warm database caches.
 use super::super::retrieval::{block, record_for_consumer};
 use super::{ApiError, TestContext, WireTraffic};
-use crate::services::archive::{HistoryArchiveQuery, HistoryArchiveResumption, HistoryArchiveView};
+use crate::services::archive::{
+    HistoryArchiveQuery, HistoryArchiveResult, HistoryArchiveResumption, HistoryArchiveView,
+};
 use hubuum_storage_core::{
     ExecutionStorage, HISTORY_ARCHIVE_READ_ATTEMPT_BYTES, HistoryArchiveCoverageState,
     HistoryArchivePoint, HistoryArchiveRetrievalAccess, HistoryArchiveRetrievalAdmission,
@@ -108,6 +110,16 @@ pub(super) async fn enroll(
 }
 
 pub(super) async fn resume(ctx: &TestContext, id: Uuid) -> Result<HistoryArchiveView, ApiError> {
+    prepare_retry(ctx, id)
+        .await?
+        .access(&ctx.context, &ctx.subject, None)
+        .await
+}
+
+pub(super) async fn prepare_retry(
+    ctx: &TestContext,
+    id: Uuid,
+) -> Result<HistoryArchiveResult, ApiError> {
     let storage = ctx.context.backend();
     let application = storage.admit_application_work().await.unwrap();
     let execution = storage
@@ -122,5 +134,5 @@ pub(super) async fn resume(ctx: &TestContext, id: Uuid) -> Result<HistoryArchive
     else {
         panic!("directly readable capture must produce a second verified read")
     };
-    result.access(&ctx.context, &ctx.subject, None).await
+    Ok(*result)
 }

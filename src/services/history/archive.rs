@@ -1,9 +1,11 @@
 //! Collection archive queries preserve their registered execution and historical scope.
 mod output;
+mod path;
 mod submission;
 mod worker;
 pub(crate) use output::{ArchiveDownloadBody, ArchiveTaskDocument};
 pub use output::{ArchiveTaskDownload, StagedArchiveTaskResult};
+pub use path::HistoryArchivePath;
 pub use submission::{ArchiveTaskReference, ArchiveTaskSubmission};
 pub(crate) use worker::{execute_task, poll_provider};
 
@@ -351,15 +353,11 @@ async fn collection_resource(
         .ok_or_else(|| ApiError::ServiceUnavailable("Collection identity unavailable".into()))
 }
 
-async fn authorize<S: AuthzSubject + ?Sized>(
-    context: &AppContext,
-    subject: &S,
-    scopes: Option<&TokenScope>,
+async fn live_collection_name(
+    storage: &StorageHandle,
     collection: CollectionId,
     resource: ResourceIdentity,
-    captured: Option<&HistoryArchiveAuthorization>,
-) -> Result<(), ApiError> {
-    let storage = storage_handle(context);
+) -> Result<String, ApiError> {
     let current_name = storage
         .load_authorization_resources(StorageAuthorizationResourcesQuery::new([
             StorageAuthorizationResourceKey::Collection(collection),
@@ -384,6 +382,18 @@ async fn authorize<S: AuthzSubject + ?Sized>(
     {
         return Err(ApiError::NotFound("History request unavailable".into()));
     }
+    Ok(current_name)
+}
+
+async fn authorize<S: AuthzSubject + ?Sized>(
+    context: &AppContext,
+    subject: &S,
+    scopes: Option<&TokenScope>,
+    collection: CollectionId,
+    resource: ResourceIdentity,
+    captured: Option<&HistoryArchiveAuthorization>,
+) -> Result<(), ApiError> {
+    let current_name = live_collection_name(&storage_handle(context), collection, resource).await?;
     authorize_history_snapshot(
         context,
         subject,
@@ -1224,54 +1234,62 @@ impl HistoryArchiveView {
 }
 impl HistoryArchiveResult {
     pub async fn access<S: AuthzSubject + ?Sized>(
-        self,
+        mut self,
         context: &AppContext,
         subject: &S,
         scopes: Option<&TokenScope>,
     ) -> Result<HistoryArchiveView, ApiError> {
-        let mut prepared = self.prepared;
-        let task_joined = self.task_joined;
-        let storage = prepared.query.storage.clone();
-        let scope = prepared
+        let storage = self.prepared.query.storage.clone();
+        let scope = self
+            .prepared
             .query
             .permit
             .reenter_scope(&storage.current_execution_scope())?;
         storage
             .run_in_scope(scope, async move {
-                let capture = prepared.query.checked(context, subject, scopes).await?;
-                prepared.query.bind_current_subscription(&capture).await?;
-                let now = Utc::now();
-                let expired = capture.coverage(now) == HistoryArchiveCoverageState::Expired;
-                if !expired
-                    && prepared
-                        .query
-                        .read_window
-                        .is_some_and(|window| now >= window.until())
-                {
-                    return Err(ApiError::Gone(
-                        "Archive retrieval availability expired".into(),
-                    ));
-                }
-                Ok(HistoryArchiveView {
-                    capture_id: capture.id(),
-                    scope: capture.selection().clone(),
-                    generation: capture.generation(),
-                    captured_at: capture.captured_at(),
-                    available_until: prepared
-                        .query
-                        .read_window
-                        .map_or(capture.available_until(), ArchiveReadWindow::until),
-                    coverage: if expired {
-                        HistoryArchiveCoverageState::Expired
-                    } else {
-                        prepared.outcome.coverage()
-                    },
-                    row: if expired { None } else { prepared.row },
-                    charged_read_bytes: prepared.charged_read_bytes,
-                    _owner: prepared.query.owner,
-                    _task_joined: task_joined,
-                })
+                let query = &mut self.prepared.query;
+                let capture = query.checked(context, subject, scopes).await?;
+                query.bind_current_subscription(&capture).await?;
+                self.into_view(&capture)
             })
             .await
+    }
+
+    fn into_view(self, capture: &HistoryArchiveCapture) -> Result<HistoryArchiveView, ApiError> {
+        let Self {
+            prepared,
+            task_joined,
+        } = self;
+        let now = Utc::now();
+        let expired = capture.coverage(now) == HistoryArchiveCoverageState::Expired;
+        if !expired
+            && prepared
+                .query
+                .read_window
+                .is_some_and(|window| now >= window.until())
+        {
+            return Err(ApiError::Gone(
+                "Archive retrieval availability expired".into(),
+            ));
+        }
+        Ok(HistoryArchiveView {
+            capture_id: capture.id(),
+            scope: capture.selection().clone(),
+            generation: capture.generation(),
+            captured_at: capture.captured_at(),
+            available_until: prepared
+                .query
+                .read_window
+                .map_or(capture.available_until(), ArchiveReadWindow::until),
+            coverage: if expired {
+                HistoryArchiveCoverageState::Expired
+            } else {
+                prepared.outcome.coverage()
+            },
+            row: if expired { None } else { prepared.row },
+            charged_read_bytes: prepared.charged_read_bytes,
+            _owner: prepared.query.owner,
+            _task_joined: task_joined,
+        })
     }
 }

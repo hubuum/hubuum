@@ -343,10 +343,44 @@ Status inspection remains available without spending additional bytes.
 Withdrawing the root prevents new member charges.
 
 These controls apply to explicitly grouped, non-task collection captures.
-They do not turn three independent authorizations into an atomic graph
-read. Live provider planning, public task admission and complete dependency
-coverage remain outside this path. See the [storage contract](storage_boundary/contract.md#grouped-archive-reads)
+See the [storage contract](storage_boundary/contract.md#grouped-archive-reads)
 and [adapter upgrade](storage_adapter_sdk.md#upgrading-from-019-to-020).
+
+## Checking a collection path before access
+
+An internal caller can pass the prepared leaf and its prepared ancestors
+to `HistoryArchivePath::access`. Keep the results opaque until this call.
+The leaf must own the read allowance. Supply parents in order and stop
+before the built-in root. The root's durable identity proves where the
+path ends. The service never returns a root row.
+
+For an exact version, every parent lookup uses the time the leaf version
+became valid. For an as-of lookup, every parent uses the requested instant.
+Each historical row must name the next collection by both numeric ID and
+captured UUID. Moving a segment leaves the original selection and catalog
+generation intact. Current parent relationships cannot fill gaps.
+
+The service submits the live and historical collection names for every
+selection in one authorization batch. It enforces the caller's token
+scope, checks the principal and group memberships again, then rechecks
+the original readers, collection identities, names and availability.
+It inspects the leaf last and checks every deadline before returning.
+
+| Condition | Result |
+| --- | --- |
+| Every link is verified and authorized | The full path in leaf-first order |
+| A parent is absent, out of order, from another group or selected at another instant | `DependencyIncomplete` with no rows or pin metadata |
+| A read exhausts its allowance or the encoded rows exceed 16 MiB | `BudgetLimited` with no rows or pin metadata |
+| A grant is denied, a reader is withdrawn or a name changes during policy evaluation | Access fails for the whole path |
+
+At most eight selections can fit the 64 MiB allowance at 8 MiB per
+attempt, even without discovery. The service rejects longer input.
+Each adapter checks individual captures in sequence. The external policy
+decision and the storage checks do not share a transaction. This provides
+all-or-nothing disclosure for a prepared path. It does not freeze concurrent
+changes after a check. Public archive tasks still select one collection.
+General dependency graphs, live provider planning and source retirement
+remain outside this operation.
 
 ## PostgreSQL catalog upgrade
 
